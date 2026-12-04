@@ -1,0 +1,8 @@
+[package]
+name = "nexus-sys"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Foundation"] }
