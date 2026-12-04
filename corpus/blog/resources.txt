@@ -1,0 +1,7 @@
+https://blog.rust-lang.org/styles/skeleton.css	css/00.css
+https://blog.rust-lang.org/styles/tachyons.css	css/01.css
+https://blog.rust-lang.org/styles/fonts.css	css/02.css
+https://blog.rust-lang.org/styles/app.css	css/03.css
+https://blog.rust-lang.org/styles/noscript.css	css/04.css
+https://blog.rust-lang.org/giallo-dark.css	css/05.css
+https://blog.rust-lang.org/giallo-light.css	css/06.css

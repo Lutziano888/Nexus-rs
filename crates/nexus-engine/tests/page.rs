@@ -1,0 +1,153 @@
+use std::collections::HashMap;
+
+use nexus_css::{Device, Rgba, SizeC, LP};
+use nexus_engine::*;
+
+const RED: Rgba = Rgba { r: 255, g: 0, b: 0, a: 255 };
+const BLUE: Rgba = Rgba { r: 0, g: 0, b: 255, a: 255 };
+
+fn load(html: &str, files: &[(&str, &str)]) -> Page {
+    let map: HashMap<String, Vec<u8>> = files.iter().map(|(u, c)| (u.to_string(), c.as_bytes().to_vec())).collect();
+    let base = Url::parse("https://ex.test/dir/page.html").unwrap();
+    Page::load(html.as_bytes(), None, Some(&base), &MapLoader(map), &Device::DESKTOP)
+}
+
+fn color(p: &Page, id: &str) -> Rgba {
+    let d = &p.doc;
+    let n = d.descendants(d.root()).find(|&n| d.attr(n, "id") == Some(id)).expect("element with id");
+    p.styles.get(n).expect("styled").inherited.color
+}
+
+#[test]
+fn inline_style_tag_applies() {
+    let p = load("<style>p{color:red}</style><p id=t>", &[]);
+    assert_eq!(color(&p, "t"), RED);
+    assert_eq!(p.stylesheets.len(), 1);
+}
+
+#[test]
+fn ua_sheet_applies() {
+    let p = load("<p id=t>", &[]);
+    let d = &p.doc;
+    let t = d.find_first("p").unwrap();
+    assert_eq!(p.styles.get(t).unwrap().reset.margin[0], SizeC::Lp(LP::px(16.0)));
+}
+
+#[test]
+fn print_style_is_ignored() {
+    let p = load("<style media=print>p{color:red}</style><p id=t>", &[]);
+    assert_eq!(color(&p, "t"), Rgba::BLACK);
+}
+
+#[test]
+fn non_css_style_type_is_ignored() {
+    let p = load("<style type=text/less>p{color:red}</style><p id=t>", &[]);
+    assert_eq!(color(&p, "t"), Rgba::BLACK);
+}
+
+#[test]
+fn linked_stylesheet_resolved_relative() {
+    let p = load(r#"<link rel=stylesheet href="../s.css"><p id=t>"#, &[("https://ex.test/s.css", "p{color:red}")]);
+    assert_eq!(color(&p, "t"), RED);
+}
+
+#[test]
+fn link_rel_is_a_case_insensitive_token_list() {
+    let p = load(r#"<link rel="preload StyleSheet" href="s.css"><p id=t>"#, &[("https://ex.test/dir/s.css", "p{color:red}")]);
+    assert_eq!(color(&p, "t"), RED);
+}
+
+#[test]
+fn alternate_stylesheet_is_ignored() {
+    let p = load(
+        r#"<link rel="alternate stylesheet" href="s.css"><p id=t>"#,
+        &[("https://ex.test/dir/s.css", "p{color:red}")],
+    );
+    assert_eq!(color(&p, "t"), Rgba::BLACK);
+}
+
+#[test]
+fn link_media_is_evaluated() {
+    let p = load(r#"<link rel=stylesheet media=print href="s.css"><p id=t>"#, &[("https://ex.test/dir/s.css", "p{color:red}")]);
+    assert_eq!(color(&p, "t"), Rgba::BLACK);
+}
+
+#[test]
+fn import_is_loaded_before_importer() {
+    let p = load(
+        r#"<link rel=stylesheet href="css/a.css"><p id=t>"#,
+        &[("https://ex.test/dir/css/a.css", "@import 'b.css'; p{color:red}"), ("https://ex.test/dir/css/b.css", "p{color:blue}")],
+    );
+    assert_eq!(color(&p, "t"), RED);
+    assert_eq!(p.stylesheets.len(), 2);
+}
+
+#[test]
+fn import_cycle_terminates() {
+    let p = load(r#"<link rel=stylesheet href="a.css"><p id=t>"#, &[("https://ex.test/dir/a.css", "@import 'a.css'; p{color:red}")]);
+    assert_eq!(color(&p, "t"), RED);
+    assert!(p.stylesheets.len() <= 5, "{}", p.stylesheets.len());
+}
+
+#[test]
+fn missing_resource_is_skipped() {
+    let p = load("<link rel=stylesheet href=nope.css><style>p{color:red}</style><p id=t>", &[]);
+    assert_eq!(color(&p, "t"), RED);
+}
+
+#[test]
+fn link_order_with_style_tags() {
+    let p = load(
+        r#"<style>p{color:red}</style><link rel=stylesheet href="b.css"><p id=t>"#,
+        &[("https://ex.test/dir/b.css", "p{color:blue}")],
+    );
+    assert_eq!(color(&p, "t"), BLUE);
+}
+
+#[test]
+fn base_href_is_respected() {
+    let p = load(
+        r#"<base href="https://cdn.test/x/"><link rel=stylesheet href="s.css"><p id=t>"#,
+        &[("https://cdn.test/x/s.css", "p{color:red}")],
+    );
+    assert_eq!(color(&p, "t"), RED);
+}
+
+#[test]
+fn css_with_bom_and_bad_utf8_still_parses() {
+    let mut css = b"\xEF\xBB\xBFp{color:red} /* \xFF */".to_vec();
+    css.extend_from_slice(b" i{color:blue}");
+    let mut map = HashMap::new();
+    map.insert("https://ex.test/dir/s.css".to_string(), css);
+    let base = Url::parse("https://ex.test/dir/page.html").unwrap();
+    let p = Page::load(b"<link rel=stylesheet href=s.css><p id=t>", None, Some(&base), &MapLoader(map), &Device::DESKTOP);
+    assert_eq!(color(&p, "t"), RED);
+}
+
+#[test]
+fn timings_are_recorded() {
+    let p = load("<style>p{color:red}</style><p id=t>", &[]);
+    assert!(p.timings.parse_ms >= 0.0 && p.timings.css_ms >= 0.0 && p.timings.style_ms >= 0.0);
+}
+
+#[test]
+fn corpus_loader_reads_manifest() {
+    let dir = std::env::temp_dir().join(format!("nexus-engine-corpus-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("css")).unwrap();
+    std::fs::write(dir.join("url.txt"), "https://ex.test/\n").unwrap();
+    std::fs::write(dir.join("resources.txt"), "https://ex.test/a.css\tcss/00.css\nhttps://ex.test/evil.css\t../x.css\n").unwrap();
+    std::fs::write(dir.join("css/00.css"), "p{color:red}").unwrap();
+    let (loader, base) = CorpusLoader::open(&dir).expect("manifest");
+    assert_eq!(base.as_str(), "https://ex.test/");
+    assert_eq!(loader.load(&Url::parse("https://ex.test/a.css").unwrap()).as_deref(), Some(&b"p{color:red}"[..]));
+    assert_eq!(loader.load(&Url::parse("https://ex.test/b.css").unwrap()), None);
+    // Manifest paths may not leave the corpus directory.
+    assert_eq!(loader.load(&Url::parse("https://ex.test/evil.css").unwrap()), None);
+    assert!(CorpusLoader::open(&dir.join("css")).is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn no_loader_loads_nothing() {
+    assert_eq!(NoLoader.load(&Url::parse("https://ex.test/a.css").unwrap()), None);
+}

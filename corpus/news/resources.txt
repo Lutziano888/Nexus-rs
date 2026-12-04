@@ -1,0 +1,2 @@
+https://www.tagesschau.de/resources/assets/css/main-47f90bba24f46152cfe2.css	css/00.css
+https://www.tagesschau.de/resources/assets/js/ts/smartbanner/smartbanner.min.css	css/01.css

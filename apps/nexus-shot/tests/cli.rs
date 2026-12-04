@@ -85,3 +85,37 @@ fn jpeg_file_is_error() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("not an HTML/text file"));
 }
+
+#[test]
+fn styles_flag_prints_summary() {
+    let f = fixture("styles.html", br#"<p id=a class="x y">hi"#);
+    let out = run(&[f.to_str().unwrap(), "--styles"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.lines().any(|l| l.starts_with("    p#a.x.y display=block")), "{s}");
+    let last = s.trim_end().lines().last().unwrap();
+    assert!(last.starts_with("nodes=") && last.contains(" style_ms="), "{last}");
+}
+
+#[test]
+fn stats_line_has_css_columns() {
+    let f = fixture("css-stats.html", b"<style>p{color:red}</style><p>hi");
+    let s = stdout(&run(&[f.to_str().unwrap()]));
+    for col in [" css_ms=", " style_ms=", " sheets=2 ", " rules=", " styles="] {
+        assert!(s.contains(col), "missing {col:?} in {s}");
+    }
+}
+
+#[test]
+fn corpus_dir_uses_linked_stylesheets() {
+    let dir = std::env::temp_dir().join(format!("nexus-shot-corpus-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("css")).unwrap();
+    std::fs::write(dir.join("index.html"), r#"<link rel=stylesheet href="/s.css"><p id=a>x"#).unwrap();
+    std::fs::write(dir.join("url.txt"), "https://ex.test/page").unwrap();
+    std::fs::write(dir.join("resources.txt"), "https://ex.test/s.css\tcss/00.css\n").unwrap();
+    std::fs::write(dir.join("css/00.css"), "#a{width:5px}").unwrap();
+    let s = stdout(&run(&[dir.join("index.html").to_str().unwrap(), "--styles"]));
+    assert!(s.contains("p#a display=block position=static float=none width=5px"), "{s}");
+    assert!(s.contains(" sheets=2 "), "{s}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
