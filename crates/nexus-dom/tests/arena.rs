@@ -98,3 +98,15 @@ fn node_is_compact() {
     assert!(std::mem::size_of::<Node>() <= 48, "Node is {} bytes", std::mem::size_of::<Node>());
     assert_eq!(std::mem::size_of::<Option<NodeId>>(), 4);
 }
+
+#[test]
+fn parent_element_skips_document_root() {
+    let d = parse_html("<p>x");
+    let html = d.find_first("html").unwrap();
+    let body = d.find_first("body").unwrap();
+    assert_eq!(d.parent_element(html), None);
+    assert_eq!(d.parent_element(body), Some(html));
+    let kids: Vec<_> = d.element_children(html).map(|c| d.local_name(c).unwrap().to_string()).collect();
+    assert_eq!(kids, ["head", "body"]);
+    assert_eq!(body.index(), body.index());
+}

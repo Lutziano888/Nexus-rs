@@ -16,7 +16,8 @@ impl NodeId {
         NodeId(NonZeroU32::new(raw).expect("index + 1 is never zero"))
     }
 
-    fn index(self) -> usize {
+    /// Position in the arena; use it to index side tables (styles, layout boxes).
+    pub fn index(self) -> usize {
         self.0.get() as usize - 1
     }
 }
@@ -175,6 +176,15 @@ impl Document {
 
     pub fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(self.node(id).first_child, move |&c| self.node(c).next_sibling)
+    }
+
+    /// Nearest ancestor that is an element (the document root is not).
+    pub fn parent_element(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).parent.filter(|&p| self.element(p).is_some())
+    }
+
+    pub fn element_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.children(id).filter(|&c| self.element(c).is_some())
     }
 
     pub fn element(&self, id: NodeId) -> Option<&ElementData> {

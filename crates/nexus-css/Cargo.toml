@@ -1,0 +1,9 @@
+[package]
+name = "nexus-css"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cssparser.workspace = true
+nexus-dom.workspace = true
