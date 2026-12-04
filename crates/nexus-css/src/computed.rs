@@ -1,0 +1,241 @@
+//! Computed styles: the per-element result of the cascade, split into an inherited and
+//! a non-inherited ("reset") part so identical parts can be shared.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::sync::Arc;
+
+use crate::properties::{
+    BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
+    ListStyleType, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex,
+};
+use crate::values::{Rgba, F32, LP};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SizeC {
+    Auto,
+    Lp(LP),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MaxSizeC {
+    None,
+    Lp(LP),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineHeightC {
+    Normal,
+    Number(F32),
+    Px(F32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VerticalAlignC {
+    Baseline,
+    Sub,
+    Super,
+    Top,
+    TextTop,
+    Middle,
+    Bottom,
+    TextBottom,
+    Lp(LP),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ContentC {
+    Normal,
+    None,
+    Items(Arc<[Arc<str>]>),
+}
+
+/// Inherited properties.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InheritedStyle {
+    pub color: Rgba,
+    pub font_family: Arc<[FontFamily]>,
+    pub font_size: F32,
+    /// Set when the font size came from a keyword (0–7); needed for the monospace rule.
+    pub font_size_keyword: Option<u8>,
+    pub font_weight: u16,
+    pub font_style: FontStyle,
+    pub line_height: LineHeightC,
+    pub text_align: TextAlign,
+    pub text_indent: LP,
+    pub text_transform: TextTransform,
+    pub white_space: WhiteSpace,
+    pub letter_spacing: F32,
+    pub word_spacing: F32,
+    pub list_style_type: ListStyleType,
+    pub list_style_position: ListStylePosition,
+    pub visibility: Visibility,
+}
+
+/// Non-inherited properties. Box arrays are top, right, bottom, left
+/// (radii: top-left, top-right, bottom-right, bottom-left).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ResetStyle {
+    pub display: Display,
+    pub position: Position,
+    pub float: Float,
+    pub clear: Clear,
+    pub box_sizing: BoxSizing,
+    pub width: SizeC,
+    pub height: SizeC,
+    pub min_width: SizeC,
+    pub min_height: SizeC,
+    pub max_width: MaxSizeC,
+    pub max_height: MaxSizeC,
+    pub margin: [SizeC; 4],
+    pub padding: [LP; 4],
+    pub border_width: [F32; 4],
+    pub border_style: [BorderStyle; 4],
+    pub border_color: [Rgba; 4],
+    pub border_radius: [LP; 4],
+    pub background_color: Rgba,
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
+    pub inset: [SizeC; 4],
+    pub z_index: ZIndex,
+    pub opacity: F32,
+    pub vertical_align: VerticalAlignC,
+    pub text_decoration_line: u8,
+    pub content: ContentC,
+}
+
+/// Font sizes for the keywords xx-small … xxx-large.
+pub(crate) const FONT_SIZE_TABLE: [f32; 8] = [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0];
+pub(crate) const MEDIUM: u8 = 3;
+
+impl InheritedStyle {
+    pub fn initial() -> Self {
+        InheritedStyle {
+            color: Rgba::BLACK,
+            font_family: vec![FontFamily::Generic(GenericFamily::Serif)].into(),
+            font_size: F32(16.0),
+            font_size_keyword: Some(MEDIUM),
+            font_weight: 400,
+            font_style: FontStyle::Normal,
+            line_height: LineHeightC::Normal,
+            text_align: TextAlign::Start,
+            text_indent: LP::ZERO,
+            text_transform: TextTransform::None,
+            white_space: WhiteSpace::Normal,
+            letter_spacing: F32(0.0),
+            word_spacing: F32(0.0),
+            list_style_type: ListStyleType::Disc,
+            list_style_position: ListStylePosition::Outside,
+            visibility: Visibility::Visible,
+        }
+    }
+
+    /// True if the family list is exactly the generic `monospace`.
+    pub fn is_monospace_only(&self) -> bool {
+        matches!(&*self.font_family, [FontFamily::Generic(GenericFamily::Monospace)])
+    }
+}
+
+impl ResetStyle {
+    pub fn initial() -> Self {
+        let zero = SizeC::Lp(LP::ZERO);
+        ResetStyle {
+            display: Display::Inline,
+            position: Position::Static,
+            float: Float::None,
+            clear: Clear::None,
+            box_sizing: BoxSizing::ContentBox,
+            width: SizeC::Auto,
+            height: SizeC::Auto,
+            min_width: SizeC::Auto,
+            min_height: SizeC::Auto,
+            max_width: MaxSizeC::None,
+            max_height: MaxSizeC::None,
+            margin: [zero; 4],
+            padding: [LP::ZERO; 4],
+            border_width: [F32(3.0); 4],
+            border_style: [BorderStyle::None; 4],
+            border_color: [Rgba::BLACK; 4],
+            border_radius: [LP::ZERO; 4],
+            background_color: Rgba::TRANSPARENT,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            inset: [SizeC::Auto; 4],
+            z_index: ZIndex::Auto,
+            opacity: F32(1.0),
+            vertical_align: VerticalAlignC::Baseline,
+            text_decoration_line: 0,
+            content: ContentC::Normal,
+        }
+    }
+}
+
+/// Resolved custom properties (`--name` → value text), inherited.
+pub type CustomProps = HashMap<Arc<str>, Arc<str>>;
+
+#[derive(Clone, Debug)]
+pub struct ComputedStyle {
+    pub inherited: Arc<InheritedStyle>,
+    pub reset: Arc<ResetStyle>,
+    pub custom: Option<Arc<CustomProps>>,
+}
+
+fn fmt_num(v: f32) -> String {
+    format!("{v}")
+}
+
+fn fmt_lp(lp: LP) -> String {
+    if lp.pct.0 == 0.0 {
+        format!("{}px", fmt_num(lp.px.0))
+    } else if lp.px.0 == 0.0 {
+        format!("{}%", fmt_num(lp.pct.0))
+    } else {
+        format!("calc({}px+{}%)", fmt_num(lp.px.0), fmt_num(lp.pct.0))
+    }
+}
+
+fn fmt_size(s: SizeC) -> String {
+    match s {
+        SizeC::Auto => "auto".into(),
+        SizeC::Lp(lp) => fmt_lp(lp),
+    }
+}
+
+fn fmt_color(c: Rgba) -> String {
+    format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
+}
+
+impl ComputedStyle {
+    pub fn initial() -> Self {
+        ComputedStyle { inherited: Arc::new(InheritedStyle::initial()), reset: Arc::new(ResetStyle::initial()), custom: None }
+    }
+
+    /// One-line summary for `nexus-shot --styles`.
+    pub fn summary(&self) -> String {
+        let r = &self.reset;
+        let i = &self.inherited;
+        let mut s = String::new();
+        let _ = write!(
+            s,
+            "display={} position={} float={} width={} height={} margin={} {} {} {} padding={} {} {} {} font-size={}px font-weight={} color={} background={}",
+            r.display.as_str(),
+            r.position.as_str(),
+            r.float.as_str(),
+            fmt_size(r.width),
+            fmt_size(r.height),
+            fmt_size(r.margin[0]),
+            fmt_size(r.margin[1]),
+            fmt_size(r.margin[2]),
+            fmt_size(r.margin[3]),
+            fmt_lp(r.padding[0]),
+            fmt_lp(r.padding[1]),
+            fmt_lp(r.padding[2]),
+            fmt_lp(r.padding[3]),
+            fmt_num(i.font_size.0),
+            i.font_weight,
+            fmt_color(i.color),
+            fmt_color(r.background_color),
+        );
+        s
+    }
+}

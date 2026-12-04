@@ -1,12 +1,19 @@
 //! Nexus CSS: values, properties, selectors, cascade.
 
+mod cascade;
+mod computed;
 mod declarations;
+mod interner;
 mod media;
 mod properties;
 mod selectors;
 mod stylesheet;
 mod values;
 
+pub use cascade::{compute_styles, StyleMap};
+pub use computed::{
+    ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
+};
 pub use declarations::{parse_declaration_block, Declaration, DeclarationBlock};
 pub use properties::{
     text_decoration, BorderStyle, BoxSizing, Clear, Content, ContentItem, CssWideKeyword, Display, Float, FontFamily,
