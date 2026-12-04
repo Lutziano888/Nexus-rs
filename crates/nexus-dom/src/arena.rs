@@ -81,6 +81,10 @@ impl Document {
         &mut self.nodes[id.index()]
     }
 
+    pub(crate) fn node_data_mut(&mut self, id: NodeId) -> &mut NodeData {
+        &mut self.node_mut(id).data
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
