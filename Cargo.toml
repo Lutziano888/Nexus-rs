@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+html5ever = "0.40.1"
+encoding_rs = "0.8.44"
+winit = "0.30.13"
+softbuffer = "0.4.8"
+windows-sys = "0.59"
+nexus-dom = { path = "crates/nexus-dom" }
+nexus-sys = { path = "crates/nexus-sys" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = true

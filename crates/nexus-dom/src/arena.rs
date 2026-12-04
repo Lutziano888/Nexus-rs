@@ -1,0 +1,250 @@
+//! Arena DOM: every node lives in one `Vec<Node>`, linked by 4-byte `NodeId`s.
+
+use std::num::NonZeroU32;
+
+use html5ever::tendril::StrTendril;
+use html5ever::tree_builder::QuirksMode;
+use html5ever::{Attribute, QualName};
+
+/// Handle to a node in a [`Document`]: index + 1, so `Option<NodeId>` is 4 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NodeId(NonZeroU32);
+
+impl NodeId {
+    fn from_index(i: usize) -> Self {
+        let raw = u32::try_from(i + 1).expect("document exceeds u32::MAX nodes");
+        NodeId(NonZeroU32::new(raw).expect("index + 1 is never zero"))
+    }
+
+    fn index(self) -> usize {
+        self.0.get() as usize - 1
+    }
+}
+
+/// What a node is. Elements are boxed to keep every node small.
+#[derive(Debug)]
+pub enum NodeData {
+    Document,
+    Doctype { name: StrTendril },
+    Element(Box<ElementData>),
+    Text(StrTendril),
+    Comment(StrTendril),
+}
+
+#[derive(Debug)]
+pub struct ElementData {
+    pub name: QualName,
+    pub attrs: Vec<Attribute>,
+    /// For `<template>`: the document fragment holding its contents.
+    pub template_contents: Option<NodeId>,
+}
+
+#[derive(Debug)]
+pub struct Node {
+    pub data: NodeData,
+    pub parent: Option<NodeId>,
+    pub first_child: Option<NodeId>,
+    pub last_child: Option<NodeId>,
+    pub prev_sibling: Option<NodeId>,
+    pub next_sibling: Option<NodeId>,
+}
+
+#[derive(Debug)]
+pub struct Document {
+    pub quirks_mode: QuirksMode,
+    nodes: Vec<Node>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Document {
+    /// Creates a document containing only the root `Document` node.
+    pub fn new() -> Self {
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new() };
+        doc.create(NodeData::Document);
+        doc
+    }
+
+    pub fn root(&self) -> NodeId {
+        NodeId::from_index(0)
+    }
+
+    pub fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id.index()]
+    }
+
+    fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        &mut self.nodes[id.index()]
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Creates a detached node.
+    pub fn create(&mut self, data: NodeData) -> NodeId {
+        let id = NodeId::from_index(self.nodes.len());
+        self.nodes.push(Node {
+            data,
+            parent: None,
+            first_child: None,
+            last_child: None,
+            prev_sibling: None,
+            next_sibling: None,
+        });
+        id
+    }
+
+    /// Appends `child` as last child of `parent`, detaching it first if needed.
+    pub fn append(&mut self, parent: NodeId, child: NodeId) {
+        self.detach(child);
+        let last = self.node(parent).last_child;
+        {
+            let c = self.node_mut(child);
+            c.parent = Some(parent);
+            c.prev_sibling = last;
+        }
+        match last {
+            Some(l) => self.node_mut(l).next_sibling = Some(child),
+            None => self.node_mut(parent).first_child = Some(child),
+        }
+        self.node_mut(parent).last_child = Some(child);
+    }
+
+    /// Inserts `new` directly before `sibling`, detaching it first if needed.
+    pub fn insert_before(&mut self, sibling: NodeId, new: NodeId) {
+        self.detach(new);
+        let parent = self.node(sibling).parent;
+        let prev = self.node(sibling).prev_sibling;
+        {
+            let n = self.node_mut(new);
+            n.parent = parent;
+            n.prev_sibling = prev;
+            n.next_sibling = Some(sibling);
+        }
+        self.node_mut(sibling).prev_sibling = Some(new);
+        match prev {
+            Some(p) => self.node_mut(p).next_sibling = Some(new),
+            None => {
+                if let Some(p) = parent {
+                    self.node_mut(p).first_child = Some(new);
+                }
+            }
+        }
+    }
+
+    /// Unlinks a node from its parent and siblings. Its own children stay attached.
+    pub fn detach(&mut self, id: NodeId) {
+        let (parent, prev, next) = {
+            let n = self.node(id);
+            (n.parent, n.prev_sibling, n.next_sibling)
+        };
+        match prev {
+            Some(p) => self.node_mut(p).next_sibling = next,
+            None => {
+                if let Some(par) = parent {
+                    self.node_mut(par).first_child = next;
+                }
+            }
+        }
+        match next {
+            Some(n) => self.node_mut(n).prev_sibling = prev,
+            None => {
+                if let Some(par) = parent {
+                    self.node_mut(par).last_child = prev;
+                }
+            }
+        }
+        let n = self.node_mut(id);
+        n.parent = None;
+        n.prev_sibling = None;
+        n.next_sibling = None;
+    }
+
+    pub fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.node(id).first_child, move |&c| self.node(c).next_sibling)
+    }
+
+    pub fn element(&self, id: NodeId) -> Option<&ElementData> {
+        match &self.node(id).data {
+            NodeData::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn local_name(&self, id: NodeId) -> Option<&str> {
+        self.element(id).map(|e| &*e.name.local)
+    }
+
+    pub fn attr(&self, id: NodeId, name: &str) -> Option<&str> {
+        self.element(id)?
+            .attrs
+            .iter()
+            .find(|a| &*a.name.local == name)
+            .map(|a| &*a.value)
+    }
+
+    /// Pre-order iteration over `id` and all its descendants, without recursion.
+    pub fn descendants(&self, id: NodeId) -> Descendants<'_> {
+        Descendants { doc: self, root: id, next: Some(id) }
+    }
+
+    /// First element (pre-order from the root) with the given local name.
+    pub fn find_first(&self, local_name: &str) -> Option<NodeId> {
+        self.descendants(self.root()).find(|&n| self.local_name(n) == Some(local_name))
+    }
+
+    /// Concatenated text of all descendant text nodes.
+    pub fn text_content(&self, id: NodeId) -> String {
+        let mut out = String::new();
+        for n in self.descendants(id) {
+            if let NodeData::Text(t) = &self.node(n).data {
+                out.push_str(t);
+            }
+        }
+        out
+    }
+}
+
+/// Iterative pre-order traversal (no stack growth on deep trees).
+pub struct Descendants<'a> {
+    doc: &'a Document,
+    root: NodeId,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Descendants<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        let cur = self.next?;
+        let node = self.doc.node(cur);
+        self.next = if let Some(c) = node.first_child {
+            Some(c)
+        } else {
+            let mut n = cur;
+            loop {
+                if n == self.root {
+                    break None;
+                }
+                let nn = self.doc.node(n);
+                if let Some(s) = nn.next_sibling {
+                    break Some(s);
+                }
+                match nn.parent {
+                    Some(p) => n = p,
+                    None => break None,
+                }
+            }
+        };
+        Some(cur)
+    }
+}

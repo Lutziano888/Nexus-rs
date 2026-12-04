@@ -1,0 +1,9 @@
+[package]
+name = "nexus-dom"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+html5ever.workspace = true
+encoding_rs.workspace = true
