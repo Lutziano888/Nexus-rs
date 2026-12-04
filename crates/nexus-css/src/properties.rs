@@ -1,0 +1,1066 @@
+//! CSS properties: longhand ids, specified value types, value parsers and shorthands.
+
+use std::sync::Arc;
+
+use cssparser::{Delimiter, Parser, Token};
+use nexus_dom::LocalName;
+
+use crate::values::{
+    err, parse_color, parse_length, parse_length_percentage, AllowNegative, Color, Length, LengthPercentage, PErr,
+    Rgba,
+};
+
+/// Defines a keyword-only enum with `from_ident`, `as_str` (first keyword) and `parse`.
+macro_rules! keywords {
+    ($name:ident { $($var:ident = $first:literal $(| $alias:literal)*),* $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum $name { $($var),* }
+
+        impl $name {
+            pub fn from_ident(s: &str) -> Option<Self> {
+                $( if s.eq_ignore_ascii_case($first) $(|| s.eq_ignore_ascii_case($alias))* {
+                    return Some($name::$var);
+                } )*
+                None
+            }
+
+            /// CSS keyword (kebab-case).
+            pub fn as_str(self) -> &'static str {
+                match self { $($name::$var => $first),* }
+            }
+
+            #[allow(dead_code)]
+            pub(crate) fn parse<'i>(input: &mut Parser<'i>) -> Result<Self, PErr> {
+                let ident = input.expect_ident()?.clone();
+                Self::from_ident(&ident).ok_or_else(|| err(input))
+            }
+        }
+    };
+}
+
+keywords!(FontStyle { Normal = "normal", Italic = "italic" | "oblique" });
+keywords!(TextAlign {
+    Start = "start" | "match-parent",
+    End = "end",
+    Left = "left" | "-webkit-left",
+    Right = "right" | "-webkit-right",
+    Center = "center" | "-webkit-center",
+    Justify = "justify"
+});
+keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
+keywords!(WhiteSpace {
+    Normal = "normal",
+    Pre = "pre",
+    Nowrap = "nowrap",
+    PreWrap = "pre-wrap",
+    PreLine = "pre-line",
+    BreakSpaces = "break-spaces"
+});
+keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
+keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
+keywords!(Display {
+    None = "none",
+    Contents = "contents",
+    Block = "block",
+    Inline = "inline",
+    InlineBlock = "inline-block",
+    FlowRoot = "flow-root",
+    ListItem = "list-item",
+    Flex = "flex" | "-webkit-box" | "-webkit-flex" | "-ms-flexbox",
+    InlineFlex = "inline-flex" | "-webkit-inline-box" | "-webkit-inline-flex" | "-ms-inline-flexbox",
+    Grid = "grid" | "-ms-grid",
+    InlineGrid = "inline-grid" | "-ms-inline-grid",
+    Table = "table",
+    InlineTable = "inline-table",
+    TableRowGroup = "table-row-group",
+    TableHeaderGroup = "table-header-group",
+    TableFooterGroup = "table-footer-group",
+    TableRow = "table-row",
+    TableCell = "table-cell",
+    TableColumn = "table-column",
+    TableColumnGroup = "table-column-group",
+    TableCaption = "table-caption"
+});
+keywords!(Position { Static = "static", Relative = "relative", Absolute = "absolute", Fixed = "fixed", Sticky = "sticky" | "-webkit-sticky" });
+keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
+keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
+keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
+keywords!(BorderStyle {
+    None = "none",
+    Hidden = "hidden",
+    Solid = "solid",
+    Dashed = "dashed",
+    Dotted = "dotted",
+    Double = "double",
+    Groove = "groove",
+    Ridge = "ridge",
+    Inset = "inset",
+    Outset = "outset"
+});
+keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
+keywords!(ListStyleType {
+    None = "none",
+    Disc = "disc",
+    Circle = "circle",
+    Square = "square",
+    Decimal = "decimal",
+    LowerAlpha = "lower-alpha" | "lower-latin",
+    UpperAlpha = "upper-alpha" | "upper-latin",
+    LowerRoman = "lower-roman",
+    UpperRoman = "upper-roman"
+});
+keywords!(GenericFamily {
+    Serif = "serif",
+    SansSerif = "sans-serif",
+    Monospace = "monospace",
+    Cursive = "cursive",
+    Fantasy = "fantasy",
+    SystemUi = "system-ui" | "-apple-system" | "ui-sans-serif"
+});
+keywords!(CssWideKeyword { Initial = "initial", Inherit = "inherit", Unset = "unset", Revert = "revert" | "revert-layer" });
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FontFamily {
+    Named(Arc<str>),
+    Generic(GenericFamily),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FontSize {
+    /// 0 = xx-small … 3 = medium … 7 = xxx-large.
+    Keyword(u8),
+    Larger,
+    Smaller,
+    Lp(LengthPercentage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FontWeight {
+    Absolute(u16),
+    Bolder,
+    Lighter,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LineHeight {
+    Normal,
+    Number(f32),
+    Lp(LengthPercentage),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Size {
+    Auto,
+    Lp(LengthPercentage),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MaxSize {
+    None,
+    Lp(LengthPercentage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ZIndex {
+    Auto,
+    Value(i32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum VerticalAlign {
+    Baseline,
+    Sub,
+    Super,
+    Top,
+    TextTop,
+    Middle,
+    Bottom,
+    TextBottom,
+    Lp(LengthPercentage),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentItem {
+    Text(Arc<str>),
+    Attr(LocalName),
+    OpenQuote,
+    CloseQuote,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    Normal,
+    None,
+    Items(Arc<[ContentItem]>),
+}
+
+/// `text-decoration-line` bits.
+pub mod text_decoration {
+    pub const UNDERLINE: u8 = 1;
+    pub const OVERLINE: u8 = 2;
+    pub const LINE_THROUGH: u8 = 4;
+}
+
+/// A value containing `var()`, kept as text until computed-value time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnparsedValue {
+    pub css: Arc<str>,
+    /// Set when the declaration was a shorthand; the longhand is re-extracted after substitution.
+    pub shorthand: Option<ShorthandId>,
+}
+
+macro_rules! longhands {
+    ($($id:ident : $name:literal, $ty:ty, inherited = $inh:expr, $parse:expr;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum LonghandId { $($id),* }
+
+        impl LonghandId {
+            pub const ALL: &'static [LonghandId] = &[$(LonghandId::$id),*];
+
+            pub fn name(self) -> &'static str {
+                match self { $(LonghandId::$id => $name),* }
+            }
+
+            pub fn inherited(self) -> bool {
+                match self { $(LonghandId::$id => $inh),* }
+            }
+
+            pub fn from_name(name: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|id| id.name().eq_ignore_ascii_case(name))
+            }
+
+            fn parse_value<'i>(self, input: &mut Parser<'i>) -> Result<PropertyDeclaration, PErr> {
+                match self { $(LonghandId::$id => ($parse)(input).map(PropertyDeclaration::$id)),* }
+            }
+        }
+
+        /// One longhand declaration with its specified value.
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum PropertyDeclaration {
+            $($id($ty),)*
+            CssWide(LonghandId, CssWideKeyword),
+            Unparsed(LonghandId, Arc<UnparsedValue>),
+            /// `--name: raw value`
+            Custom(Arc<str>, Arc<str>),
+        }
+
+        impl PropertyDeclaration {
+            pub fn id(&self) -> Option<LonghandId> {
+                match self {
+                    $(PropertyDeclaration::$id(_) => Some(LonghandId::$id),)*
+                    PropertyDeclaration::CssWide(id, _) | PropertyDeclaration::Unparsed(id, _) => Some(*id),
+                    PropertyDeclaration::Custom(..) => None,
+                }
+            }
+        }
+    };
+}
+
+longhands! {
+    Color: "color", Color, inherited = true, parse_color;
+    FontFamily: "font-family", Arc<[FontFamily]>, inherited = true, parse_font_family;
+    FontSize: "font-size", FontSize, inherited = true, parse_font_size;
+    FontWeight: "font-weight", FontWeight, inherited = true, parse_font_weight;
+    FontStyle: "font-style", FontStyle, inherited = true, parse_font_style;
+    LineHeight: "line-height", LineHeight, inherited = true, parse_line_height;
+    TextAlign: "text-align", TextAlign, inherited = true, TextAlign::parse;
+    TextIndent: "text-indent", LengthPercentage, inherited = true, parse_lp_any;
+    TextTransform: "text-transform", TextTransform, inherited = true, TextTransform::parse;
+    WhiteSpace: "white-space", WhiteSpace, inherited = true, WhiteSpace::parse;
+    LetterSpacing: "letter-spacing", Option<Length>, inherited = true, parse_spacing;
+    WordSpacing: "word-spacing", Option<Length>, inherited = true, parse_spacing;
+    ListStyleType: "list-style-type", ListStyleType, inherited = true, parse_list_style_type;
+    ListStylePosition: "list-style-position", ListStylePosition, inherited = true, ListStylePosition::parse;
+    Visibility: "visibility", Visibility, inherited = true, Visibility::parse;
+    Display: "display", Display, inherited = false, parse_display;
+    Position: "position", Position, inherited = false, Position::parse;
+    Float: "float", Float, inherited = false, Float::parse;
+    Clear: "clear", Clear, inherited = false, Clear::parse;
+    BoxSizing: "box-sizing", BoxSizing, inherited = false, BoxSizing::parse;
+    Width: "width", Size, inherited = false, parse_size;
+    Height: "height", Size, inherited = false, parse_size;
+    MinWidth: "min-width", Size, inherited = false, parse_size;
+    MinHeight: "min-height", Size, inherited = false, parse_size;
+    MaxWidth: "max-width", MaxSize, inherited = false, parse_max_size;
+    MaxHeight: "max-height", MaxSize, inherited = false, parse_max_size;
+    MarginTop: "margin-top", Size, inherited = false, parse_margin;
+    MarginRight: "margin-right", Size, inherited = false, parse_margin;
+    MarginBottom: "margin-bottom", Size, inherited = false, parse_margin;
+    MarginLeft: "margin-left", Size, inherited = false, parse_margin;
+    PaddingTop: "padding-top", LengthPercentage, inherited = false, parse_lp_nonneg;
+    PaddingRight: "padding-right", LengthPercentage, inherited = false, parse_lp_nonneg;
+    PaddingBottom: "padding-bottom", LengthPercentage, inherited = false, parse_lp_nonneg;
+    PaddingLeft: "padding-left", LengthPercentage, inherited = false, parse_lp_nonneg;
+    BorderTopWidth: "border-top-width", Length, inherited = false, parse_border_width;
+    BorderRightWidth: "border-right-width", Length, inherited = false, parse_border_width;
+    BorderBottomWidth: "border-bottom-width", Length, inherited = false, parse_border_width;
+    BorderLeftWidth: "border-left-width", Length, inherited = false, parse_border_width;
+    BorderTopStyle: "border-top-style", BorderStyle, inherited = false, BorderStyle::parse;
+    BorderRightStyle: "border-right-style", BorderStyle, inherited = false, BorderStyle::parse;
+    BorderBottomStyle: "border-bottom-style", BorderStyle, inherited = false, BorderStyle::parse;
+    BorderLeftStyle: "border-left-style", BorderStyle, inherited = false, BorderStyle::parse;
+    BorderTopColor: "border-top-color", Color, inherited = false, parse_color;
+    BorderRightColor: "border-right-color", Color, inherited = false, parse_color;
+    BorderBottomColor: "border-bottom-color", Color, inherited = false, parse_color;
+    BorderLeftColor: "border-left-color", Color, inherited = false, parse_color;
+    BorderTopLeftRadius: "border-top-left-radius", LengthPercentage, inherited = false, parse_radius;
+    BorderTopRightRadius: "border-top-right-radius", LengthPercentage, inherited = false, parse_radius;
+    BorderBottomRightRadius: "border-bottom-right-radius", LengthPercentage, inherited = false, parse_radius;
+    BorderBottomLeftRadius: "border-bottom-left-radius", LengthPercentage, inherited = false, parse_radius;
+    BackgroundColor: "background-color", Color, inherited = false, parse_color;
+    OverflowX: "overflow-x", Overflow, inherited = false, Overflow::parse;
+    OverflowY: "overflow-y", Overflow, inherited = false, Overflow::parse;
+    Top: "top", Size, inherited = false, parse_margin;
+    Right: "right", Size, inherited = false, parse_margin;
+    Bottom: "bottom", Size, inherited = false, parse_margin;
+    Left: "left", Size, inherited = false, parse_margin;
+    ZIndex: "z-index", ZIndex, inherited = false, parse_z_index;
+    Opacity: "opacity", f32, inherited = false, parse_opacity;
+    VerticalAlign: "vertical-align", VerticalAlign, inherited = false, parse_vertical_align;
+    TextDecorationLine: "text-decoration-line", u8, inherited = false, parse_text_decoration_line;
+    Content: "content", Content, inherited = false, parse_content;
+}
+
+use LonghandId as L;
+
+/// Shorthand properties, expanded into longhands at parse time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShorthandId {
+    Margin,
+    Padding,
+    Inset,
+    BorderWidth,
+    BorderStyle,
+    BorderColor,
+    Border,
+    BorderTop,
+    BorderRight,
+    BorderBottom,
+    BorderLeft,
+    BorderRadius,
+    Background,
+    Font,
+    ListStyle,
+    Overflow,
+    TextDecoration,
+}
+
+impl ShorthandId {
+    const ALL: &'static [ShorthandId] = &[
+        ShorthandId::Margin,
+        ShorthandId::Padding,
+        ShorthandId::Inset,
+        ShorthandId::BorderWidth,
+        ShorthandId::BorderStyle,
+        ShorthandId::BorderColor,
+        ShorthandId::Border,
+        ShorthandId::BorderTop,
+        ShorthandId::BorderRight,
+        ShorthandId::BorderBottom,
+        ShorthandId::BorderLeft,
+        ShorthandId::BorderRadius,
+        ShorthandId::Background,
+        ShorthandId::Font,
+        ShorthandId::ListStyle,
+        ShorthandId::Overflow,
+        ShorthandId::TextDecoration,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ShorthandId::Margin => "margin",
+            ShorthandId::Padding => "padding",
+            ShorthandId::Inset => "inset",
+            ShorthandId::BorderWidth => "border-width",
+            ShorthandId::BorderStyle => "border-style",
+            ShorthandId::BorderColor => "border-color",
+            ShorthandId::Border => "border",
+            ShorthandId::BorderTop => "border-top",
+            ShorthandId::BorderRight => "border-right",
+            ShorthandId::BorderBottom => "border-bottom",
+            ShorthandId::BorderLeft => "border-left",
+            ShorthandId::BorderRadius => "border-radius",
+            ShorthandId::Background => "background",
+            ShorthandId::Font => "font",
+            ShorthandId::ListStyle => "list-style",
+            ShorthandId::Overflow => "overflow",
+            ShorthandId::TextDecoration => "text-decoration",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|s| s.name().eq_ignore_ascii_case(name))
+    }
+
+    pub fn longhands(self) -> &'static [LonghandId] {
+        match self {
+            ShorthandId::Margin => &[L::MarginTop, L::MarginRight, L::MarginBottom, L::MarginLeft],
+            ShorthandId::Padding => &[L::PaddingTop, L::PaddingRight, L::PaddingBottom, L::PaddingLeft],
+            ShorthandId::Inset => &[L::Top, L::Right, L::Bottom, L::Left],
+            ShorthandId::BorderWidth => &[L::BorderTopWidth, L::BorderRightWidth, L::BorderBottomWidth, L::BorderLeftWidth],
+            ShorthandId::BorderStyle => &[L::BorderTopStyle, L::BorderRightStyle, L::BorderBottomStyle, L::BorderLeftStyle],
+            ShorthandId::BorderColor => &[L::BorderTopColor, L::BorderRightColor, L::BorderBottomColor, L::BorderLeftColor],
+            ShorthandId::Border => &[
+                L::BorderTopWidth,
+                L::BorderRightWidth,
+                L::BorderBottomWidth,
+                L::BorderLeftWidth,
+                L::BorderTopStyle,
+                L::BorderRightStyle,
+                L::BorderBottomStyle,
+                L::BorderLeftStyle,
+                L::BorderTopColor,
+                L::BorderRightColor,
+                L::BorderBottomColor,
+                L::BorderLeftColor,
+            ],
+            ShorthandId::BorderTop => &[L::BorderTopWidth, L::BorderTopStyle, L::BorderTopColor],
+            ShorthandId::BorderRight => &[L::BorderRightWidth, L::BorderRightStyle, L::BorderRightColor],
+            ShorthandId::BorderBottom => &[L::BorderBottomWidth, L::BorderBottomStyle, L::BorderBottomColor],
+            ShorthandId::BorderLeft => &[L::BorderLeftWidth, L::BorderLeftStyle, L::BorderLeftColor],
+            ShorthandId::BorderRadius => &[
+                L::BorderTopLeftRadius,
+                L::BorderTopRightRadius,
+                L::BorderBottomRightRadius,
+                L::BorderBottomLeftRadius,
+            ],
+            ShorthandId::Background => &[L::BackgroundColor],
+            ShorthandId::Font => &[L::FontStyle, L::FontWeight, L::FontSize, L::LineHeight, L::FontFamily],
+            ShorthandId::ListStyle => &[L::ListStyleType, L::ListStylePosition],
+            ShorthandId::Overflow => &[L::OverflowX, L::OverflowY],
+            ShorthandId::TextDecoration => &[L::TextDecorationLine],
+        }
+    }
+}
+
+/// Parses the value of property `name` (longhand or shorthand) into longhand declarations.
+/// The value must be fully consumed up to an optional `!important`. `out` is only extended
+/// on success.
+pub(crate) fn parse_property(name: &str, input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaration>) -> Result<(), ()> {
+    let longhand = LonghandId::from_name(name);
+    let shorthand = if longhand.is_none() { ShorthandId::from_name(name) } else { None };
+    if longhand.is_none() && shorthand.is_none() {
+        return Err(());
+    }
+    let mut decls = Vec::new();
+    input
+        .parse_until_before(Delimiter::Bang, |i| {
+            if let Ok(kw) = i.try_parse(|i| {
+                let k = CssWideKeyword::parse(i)?;
+                i.expect_exhausted()?;
+                Ok::<_, PErr>(k)
+            }) {
+                match (longhand, shorthand) {
+                    (Some(l), _) => decls.push(PropertyDeclaration::CssWide(l, kw)),
+                    (_, Some(s)) => decls.extend(s.longhands().iter().map(|&id| PropertyDeclaration::CssWide(id, kw))),
+                    _ => return Err(err(i)),
+                }
+                return Ok(());
+            }
+            match (longhand, shorthand) {
+                (Some(l), _) => decls.push(l.parse_value(i)?),
+                (_, Some(s)) => parse_shorthand(s, i, &mut decls)?,
+                _ => return Err(err(i)),
+            }
+            i.expect_exhausted()?;
+            Ok(())
+        })
+        .map_err(|_| ())?;
+    out.extend(decls);
+    Ok(())
+}
+
+// ---------- longhand value parsers ----------
+
+fn parse_lp_any<'i>(input: &mut Parser<'i>) -> Result<LengthPercentage, PErr> {
+    parse_length_percentage(input, AllowNegative::Yes)
+}
+
+fn parse_lp_nonneg<'i>(input: &mut Parser<'i>) -> Result<LengthPercentage, PErr> {
+    parse_length_percentage(input, AllowNegative::No)
+}
+
+fn parse_radius<'i>(input: &mut Parser<'i>) -> Result<LengthPercentage, PErr> {
+    let v = parse_lp_nonneg(input)?;
+    // Elliptical second radius is ignored.
+    let _ = input.try_parse(parse_lp_nonneg);
+    Ok(v)
+}
+
+fn try_ident(input: &mut Parser<'_>, kw: &str) -> bool {
+    input.try_parse(|i| i.expect_ident_matching(kw)).is_ok()
+}
+
+fn parse_intrinsic_keyword(input: &mut Parser<'_>) -> bool {
+    input
+        .try_parse(|i| {
+            let id = i.expect_ident()?.clone();
+            let ok = ["min-content", "max-content", "fit-content", "-webkit-fill-available", "-moz-available", "stretch"]
+                .iter()
+                .any(|k| id.eq_ignore_ascii_case(k));
+            if ok { Ok(()) } else { Err(err(i)) }
+        })
+        .is_ok()
+}
+
+fn parse_size<'i>(input: &mut Parser<'i>) -> Result<Size, PErr> {
+    if try_ident(input, "auto") || parse_intrinsic_keyword(input) {
+        return Ok(Size::Auto);
+    }
+    parse_lp_nonneg(input).map(Size::Lp)
+}
+
+fn parse_margin<'i>(input: &mut Parser<'i>) -> Result<Size, PErr> {
+    if try_ident(input, "auto") {
+        return Ok(Size::Auto);
+    }
+    parse_lp_any(input).map(Size::Lp)
+}
+
+fn parse_max_size<'i>(input: &mut Parser<'i>) -> Result<MaxSize, PErr> {
+    if try_ident(input, "none") || parse_intrinsic_keyword(input) {
+        return Ok(MaxSize::None);
+    }
+    parse_lp_nonneg(input).map(MaxSize::Lp)
+}
+
+fn parse_border_width<'i>(input: &mut Parser<'i>) -> Result<Length, PErr> {
+    if let Ok(w) = input.try_parse(|i| {
+        let id = i.expect_ident()?.clone();
+        match id.to_ascii_lowercase().as_str() {
+            "thin" => Ok(Length::Px(1.0)),
+            "medium" => Ok(Length::Px(3.0)),
+            "thick" => Ok(Length::Px(5.0)),
+            _ => Err(err(i)),
+        }
+    }) {
+        return Ok(w);
+    }
+    let l = parse_length(input)?;
+    if l.to_px(&crate::values::Context { font_size: 1.0, root_font_size: 1.0, viewport_w: 1.0, viewport_h: 1.0 }) < 0.0 {
+        return Err(err(input));
+    }
+    Ok(l)
+}
+
+fn parse_spacing<'i>(input: &mut Parser<'i>) -> Result<Option<Length>, PErr> {
+    if try_ident(input, "normal") {
+        return Ok(None);
+    }
+    parse_length(input).map(Some)
+}
+
+fn parse_font_family<'i>(input: &mut Parser<'i>) -> Result<Arc<[FontFamily]>, PErr> {
+    let list = input.parse_comma_separated(|i| {
+        if let Ok(s) = i.try_parse(|i| i.expect_string().map(|s| s.to_string())) {
+            return Ok(FontFamily::Named(s.into()));
+        }
+        let mut words: Vec<String> = vec![i.expect_ident()?.to_string()];
+        while let Ok(w) = i.try_parse(|i| i.expect_ident().map(|s| s.to_string())) {
+            words.push(w);
+        }
+        if words.len() == 1 {
+            if let Some(g) = GenericFamily::from_ident(&words[0]) {
+                return Ok(FontFamily::Generic(g));
+            }
+        }
+        Ok(FontFamily::Named(words.join(" ").into()))
+    })?;
+    Ok(list.into())
+}
+
+const FONT_SIZE_KEYWORDS: [&str; 8] = ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
+
+fn parse_font_size<'i>(input: &mut Parser<'i>) -> Result<FontSize, PErr> {
+    if let Ok(fs) = input.try_parse(|i| {
+        let id = i.expect_ident()?.clone();
+        if id.eq_ignore_ascii_case("larger") {
+            return Ok(FontSize::Larger);
+        }
+        if id.eq_ignore_ascii_case("smaller") {
+            return Ok(FontSize::Smaller);
+        }
+        FONT_SIZE_KEYWORDS
+            .iter()
+            .position(|k| id.eq_ignore_ascii_case(k))
+            .map(|n| FontSize::Keyword(n as u8))
+            .ok_or_else(|| err(i))
+    }) {
+        return Ok(fs);
+    }
+    parse_lp_nonneg(input).map(FontSize::Lp)
+}
+
+fn parse_font_weight<'i>(input: &mut Parser<'i>) -> Result<FontWeight, PErr> {
+    let tok = input.next()?.clone();
+    match tok {
+        Token::Ident(ref id) => match id.to_ascii_lowercase().as_str() {
+            "normal" => Ok(FontWeight::Absolute(400)),
+            "bold" => Ok(FontWeight::Absolute(700)),
+            "bolder" => Ok(FontWeight::Bolder),
+            "lighter" => Ok(FontWeight::Lighter),
+            _ => Err(err(input)),
+        },
+        Token::Number { value, .. } if (1.0..=1000.0).contains(&value) => Ok(FontWeight::Absolute(value.round() as u16)),
+        _ => Err(err(input)),
+    }
+}
+
+fn parse_font_style<'i>(input: &mut Parser<'i>) -> Result<FontStyle, PErr> {
+    let s = FontStyle::parse(input)?;
+    if s == FontStyle::Italic {
+        // `oblique <angle>`: the angle is ignored.
+        let _ = input.try_parse(|i| match *i.next()? {
+            Token::Dimension { .. } => Ok(()),
+            _ => Err(err(i)),
+        });
+    }
+    Ok(s)
+}
+
+fn parse_line_height<'i>(input: &mut Parser<'i>) -> Result<LineHeight, PErr> {
+    if try_ident(input, "normal") {
+        return Ok(LineHeight::Normal);
+    }
+    if let Ok(n) = input.try_parse(|i| match *i.next()? {
+        Token::Number { value, .. } if value >= 0.0 => Ok(value),
+        _ => Err(err(i)),
+    }) {
+        return Ok(LineHeight::Number(n));
+    }
+    parse_lp_nonneg(input).map(LineHeight::Lp)
+}
+
+fn parse_list_style_type<'i>(input: &mut Parser<'i>) -> Result<ListStyleType, PErr> {
+    let tok = input.next()?.clone();
+    match tok {
+        Token::Ident(ref id) => Ok(ListStyleType::from_ident(id).unwrap_or(ListStyleType::Disc)),
+        Token::QuotedString(_) => Ok(ListStyleType::None),
+        _ => Err(err(input)),
+    }
+}
+
+fn parse_display<'i>(input: &mut Parser<'i>) -> Result<Display, PErr> {
+    let first = input.expect_ident()?.clone();
+    let mut words = vec![first.to_ascii_lowercase()];
+    while let Ok(w) = input.try_parse(|i| i.expect_ident().map(|s| s.to_ascii_lowercase())) {
+        words.push(w);
+    }
+    if words.len() == 1 {
+        return Display::from_ident(&words[0]).ok_or_else(|| err(input));
+    }
+    if words.len() > 3 {
+        return Err(err(input));
+    }
+    let has = |w: &str| words.iter().any(|x| x == w);
+    if has("list-item") {
+        return Ok(Display::ListItem);
+    }
+    let inline = has("inline");
+    let inner = words.iter().find(|w| !matches!(w.as_str(), "inline" | "block" | "run-in")).map(String::as_str);
+    Ok(match (inline, inner) {
+        (false, None | Some("flow")) => Display::Block,
+        (true, None | Some("flow")) => Display::Inline,
+        (false, Some("flow-root")) => Display::FlowRoot,
+        (true, Some("flow-root")) => Display::InlineBlock,
+        (false, Some("flex")) => Display::Flex,
+        (true, Some("flex")) => Display::InlineFlex,
+        (false, Some("grid")) => Display::Grid,
+        (true, Some("grid")) => Display::InlineGrid,
+        (false, Some("table")) => Display::Table,
+        (true, Some("table")) => Display::InlineTable,
+        _ => return Err(err(input)),
+    })
+}
+
+fn parse_z_index<'i>(input: &mut Parser<'i>) -> Result<ZIndex, PErr> {
+    if try_ident(input, "auto") {
+        return Ok(ZIndex::Auto);
+    }
+    input.expect_integer().map(ZIndex::Value).map_err(Into::into)
+}
+
+fn parse_opacity<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    match *input.next()? {
+        Token::Number { value, .. } => Ok(value.clamp(0.0, 1.0)),
+        Token::Percentage { unit_value, .. } => Ok(unit_value.clamp(0.0, 1.0)),
+        _ => Err(err(input)),
+    }
+}
+
+fn parse_vertical_align<'i>(input: &mut Parser<'i>) -> Result<VerticalAlign, PErr> {
+    if let Ok(v) = input.try_parse(|i| {
+        let id = i.expect_ident()?.clone();
+        Ok(match id.to_ascii_lowercase().as_str() {
+            "baseline" => VerticalAlign::Baseline,
+            "sub" => VerticalAlign::Sub,
+            "super" => VerticalAlign::Super,
+            "top" => VerticalAlign::Top,
+            "text-top" => VerticalAlign::TextTop,
+            "middle" => VerticalAlign::Middle,
+            "bottom" => VerticalAlign::Bottom,
+            "text-bottom" => VerticalAlign::TextBottom,
+            _ => return Err(err(i)),
+        })
+    }) {
+        return Ok(v);
+    }
+    parse_lp_any(input).map(VerticalAlign::Lp)
+}
+
+fn decoration_bit(id: &str) -> Option<u8> {
+    match id.to_ascii_lowercase().as_str() {
+        "underline" => Some(text_decoration::UNDERLINE),
+        "overline" => Some(text_decoration::OVERLINE),
+        "line-through" => Some(text_decoration::LINE_THROUGH),
+        "blink" => Some(0),
+        _ => None,
+    }
+}
+
+fn parse_text_decoration_line<'i>(input: &mut Parser<'i>) -> Result<u8, PErr> {
+    if try_ident(input, "none") {
+        return Ok(0);
+    }
+    let mut bits = 0u8;
+    let mut any = false;
+    while let Ok(b) = input.try_parse(|i| {
+        let id = i.expect_ident()?.clone();
+        decoration_bit(&id).ok_or_else(|| err(i))
+    }) {
+        bits |= b;
+        any = true;
+    }
+    if any { Ok(bits) } else { Err(err(input)) }
+}
+
+fn parse_content<'i>(input: &mut Parser<'i>) -> Result<Content, PErr> {
+    if try_ident(input, "normal") {
+        return Ok(Content::Normal);
+    }
+    if try_ident(input, "none") {
+        return Ok(Content::None);
+    }
+    let mut items = Vec::new();
+    while !input.is_exhausted() {
+        let tok = input.next()?.clone();
+        let item = match tok {
+            Token::QuotedString(ref s) => ContentItem::Text(s.as_ref().into()),
+            Token::Ident(ref id) if id.eq_ignore_ascii_case("open-quote") => ContentItem::OpenQuote,
+            Token::Ident(ref id) if id.eq_ignore_ascii_case("close-quote") => ContentItem::CloseQuote,
+            Token::Ident(ref id) if id.eq_ignore_ascii_case("no-open-quote") || id.eq_ignore_ascii_case("no-close-quote") => {
+                continue;
+            }
+            Token::Function(ref f) if f.eq_ignore_ascii_case("attr") => {
+                let name = input.parse_nested_block(|i| {
+                    let n = i.expect_ident()?.to_ascii_lowercase();
+                    Ok::<_, PErr>(n)
+                })?;
+                ContentItem::Attr(LocalName::from(name))
+            }
+            _ => return Err(err(input)),
+        };
+        items.push(item);
+    }
+    if items.is_empty() {
+        return Err(err(input));
+    }
+    Ok(Content::Items(items.into()))
+}
+
+// ---------- shorthands ----------
+
+/// Expands `n` (1–4) box values to top, right, bottom, left.
+fn expand_box<T: Clone>(v: Vec<T>) -> Option<[T; 4]> {
+    Some(match v.len() {
+        1 => [v[0].clone(), v[0].clone(), v[0].clone(), v[0].clone()],
+        2 => [v[0].clone(), v[1].clone(), v[0].clone(), v[1].clone()],
+        3 => [v[0].clone(), v[1].clone(), v[2].clone(), v[1].clone()],
+        4 => [v[0].clone(), v[1].clone(), v[2].clone(), v[3].clone()],
+        _ => return None,
+    })
+}
+
+fn parse_box(shorthand: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {
+    let ids = shorthand.longhands();
+    let mut vals = Vec::new();
+    while !input.is_exhausted() && vals.len() < 5 {
+        if shorthand == ShorthandId::BorderRadius && input.try_parse(|i| i.expect_delim('/')).is_ok() {
+            // Vertical radii are ignored.
+            while input.next().is_ok() {}
+            break;
+        }
+        vals.push(ids[0].parse_value(input)?);
+    }
+    let vals = expand_box(vals).ok_or_else(|| err(input))?;
+    for (id, v) in ids.iter().zip(vals) {
+        out.push(retarget(v, *id));
+    }
+    Ok(())
+}
+
+/// Moves a parsed value to a sibling longhand of the same type (e.g. MarginTop → MarginLeft).
+fn retarget(d: PropertyDeclaration, id: LonghandId) -> PropertyDeclaration {
+    use PropertyDeclaration as P;
+    match d {
+        P::MarginTop(v) | P::MarginRight(v) | P::MarginBottom(v) | P::MarginLeft(v) | P::Top(v) | P::Right(v)
+        | P::Bottom(v) | P::Left(v) => match id {
+            L::MarginTop => P::MarginTop(v),
+            L::MarginRight => P::MarginRight(v),
+            L::MarginBottom => P::MarginBottom(v),
+            L::MarginLeft => P::MarginLeft(v),
+            L::Top => P::Top(v),
+            L::Right => P::Right(v),
+            L::Bottom => P::Bottom(v),
+            _ => P::Left(v),
+        },
+        P::PaddingTop(v) | P::PaddingRight(v) | P::PaddingBottom(v) | P::PaddingLeft(v) => match id {
+            L::PaddingTop => P::PaddingTop(v),
+            L::PaddingRight => P::PaddingRight(v),
+            L::PaddingBottom => P::PaddingBottom(v),
+            _ => P::PaddingLeft(v),
+        },
+        P::BorderTopWidth(v) | P::BorderRightWidth(v) | P::BorderBottomWidth(v) | P::BorderLeftWidth(v) => match id {
+            L::BorderTopWidth => P::BorderTopWidth(v),
+            L::BorderRightWidth => P::BorderRightWidth(v),
+            L::BorderBottomWidth => P::BorderBottomWidth(v),
+            _ => P::BorderLeftWidth(v),
+        },
+        P::BorderTopStyle(v) | P::BorderRightStyle(v) | P::BorderBottomStyle(v) | P::BorderLeftStyle(v) => match id {
+            L::BorderTopStyle => P::BorderTopStyle(v),
+            L::BorderRightStyle => P::BorderRightStyle(v),
+            L::BorderBottomStyle => P::BorderBottomStyle(v),
+            _ => P::BorderLeftStyle(v),
+        },
+        P::BorderTopColor(v) | P::BorderRightColor(v) | P::BorderBottomColor(v) | P::BorderLeftColor(v) => match id {
+            L::BorderTopColor => P::BorderTopColor(v),
+            L::BorderRightColor => P::BorderRightColor(v),
+            L::BorderBottomColor => P::BorderBottomColor(v),
+            _ => P::BorderLeftColor(v),
+        },
+        P::BorderTopLeftRadius(v) | P::BorderTopRightRadius(v) | P::BorderBottomRightRadius(v) | P::BorderBottomLeftRadius(v) => {
+            match id {
+                L::BorderTopLeftRadius => P::BorderTopLeftRadius(v),
+                L::BorderTopRightRadius => P::BorderTopRightRadius(v),
+                L::BorderBottomRightRadius => P::BorderBottomRightRadius(v),
+                _ => P::BorderBottomLeftRadius(v),
+            }
+        }
+        P::OverflowX(v) | P::OverflowY(v) => {
+            if id == L::OverflowX { P::OverflowX(v) } else { P::OverflowY(v) }
+        }
+        other => other,
+    }
+}
+
+/// `width || style || color` for border and border-<side>.
+fn parse_border_parts(input: &mut Parser<'_>) -> Result<(Length, BorderStyle, Color), PErr> {
+    let (mut w, mut s, mut c) = (None, None, None);
+    while !input.is_exhausted() {
+        if w.is_none() {
+            if let Ok(v) = input.try_parse(parse_border_width) {
+                w = Some(v);
+                continue;
+            }
+        }
+        if s.is_none() {
+            if let Ok(v) = input.try_parse(BorderStyle::parse) {
+                s = Some(v);
+                continue;
+            }
+        }
+        if c.is_none() {
+            if let Ok(v) = input.try_parse(parse_color) {
+                c = Some(v);
+                continue;
+            }
+        }
+        return Err(err(input));
+    }
+    if w.is_none() && s.is_none() && c.is_none() {
+        return Err(err(input));
+    }
+    Ok((w.unwrap_or(Length::Px(3.0)), s.unwrap_or(BorderStyle::None), c.unwrap_or(Color::CurrentColor)))
+}
+
+fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {
+    use PropertyDeclaration as P;
+    match s {
+        ShorthandId::Margin
+        | ShorthandId::Padding
+        | ShorthandId::Inset
+        | ShorthandId::BorderWidth
+        | ShorthandId::BorderStyle
+        | ShorthandId::BorderColor
+        | ShorthandId::BorderRadius => parse_box(s, input, out),
+        ShorthandId::Border => {
+            let (w, st, c) = parse_border_parts(input)?;
+            let ids = s.longhands();
+            for id in &ids[0..4] {
+                out.push(retarget(P::BorderTopWidth(w), *id));
+            }
+            for id in &ids[4..8] {
+                out.push(retarget(P::BorderTopStyle(st), *id));
+            }
+            for id in &ids[8..12] {
+                out.push(retarget(P::BorderTopColor(c), *id));
+            }
+            Ok(())
+        }
+        ShorthandId::BorderTop | ShorthandId::BorderRight | ShorthandId::BorderBottom | ShorthandId::BorderLeft => {
+            let (w, st, c) = parse_border_parts(input)?;
+            let ids = s.longhands();
+            out.push(retarget(P::BorderTopWidth(w), ids[0]));
+            out.push(retarget(P::BorderTopStyle(st), ids[1]));
+            out.push(retarget(P::BorderTopColor(c), ids[2]));
+            Ok(())
+        }
+        ShorthandId::Background => {
+            let mut color = None;
+            while !input.is_exhausted() {
+                if let Ok(c) = input.try_parse(parse_color) {
+                    color = Some(c);
+                    continue;
+                }
+                input.next()?;
+            }
+            out.push(P::BackgroundColor(color.unwrap_or(Color::Rgba(Rgba::TRANSPARENT))));
+            Ok(())
+        }
+        ShorthandId::Font => parse_font_shorthand(input, out),
+        ShorthandId::ListStyle => {
+            let (mut ty, mut pos) = (None, None);
+            let mut nones = 0;
+            while !input.is_exhausted() {
+                if try_ident(input, "none") {
+                    nones += 1;
+                    continue;
+                }
+                if pos.is_none() {
+                    if let Ok(p) = input.try_parse(ListStylePosition::parse) {
+                        pos = Some(p);
+                        continue;
+                    }
+                }
+                if let Ok(()) = input.try_parse(|i| {
+                    let t = i.next()?.clone();
+                    match t {
+                        Token::UnquotedUrl(_) => Ok(()),
+                        Token::Function(ref f) if f.eq_ignore_ascii_case("url") || f.to_ascii_lowercase().contains("gradient") => {
+                            i.parse_nested_block(|i| {
+                                while i.next().is_ok() {}
+                                Ok::<_, PErr>(())
+                            })
+                        }
+                        _ => Err(err(i)),
+                    }
+                }) {
+                    continue;
+                }
+                if ty.is_none() {
+                    ty = Some(parse_list_style_type(input)?);
+                    continue;
+                }
+                return Err(err(input));
+            }
+            let ty = match (ty, nones) {
+                (Some(t), _) => t,
+                (None, n) if n > 0 => ListStyleType::None,
+                (None, _) => ListStyleType::Disc,
+            };
+            out.push(P::ListStyleType(ty));
+            out.push(P::ListStylePosition(pos.unwrap_or(ListStylePosition::Outside)));
+            Ok(())
+        }
+        ShorthandId::Overflow => {
+            let x = Overflow::parse(input)?;
+            let y = input.try_parse(Overflow::parse).unwrap_or(x);
+            out.push(P::OverflowX(x));
+            out.push(P::OverflowY(y));
+            Ok(())
+        }
+        ShorthandId::TextDecoration => {
+            let mut bits = 0u8;
+            while !input.is_exhausted() {
+                if let Ok(b) = input.try_parse(|i| {
+                    let id = i.expect_ident()?.clone();
+                    decoration_bit(&id).ok_or_else(|| err(i))
+                }) {
+                    bits |= b;
+                    continue;
+                }
+                input.next()?;
+            }
+            out.push(P::TextDecorationLine(bits));
+            Ok(())
+        }
+    }
+}
+
+fn parse_font_shorthand(input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {
+    use PropertyDeclaration as P;
+    let system = input.try_parse(|i| {
+        let id = i.expect_ident()?.clone();
+        let sys = ["caption", "icon", "menu", "message-box", "small-caption", "status-bar"];
+        if sys.iter().any(|k| id.eq_ignore_ascii_case(k)) { Ok(()) } else { Err(err(i)) }
+    });
+    if system.is_ok() {
+        out.extend([
+            P::FontStyle(FontStyle::Normal),
+            P::FontWeight(FontWeight::Absolute(400)),
+            P::FontSize(FontSize::Lp(LengthPercentage::Length(Length::Px(16.0)))),
+            P::LineHeight(LineHeight::Normal),
+            P::FontFamily(vec![FontFamily::Generic(GenericFamily::Serif)].into()),
+        ]);
+        return Ok(());
+    }
+    let (mut style, mut weight) = (None, None);
+    for _ in 0..4 {
+        if try_ident(input, "normal") {
+            continue;
+        }
+        if style.is_none() {
+            if let Ok(s) = input.try_parse(parse_font_style) {
+                style = Some(s);
+                continue;
+            }
+        }
+        if weight.is_none() {
+            if let Ok(w) = input.try_parse(parse_font_weight) {
+                weight = Some(w);
+                continue;
+            }
+        }
+        // font-variant / font-stretch keywords are accepted and ignored.
+        let ignored = input.try_parse(|i| {
+            let id = i.expect_ident()?.clone();
+            let kws = [
+                "small-caps",
+                "ultra-condensed",
+                "extra-condensed",
+                "condensed",
+                "semi-condensed",
+                "semi-expanded",
+                "expanded",
+                "extra-expanded",
+                "ultra-expanded",
+            ];
+            if kws.iter().any(|k| id.eq_ignore_ascii_case(k)) { Ok(()) } else { Err(err(i)) }
+        });
+        if ignored.is_ok() {
+            continue;
+        }
+        break;
+    }
+    let size = parse_font_size(input)?;
+    let line_height = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_line_height(input)? } else { LineHeight::Normal };
+    let family = parse_font_family(input)?;
+    out.extend([
+        P::FontStyle(style.unwrap_or(FontStyle::Normal)),
+        P::FontWeight(weight.unwrap_or(FontWeight::Absolute(400))),
+        P::FontSize(size),
+        P::LineHeight(line_height),
+        P::FontFamily(family),
+    ]);
+    Ok(())
+}
