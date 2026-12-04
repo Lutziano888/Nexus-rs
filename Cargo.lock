@@ -110,6 +110,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-shot"
+version = "0.1.0"
+dependencies = [
+ "nexus-dom",
+ "nexus-sys",
+]
+
+[[package]]
 name = "nexus-sys"
 version = "0.1.0"
 dependencies = [

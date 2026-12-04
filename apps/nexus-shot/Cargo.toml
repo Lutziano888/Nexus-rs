@@ -1,0 +1,9 @@
+[package]
+name = "nexus-shot"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+nexus-dom.workspace = true
+nexus-sys.workspace = true
