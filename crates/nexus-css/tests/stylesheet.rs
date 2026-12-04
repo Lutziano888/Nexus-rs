@@ -1,0 +1,100 @@
+use nexus_css::*;
+
+#[test]
+fn style_rules_and_blocks() {
+    let s = parse_stylesheet("p, .a { color: red } div{margin:0}", Origin::Author);
+    assert_eq!(s.style_rule_count(), 2);
+    assert_eq!(s.origin, Origin::Author);
+    match &s.rules[0] {
+        CssRule::Style(r) => {
+            assert_eq!(r.selectors.0.len(), 2);
+            assert_eq!(r.block.decls.len(), 1);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn invalid_selector_drops_rule_only() {
+    assert_eq!(parse_stylesheet("p:frob{color:red} a{color:blue}", Origin::Author).style_rule_count(), 1);
+}
+
+#[test]
+fn dirty_real_world_css_survives() {
+    let css = "a{color:red} @-ms-viewport{width:device-width} .x{*zoom:1;_height:1px} @font-face{font-family:x;src:url(a.woff)} @keyframes k{from{opacity:0}to{opacity:1}} .n{ .inner{color:red} color:blue } @container (min-width: 1px){p{color:red}} b{color:green} .unclosed{color:red";
+    let s = parse_stylesheet(css, Origin::Author);
+    // a, .x, .n (nested rule ignored), b, .unclosed (closed at EOF)
+    assert_eq!(s.style_rule_count(), 5);
+}
+
+#[test]
+fn media_rule_kept_with_query() {
+    let s = parse_stylesheet("@media (min-width: 600px) { p{color:red} }", Origin::Author);
+    assert!(matches!(&s.rules[0], CssRule::Media(q, r) if q.evaluate(&Device::DESKTOP) && r.len() == 1));
+}
+
+#[test]
+fn supports_true_is_spliced_false_dropped() {
+    let s = parse_stylesheet(
+        "@supports (display: grid) { a{color:red} } @supports (display: frob) { b{color:red} } @supports not (color: oklch(1 2 3)) { i{color:red} } @supports selector(:is(a)) and ((color: red) or (frob: 1)) { u{color:red} }",
+        Origin::Author,
+    );
+    assert_eq!(s.style_rule_count(), 3);
+    assert!(s.rules.iter().all(|r| matches!(r, CssRule::Style(_))));
+}
+
+#[test]
+fn layer_block_is_spliced() {
+    assert_eq!(parse_stylesheet("@layer base { p{color:red} } @layer a, b;", Origin::Author).style_rule_count(), 1);
+}
+
+#[test]
+fn import_recorded() {
+    let s = parse_stylesheet("@import url(\"x.css\") screen; @import 'y.css'; p{}", Origin::Author);
+    assert!(matches!(&s.rules[0], CssRule::Import(u, q) if &**u == "x.css" && q.evaluate(&Device::DESKTOP)));
+    assert!(matches!(&s.rules[1], CssRule::Import(u, _) if &**u == "y.css"));
+}
+
+#[test]
+fn import_after_rules_is_ignored() {
+    let s = parse_stylesheet("p{} @import 'late.css';", Origin::Author);
+    assert!(!s.rules.iter().any(|r| matches!(r, CssRule::Import(..))));
+}
+
+#[test]
+fn media_queries() {
+    let d = Device::DESKTOP;
+    for (q, want) in [
+        ("", true),
+        ("screen", true),
+        ("all", true),
+        ("print", false),
+        ("not print", true),
+        ("only screen and (min-width: 1000px)", true),
+        ("(max-width: 600px)", false),
+        ("(width >= 1280px)", true),
+        ("(400px < width <= 700px)", false),
+        ("(1000px <= width)", true),
+        ("(orientation: landscape)", true),
+        ("(prefers-color-scheme: dark)", false),
+        ("(prefers-color-scheme: light)", true),
+        ("(min-width: 80em)", true),
+        ("(frobnicate)", false),
+        ("not (frobnicate)", false),
+        ("print, (min-width: 100px)", true),
+        ("(min-resolution: 2dppx)", false),
+        ("(-webkit-min-device-pixel-ratio: 1)", true),
+        ("(hover: hover) and (pointer: fine)", true),
+        ("(min-aspect-ratio: 16/9)", false),
+        ("screen and (max-width: 100px), print", false),
+    ] {
+        assert_eq!(parse_media_query_list(q).evaluate(&d), want, "{q:?}");
+    }
+}
+
+#[test]
+fn deeply_nested_media_is_bounded() {
+    let css = format!("{}p{{color:red}}{}", "@media all {".repeat(100), "}".repeat(100));
+    let s = parse_stylesheet(&css, Origin::Author);
+    assert_eq!(s.style_rule_count(), 0);
+}

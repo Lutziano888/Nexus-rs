@@ -1,8 +1,10 @@
 //! Nexus CSS: values, properties, selectors, cascade.
 
 mod declarations;
+mod media;
 mod properties;
 mod selectors;
+mod stylesheet;
 mod values;
 
 pub use declarations::{parse_declaration_block, Declaration, DeclarationBlock};
@@ -12,7 +14,9 @@ pub use properties::{
     Overflow, Position, PropertyDeclaration, ShorthandId, Size, TextAlign, TextTransform, UnparsedValue, VerticalAlign,
     Visibility, WhiteSpace, ZIndex,
 };
+pub use media::{parse_media_query_list, Device, MediaQueryList};
 pub use selectors::{matches, parse_selector_list, PseudoElement, RuleKey, Selector, SelectorList};
+pub use stylesheet::{parse_stylesheet, CssRule, Origin, StyleRule, Stylesheet};
 pub use values::{
     parse_color, parse_length, parse_length_percentage, AllowNegative, Calc, CalcSum, Color, Context, Length,
     LengthPercentage, PErr, Rgba, F32, LP,
