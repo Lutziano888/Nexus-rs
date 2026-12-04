@@ -8,6 +8,7 @@ mod media;
 mod properties;
 mod selectors;
 mod stylesheet;
+mod ua;
 mod values;
 
 pub use cascade::{compute_styles, StyleMap};
@@ -24,6 +25,7 @@ pub use properties::{
 pub use media::{parse_media_query_list, Device, MediaQueryList};
 pub use selectors::{matches, parse_selector_list, PseudoElement, RuleKey, Selector, SelectorList};
 pub use stylesheet::{parse_stylesheet, CssRule, Origin, StyleRule, Stylesheet};
+pub use ua::ua_stylesheet;
 pub use values::{
     parse_color, parse_length, parse_length_percentage, AllowNegative, Calc, CalcSum, Color, Context, Length,
     LengthPercentage, PErr, Rgba, F32, LP,

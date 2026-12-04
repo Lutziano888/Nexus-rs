@@ -80,3 +80,10 @@ fn deep_nesting_does_not_overflow() {
         .unwrap();
     assert!(n > 1000);
 }
+
+#[test]
+fn noscript_content_is_markup_because_scripting_is_off() {
+    let doc = parse_html("<body><noscript><p>x</p></noscript>");
+    let noscript = doc.find_first("noscript").unwrap();
+    assert_eq!(doc.element_children(noscript).count(), 1, "{}", doc.dump());
+}

@@ -15,9 +15,14 @@ pub(crate) struct DomSink {
 }
 
 /// Parses an HTML string into a [`Document`]. Never fails: broken HTML is repaired
-/// the same way browsers do it.
+/// the same way browsers do it. Scripting is off (no JS engine yet), so `<noscript>`
+/// content is parsed as markup, like a browser with JavaScript disabled.
 pub fn parse_html(html: &str) -> Document {
-    html5ever::parse_document(DomSink::default(), Default::default()).one(html)
+    let opts = html5ever::ParseOpts {
+        tree_builder: html5ever::tree_builder::TreeBuilderOpts { scripting_enabled: false, ..Default::default() },
+        ..Default::default()
+    };
+    html5ever::parse_document(DomSink::default(), opts).one(html)
 }
 
 impl DomSink {
