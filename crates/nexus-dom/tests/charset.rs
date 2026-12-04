@@ -61,3 +61,39 @@ fn parse_html_bytes_uses_detected_charset() {
     let p = d.find_first("p").unwrap();
     assert_eq!(d.text_content(p), "ü");
 }
+
+#[test]
+fn utf8_with_one_stray_byte_stays_utf8() {
+    let mut bytes = "<p>Grüße aus Köln, schöne Grüße</p>".repeat(20).into_bytes();
+    bytes.extend_from_slice(b"<p>kaputt: \xFF</p>");
+    let d = decode_html(&bytes, None);
+    assert_eq!(d.encoding, encoding_rs::UTF_8);
+    assert!(d.text.contains("Grüße"));
+}
+
+#[test]
+fn meta_after_1024_bytes_is_found() {
+    let mut bytes = b"<html><head>".to_vec();
+    bytes.extend_from_slice(&b"<link rel=\"preload\" href=\"/a.css\">".repeat(60));
+    bytes.extend_from_slice(b"<meta charset=\"windows-1251\"></head><body>\xE4\xE0");
+    let d = decode_html(&bytes, None);
+    assert!(d.text.ends_with("да"), "{:?}", d.encoding);
+}
+
+#[test]
+fn meta_inside_comment_is_ignored() {
+    let d = decode_html(b"<!-- <meta charset=koi8-r> --><p>\xC3\xA4", None);
+    assert_eq!(d.encoding, encoding_rs::UTF_8);
+}
+
+#[test]
+fn charset_word_inside_other_meta_content_is_ignored() {
+    let d = decode_html(b"<meta name=\"description\" content=\"charset=koi8-r demo\"><meta charset=utf-8>\xC3\xA4", None);
+    assert_eq!(d.encoding, encoding_rs::UTF_8);
+}
+
+#[test]
+fn content_without_http_equiv_is_ignored() {
+    let d = decode_html(b"<meta content=\"text/html; charset=windows-1251\"><p>\xC3\xA4", None);
+    assert_eq!(d.encoding, encoding_rs::UTF_8);
+}

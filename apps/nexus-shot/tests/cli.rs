@@ -63,3 +63,25 @@ fn no_args_prints_usage() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("usage: nexus-shot"));
 }
+
+#[test]
+fn utf16le_bom_file_is_accepted() {
+    let mut bytes = vec![0xFF, 0xFE];
+    for u in "<p>hallo</p>".encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let f = fixture("utf16.html", &bytes);
+    let out = run(&[f.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("encoding=UTF-16LE"));
+}
+
+#[test]
+fn jpeg_file_is_error() {
+    let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00];
+    bytes.extend((0..8000u32).map(|i| (i * 37 % 200 + 40) as u8));
+    let f = fixture("photo.jpg", &bytes);
+    let out = run(&[f.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("not an HTML/text file"));
+}

@@ -26,10 +26,15 @@ fn parse_args() -> Result<Args, String> {
     Ok(Args { path, dump })
 }
 
-/// More than 30 % NUL bytes in the first 8 KiB means this is not text.
+/// WHATWG "binary data byte" sniff on the first 8 KiB: control bytes that never occur
+/// in text mean binary. Files with a byte-order mark (e.g. UTF-16) are always text.
 fn looks_binary(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(8 * 1024)];
-    !head.is_empty() && head.iter().filter(|&&b| b == 0).count() * 10 > head.len() * 3
+    if nexus_dom::encoding_rs::Encoding::for_bom(bytes).is_some() {
+        return false;
+    }
+    bytes[..bytes.len().min(8 * 1024)]
+        .iter()
+        .any(|&b| matches!(b, 0x00..=0x08 | 0x0B | 0x0E..=0x1A | 0x1C..=0x1F))
 }
 
 fn run() -> Result<(), String> {
