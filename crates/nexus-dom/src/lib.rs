@@ -1,9 +1,12 @@
 //! Nexus DOM: compact arena-based document tree.
 
 mod arena;
+mod charset;
 mod dump;
 mod sink;
 
+pub use charset::{decode_html, parse_html_bytes, Decoded};
+pub use encoding_rs;
 pub use sink::parse_html;
 pub use arena::{Descendants, Document, ElementData, Node, NodeData, NodeId};
 pub use html5ever::tendril::StrTendril;
