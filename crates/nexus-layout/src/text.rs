@@ -7,7 +7,7 @@ use std::sync::Arc;
 use nexus_css::{ComputedStyle, FontFamily, FontStyle, GenericFamily, InheritedStyle, LineHeightC, TextTransform, WhiteSpace};
 use nexus_text::{Family, Fonts, GroupId, ShapeStyle, MAX_FONT_SIZE};
 
-use crate::tree::{BoxId, InlineContent, InlineItem, ItemKind, LineMetrics, Source};
+use crate::tree::{BoxId, InlineContent, InlineItem, ItemKind, LineMetrics};
 
 /// Largest length layout uses, in px (Blink's `LayoutUnit` range).
 pub(crate) const MAX_LEN: f32 = 33_554_428.0;
@@ -87,6 +87,8 @@ fn same_style(a: &ComputedStyle, b: &ComputedStyle) -> bool {
 
 /// Collects the text and items of one inline formatting context.
 pub(crate) struct IfcBuilder {
+    /// The innermost inline box that continues into it from before a block.
+    carried: Option<u32>,
     text: String,
     items: Vec<InlineItem>,
     /// Drop the next collapsible white space: at a line start or after a collapsible space.
@@ -101,7 +103,12 @@ pub(crate) struct IfcBuilder {
 
 impl IfcBuilder {
     pub(crate) fn new() -> IfcBuilder {
-        IfcBuilder { text: String::new(), items: Vec::new(), collapse: true, trim: None, col: 0, prev: None }
+        IfcBuilder::continuing(None)
+    }
+
+    /// Inline content after a block inside inline box `carried` (and the boxes it is in).
+    pub(crate) fn continuing(carried: Option<u32>) -> IfcBuilder {
+        IfcBuilder { carried, text: String::new(), items: Vec::new(), collapse: true, trim: None, col: 0, prev: None }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -237,13 +244,14 @@ impl IfcBuilder {
         self.item(ItemKind::OutOfFlow(id), "");
     }
 
-    /// Starts an inline box; returns its item index.
-    pub(crate) fn open(&mut self, style: ComputedStyle, source: Source, metrics: LineMetrics, cont: bool) -> u32 {
-        self.item(ItemKind::Open { style, source, metrics, cont }, "")
+    /// Starts inline box `b`.
+    pub(crate) fn open(&mut self, b: u32) {
+        self.item(ItemKind::Open(b), "");
     }
 
-    pub(crate) fn close(&mut self, open: u32, cont: bool) {
-        self.item(ItemKind::Close { open, cont }, "");
+    /// Ends inline box `b`, the innermost open one.
+    pub(crate) fn close(&mut self, b: u32) {
+        self.item(ItemKind::Close(b), "");
     }
 
     /// Removes a collapsible space at the end of the text; empty items after it move back.
@@ -261,14 +269,11 @@ impl IfcBuilder {
     }
 
     /// Ends the formatting context: drops trailing collapsible space and shapes the text
-    /// items. `None` if nothing is left but continuations of inline boxes split by blocks.
+    /// items. `None` if nothing is left but empty text (inline boxes that only continue
+    /// through it, between two blocks, have no items in it).
     pub(crate) fn finish(mut self, fonts: &mut Fonts, cache: &mut StyleFonts, strut: LineMetrics) -> Option<InlineContent> {
         self.trim_space();
-        let empty = self.items.iter().all(|item| match item.kind {
-            ItemKind::Open { cont, .. } | ItemKind::Close { cont, .. } => cont,
-            ItemKind::Text { .. } => item.start == item.end,
-            _ => false,
-        });
+        let empty = self.items.iter().all(|item| matches!(item.kind, ItemKind::Text { .. }) && item.start == item.end);
         if empty {
             return None;
         }
@@ -289,6 +294,7 @@ impl IfcBuilder {
             }
         }
         Some(InlineContent {
+            carried: self.carried,
             text: self.text,
             items: self.items,
             runs,

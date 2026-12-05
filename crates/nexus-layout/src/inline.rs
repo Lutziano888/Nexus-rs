@@ -12,7 +12,7 @@ use nexus_css::{ComputedStyle, LineHeightC, TextAlign, VerticalAlignC, WhiteSpac
 use crate::block::{edges, floor64, len};
 use crate::layout::Layouter;
 use crate::text::clamp_len;
-use crate::tree::{BoxId, BoxTree, FragKind, Fragment, InlineContent, ItemKind, Level, LineBox, LineMetrics};
+use crate::tree::{BoxId, BoxTree, FragKind, Fragment, InlineBox, InlineContent, ItemKind, Level, LineBox, LineMetrics};
 
 /// A place in the inline content: item `item`, byte `byte` of the text.
 #[derive(Clone, Copy, Debug)]
@@ -56,8 +56,9 @@ impl Layouter<'_> {
         let content = &tree.inlines[i];
         let style = &tree.get(container).style.inherited;
         let indent = if content.first_line { len(style.text_indent, avail_w) } else { 0.0 };
-        let spans = break_lines(content, style.white_space, avail_w, avail_w, indent, &sizes).spans;
+        let spans = break_lines(content, &tree.inline_boxes, style.white_space, avail_w, avail_w, indent, &sizes).spans;
         let mut b = Builder::new(tree, content, &sizes, avail_w, indent, style.text_align);
+        b.carry = tree.chain(content.carried);
         let count = spans.len();
         for (n, span) in spans.iter().enumerate() {
             b.line(span, n == 0, n + 1 == count);
@@ -120,7 +121,7 @@ fn side_edges(style: &ComputedStyle, cb_w: f32, right: bool) -> [f32; 3] {
 
 /// Space above and below the baseline of an inline box with metrics `m`: the content
 /// area plus half the leading, split like Blink.
-fn half_leading(m: &LineMetrics) -> (f32, f32) {
+pub(crate) fn half_leading(m: &LineMetrics) -> (f32, f32) {
     let leading = m.line_height - (m.ascent + m.descent);
     let top = (leading / 2.0).floor();
     (m.ascent + top, m.descent + leading - top)
@@ -129,7 +130,7 @@ fn half_leading(m: &LineMetrics) -> (f32, f32) {
 /// The baseline of a box relative to its parent's (down is positive), for every
 /// `vertical-align` but `top` and `bottom`. `above`/`below` extend from the box's own
 /// baseline; `own_lh` is its `line-height`.
-fn baseline_shift(va: VerticalAlignC, above: f32, below: f32, own_lh: f32, parent: &LineMetrics) -> f32 {
+pub(crate) fn baseline_shift(va: VerticalAlignC, above: f32, below: f32, own_lh: f32, parent: &LineMetrics) -> f32 {
     match va {
         VerticalAlignC::Baseline | VerticalAlignC::Top | VerticalAlignC::Bottom => 0.0,
         VerticalAlignC::Sub => floor64(parent.font_size / 5.0 + 1.0),
@@ -165,12 +166,13 @@ pub(crate) struct Breaks {
 
 /// Greedy line breaking: the lines of `ifc` in a width of `avail` (the first one
 /// `indent` narrower). Breaks at UAX #14 opportunities whose character before allows
-/// wrapping, and at forced breaks. Percentage edges of inline boxes are of `cb_w`; the
-/// margin box widths of atomic inlines are in `sizes`. Linear in the length of the
-/// content. With `avail` 0 the widest line is the min-content width, with an endless
-/// `avail` the max-content width.
+/// wrapping, and at forced breaks. `boxes` are the tree's inline boxes; percentage edges
+/// of inline boxes are of `cb_w`; the margin box widths of atomic inlines are in `sizes`.
+/// Linear in the length of the content. With `avail` 0 the widest line is the min-content
+/// width, with an endless `avail` the max-content width.
 pub(crate) fn break_lines(
     ifc: &InlineContent,
+    boxes: &[InlineBox],
     base_ws: WhiteSpace,
     avail: f32,
     cb_w: f32,
@@ -195,8 +197,9 @@ pub(crate) fn break_lines(
         widest: 0.0,
     };
     let mut next = 0usize;
-    // White space of the inline boxes open around the current item.
-    let mut ws = vec![base_ws];
+    // The innermost inline box open around the current item, and its white space.
+    let mut open = ifc.carried;
+    let ws = |open: Option<u32>| open.and_then(|o| boxes.get(o as usize)).map_or(base_ws, |o| o.style.inherited.white_space);
     // An opportunity at the end of the previous item; it is taken before the next item
     // that is not the end of an inline box (those stay on the line).
     let mut pending: Option<u32> = None;
@@ -204,7 +207,7 @@ pub(crate) fn break_lines(
     let mut atom = 0usize;
     for (k, item) in ifc.items.iter().enumerate() {
         let k = k as u32;
-        let close = matches!(item.kind, ItemKind::Close { .. }) && item.start == item.end;
+        let close = matches!(item.kind, ItemKind::Close(_)) && item.start == item.end;
         if !close {
             if let Some(p) = forced.take() {
                 b.forced(Pos { item: k, byte: p });
@@ -244,7 +247,7 @@ pub(crate) fn break_lines(
                 b.seg_w += sizes.get(atom).map_or(0.0, |s| s[0]);
                 b.seg_hang = 0.0;
                 atom += 1;
-                let wrap = wraps(ws.last().copied().unwrap_or(base_ws));
+                let wrap = wraps(ws(open));
                 while let Some(&(p, _)) = opps.get(next) {
                     if p > item.end {
                         break;
@@ -256,18 +259,17 @@ pub(crate) fn break_lines(
                 }
             }
             ItemKind::OutOfFlow(_) => atom += 1,
-            ItemKind::Open { style, cont, .. } => {
-                ws.push(style.inherited.white_space);
-                if !cont {
-                    b.seg_w += side_edges(style, cb_w, false).iter().sum::<f32>();
+            ItemKind::Open(o) => {
+                open = Some(*o);
+                if let Some(o) = boxes.get(*o as usize) {
+                    b.seg_w += side_edges(&o.style, cb_w, false).iter().sum::<f32>();
                 }
             }
-            ItemKind::Close { open, cont } => {
-                if ws.len() > 1 {
-                    ws.pop();
-                }
-                if !cont && let Some(ItemKind::Open { style, .. }) = ifc.items.get(*open as usize).map(|o| &o.kind) {
-                    b.seg_w += side_edges(style, cb_w, true).iter().sum::<f32>();
+            ItemKind::Close(o) => {
+                let o = boxes.get(*o as usize);
+                open = o.and_then(|o| o.parent);
+                if let Some(o) = o {
+                    b.seg_w += side_edges(&o.style, cb_w, true).iter().sum::<f32>();
                 }
             }
             ItemKind::Break(_) => {
@@ -365,8 +367,11 @@ struct Side {
 /// An inline box open on the current line.
 #[derive(Clone, Copy)]
 struct OpenBox {
-    item: u32,
-    frag: u32,
+    /// Index into [`BoxTree::inline_boxes`].
+    b: u32,
+    /// Its fragment; `None` for a culled box continuing from the line before, until it
+    /// ends on this line.
+    frag: Option<u32>,
     anchor: u32,
     /// Its baseline relative to the anchor's.
     base: f32,
@@ -397,8 +402,10 @@ struct Builder<'a> {
     placed: Vec<(BoxId, f32, f32)>,
     y: f32,
     atom: usize,
-    /// Inline boxes that continue from the previous line.
+    /// Inline boxes that continue from the previous line, outermost first.
     carry: Vec<u32>,
+    /// How many of the boxes at the bottom of `boxes` continue from the previous line.
+    carried: usize,
     // The current line.
     f0: usize,
     side: Vec<Side>,
@@ -434,6 +441,7 @@ impl<'a> Builder<'a> {
             y: 0.0,
             atom: 0,
             carry: Vec::new(),
+            carried: 0,
             f0: 0,
             side: Vec::new(),
             boxes: Vec::new(),
@@ -459,9 +467,10 @@ impl<'a> Builder<'a> {
         self.spaces = 0;
         self.content = false;
 
-        for item in std::mem::take(&mut self.carry) {
-            self.open(item, false);
+        for b in std::mem::take(&mut self.carry) {
+            self.open(b, false);
         }
+        self.carried = self.boxes.len();
         let ifc = self.ifc;
         let items = &ifc.items;
         let end = if items.get(span.end.item as usize).is_some_and(|i| i.start < span.end.byte) {
@@ -476,8 +485,8 @@ impl<'a> Builder<'a> {
             let hi = item.end.min(span.end.byte).min(cut);
             match &item.kind {
                 ItemKind::Text { metrics, runs, .. } => self.text(k, metrics, runs, lo, hi),
-                ItemKind::Open { cont, .. } => self.open(k, !cont),
-                ItemKind::Close { cont, .. } => self.close(!cont),
+                ItemKind::Open(b) => self.open(*b, true),
+                ItemKind::Close(_) => self.close(true),
                 ItemKind::Atomic(id) => self.atomic(*id),
                 ItemKind::OutOfFlow(id) => {
                     self.atom += 1;
@@ -487,11 +496,12 @@ impl<'a> Builder<'a> {
             }
         }
         // Boxes that go on to the next line end at the end of this one.
+        let through = self.carried.checked_sub(1).and_then(|i| self.boxes.get(i)).map(|b| b.b);
         for b in std::mem::take(&mut self.boxes) {
             self.end_box(&b);
-            self.carry.push(b.item);
+            self.carry.push(b.b);
         }
-        self.finish(span, first, last);
+        self.finish(span, first, last, through);
     }
 
     /// Start of the spaces at the end of the line that are removed (CSS Text 3 §4.1.3;
@@ -577,12 +587,11 @@ impl<'a> Builder<'a> {
         self.spaces += inside;
     }
 
-    /// Starts inline box `k` on this line; `edge`: its start edge is here.
-    fn open(&mut self, k: u32, edge: bool) {
-        let ifc = self.ifc;
-        let Some(ItemKind::Open { style, metrics, .. }) = ifc.items.get(k as usize).map(|i| &i.kind) else {
-            return;
-        };
+    /// Starts inline box `b` on this line; `edge`: its start edge is here.
+    fn open(&mut self, b: u32, edge: bool) {
+        let tree = self.tree;
+        let Some(ib) = tree.inline_boxes.get(b as usize) else { return };
+        let (style, metrics) = (&ib.style, &ib.metrics);
         let e = edges(style, self.cb_w);
         let [ml, bl, pl] = if edge { [e.margin[3].unwrap_or(0.0), e.border[3], e.padding[3]] } else { [0.0; 3] };
         if ml != 0.0 || bl != 0.0 || pl != 0.0 {
@@ -591,34 +600,46 @@ impl<'a> Builder<'a> {
         self.x = clamp_len(self.x + ml);
         let (above, below) = half_leading(metrics);
         let (anchor, base) = self.align(style.reset.vertical_align, above, below, metrics.line_height);
-        let rel_y = base - metrics.ascent - e.padding[0] - e.border[0];
-        let height = e.border[0] + e.padding[0] + metrics.ascent + metrics.descent + e.padding[2] + e.border[2];
-        let frag = Fragment { kind: FragKind::Box { item: k }, x: self.x, y: 0.0, width: 0.0, height: clamp_len(height) };
-        let frag = self.push(frag, Side { anchor, rel_y, before: self.spaces, inside: 0 });
+        // A culled box from the line before gets a fragment only if it ends on this line.
+        let frag = (edge || !ib.culled).then(|| {
+            let rel_y = base - metrics.ascent - e.padding[0] - e.border[0];
+            let height = e.border[0] + e.padding[0] + metrics.ascent + metrics.descent + e.padding[2] + e.border[2];
+            let frag = Fragment { kind: FragKind::Box(b), x: self.x, y: 0.0, width: 0.0, height: clamp_len(height) };
+            self.push(frag, Side { anchor, rel_y, before: self.spaces, inside: 0 })
+        });
         self.x = clamp_len(self.x + bl + pl);
-        self.boxes.push(OpenBox { item: k, frag, anchor, base, m: *metrics, spaces: self.spaces });
+        self.boxes.push(OpenBox { b, frag, anchor, base, m: *metrics, spaces: self.spaces });
     }
 
     /// Ends the innermost inline box; `edge`: its end edge is here.
     fn close(&mut self, edge: bool) {
-        let Some(b) = self.boxes.pop() else { return };
-        let [mr, br, pr] = match self.ifc.items.get(b.item as usize).map(|i| &i.kind) {
-            Some(ItemKind::Open { style, .. }) if edge => side_edges(style, self.cb_w, true),
+        let Some(mut b) = self.boxes.pop() else { return };
+        self.carried = self.carried.min(self.boxes.len());
+        let [mr, br, pr] = match self.tree.inline_boxes.get(b.b as usize) {
+            Some(ib) if edge => side_edges(&ib.style, self.cb_w, true),
             _ => [0.0; 3],
         };
         if mr != 0.0 || br != 0.0 || pr != 0.0 {
             self.content = true;
         }
         self.x = clamp_len(self.x + pr + br);
+        if b.frag.is_none() {
+            // Culled and from the line before: its part starts at the start of the line,
+            // where it opened without edges.
+            let m = b.m;
+            let frag = Fragment { kind: FragKind::Box(b.b), x: 0.0, y: 0.0, width: 0.0, height: clamp_len(m.ascent + m.descent) };
+            b.frag = Some(self.push(frag, Side { anchor: b.anchor, rel_y: b.base - m.ascent, before: 0, inside: 0 }));
+        }
         self.end_box(&b);
         self.x = clamp_len(self.x + mr);
     }
 
     fn end_box(&mut self, b: &OpenBox) {
-        if let Some(f) = self.frags.get_mut(b.frag as usize) {
+        let Some(frag) = b.frag else { return };
+        if let Some(f) = self.frags.get_mut(frag as usize) {
             f.width = clamp_len(self.x - f.x);
         }
-        if let Some(s) = (b.frag as usize).checked_sub(self.f0).and_then(|i| self.side.get_mut(i)) {
+        if let Some(s) = (frag as usize).checked_sub(self.f0).and_then(|i| self.side.get_mut(i)) {
             s.inside = self.spaces.saturating_sub(b.spaces);
         }
     }
@@ -637,8 +658,9 @@ impl<'a> Builder<'a> {
         self.x = clamp_len(self.x + w);
     }
 
-    /// Height, alignment and final positions of the current line.
-    fn finish(&mut self, span: &Span, first: bool, last: bool) {
+    /// Height, alignment and final positions of the current line; `through`: see
+    /// [`LineBox::through`].
+    fn finish(&mut self, span: &Span, first: bool, last: bool, through: Option<u32>) {
         let indent = if first { self.indent } else { 0.0 };
         let rest = self.cb_w - indent - self.x;
         let mut dx = indent;
@@ -710,6 +732,7 @@ impl<'a> Builder<'a> {
             height,
             baseline,
             frags: self.f0 as u32..self.frags.len() as u32,
+            through,
         });
         self.y = clamp_len(self.y + height);
     }

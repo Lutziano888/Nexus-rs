@@ -197,7 +197,16 @@ fn deep_nesting_is_capped() {
             let tree = build_box_tree(&doc, &styles, &mut fonts());
             let dump = tree.dump_boxes(&doc, find(&doc, "a"));
             assert_eq!(dump.lines().count(), 1);
-            assert_eq!(dump.matches("[span]").count(), 5000);
+            // html, body and the div are three levels; inline boxes fill the rest.
+            assert_eq!(dump.matches("[span]").count(), 509);
+            assert!(dump.contains('x'));
+
+            // A block that deep is no box of its own either: the spans are not split.
+            let (doc, styles) = styled(&format!("<div id=b>{}<p>y</p></div>", "<span>".repeat(600)));
+            let tree = build_box_tree(&doc, &styles, &mut fonts());
+            let dump = tree.dump_boxes(&doc, find(&doc, "b"));
+            assert_eq!(dump.lines().count(), 1, "{dump}");
+            assert!(dump.contains('y'));
         })
         .unwrap()
         .join()
@@ -220,7 +229,8 @@ fn text_items_are_shaped_with_metrics() {
         .map(|g| g.advance)
         .sum();
     assert_eq!(glyphs, 30.0, "\"ab \" is three 10 px glyphs");
-    let ItemKind::Open { metrics, .. } = &ifc.items[1].kind else { panic!("span opens") };
+    let ItemKind::Open(b) = ifc.items[1].kind else { panic!("span opens") };
+    let metrics = tree.inline_boxes[b as usize].metrics;
     assert_eq!((metrics.ascent, metrics.line_height), (16.0, 20.0));
 }
 

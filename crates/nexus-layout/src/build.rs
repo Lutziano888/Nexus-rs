@@ -5,18 +5,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nexus_css::{
-    ComputedStyle, ContentC, Display, Float, InheritedStyle, ListStylePosition, Position, ResetStyle, StyleMap,
-    WhiteSpace, F32,
+    ComputedStyle, ContentC, Display, Float, InheritedStyle, ListStylePosition, Position, ResetStyle, SizeC, StyleMap,
+    VerticalAlignC, WhiteSpace, F32, LP,
 };
 use nexus_dom::{Document, NodeData, NodeId};
 use nexus_text::Fonts;
 
 use crate::atomic::natural_size;
+use crate::inline::{baseline_shift, half_leading};
 use crate::marker::{marker_text, Counters};
-use crate::text::{IfcBuilder, StyleFonts};
-use crate::tree::{BoxId, BoxKind, BoxTree, Children, Geometry, LayoutBox, Level, LineMetrics, Source};
+use crate::text::{clamp_len, IfcBuilder, StyleFonts};
+use crate::tree::{BoxId, BoxKind, BoxTree, Children, Geometry, InlineBox, LayoutBox, Level, Source};
 
-/// Boxes nest at most this deep; deeper elements are treated like `display: contents`.
+/// Boxes nest at most this deep, inline boxes included (like Blink's limit on the depth of
+/// the DOM); deeper elements are treated like `display: contents`.
 pub(crate) const MAX_DEPTH: u32 = 512;
 
 /// Elements whose content comes from outside the document. Their children are not boxes.
@@ -86,15 +88,7 @@ struct Container {
     blocks: Vec<BoxId>,
     ifc: IfcBuilder,
     /// Inline boxes open at this point, outermost first.
-    open: Vec<OpenBox>,
-}
-
-struct OpenBox {
-    style: ComputedStyle,
-    source: Source,
-    metrics: LineMetrics,
-    /// Its `Open` item in the current formatting context.
-    item: u32,
+    open: Vec<u32>,
 }
 
 enum Step<'a> {
@@ -131,7 +125,7 @@ pub fn build_box_tree(doc: &Document, styles: &StyleMap, fonts: &mut Fonts) -> B
         styles,
         fonts,
         cache: StyleFonts::default(),
-        tree: BoxTree { boxes: Vec::new(), inlines: Vec::new(), root: None, by_node: HashMap::new() },
+        tree: BoxTree { boxes: Vec::new(), inlines: Vec::new(), inline_boxes: Vec::new(), root: None, by_node: HashMap::new() },
         frames: Vec::new(),
         containers: Vec::new(),
         anon: Arc::new(anon),
@@ -231,8 +225,8 @@ impl<'a> Builder<'a, '_> {
         if replaced && role == Role::Inline {
             role = Role::Atomic;
         }
-        let depth = self.containers.last().map_or(0, |c| c.depth) + 1;
-        if role != Role::Inline && depth >= MAX_DEPTH {
+        let depth = self.containers.last().map_or(0, |c| c.depth + c.open.len() as u32) + 1;
+        if depth >= MAX_DEPTH {
             if !replaced {
                 self.push_frame(n, style, FrameKind::Contents, next);
             }
@@ -247,12 +241,17 @@ impl<'a> Builder<'a, '_> {
         };
         let level = match role {
             Role::Inline => {
-                let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
-                if let Some(c) = self.containers.last_mut() {
-                    let item = c.ifc.open(style.clone(), source, metrics, false);
-                    c.open.push(OpenBox { style: style.clone(), source, metrics, item });
-                }
-                self.push_frame(n, style, FrameKind::Inline, next);
+                let kind = match self.inline_box(style, source) {
+                    Some(b) => {
+                        if let Some(c) = self.containers.last_mut() {
+                            c.ifc.open(b);
+                            c.open.push(b);
+                        }
+                        FrameKind::Inline
+                    }
+                    None => FrameKind::Contents,
+                };
+                self.push_frame(n, style, kind, next);
                 return;
             }
             Role::Block => Level::Block,
@@ -278,14 +277,11 @@ impl<'a> Builder<'a, '_> {
         }
     }
 
-    /// Closes the inline content before a block-level box: open inline boxes end here and
-    /// continue after it.
+    /// Ends the inline content before a block-level box; the open inline boxes continue in
+    /// the inline content after it.
     fn split_for_block(&mut self) {
         let Some(c) = self.containers.last_mut() else { return };
-        for o in c.open.iter().rev() {
-            c.ifc.close(o.item, true);
-        }
-        let ifc = std::mem::replace(&mut c.ifc, IfcBuilder::new());
+        let ifc = std::mem::replace(&mut c.ifc, IfcBuilder::continuing(c.open.last().copied()));
         let owner = c.id;
         if let Some(inline) = self.finish_ifc(ifc, owner) {
             let anon = self.anon_box(owner, inline);
@@ -294,11 +290,30 @@ impl<'a> Builder<'a, '_> {
                 c.blocks.push(anon);
             }
         }
-        if let Some(c) = self.containers.last_mut() {
-            for o in &mut c.open {
-                o.item = c.ifc.open(o.style.clone(), o.source, o.metrics, true);
+    }
+
+    /// A new inline box in the innermost container, inside its innermost open inline box.
+    fn inline_box(&mut self, style: &ComputedStyle, source: Source) -> Option<u32> {
+        let c = self.containers.last()?;
+        let parent = c.open.last().copied();
+        let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
+        let (parent_base, parent_metrics) = match parent.and_then(|p| self.tree.inline_boxes.get(p as usize)) {
+            Some(p) => (p.base, p.metrics),
+            None => {
+                let owner = self.tree.get(c.id).style.inherited.clone();
+                (Some(0.0), self.cache.get(self.fonts, &owner).1)
             }
-        }
+        };
+        // Like the line layout aligns it: the shift from the parent's baseline depends only
+        // on styles, unless a box is aligned with the line's top or bottom.
+        let va = style.reset.vertical_align;
+        let base = parent_base.filter(|_| !matches!(va, VerticalAlignC::Top | VerticalAlignC::Bottom)).map(|pb| {
+            let (above, below) = half_leading(&metrics);
+            clamp_len(pb + baseline_shift(va, above, below, metrics.line_height, &parent_metrics))
+        });
+        let culled = base.is_some() && !decorated(style);
+        self.tree.inline_boxes.push(InlineBox { style: style.clone(), source, metrics, parent, base, culled });
+        Some(self.tree.inline_boxes.len() as u32 - 1)
     }
 
     fn push_frame(&mut self, n: NodeId, style: &'a ComputedStyle, kind: FrameKind, next: Next) {
@@ -359,10 +374,10 @@ impl<'a> Builder<'a, '_> {
         match frame.kind {
             FrameKind::Contents => {}
             FrameKind::Inline => {
-                if let Some(c) = self.containers.last_mut() {
-                    if let Some(o) = c.open.pop() {
-                        c.ifc.close(o.item, false);
-                    }
+                if let Some(c) = self.containers.last_mut()
+                    && let Some(b) = c.open.pop()
+                {
+                    c.ifc.close(b);
                 }
             }
             FrameKind::Container => self.finish_container(),
@@ -426,6 +441,17 @@ impl<'a> Builder<'a, '_> {
         }
         id
     }
+}
+
+/// Whether an inline box with `style` has something of its own on every line: a background,
+/// borders, padding or margins.
+fn decorated(style: &ComputedStyle) -> bool {
+    let r = &style.reset;
+    let nonzero = |lp: &LP| lp.px.0 != 0.0 || lp.pct.0 != 0.0;
+    r.background_color.a != 0
+        || r.border_width.iter().any(|w| w.0 != 0.0)
+        || r.padding.iter().any(nonzero)
+        || r.margin.iter().any(|m| matches!(m, SizeC::Lp(lp) if nonzero(lp)))
 }
 
 /// The next thing `frame` visits.

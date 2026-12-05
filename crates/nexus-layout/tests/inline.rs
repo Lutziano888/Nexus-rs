@@ -202,3 +202,50 @@ fn mixed_white_space_modes() {
     let l = lay("<div id=a>a <br> b</div>");
     assert_eq!(line_texts(&l, "a"), ["a", "b"]);
 }
+
+#[test]
+fn inline_box_rects_across_many_lines() {
+    // Each span s continues through at least one whole line. Its rectangle is the union of
+    // its parts on all lines, each as high as its own font.
+    let l = lay("<div id=a style=\"width:50px;text-align:justify;text-indent:10px\">aa <span id=s>bb cc dd ee gg hh</span> ff</div>");
+    assert_eq!(rect(&l, "s"), (0.0, 10.0, 50.0, 30.0));
+    let l = lay("<div id=a style=\"width:30px\">x<sup>a <span id=s>bb cc dd</span></sup></div>");
+    assert_eq!(rect(&l, "s"), (0.0, 13.328125, 16.671875, 35.65625));
+    let l = lay("<div id=a style=\"width:40px\"><span id=o style=\"padding:0 2px\">a <span id=s>bb cc dd</span></span></div>");
+    assert_eq!((rect(&l, "o"), rect(&l, "s")), ((0.0, 0.0, 22.0, 40.0), (0.0, 10.0, 20.0, 30.0)));
+    let l = lay("<div id=a style=\"width:30px\">x<span id=o style=\"vertical-align:top;font-size:20px\">a <span id=s>bb cc</span></span></div>");
+    assert_eq!((rect(&l, "o"), rect(&l, "s")), ((0.0, 0.0, 40.0, 60.0), (0.0, 20.0, 40.0, 40.0)));
+    let l = lay("<div id=a style=\"width:30px\"><span id=s style=\"font-size:5px\">aa <span id=o style=\"font-size:20px\">b c d</span></span></div>");
+    assert_eq!((rect(&l, "s"), rect(&l, "o")), ((0.0, 4.0, 20.0, 63.0), (0.0, 10.0, 20.0, 60.0)));
+}
+
+#[test]
+fn inline_box_continues_after_block() {
+    let l = lay("<div id=a style=\"width:30px\"><span id=s>aa<p>x</p>bb cc dd</span></div>");
+    assert_eq!(rect(&l, "s"), (0.0, 0.0, 20.0, 70.0));
+    // The span's `nowrap` still holds after the block: no break between the inline-blocks.
+    let ib = "<span style=\"display:inline-block;width:10px;height:10px\"></span>";
+    let l = lay(&format!("<div id=a style=\"width:15px\"><span style=\"white-space:nowrap\">x<p>y</p>{ib}{ib}</span></div>"));
+    assert_eq!(rect(&l, "a").3, 52.0);
+}
+
+/// Items and fragments of all inline content of `html` after layout.
+fn inline_parts(html: &str) -> usize {
+    let l = lay(html);
+    l.tree.inlines.iter().map(|i| i.items.len() + i.frags.len()).sum()
+}
+
+#[test]
+fn inline_content_grows_linearly() {
+    let pages: [fn(usize) -> String; 3] = [
+        // n nested spans, each with a block: every span continues after every later block.
+        |n| format!("<div>{}</div>", "<span><p>x</p>".repeat(n)),
+        |n| format!("<div>{}</div>", "<span>t<p>x</p>".repeat(n)),
+        // n nested spans around n lines.
+        |n| format!("<div style=\"width:0\">{}{}</div>", "<span>".repeat(n), "a ".repeat(n)),
+    ];
+    for page in pages {
+        let (n, two_n) = (inline_parts(&page(150)), inline_parts(&page(300)));
+        assert!(two_n * 10 <= n * 22, "{n} parts for 150, {two_n} for 300: {}", page(1));
+    }
+}

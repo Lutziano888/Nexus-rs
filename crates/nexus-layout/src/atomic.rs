@@ -192,8 +192,9 @@ impl Layouter<'_> {
         let content = &self.tree.inlines[i as usize];
         let style = &self.tree.get(container).style.inherited;
         let indent = if content.first_line { len(style.text_indent, 0.0) } else { 0.0 };
-        let min = break_lines(content, style.white_space, 0.0, 0.0, indent, &mins).widest;
-        let max = break_lines(content, style.white_space, MAX_LEN, 0.0, indent, &maxs).widest;
+        let boxes = &self.tree.inline_boxes;
+        let min = break_lines(content, boxes, style.white_space, 0.0, 0.0, indent, &mins).widest;
+        let max = break_lines(content, boxes, style.white_space, MAX_LEN, 0.0, indent, &maxs).widest;
         (min, max)
     }
 

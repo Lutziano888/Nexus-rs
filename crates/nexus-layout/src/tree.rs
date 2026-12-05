@@ -16,6 +16,8 @@ pub struct BoxTree {
     pub boxes: Vec<LayoutBox>,
     /// Inline formatting contexts, referenced by [`Children::Inline`].
     pub inlines: Vec<InlineContent>,
+    /// Inline boxes, referenced by [`ItemKind::Open`] and [`ItemKind::Close`].
+    pub inline_boxes: Vec<InlineBox>,
     /// The box of the root element; `None` if it is not rendered.
     pub root: Option<BoxId>,
     pub(crate) by_node: HashMap<NodeId, BoxId>,
@@ -34,6 +36,14 @@ impl BoxTree {
 
     pub(crate) fn get_mut(&mut self, id: BoxId) -> &mut LayoutBox {
         &mut self.boxes[id.0 as usize]
+    }
+
+    /// Inline box `inner` and the inline boxes it is in, outermost first.
+    pub(crate) fn chain(&self, inner: Option<u32>) -> Vec<u32> {
+        let mut chain: Vec<u32> =
+            std::iter::successors(inner, |&b| self.inline_boxes.get(b as usize).and_then(|b| b.parent)).collect();
+        chain.reverse();
+        chain
     }
 
     /// Number of lines in all inline formatting contexts.
@@ -157,9 +167,29 @@ pub struct Rect {
     pub height: f32,
 }
 
+/// The box of an inline element or pseudo-element. A block inside splits its content into
+/// several formatting contexts; it is the same box in all of them.
+pub struct InlineBox {
+    pub style: ComputedStyle,
+    pub source: Source,
+    pub metrics: LineMetrics,
+    /// The inline box it is in, in the same block container.
+    pub parent: Option<u32>,
+    /// Its baseline relative to the line's root inline box, the same on every line; `None`
+    /// if it or a box it is in has `vertical-align: top` or `bottom`.
+    pub(crate) base: Option<f32>,
+    /// It has no fragment on the lines it continues through (Blink culls such boxes): its
+    /// `base` is known and it has no background, borders, padding or margins. Its part of
+    /// such a line spans the line, as high as its font.
+    pub(crate) culled: bool,
+}
+
 /// One inline formatting context: the text of all its inline content, the items that
 /// structure it, the shaped glyphs and (after layout) its lines.
 pub struct InlineContent {
+    /// The innermost inline box that continues into it from before a block; the boxes it
+    /// is in continue too.
+    pub carried: Option<u32>,
     pub text: String,
     pub items: Vec<InlineItem>,
     pub runs: Vec<ShapedRun>,
@@ -185,10 +215,11 @@ pub struct InlineItem {
 pub enum ItemKind {
     /// Text with one style; `runs` indexes [`InlineContent::runs`].
     Text { style: ComputedStyle, metrics: LineMetrics, runs: Range<u32> },
-    /// Start of an inline box. `cont`: continues a box split by a block.
-    Open { style: ComputedStyle, source: Source, metrics: LineMetrics, cont: bool },
-    /// End of the inline box opened by item `open`. `cont`: it continues after a block.
-    Close { open: u32, cont: bool },
+    /// Start of inline box `.0` (an index into [`BoxTree::inline_boxes`]).
+    Open(u32),
+    /// End of inline box `.0`. Boxes still open at the end of the content continue after a
+    /// block.
+    Close(u32),
     /// An atomic inline or a float (U+FFFC in the text).
     Atomic(BoxId),
     /// An absolutely positioned box at this place (no text).
@@ -219,6 +250,10 @@ pub struct LineBox {
     pub height: f32,
     pub baseline: f32,
     pub frags: Range<u32>,
+    /// The innermost inline box that continues through the whole line, from the line
+    /// before to the line after. Of it and the boxes it is in, the culled ones have no
+    /// fragment on the line.
+    pub through: Option<u32>,
 }
 
 /// A placed piece of a line, relative to the content box of the formatting context's owner.
@@ -235,7 +270,7 @@ pub struct Fragment {
 pub enum FragKind {
     /// Glyphs of text item `item`; `spacing` is the extra width per space from `justify`.
     Text { item: u32, glyphs: Range<u32>, spacing: f32 },
-    /// The part of inline box `item` (its `Open` item) on this line.
-    Box { item: u32 },
+    /// The part of inline box `.0` on this line.
+    Box(u32),
     Atomic(BoxId),
 }
