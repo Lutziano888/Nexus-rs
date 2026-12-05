@@ -165,3 +165,22 @@ fn shrink_to_fit_content_fits_its_width() {
     }
     assert!(wrapped.is_empty(), "{} of 900 wrap, e.g. {:?}", wrapped.len(), wrapped.first());
 }
+
+#[test]
+fn percentage_heights_in_inline_content() {
+    // The containing block of an atomic inline or a float is the block container of its
+    // line; an anonymous block (beside the p) is skipped (CSS 2.1 §9.2.1.1).
+    let ib = "<span id=i style=\"display:inline-block;width:10px;height:50%\"></span>";
+    let fl = "<span id=f style=\"float:left;width:10px;height:25%\"></span>";
+    let cv = "<canvas id=c style=\"height:50%\"></canvas>";
+    for sibling in ["", "<p>x</p>"] {
+        let l = lay(&format!("<div style=\"height:200px\">{ib}{fl}{cv}{sibling}</div>"));
+        assert_eq!((rect(&l, "i").3, rect(&l, "f").3), (100.0, 50.0), "{sibling}");
+        assert_eq!((rect(&l, "c").2, rect(&l, "c").3), (200.0, 100.0), "{sibling}");
+    }
+    let l = lay(&format!("<div style=\"height:200px\"><div style=\"height:50%\">{ib}</div></div>"));
+    assert_eq!(rect(&l, "i").3, 50.0);
+    // In a container of indefinite height they stay `auto`.
+    let l = lay(&format!("<div>{ib}</div>"));
+    assert_eq!(rect(&l, "i").3, 0.0);
+}

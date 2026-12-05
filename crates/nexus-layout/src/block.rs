@@ -5,7 +5,7 @@ use nexus_css::{BoxSizing, ComputedStyle, Display, MaxSizeC, Overflow, SizeC, LP
 
 use crate::layout::Layouter;
 use crate::text::clamp_len;
-use crate::tree::{BoxId, BoxKind, Children, Geometry, Level};
+use crate::tree::{BoxId, BoxKind, Children, Geometry, Level, Source};
 
 /// Adjoining margins: the largest positive and the most negative one.
 #[derive(Clone, Copy, Debug, Default)]
@@ -210,7 +210,9 @@ impl Layouter<'_> {
         let placed = match &children {
             Children::Empty => Placed::default(),
             Children::Inline(i) => {
-                let height = self.layout_inline(*i, id, w);
+                // Percentages of atomic inlines skip an anonymous block (CSS 2.1 §9.2.1.1).
+                let anonymous = self.tree.get(id).source == Source::Anonymous;
+                let height = self.layout_inline(*i, id, w, if anonymous { cb_h } else { definite });
                 let content = !self.tree.inlines[*i as usize].lines.is_empty();
                 Placed { cursor: height, content, ..Placed::default() }
             }

@@ -73,11 +73,11 @@ pub(crate) fn natural_size(
 
 impl Layouter<'_> {
     /// Lays out atomic inline, float or out-of-flow box `id` in a containing block `cb_w`
-    /// wide; returns the width and height of its margin box and its baseline from the top
+    /// wide whose height is `cb_h` when definite; returns the width and height of its margin box and its baseline from the top
     /// of the margin box: that of its last line (first line for inline tables, flex and
     /// grid boxes), else the bottom margin edge.
-    pub(crate) fn layout_atomic(&mut self, id: BoxId, cb_w: f32) -> (f32, f32, f32) {
-        self.layout_box(id, cb_w, None, true);
+    pub(crate) fn layout_atomic(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>) -> (f32, f32, f32) {
+        self.layout_box(id, cb_w, cb_h, true);
         let b = self.tree.get(id);
         let (g, r) = (b.geo, &b.style.reset);
         let w = clamp_len(g.margin[3] + g.border_box().width + g.margin[1]);

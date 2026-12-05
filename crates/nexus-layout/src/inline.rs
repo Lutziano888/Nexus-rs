@@ -31,9 +31,10 @@ struct Span {
 }
 
 impl Layouter<'_> {
-    /// Lays out inline content `ifc` of box `container` in a width of `avail_w`; returns
-    /// its height. Lines and fragments are relative to the container's content box.
-    pub(crate) fn layout_inline(&mut self, ifc: u32, container: BoxId, avail_w: f32) -> f32 {
+    /// Lays out inline content `ifc` of box `container` in a width of `avail_w`; `cb_h` is
+    /// the definite height percentages of its atomic inlines refer to. Returns its height.
+    /// Lines and fragments are relative to the container's content box.
+    pub(crate) fn layout_inline(&mut self, ifc: u32, container: BoxId, avail_w: f32, cb_h: Option<f32>) -> f32 {
         let i = ifc as usize;
         // Line breaking needs the sizes of atomic inlines: lay them out first.
         let ids: Vec<BoxId> = self.tree.inlines[i]
@@ -47,7 +48,7 @@ impl Layouter<'_> {
         let sizes: Vec<[f32; 3]> = ids
             .iter()
             .map(|&id| {
-                let (w, h, baseline) = self.layout_atomic(id, avail_w);
+                let (w, h, baseline) = self.layout_atomic(id, avail_w, cb_h);
                 [w, h, baseline]
             })
             .collect();
