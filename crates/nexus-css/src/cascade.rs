@@ -684,8 +684,10 @@ struct Styler<'d> {
     resets: Interner<ResetStyle>,
     initial_inh: Arc<InheritedStyle>,
     initial_reset: Arc<ResetStyle>,
-    /// Initial values with `display: block` (root, flex/grid items).
+    /// Computed initial values with `display: block` (root, flex/grid items).
     initial_reset_block: Arc<ResetStyle>,
+    /// Computed initial values: the style of elements no declaration applies to.
+    unstyled_reset: Arc<ResetStyle>,
     root_font_size: Option<f32>,
     vars: Vars,
 }
@@ -720,7 +722,11 @@ impl<'d> Styler<'d> {
         let mut resets = Interner::new();
         let initial_inh = inherited.intern(InheritedStyle::initial());
         let initial_reset = resets.intern(ResetStyle::initial());
-        let initial_reset_block = resets.intern(ResetStyle { display: Display::Block, ..ResetStyle::initial() });
+        // What elements without declarations get: the initial values after the
+        // computed-value fixups (border style none, so no border width).
+        let unstyled = ResetStyle { border_width: [F32(0.0); 4], ..ResetStyle::initial() };
+        let initial_reset_block = resets.intern(ResetStyle { display: Display::Block, ..unstyled.clone() });
+        let unstyled_reset = resets.intern(unstyled);
         Styler {
             doc,
             viewport_w: device.width,
@@ -730,6 +736,7 @@ impl<'d> Styler<'d> {
             initial_inh,
             initial_reset,
             initial_reset_block,
+            unstyled_reset,
             root_font_size: None,
             vars: Vars::new(),
         }
@@ -750,7 +757,7 @@ impl<'d> Styler<'d> {
 
         // Fast path: nothing applies, so everything inherits or is initial.
         if rules.is_empty() && hints.is_empty() && inline.is_none_or(|b| b.decls.is_empty()) {
-            let reset = if blockify_ctx { self.initial_reset_block.clone() } else { self.initial_reset.clone() };
+            let reset = if blockify_ctx { self.initial_reset_block.clone() } else { self.unstyled_reset.clone() };
             if is_root {
                 self.root_font_size = Some(pi.font_size.0);
             }

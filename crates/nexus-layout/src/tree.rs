@@ -35,6 +35,32 @@ impl BoxTree {
     pub(crate) fn get_mut(&mut self, id: BoxId) -> &mut LayoutBox {
         &mut self.boxes[id.0 as usize]
     }
+
+    /// The lines of the inline content of `node`'s box; empty if it has none.
+    pub fn lines(&self, node: NodeId) -> &[LineBox] {
+        match self.box_of(node).map(|b| &self.get(b).children) {
+            Some(Children::Inline(i)) => &self.inlines[*i as usize].lines,
+            _ => &[],
+        }
+    }
+
+    /// The text of line `line` of `node`'s inline content, without the spaces removed at
+    /// its end.
+    pub fn line_text(&self, node: NodeId, line: usize) -> String {
+        let mut out = String::new();
+        let Some(Children::Inline(i)) = self.box_of(node).map(|b| &self.get(b).children) else { return out };
+        let ifc = &self.inlines[*i as usize];
+        let Some(l) = ifc.lines.get(line) else { return out };
+        for f in ifc.frags.get(l.frags.start as usize..l.frags.end as usize).unwrap_or_default() {
+            let FragKind::Text { item, glyphs, .. } = &f.kind else { continue };
+            let (Some(item), Some(first)) = (ifc.items.get(*item as usize), ifc.glyphs.get(glyphs.start as usize)) else {
+                continue;
+            };
+            let end = ifc.glyphs.get(glyphs.end as usize).map_or(item.end, |g| g.cluster.min(item.end));
+            out.push_str(ifc.text.get(first.cluster as usize..end as usize).unwrap_or_default());
+        }
+        out
+    }
 }
 
 pub struct LayoutBox {
@@ -131,6 +157,9 @@ pub struct InlineContent {
     pub strut: LineMetrics,
     pub lines: Vec<LineBox>,
     pub frags: Vec<Fragment>,
+    /// Its first line is the first formatted line of an element, which `text-indent`
+    /// applies to; not for an anonymous block after a sibling (CSS Text 3 §8.1).
+    pub(crate) first_line: bool,
 }
 
 /// A piece of inline content covering the bytes `start..end` of the text.

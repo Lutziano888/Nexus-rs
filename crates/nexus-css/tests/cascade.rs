@@ -185,6 +185,17 @@ fn border_width_zero_without_style_and_currentcolor() {
 }
 
 #[test]
+fn unstyled_elements_have_no_border_width() {
+    // No rule applies to either element: they share the initial style, whose border style
+    // is none, so its computed border width is 0 too.
+    let (d, m) = style("<div id=a><span id=b></span></div>", "");
+    assert_eq!(s(&d, &m, "a").reset.border_width, [F32(0.0); 4]);
+    assert_eq!(s(&d, &m, "b").reset.border_width, [F32(0.0); 4]);
+    let (d, m) = style("<p id=c></p>", "#c{border-style:solid}");
+    assert_eq!(s(&d, &m, "c").reset.border_width, [F32(3.0); 4], "medium");
+}
+
+#[test]
 fn media_rules_respect_device() {
     let (d, m) = style("<p id=t>", "@media (min-width:1000px){p{color:red}} @media (min-width:2000px){p{color:blue}}");
     assert_eq!(s(&d, &m, "t").inherited.color, RED);

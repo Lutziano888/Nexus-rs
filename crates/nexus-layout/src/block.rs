@@ -255,12 +255,6 @@ impl Layouter<'_> {
         }
         p
     }
-
-    /// Lays out inline content `ifc` of box `container` in a width of `avail_w`; returns
-    /// its height. (Task 6.)
-    pub(crate) fn layout_inline(&mut self, _ifc: u32, _container: BoxId, _avail_w: f32) -> f32 {
-        0.0
-    }
 }
 
 /// Children placed in a block container.

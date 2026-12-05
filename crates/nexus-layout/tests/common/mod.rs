@@ -68,3 +68,13 @@ pub fn rect(l: &Laid, id: &str) -> (f32, f32, f32, f32) {
     let r = l.tree.element_rects()[&el(l, id)];
     (r.x, r.y, r.width, r.height)
 }
+
+/// Texts of the lines of `#id`'s own inline content.
+pub fn line_texts(l: &Laid, id: &str) -> Vec<String> {
+    let n = el(l, id);
+    (0..l.tree.lines(n).len()).map(|i| l.tree.line_text(n, i)).collect()
+}
+
+pub fn line_boxes(l: &Laid, id: &str) -> Vec<nexus_layout::LineBox> {
+    l.tree.lines(el(l, id)).to_vec()
+}

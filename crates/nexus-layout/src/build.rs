@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use nexus_css::{ComputedStyle, ContentC, Display, Float, ListStylePosition, Position, ResetStyle, StyleMap};
+use nexus_css::{ComputedStyle, ContentC, Display, Float, ListStylePosition, Position, ResetStyle, StyleMap, F32};
 use nexus_dom::{Document, NodeData, NodeId};
 use nexus_text::Fonts;
 
@@ -117,8 +117,8 @@ struct Builder<'a, 'f> {
 
 /// Builds the box tree of `doc` from its computed styles.
 pub fn build_box_tree(doc: &Document, styles: &StyleMap, fonts: &mut Fonts) -> BoxTree {
-    let mut anon = ResetStyle::initial();
-    anon.display = Display::Block;
+    // Initial values as computed: no border style, so no border width.
+    let anon = ResetStyle { display: Display::Block, border_width: [F32(0.0); 4], ..ResetStyle::initial() };
     let mut b = Builder {
         doc,
         styles,
@@ -276,6 +276,7 @@ impl<'a> Builder<'a, '_> {
         if let Some(inline) = self.finish_ifc(ifc, owner) {
             let anon = self.anon_box(owner, inline);
             if let Some(c) = self.containers.last_mut() {
+                self.tree.inlines[inline as usize].first_line = c.blocks.is_empty();
                 c.blocks.push(anon);
             }
         }
@@ -363,6 +364,7 @@ impl<'a> Builder<'a, '_> {
         } else {
             if let Some(inline) = inline {
                 let anon = self.anon_box(c.id, inline);
+                self.tree.inlines[inline as usize].first_line = false;
                 c.blocks.push(anon);
             }
             Children::Blocks(c.blocks)

@@ -176,3 +176,9 @@ fn dump_shows_geometry() {
     let l = lay("<div id=a style=\"width:100.5px;height:20px\"></div>");
     assert_eq!(l.tree.dump(&l.doc, el(&l, "a")), "block div 0,0 100.5x20");
 }
+
+#[test]
+fn anonymous_blocks_have_no_edges() {
+    let l = lay("<div id=a>x<p style=\"margin:0\">y</p>z</div>");
+    assert_eq!(rect(&l, "a").3, 30.0, "three lines, no borders around the anonymous blocks");
+}

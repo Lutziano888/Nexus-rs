@@ -274,6 +274,15 @@ impl IfcBuilder {
                 *range = first..runs.len() as u32;
             }
         }
-        Some(InlineContent { text: self.text, items: self.items, runs, glyphs, strut, lines: Vec::new(), frags: Vec::new() })
+        Some(InlineContent {
+            text: self.text,
+            items: self.items,
+            runs,
+            glyphs,
+            strut,
+            lines: Vec::new(),
+            frags: Vec::new(),
+            first_line: true,
+        })
     }
 }

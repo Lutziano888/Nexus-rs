@@ -3,6 +3,7 @@
 mod block;
 mod build;
 mod dump;
+mod inline;
 mod layout;
 mod marker;
 mod text;

@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use nexus_dom::{Document, NodeId};
 
-use crate::tree::{BoxKind, BoxTree, Children, ItemKind, LayoutBox, Level, Rect, Source};
+use crate::tree::{BoxKind, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
 
 impl BoxTree {
     /// The boxes from the main box of `node` down: one line per box, indented two spaces
@@ -19,9 +19,26 @@ impl BoxTree {
         self.dump_tree(doc, node, true)
     }
 
-    /// Border boxes of all elements that have a box of their own.
+    /// Border boxes of all elements with a box of their own, and of inline elements: the
+    /// union of the border boxes of their fragments.
     pub fn element_rects(&self) -> HashMap<NodeId, Rect> {
-        self.by_node.iter().map(|(&node, &id)| (node, self.get(id).geo.border_box())).collect()
+        let mut rects: HashMap<NodeId, Rect> =
+            self.by_node.iter().map(|(&node, &id)| (node, self.get(id).geo.border_box())).collect();
+        for b in &self.boxes {
+            let Children::Inline(i) = b.children else { continue };
+            let ifc = &self.inlines[i as usize];
+            let origin = b.geo.content_box();
+            for f in &ifc.frags {
+                let FragKind::Box { item } = f.kind else { continue };
+                let Some(ItemKind::Open { source: Source::Element(n), .. }) = ifc.items.get(item as usize).map(|i| &i.kind)
+                else {
+                    continue;
+                };
+                let r = Rect { x: origin.x + f.x, y: origin.y + f.y, width: f.width, height: f.height };
+                rects.entry(*n).and_modify(|u| *u = union(*u, r)).or_insert(r);
+            }
+        }
+        rects
     }
 
     fn dump_tree(&self, doc: &Document, node: NodeId, geometry: bool) -> String {
@@ -138,4 +155,12 @@ fn source_name(doc: &Document, source: Source) -> String {
         Source::Marker(n) => tag(n) + "::marker",
         Source::Anonymous => "anon".to_owned(),
     }
+}
+
+/// The smallest rectangle around `a` and `b`.
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let right = (a.x + a.width).max(b.x + b.width);
+    let bottom = (a.y + a.height).max(b.y + b.height);
+    Rect { x, y, width: right - x, height: bottom - y }
 }

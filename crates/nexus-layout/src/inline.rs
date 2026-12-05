@@ -1,0 +1,693 @@
+//! Inline layout (CSS 2.1 §9.4.2, §10.8; CSS Text 3): greedy line breaking at UAX #14
+//! opportunities, line boxes with `vertical-align`, `text-align` and `text-indent`.
+//!
+//! Two passes over the items of a formatting context: the first finds where lines end,
+//! the second places the pieces of each line. Inline boxes nest on explicit stacks, so
+//! any depth of nesting is fine.
+
+use std::ops::Range;
+
+use nexus_css::{ComputedStyle, LineHeightC, TextAlign, VerticalAlignC, WhiteSpace};
+
+use crate::block::{edges, floor64, len};
+use crate::layout::Layouter;
+use crate::text::clamp_len;
+use crate::tree::{BoxId, BoxTree, FragKind, Fragment, InlineContent, ItemKind, Level, LineBox, LineMetrics};
+
+/// A place in the inline content: item `item`, byte `byte` of the text.
+#[derive(Clone, Copy, Debug)]
+struct Pos {
+    item: u32,
+    byte: u32,
+}
+
+/// The items of one line: from `start` up to `end`. A text item that `end` falls inside
+/// continues on the next line; empty items at `end` start the next line.
+struct Span {
+    start: Pos,
+    end: Pos,
+    /// Ends with a forced break.
+    forced: bool,
+}
+
+impl Layouter<'_> {
+    /// Lays out inline content `ifc` of box `container` in a width of `avail_w`; returns
+    /// its height. Lines and fragments are relative to the container's content box.
+    pub(crate) fn layout_inline(&mut self, ifc: u32, container: BoxId, avail_w: f32) -> f32 {
+        let i = ifc as usize;
+        // Line breaking needs the sizes of atomic inlines: lay them out first.
+        let ids: Vec<BoxId> = self.tree.inlines[i]
+            .items
+            .iter()
+            .filter_map(|item| match item.kind {
+                ItemKind::Atomic(id) | ItemKind::OutOfFlow(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let sizes: Vec<[f32; 3]> = ids
+            .iter()
+            .map(|&id| {
+                let (w, h, baseline) = self.layout_atomic(id, avail_w);
+                [w, h, baseline]
+            })
+            .collect();
+
+        let tree: &BoxTree = self.tree;
+        let content = &tree.inlines[i];
+        let style = &tree.get(container).style.inherited;
+        let indent = if content.first_line { len(style.text_indent, avail_w) } else { 0.0 };
+        let spans = break_lines(content, style.white_space, avail_w, indent, &sizes);
+        let mut b = Builder::new(tree, content, &sizes, avail_w, indent, style.text_align);
+        let count = spans.len();
+        for (n, span) in spans.iter().enumerate() {
+            b.line(span, n == 0, n + 1 == count);
+        }
+        let Builder { lines, frags, placed, y, .. } = b;
+
+        let content = &mut self.tree.inlines[i];
+        content.lines = lines;
+        content.frags = frags;
+        for (id, x, top) in placed {
+            let g = &mut self.tree.get_mut(id).geo;
+            g.x = x;
+            g.y = top;
+        }
+        y
+    }
+
+    /// Lays out atomic inline, float or out-of-flow box `id` in a containing block `cb_w`
+    /// wide; returns the width and height of its margin box and its baseline from the top
+    /// of the margin box. (Task 7.)
+    pub(crate) fn layout_atomic(&mut self, _id: BoxId, _cb_w: f32) -> (f32, f32, f32) {
+        (0.0, 0.0, 0.0)
+    }
+}
+
+/// Whether text with this `white-space` may wrap after a character.
+fn wraps(ws: WhiteSpace) -> bool {
+    !matches!(ws, WhiteSpace::Nowrap | WhiteSpace::Pre)
+}
+
+/// Whether spaces with this `white-space` go at the end of a line (CSS Text 3 §4.1.3).
+fn hangs(ws: WhiteSpace) -> bool {
+    matches!(ws, WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine | WhiteSpace::PreWrap)
+}
+
+/// Rounds up to 1/64 px, like Blink's text widths.
+fn ceil64(v: f32) -> f32 {
+    (v * 64.0).ceil() / 64.0
+}
+
+/// Indices into [`InlineContent::glyphs`] of the glyphs of a text item.
+fn glyph_range(ifc: &InlineContent, runs: &Range<u32>) -> Range<usize> {
+    if runs.start >= runs.end {
+        return 0..0;
+    }
+    match (ifc.runs.get(runs.start as usize), ifc.runs.get(runs.end as usize - 1)) {
+        (Some(first), Some(last)) => first.glyphs.start as usize..last.glyphs.end as usize,
+        _ => 0..0,
+    }
+}
+
+/// Indices of the glyphs of a text item whose clusters lie in `lo..hi`.
+fn glyphs_in(ifc: &InlineContent, runs: &Range<u32>, lo: u32, hi: u32) -> Range<usize> {
+    let all = glyph_range(ifc, runs);
+    let slice = &ifc.glyphs[all.clone()];
+    let a = all.start + slice.partition_point(|g| g.cluster < lo);
+    let b = all.start + slice.partition_point(|g| g.cluster < hi);
+    a..b.max(a)
+}
+
+/// Margin, border and padding on the left (start) or right (end) side of an inline box.
+fn side_edges(style: &ComputedStyle, cb_w: f32, right: bool) -> [f32; 3] {
+    let e = edges(style, cb_w);
+    let s = if right { 1 } else { 3 };
+    [e.margin[s].unwrap_or(0.0), e.border[s], e.padding[s]]
+}
+
+/// Space above and below the baseline of an inline box with metrics `m`: the content
+/// area plus half the leading, split like Blink.
+fn half_leading(m: &LineMetrics) -> (f32, f32) {
+    let leading = m.line_height - (m.ascent + m.descent);
+    let top = (leading / 2.0).floor();
+    (m.ascent + top, m.descent + leading - top)
+}
+
+/// The baseline of a box relative to its parent's (down is positive), for every
+/// `vertical-align` but `top` and `bottom`. `above`/`below` extend from the box's own
+/// baseline; `own_lh` is its `line-height`.
+fn baseline_shift(va: VerticalAlignC, above: f32, below: f32, own_lh: f32, parent: &LineMetrics) -> f32 {
+    match va {
+        VerticalAlignC::Baseline | VerticalAlignC::Top | VerticalAlignC::Bottom => 0.0,
+        VerticalAlignC::Sub => floor64(parent.font_size / 5.0 + 1.0),
+        VerticalAlignC::Super => -floor64(parent.font_size / 3.0 + 1.0),
+        VerticalAlignC::TextTop => above - parent.ascent,
+        VerticalAlignC::TextBottom => parent.descent - below,
+        VerticalAlignC::Middle => {
+            let half = (above - below) / 2.0;
+            (half * 64.0).trunc() / 64.0 - (parent.x_height / 2.0 * 64.0).round() / 64.0
+        }
+        VerticalAlignC::Lp(lp) => -clamp_len(lp.resolve(own_lh)),
+    }
+}
+
+/// `line-height` of an atomic box, for percentages of `vertical-align` (`normal` taken
+/// as 1.2).
+fn own_line_height(style: &ComputedStyle) -> f32 {
+    let s = &style.inherited;
+    let size = s.font_size.0;
+    clamp_len(match s.line_height {
+        LineHeightC::Normal => size * 1.2,
+        LineHeightC::Number(n) => n.0 * size,
+        LineHeightC::Px(v) => v.0,
+    })
+}
+
+/// Greedy line breaking: the lines of `ifc` in a width of `avail` (the first one
+/// `indent` narrower). Breaks at UAX #14 opportunities whose character before allows
+/// wrapping, and at forced breaks. Linear in the length of the content.
+fn break_lines(ifc: &InlineContent, base_ws: WhiteSpace, avail: f32, indent: f32, sizes: &[[f32; 3]]) -> Vec<Span> {
+    let text = ifc.text.as_bytes();
+    let mut opps = Vec::new();
+    nexus_text::break_opportunities(&ifc.text, &mut opps);
+    let start = Pos { item: 0, byte: 0 };
+    let mut b = Breaker {
+        spans: Vec::new(),
+        avail,
+        indent,
+        start,
+        cand: start,
+        line_w: 0.0,
+        empty: true,
+        seg_w: 0.0,
+        seg_hang: 0.0,
+    };
+    let mut next = 0usize;
+    // White space of the inline boxes open around the current item.
+    let mut ws = vec![base_ws];
+    // An opportunity at the end of the previous item; it is taken before the next item
+    // that is not the end of an inline box (those stay on the line).
+    let mut pending: Option<u32> = None;
+    let mut forced: Option<u32> = None;
+    let mut atom = 0usize;
+    for (k, item) in ifc.items.iter().enumerate() {
+        let k = k as u32;
+        let close = matches!(item.kind, ItemKind::Close { .. }) && item.start == item.end;
+        if !close {
+            if let Some(p) = forced.take() {
+                b.forced(Pos { item: k, byte: p });
+            }
+            if let Some(p) = pending.take() {
+                b.opportunity(Pos { item: k, byte: p });
+            }
+        }
+        match &item.kind {
+            ItemKind::Text { style, runs, .. } => {
+                let w = style.inherited.white_space;
+                let (wrap, hang) = (wraps(w), hangs(w));
+                for g in &ifc.glyphs[glyph_range(ifc, runs)] {
+                    while let Some(&(p, _)) = opps.get(next) {
+                        if p > g.cluster {
+                            break;
+                        }
+                        next += 1;
+                        if wrap && p > item.start {
+                            b.opportunity(Pos { item: k, byte: g.cluster });
+                        }
+                    }
+                    b.seg_w += g.advance;
+                    b.seg_hang = if hang && text.get(g.cluster as usize) == Some(&b' ') { b.seg_hang + g.advance } else { 0.0 };
+                }
+                while let Some(&(p, _)) = opps.get(next) {
+                    if p > item.end {
+                        break;
+                    }
+                    next += 1;
+                    if wrap && p > item.start {
+                        pending = Some(item.end);
+                    }
+                }
+            }
+            ItemKind::Atomic(_) => {
+                b.seg_w += sizes.get(atom).map_or(0.0, |s| s[0]);
+                b.seg_hang = 0.0;
+                atom += 1;
+                let wrap = wraps(ws.last().copied().unwrap_or(base_ws));
+                while let Some(&(p, _)) = opps.get(next) {
+                    if p > item.end {
+                        break;
+                    }
+                    next += 1;
+                    if wrap && p > item.start {
+                        pending = Some(item.end);
+                    }
+                }
+            }
+            ItemKind::OutOfFlow(_) => atom += 1,
+            ItemKind::Open { style, cont, .. } => {
+                ws.push(style.inherited.white_space);
+                if !cont {
+                    b.seg_w += side_edges(style, avail, false).iter().sum::<f32>();
+                }
+            }
+            ItemKind::Close { open, cont } => {
+                if ws.len() > 1 {
+                    ws.pop();
+                }
+                if !cont && let Some(ItemKind::Open { style, .. }) = ifc.items.get(*open as usize).map(|o| &o.kind) {
+                    b.seg_w += side_edges(style, avail, true).iter().sum::<f32>();
+                }
+            }
+            ItemKind::Break(_) => {
+                while opps.get(next).is_some_and(|&(p, _)| p <= item.end) {
+                    next += 1;
+                }
+                pending = None;
+                forced = Some(item.end);
+            }
+        }
+    }
+    let end = Pos { item: ifc.items.len() as u32, byte: text.len() as u32 };
+    if let Some(p) = forced {
+        b.forced(Pos { item: end.item, byte: p });
+    }
+    b.opportunity(end);
+    if b.start.item < end.item {
+        b.spans.push(Span { start: b.start, end, forced: false });
+    }
+    b.spans
+}
+
+/// State of the line breaker. Content since the last opportunity is the segment; it
+/// goes on the current line if it fits (its hanging spaces need not), else it starts the
+/// next one. A line takes at least one segment, so breaking always moves on.
+struct Breaker {
+    spans: Vec<Span>,
+    avail: f32,
+    indent: f32,
+    start: Pos,
+    /// End of the content on the current line.
+    cand: Pos,
+    line_w: f32,
+    empty: bool,
+    seg_w: f32,
+    seg_hang: f32,
+}
+
+impl Breaker {
+    fn room(&self) -> f32 {
+        if self.spans.is_empty() { self.avail - self.indent } else { self.avail }
+    }
+
+    /// The line may end at `at`: the segment before it goes on this line or the next.
+    fn opportunity(&mut self, at: Pos) {
+        if at.byte <= self.cand.byte {
+            return;
+        }
+        let width = self.seg_w - self.seg_hang;
+        if !self.empty && width > 0.0 && self.line_w + width > self.room() {
+            self.spans.push(Span { start: self.start, end: self.cand, forced: false });
+            self.start = self.cand;
+            self.line_w = 0.0;
+        }
+        self.line_w += self.seg_w;
+        self.empty = false;
+        self.seg_w = 0.0;
+        self.seg_hang = 0.0;
+        self.cand = at;
+    }
+
+    /// The line ends at `at`.
+    fn forced(&mut self, at: Pos) {
+        self.opportunity(at);
+        self.spans.push(Span { start: self.start, end: at, forced: true });
+        self.start = at;
+        self.cand = at;
+        self.line_w = 0.0;
+        self.empty = true;
+    }
+}
+
+/// Layout data of a fragment of the current line, applied when the line is done.
+struct Side {
+    /// The box whose baseline `rel_y` is relative to: 0 is the line's root box, others
+    /// are boxes with `vertical-align: top` or `bottom`.
+    anchor: u32,
+    rel_y: f32,
+    /// Spaces before the fragment and inside it, for `text-align: justify`.
+    before: u32,
+    inside: u32,
+}
+
+/// An inline box open on the current line.
+#[derive(Clone, Copy)]
+struct OpenBox {
+    item: u32,
+    frag: u32,
+    anchor: u32,
+    /// Its baseline relative to the anchor's.
+    base: f32,
+    m: LineMetrics,
+    spaces: u32,
+}
+
+/// Extent of the boxes aligned with the line's root box, or with a box with
+/// `vertical-align: top` (`bottom: false`) or `bottom`, around that box's baseline.
+#[derive(Clone, Copy)]
+struct Anchor {
+    bottom: bool,
+    above: f32,
+    below: f32,
+}
+
+/// Places the lines of one formatting context.
+struct Builder<'a> {
+    tree: &'a BoxTree,
+    ifc: &'a InlineContent,
+    sizes: &'a [[f32; 3]],
+    cb_w: f32,
+    indent: f32,
+    align: TextAlign,
+    lines: Vec<LineBox>,
+    frags: Vec<Fragment>,
+    /// Border box positions of atomic and out-of-flow boxes.
+    placed: Vec<(BoxId, f32, f32)>,
+    y: f32,
+    atom: usize,
+    /// Inline boxes that continue from the previous line.
+    carry: Vec<u32>,
+    // The current line.
+    f0: usize,
+    side: Vec<Side>,
+    boxes: Vec<OpenBox>,
+    anchors: Vec<Anchor>,
+    x: f32,
+    spaces: u32,
+    /// Holds something that makes it a line (CSS 2.1 §9.4.2).
+    content: bool,
+    atomics: Vec<(BoxId, u32)>,
+    oofs: Vec<(BoxId, f32, u32)>,
+}
+
+impl<'a> Builder<'a> {
+    fn new(
+        tree: &'a BoxTree,
+        ifc: &'a InlineContent,
+        sizes: &'a [[f32; 3]],
+        cb_w: f32,
+        indent: f32,
+        align: TextAlign,
+    ) -> Builder<'a> {
+        Builder {
+            tree,
+            ifc,
+            sizes,
+            cb_w,
+            indent,
+            align,
+            lines: Vec::new(),
+            frags: Vec::new(),
+            placed: Vec::new(),
+            y: 0.0,
+            atom: 0,
+            carry: Vec::new(),
+            f0: 0,
+            side: Vec::new(),
+            boxes: Vec::new(),
+            anchors: Vec::new(),
+            x: 0.0,
+            spaces: 0,
+            content: false,
+            atomics: Vec::new(),
+            oofs: Vec::new(),
+        }
+    }
+
+    fn line(&mut self, span: &Span, first: bool, last: bool) {
+        self.f0 = self.frags.len();
+        self.side.clear();
+        self.boxes.clear();
+        self.atomics.clear();
+        self.oofs.clear();
+        let (above, below) = half_leading(&self.ifc.strut);
+        self.anchors.clear();
+        self.anchors.push(Anchor { bottom: false, above, below });
+        self.x = 0.0;
+        self.spaces = 0;
+        self.content = false;
+
+        for item in std::mem::take(&mut self.carry) {
+            self.open(item, false);
+        }
+        let ifc = self.ifc;
+        let items = &ifc.items;
+        let end = if items.get(span.end.item as usize).is_some_and(|i| i.start < span.end.byte) {
+            span.end.item + 1
+        } else {
+            span.end.item
+        };
+        let cut = self.trailing_spaces(span, end);
+        for k in span.start.item..end {
+            let item = &items[k as usize];
+            let lo = item.start.max(span.start.byte);
+            let hi = item.end.min(span.end.byte).min(cut);
+            match &item.kind {
+                ItemKind::Text { metrics, runs, .. } => self.text(k, metrics, runs, lo, hi),
+                ItemKind::Open { cont, .. } => self.open(k, !cont),
+                ItemKind::Close { cont, .. } => self.close(!cont),
+                ItemKind::Atomic(id) => self.atomic(*id),
+                ItemKind::OutOfFlow(id) => {
+                    self.atom += 1;
+                    self.oofs.push((*id, self.x, self.spaces));
+                }
+                ItemKind::Break(_) => self.content = true,
+            }
+        }
+        // Boxes that go on to the next line end at the end of this one.
+        for b in std::mem::take(&mut self.boxes) {
+            self.end_box(&b);
+            self.carry.push(b.item);
+        }
+        self.finish(span, first, last);
+    }
+
+    /// Start of the spaces at the end of the line that are removed (CSS Text 3 §4.1.3;
+    /// preserved spaces of `pre-wrap` too).
+    fn trailing_spaces(&self, span: &Span, end: u32) -> u32 {
+        let text = self.ifc.text.as_bytes();
+        let mut cut = span.end.byte;
+        for k in (span.start.item..end).rev() {
+            let item = &self.ifc.items[k as usize];
+            match &item.kind {
+                ItemKind::Text { style, runs, .. } => {
+                    if !hangs(style.inherited.white_space) {
+                        return cut;
+                    }
+                    let lo = item.start.max(span.start.byte);
+                    let hi = item.end.min(span.end.byte);
+                    for g in self.ifc.glyphs[glyphs_in(self.ifc, runs, lo, hi)].iter().rev() {
+                        if text.get(g.cluster as usize) != Some(&b' ') {
+                            return cut;
+                        }
+                        cut = g.cluster;
+                    }
+                }
+                ItemKind::Atomic(_) => return cut,
+                _ => {}
+            }
+        }
+        cut
+    }
+
+    fn push(&mut self, frag: Fragment, side: Side) -> u32 {
+        self.frags.push(frag);
+        self.side.push(side);
+        self.frags.len() as u32 - 1
+    }
+
+    /// Anchor and baseline of the innermost open box (or the root box).
+    fn parent(&self) -> (u32, f32, LineMetrics) {
+        self.boxes.last().map_or((0, 0.0, self.ifc.strut), |b| (b.anchor, b.base, b.m))
+    }
+
+    /// Aligns a box extending `above`/`below` its baseline in its parent; returns its
+    /// anchor and its baseline relative to the anchor's.
+    fn align(&mut self, va: VerticalAlignC, above: f32, below: f32, own_lh: f32) -> (u32, f32) {
+        if matches!(va, VerticalAlignC::Top | VerticalAlignC::Bottom) {
+            self.anchors.push(Anchor { bottom: matches!(va, VerticalAlignC::Bottom), above, below });
+            return (self.anchors.len() as u32 - 1, 0.0);
+        }
+        let (anchor, parent_base, pm) = self.parent();
+        let base = clamp_len(parent_base + baseline_shift(va, above, below, own_lh, &pm));
+        if let Some(a) = self.anchors.get_mut(anchor as usize) {
+            a.above = a.above.max(above - base);
+            a.below = a.below.max(below + base);
+        }
+        (anchor, base)
+    }
+
+    fn text(&mut self, k: u32, m: &LineMetrics, runs: &Range<u32>, lo: u32, hi: u32) {
+        let range = glyphs_in(self.ifc, runs, lo, hi);
+        if range.is_empty() {
+            return;
+        }
+        let ifc = self.ifc;
+        let glyphs = &ifc.glyphs[range.clone()];
+        let text = &ifc.text;
+        let char_at = |g: &nexus_text::Glyph| text.get(g.cluster as usize..).and_then(|s| s.chars().next());
+        if !self.content {
+            self.content = glyphs.iter().any(|g| {
+                !matches!(char_at(g), Some('\u{200B}' | '\u{AD}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'))
+            });
+        }
+        let inside = if self.align == TextAlign::Justify {
+            glyphs.iter().filter(|g| matches!(char_at(g), Some(' ' | '\u{A0}'))).count() as u32
+        } else {
+            0
+        };
+        let width = clamp_len(ceil64(glyphs.iter().map(|g| g.advance).sum()));
+        let (anchor, base, _) = self.parent();
+        let kind = FragKind::Text { item: k, glyphs: range.start as u32..range.end as u32, spacing: 0.0 };
+        let frag = Fragment { kind, x: self.x, y: 0.0, width, height: clamp_len(m.ascent + m.descent) };
+        self.push(frag, Side { anchor, rel_y: base - m.ascent, before: self.spaces, inside });
+        self.x = clamp_len(self.x + width);
+        self.spaces += inside;
+    }
+
+    /// Starts inline box `k` on this line; `edge`: its start edge is here.
+    fn open(&mut self, k: u32, edge: bool) {
+        let ifc = self.ifc;
+        let Some(ItemKind::Open { style, metrics, .. }) = ifc.items.get(k as usize).map(|i| &i.kind) else {
+            return;
+        };
+        let e = edges(style, self.cb_w);
+        let [ml, bl, pl] = if edge { [e.margin[3].unwrap_or(0.0), e.border[3], e.padding[3]] } else { [0.0; 3] };
+        if ml != 0.0 || bl != 0.0 || pl != 0.0 {
+            self.content = true;
+        }
+        self.x = clamp_len(self.x + ml);
+        let (above, below) = half_leading(metrics);
+        let (anchor, base) = self.align(style.reset.vertical_align, above, below, metrics.line_height);
+        let rel_y = base - metrics.ascent - e.padding[0] - e.border[0];
+        let height = e.border[0] + e.padding[0] + metrics.ascent + metrics.descent + e.padding[2] + e.border[2];
+        let frag = Fragment { kind: FragKind::Box { item: k }, x: self.x, y: 0.0, width: 0.0, height: clamp_len(height) };
+        let frag = self.push(frag, Side { anchor, rel_y, before: self.spaces, inside: 0 });
+        self.x = clamp_len(self.x + bl + pl);
+        self.boxes.push(OpenBox { item: k, frag, anchor, base, m: *metrics, spaces: self.spaces });
+    }
+
+    /// Ends the innermost inline box; `edge`: its end edge is here.
+    fn close(&mut self, edge: bool) {
+        let Some(b) = self.boxes.pop() else { return };
+        let [mr, br, pr] = match self.ifc.items.get(b.item as usize).map(|i| &i.kind) {
+            Some(ItemKind::Open { style, .. }) if edge => side_edges(style, self.cb_w, true),
+            _ => [0.0; 3],
+        };
+        if mr != 0.0 || br != 0.0 || pr != 0.0 {
+            self.content = true;
+        }
+        self.x = clamp_len(self.x + pr + br);
+        self.end_box(&b);
+        self.x = clamp_len(self.x + mr);
+    }
+
+    fn end_box(&mut self, b: &OpenBox) {
+        if let Some(f) = self.frags.get_mut(b.frag as usize) {
+            f.width = clamp_len(self.x - f.x);
+        }
+        if let Some(s) = (b.frag as usize).checked_sub(self.f0).and_then(|i| self.side.get_mut(i)) {
+            s.inside = self.spaces.saturating_sub(b.spaces);
+        }
+    }
+
+    fn atomic(&mut self, id: BoxId) {
+        let [w, h, baseline] = self.sizes.get(self.atom).copied().unwrap_or_default();
+        self.atom += 1;
+        let b = self.tree.get(id);
+        // Floats are placed like inline-blocks at the top of the line (M3).
+        let va = if b.level == Level::Float { VerticalAlignC::Top } else { b.style.reset.vertical_align };
+        let (anchor, base) = self.align(va, baseline, h - baseline, own_line_height(&b.style));
+        self.content = true;
+        let frag = Fragment { kind: FragKind::Atomic(id), x: self.x, y: 0.0, width: w, height: h };
+        let frag = self.push(frag, Side { anchor, rel_y: base - baseline, before: self.spaces, inside: 0 });
+        self.atomics.push((id, frag));
+        self.x = clamp_len(self.x + w);
+    }
+
+    /// Height, alignment and final positions of the current line.
+    fn finish(&mut self, span: &Span, first: bool, last: bool) {
+        let indent = if first { self.indent } else { 0.0 };
+        let rest = self.cb_w - indent - self.x;
+        let mut dx = indent;
+        let mut spacing = 0.0;
+        if rest > 0.0 {
+            match self.align {
+                TextAlign::Start | TextAlign::Left => {}
+                TextAlign::End | TextAlign::Right => dx += rest,
+                TextAlign::Center => dx += floor64(rest / 2.0),
+                TextAlign::Justify => {
+                    if !span.forced && !last && self.spaces > 0 {
+                        spacing = rest / self.spaces as f32;
+                    }
+                }
+            }
+        }
+        let margin = |id: BoxId| self.tree.get(id).geo.margin;
+        if !self.content {
+            // An empty line takes no space (CSS 2.1 §9.4.2).
+            self.frags.truncate(self.f0);
+            for &(id, x, _) in &self.oofs {
+                let m = margin(id);
+                self.placed.push((id, clamp_len(dx + x + m[3]), clamp_len(self.y + m[0])));
+            }
+            return;
+        }
+
+        let root = self.anchors[0];
+        let (mut above, mut below) = (root.above, root.below);
+        for a in &self.anchors[1..] {
+            let h = a.above + a.below;
+            if h > above + below {
+                if a.bottom {
+                    above = h - below;
+                } else {
+                    below = h - above;
+                }
+            }
+        }
+        let height = clamp_len(above + below).max(0.0);
+        let baseline = clamp_len(self.y + above);
+        // Baseline of each anchor relative to the line's.
+        let shift = |a: &Anchor, n: usize| match n {
+            0 => 0.0,
+            _ if a.bottom => below - a.below,
+            _ => a.above - above,
+        };
+        for (f, s) in self.frags[self.f0..].iter_mut().zip(&self.side) {
+            let a = self.anchors.get(s.anchor as usize).map_or(0.0, |a| shift(a, s.anchor as usize));
+            f.x = clamp_len(f.x + dx + spacing * s.before as f32);
+            f.width = clamp_len(f.width + spacing * s.inside as f32);
+            f.y = clamp_len(baseline + a + s.rel_y);
+            if let FragKind::Text { spacing: sp, .. } = &mut f.kind {
+                *sp = spacing;
+            }
+        }
+        for &(id, frag) in &self.atomics {
+            let (f, m) = (&self.frags[frag as usize], margin(id));
+            self.placed.push((id, clamp_len(f.x + m[3]), clamp_len(f.y + m[0])));
+        }
+        for &(id, x, before) in &self.oofs {
+            let m = margin(id);
+            self.placed.push((id, clamp_len(dx + x + spacing * before as f32 + m[3]), clamp_len(self.y + m[0])));
+        }
+        self.lines.push(LineBox {
+            x: dx,
+            y: self.y,
+            width: clamp_len(self.x + spacing * self.spaces as f32),
+            height,
+            baseline,
+            frags: self.f0 as u32..self.frags.len() as u32,
+        });
+        self.y = clamp_len(self.y + height);
+    }
+}
