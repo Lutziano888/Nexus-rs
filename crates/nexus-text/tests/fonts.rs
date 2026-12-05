@@ -1,0 +1,100 @@
+use nexus_text::{testfont, Family, FontMetrics, Fonts};
+use rustybuzz::ttf_parser;
+
+fn statics() -> Fonts {
+    Fonts::from_static(&[testfont::test(), testfont::test_bold(), testfont::fallback()], "Test")
+}
+
+fn advance(face: &ttf_parser::Face, c: char) -> Option<u16> {
+    face.glyph_hor_advance(face.glyph_index(c)?)
+}
+
+#[test]
+fn testfont_parses() {
+    let face = ttf_parser::Face::parse(testfont::test(), 0).expect("test font parses");
+    assert_eq!(face.units_per_em(), 1000);
+    assert!(face.glyph_index('A').is_some());
+    assert!(face.glyph_index('\u{2022}').is_some());
+    assert!(face.glyph_index('Ж').is_none());
+    assert_eq!(advance(&face, 'A'), Some(1000));
+    assert_eq!(face.glyph_hor_advance(ttf_parser::GlyphId(0)), Some(1000));
+
+    let fb = ttf_parser::Face::parse(testfont::fallback(), 0).expect("fallback font parses");
+    assert_eq!(advance(&fb, 'Ж'), Some(500));
+    assert_eq!(advance(&fb, 'א'), Some(500));
+    assert!(fb.glyph_index('A').is_none());
+}
+
+#[test]
+fn families_resolve_case_insensitive() {
+    let mut f = statics();
+    let name = |f: &mut Fonts, fam: &[Family], w: u16| {
+        let g = f.group(fam, w, false);
+        f.face_name(f.primary(g)).to_owned()
+    };
+    assert_eq!(name(&mut f, &[Family::Name("tEsT")], 400), "Test-Regular");
+    assert_eq!(name(&mut f, &[Family::Name("Test")], 700), "Test-Bold");
+    assert_eq!(name(&mut f, &[Family::Name("Nope")], 400), "Test-Regular");
+    assert_eq!(name(&mut f, &[Family::Serif], 400), "Test-Regular");
+    assert_eq!(name(&mut f, &[Family::Name("Fallback"), Family::Name("Test")], 400), "Fallback-Regular");
+}
+
+#[test]
+fn metrics_scale_with_size() {
+    let mut f = statics();
+    let g = f.group(&[Family::Name("Test")], 400, false);
+    let m = f.metrics(f.primary(g), 10.0);
+    assert_eq!(m, FontMetrics { ascent: 8.0, descent: 2.0, line_gap: 0.0, x_height: 5.0 });
+    let zero = FontMetrics { ascent: 0.0, descent: 0.0, line_gap: 0.0, x_height: 0.0 };
+    assert_eq!(f.metrics(f.primary(g), f32::NAN), zero);
+    assert_eq!(f.metrics(f.primary(g), -3.0), zero);
+    assert_eq!(f.metrics(f.primary(g), 1e38).ascent, 8000.0);
+}
+
+#[test]
+fn groups_are_cached() {
+    let mut f = statics();
+    let a = f.group(&[Family::Name("Test"), Family::Serif], 400, false);
+    let loaded = f.loaded_faces();
+    let b = f.group(&[Family::Name("Test"), Family::Serif], 400, false);
+    assert_eq!(a, b);
+    assert_eq!(f.loaded_faces(), loaded);
+}
+
+#[test]
+fn empty_database_uses_last_resort() {
+    let mut f = Fonts::from_static(&[], "X");
+    let g = f.group(&[Family::Serif], 400, false);
+    assert_eq!(f.face_name(f.primary(g)), "Test-Regular");
+}
+
+#[cfg(windows)]
+#[test]
+fn system_defaults_match_chrome() {
+    let mut f = Fonts::system();
+    let mut name = |fam: &[Family], w: u16| {
+        let g = f.group(fam, w, false);
+        f.face_name(f.primary(g)).to_owned()
+    };
+    assert_eq!(name(&[Family::Serif], 400), "TimesNewRomanPSMT");
+    assert_eq!(name(&[Family::SansSerif], 400), "ArialMT");
+    assert_eq!(name(&[Family::Monospace], 400), "Consolas");
+    assert_eq!(name(&[Family::Name("times")], 400), "TimesNewRomanPSMT");
+    assert_eq!(name(&[Family::Name("Helvetica")], 400), "ArialMT");
+    assert_eq!(name(&[Family::Name("courier")], 400), "CourierNewPSMT");
+    assert_eq!(name(&[Family::Name("SEGOE UI")], 400), "SegoeUI");
+    assert_eq!(name(&[Family::Serif], 700), "TimesNewRomanPS-BoldMT");
+
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    let g = f.group(&[Family::Serif], 400, false);
+    let m = f.metrics(f.primary(g), 16.0);
+    assert!(close(m.ascent, 14.2578125), "{m:?}");
+    assert!(close(m.descent, 3.4609375), "{m:?}");
+    assert!(close(m.line_gap, 0.6796875), "{m:?}");
+    assert!(close(m.x_height, 7.15625), "{m:?}");
+    let g = f.group(&[Family::Monospace], 400, false);
+    let m = f.metrics(f.primary(g), 13.0);
+    assert!(close(m.ascent, 11.958984375), "{m:?}");
+    assert!(close(m.descent, 3.2626953125), "{m:?}");
+    assert!(close(m.line_gap, 0.0), "{m:?}");
+}

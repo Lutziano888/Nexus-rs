@@ -1,0 +1,311 @@
+//! Font database, family resolution and font metrics.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use fontdb::{Database, Query, Source, Stretch, Style, Weight};
+use rustybuzz::ttf_parser;
+
+use crate::{store, testfont};
+
+/// A list of faces for one `font-family` list, weight and style; the first is the primary font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GroupId(pub(crate) u32);
+
+/// A loaded font face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FaceId(pub(crate) u32);
+
+/// One entry of a `font-family` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Family<'a> {
+    Name(&'a str),
+    Serif,
+    SansSerif,
+    Monospace,
+    Cursive,
+    Fantasy,
+    SystemUi,
+}
+
+/// Unrounded metrics of a face at a font size, in px. `descent` is positive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_gap: f32,
+    pub x_height: f32,
+}
+
+/// Font sizes are clamped to this, like Blink's `kMaximumAllowedFontSize`.
+pub const MAX_FONT_SIZE: f32 = 10_000.0;
+
+/// A usable font size: not finite or not positive → 0, at most [`MAX_FONT_SIZE`].
+pub(crate) fn sanitize_size(size: f32) -> f32 {
+    if size.is_finite() && size > 0.0 { size.min(MAX_FONT_SIZE) } else { 0.0 }
+}
+
+/// Chrome's default fonts on Windows: serif, sans-serif, monospace, cursive, fantasy, system-ui.
+const SYSTEM_GENERICS: [&str; 6] = ["Times New Roman", "Arial", "Consolas", "Comic Sans MS", "Impact", "Segoe UI"];
+
+pub(crate) struct Face {
+    pub(crate) face: rustybuzz::Face<'static>,
+    name: String,
+    pub(crate) upem: f32,
+    /// Metrics in font units.
+    ascent: f32,
+    descent: f32,
+    line_gap: f32,
+    x_height: f32,
+}
+
+impl Face {
+    fn new(face: rustybuzz::Face<'static>, name: String) -> Face {
+        let upem = face.units_per_em().max(1) as f32;
+        let (ascent, descent, line_gap) = directwrite_metrics(&face);
+        let x_height = face.x_height().filter(|&x| x > 0).map_or(upem * 0.5, f32::from);
+        Face { face, name, upem, ascent, descent, line_gap, x_height }
+    }
+}
+
+/// Ascent, descent and line gap as DirectWrite reports them, which is what Chrome uses on
+/// Windows: the typographic values if the font asks for them, else usWinAscent/usWinDescent
+/// with the rest of the hhea line spacing as gap, else hhea.
+fn directwrite_metrics(face: &ttf_parser::Face) -> (f32, f32, f32) {
+    let hhea = face.tables().hhea;
+    let (ha, hd, hg) = (f32::from(hhea.ascender), -f32::from(hhea.descender), f32::from(hhea.line_gap));
+    match face.tables().os2 {
+        Some(os2) if os2.use_typographic_metrics() => (
+            f32::from(os2.typographic_ascender()),
+            -f32::from(os2.typographic_descender()),
+            f32::from(os2.typographic_line_gap()).max(0.0),
+        ),
+        Some(os2) if os2.windows_ascender() != 0 || os2.windows_descender() != 0 => {
+            let (wa, wd) = (f32::from(os2.windows_ascender()), -f32::from(os2.windows_descender()));
+            (wa, wd, ((ha + hd + hg) - (wa + wd)).max(0.0))
+        }
+        _ => (ha, hd, hg.max(0.0)),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Name(String),
+    Generic(u8),
+}
+
+/// Fonts of the system (or a fixed set for tests), with cached family groups and faces.
+pub struct Fonts {
+    pending: Option<JoinHandle<Database>>,
+    db: Database,
+    /// Family names for serif, sans-serif, monospace, cursive, fantasy, system-ui.
+    generics: [String; 6],
+    /// Lowercase family name → name as stored in the database.
+    names: HashMap<String, String>,
+    pub(crate) faces: Vec<Face>,
+    by_id: HashMap<fontdb::ID, FaceId>,
+    pub(crate) groups: Vec<Vec<FaceId>>,
+    group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
+}
+
+impl Fonts {
+    fn empty(generics: [String; 6]) -> Fonts {
+        Fonts {
+            pending: None,
+            db: Database::new(),
+            generics,
+            names: HashMap::new(),
+            faces: Vec::new(),
+            by_id: HashMap::new(),
+            groups: Vec::new(),
+            group_cache: HashMap::new(),
+        }
+    }
+
+    /// The installed fonts. The scan runs on a background thread; this returns at once and
+    /// the first query waits for it.
+    pub fn system() -> Fonts {
+        let mut fonts = Fonts::empty(SYSTEM_GENERICS.map(String::from));
+        let scan = std::thread::Builder::new().name("nexus-fonts".into()).spawn(|| {
+            let mut db = Database::new();
+            db.load_system_fonts();
+            db
+        });
+        match scan {
+            Ok(handle) => fonts.pending = Some(handle),
+            Err(_) => {
+                fonts.db.load_system_fonts();
+                fonts.finish();
+            }
+        }
+        fonts
+    }
+
+    /// Only the given fonts; every generic family means `default_family`.
+    pub fn from_static(fonts: &[&'static [u8]], default_family: &str) -> Fonts {
+        let mut f = Fonts::empty(std::array::from_fn(|_| default_family.to_owned()));
+        for &data in fonts {
+            f.db.load_font_source(Source::Binary(Arc::new(data)));
+        }
+        f.finish();
+        f
+    }
+
+    fn finish(&mut self) {
+        if self.db.is_empty() {
+            self.db.load_font_source(Source::Binary(Arc::new(testfont::test())));
+        }
+        for face in self.db.faces() {
+            for (name, _) in &face.families {
+                self.names.entry(name.to_lowercase()).or_insert_with(|| name.clone());
+            }
+        }
+    }
+
+    /// Waits for the background scan of [`Fonts::system`], if it is still running.
+    pub fn ready(&mut self) {
+        if let Some(handle) = self.pending.take() {
+            self.db = handle.join().unwrap_or_else(|_| Database::new());
+            self.finish();
+        }
+    }
+
+    /// The database name of `family`, if such a family is installed.
+    fn canonical(&self, family: &Family) -> Option<String> {
+        let wanted = match *family {
+            Family::Name(n) => n.trim(),
+            Family::Serif => &self.generics[0],
+            Family::SansSerif => &self.generics[1],
+            Family::Monospace => &self.generics[2],
+            Family::Cursive => &self.generics[3],
+            Family::Fantasy => &self.generics[4],
+            Family::SystemUi => &self.generics[5],
+        };
+        let lower = wanted.to_lowercase();
+        if let Some(name) = self.names.get(&lower) {
+            return Some(name.clone());
+        }
+        let alias = match lower.as_str() {
+            "times" => "times new roman",
+            "helvetica" => "arial",
+            "courier" => "courier new",
+            _ => return None,
+        };
+        self.names.get(alias).cloned()
+    }
+
+    /// The faces for a `font-family` list at `weight` (1–1000) and style.
+    pub fn group(&mut self, families: &[Family<'_>], weight: u16, italic: bool) -> GroupId {
+        self.ready();
+        let weight = weight.clamp(1, 1000);
+        let key: Vec<Key> = families
+            .iter()
+            .map(|f| match *f {
+                Family::Name(n) => Key::Name(n.trim().to_lowercase()),
+                Family::Serif => Key::Generic(0),
+                Family::SansSerif => Key::Generic(1),
+                Family::Monospace => Key::Generic(2),
+                Family::Cursive => Key::Generic(3),
+                Family::Fantasy => Key::Generic(4),
+                Family::SystemUi => Key::Generic(5),
+            })
+            .collect();
+        let cache_key = (key, weight, italic);
+        if let Some(&g) = self.group_cache.get(&cache_key) {
+            return g;
+        }
+
+        let mut faces = Vec::new();
+        for family in families {
+            if let Some(face) = self.canonical(family).and_then(|name| self.query(&name, weight, italic)) {
+                if !faces.contains(&face) {
+                    faces.push(face);
+                }
+            }
+        }
+        if faces.is_empty() {
+            let face = match self.canonical(&Family::Serif).and_then(|name| self.query(&name, weight, italic)) {
+                Some(face) => face,
+                None => match self.first_loadable() {
+                    Some(face) => face,
+                    None => self.last_resort(),
+                },
+            };
+            faces.push(face);
+        }
+
+        let g = GroupId(self.groups.len() as u32);
+        self.groups.push(faces);
+        self.group_cache.insert(cache_key, g);
+        g
+    }
+
+    fn query(&mut self, family: &str, weight: u16, italic: bool) -> Option<FaceId> {
+        let query = Query {
+            families: &[fontdb::Family::Name(family)],
+            weight: Weight(weight),
+            stretch: Stretch::Normal,
+            style: if italic { Style::Italic } else { Style::Normal },
+        };
+        let id = self.db.query(&query)?;
+        self.load(id)
+    }
+
+    fn first_loadable(&mut self) -> Option<FaceId> {
+        let ids: Vec<fontdb::ID> = self.db.faces().map(|f| f.id).collect();
+        ids.into_iter().find_map(|id| self.load(id))
+    }
+
+    /// The built-in test font, used when no installed font can be loaded.
+    fn last_resort(&mut self) -> FaceId {
+        let ids = self.db.load_font_source(Source::Binary(Arc::new(testfont::test())));
+        ids.first().and_then(|&id| self.load(id)).expect("built-in font loads")
+    }
+
+    /// Loads face `id` once; later calls return the same [`FaceId`].
+    pub(crate) fn load(&mut self, id: fontdb::ID) -> Option<FaceId> {
+        if let Some(&face) = self.by_id.get(&id) {
+            return Some(face);
+        }
+        let (source, index) = self.db.face_source(id)?;
+        let data = match source {
+            Source::Binary(data) => store::leak(data),
+            Source::File(path) | Source::SharedFile(path, _) => {
+                let db = &mut self.db;
+                // SAFETY: the file is mapped read-only. Like every program that maps font
+                // files, we accept that a font replaced while mapped may read inconsistently.
+                store::file(&path, || unsafe { db.make_shared_face_data(id) }.map(|(data, _)| data))?
+            }
+        };
+        let face = rustybuzz::Face::from_slice(data, index)?;
+        let name = self.db.face(id).map(|info| info.post_script_name.clone()).unwrap_or_default();
+        let fid = FaceId(self.faces.len() as u32);
+        self.faces.push(Face::new(face, name));
+        self.by_id.insert(id, fid);
+        Some(fid)
+    }
+
+    /// The primary (first) face of `group`.
+    pub fn primary(&self, group: GroupId) -> FaceId {
+        self.groups[group.0 as usize][0]
+    }
+
+    /// Metrics of `face` at `size` px (clamped to [0, [`MAX_FONT_SIZE`]]).
+    pub fn metrics(&self, face: FaceId, size: f32) -> FontMetrics {
+        let f = &self.faces[face.0 as usize];
+        let s = sanitize_size(size);
+        let px = |units: f32| units * s / f.upem;
+        FontMetrics { ascent: px(f.ascent), descent: px(f.descent), line_gap: px(f.line_gap), x_height: px(f.x_height) }
+    }
+
+    /// PostScript name of `face`.
+    pub fn face_name(&self, face: FaceId) -> &str {
+        &self.faces[face.0 as usize].name
+    }
+
+    /// Number of faces loaded so far.
+    pub fn loaded_faces(&self) -> usize {
+        self.faces.len()
+    }
+}
