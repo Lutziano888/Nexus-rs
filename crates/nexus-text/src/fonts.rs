@@ -49,6 +49,34 @@ pub(crate) fn sanitize_size(size: f32) -> f32 {
 /// Chrome's default fonts on Windows: serif, sans-serif, monospace, cursive, fantasy, system-ui.
 const SYSTEM_GENERICS: [&str; 6] = ["Times New Roman", "Arial", "Consolas", "Comic Sans MS", "Impact", "Segoe UI"];
 
+/// Families tried, in order, for characters no font of a group covers (Windows).
+const SYSTEM_FALLBACK: &[&str] = &[
+    "Segoe UI",
+    "Segoe UI Symbol",
+    "Segoe UI Emoji",
+    "Microsoft YaHei",
+    "Yu Gothic",
+    "Malgun Gothic",
+    "Nirmala UI",
+    "Leelawadee UI",
+    "Ebrima",
+    "Gadugi",
+    "Segoe UI Historic",
+    "Microsoft Himalaya",
+    "Mongolian Baiti",
+    "Myanmar Text",
+    "Sylfaen",
+];
+
+/// The per-character font choice cache holds at most this many entries.
+const CHAR_CACHE_LIMIT: usize = 4096;
+
+pub(crate) struct Group {
+    pub(crate) faces: Vec<FaceId>,
+    weight: u16,
+    italic: bool,
+}
+
 pub(crate) struct Face {
     pub(crate) face: rustybuzz::Face<'static>,
     name: String,
@@ -105,12 +133,18 @@ pub struct Fonts {
     names: HashMap<String, String>,
     pub(crate) faces: Vec<Face>,
     by_id: HashMap<fontdb::ID, FaceId>,
-    pub(crate) groups: Vec<Vec<FaceId>>,
+    pub(crate) groups: Vec<Group>,
     group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
+    /// Families for characters a group does not cover, in order.
+    fallback_names: Vec<String>,
+    /// Resolved fallback faces per (weight, italic).
+    fallback_faces: HashMap<(u16, bool), Vec<FaceId>>,
+    char_cache: HashMap<(GroupId, char), FaceId>,
+    pub(crate) shaper: crate::shape::Shaper,
 }
 
 impl Fonts {
-    fn empty(generics: [String; 6]) -> Fonts {
+    fn empty(generics: [String; 6], fallback_names: Vec<String>) -> Fonts {
         Fonts {
             pending: None,
             db: Database::new(),
@@ -120,13 +154,17 @@ impl Fonts {
             by_id: HashMap::new(),
             groups: Vec::new(),
             group_cache: HashMap::new(),
+            fallback_names,
+            fallback_faces: HashMap::new(),
+            char_cache: HashMap::new(),
+            shaper: Default::default(),
         }
     }
 
     /// The installed fonts. The scan runs on a background thread; this returns at once and
     /// the first query waits for it.
     pub fn system() -> Fonts {
-        let mut fonts = Fonts::empty(SYSTEM_GENERICS.map(String::from));
+        let mut fonts = Fonts::empty(SYSTEM_GENERICS.map(String::from), SYSTEM_FALLBACK.iter().map(|&s| s.to_owned()).collect());
         let scan = std::thread::Builder::new().name("nexus-fonts".into()).spawn(|| {
             let mut db = Database::new();
             db.load_system_fonts();
@@ -144,11 +182,18 @@ impl Fonts {
 
     /// Only the given fonts; every generic family means `default_family`.
     pub fn from_static(fonts: &[&'static [u8]], default_family: &str) -> Fonts {
-        let mut f = Fonts::empty(std::array::from_fn(|_| default_family.to_owned()));
+        let mut f = Fonts::empty(std::array::from_fn(|_| default_family.to_owned()), Vec::new());
         for &data in fonts {
             f.db.load_font_source(Source::Binary(Arc::new(data)));
         }
         f.finish();
+        for face in f.db.faces() {
+            if let Some((name, _)) = face.families.first() {
+                if !f.fallback_names.contains(name) {
+                    f.fallback_names.push(name.clone());
+                }
+            }
+        }
         f
     }
 
@@ -236,7 +281,7 @@ impl Fonts {
         }
 
         let g = GroupId(self.groups.len() as u32);
-        self.groups.push(faces);
+        self.groups.push(Group { faces, weight, italic });
         self.group_cache.insert(cache_key, g);
         g
     }
@@ -288,7 +333,53 @@ impl Fonts {
 
     /// The primary (first) face of `group`.
     pub fn primary(&self, group: GroupId) -> FaceId {
-        self.groups[group.0 as usize][0]
+        self.groups[group.0 as usize].faces[0]
+    }
+
+    fn covers(&self, face: FaceId, ch: char) -> bool {
+        self.faces[face.0 as usize].face.glyph_index(ch).is_some()
+    }
+
+    /// The face that draws `ch` for `group`: the first face of the group that covers it,
+    /// else the first fallback face that does, else the primary face (`.notdef`).
+    pub(crate) fn face_for_char(&mut self, group: GroupId, ch: char) -> FaceId {
+        let primary = self.primary(group);
+        if self.covers(primary, ch) {
+            return primary;
+        }
+        if let Some(&face) = self.char_cache.get(&(group, ch)) {
+            return face;
+        }
+        let g = &self.groups[group.0 as usize];
+        let (weight, italic) = (g.weight, g.italic);
+        let in_group = g.faces.iter().copied().find(|&f| self.covers(f, ch));
+        let face = match in_group {
+            Some(face) => face,
+            None => {
+                let fallback = self.fallback_faces(weight, italic);
+                fallback.into_iter().find(|&f| self.covers(f, ch)).unwrap_or(primary)
+            }
+        };
+        if self.char_cache.len() >= CHAR_CACHE_LIMIT {
+            self.char_cache.clear();
+        }
+        self.char_cache.insert((group, ch), face);
+        face
+    }
+
+    fn fallback_faces(&mut self, weight: u16, italic: bool) -> Vec<FaceId> {
+        if let Some(faces) = self.fallback_faces.get(&(weight, italic)) {
+            return faces.clone();
+        }
+        let mut faces = Vec::new();
+        for name in self.fallback_names.clone() {
+            let found = self.canonical(&Family::Name(&name)).and_then(|n| self.query(&n, weight, italic));
+            if let Some(face) = found.filter(|f| !faces.contains(f)) {
+                faces.push(face);
+            }
+        }
+        self.fallback_faces.insert((weight, italic), faces.clone());
+        faces
     }
 
     /// Metrics of `face` at `size` px (clamped to [0, [`MAX_FONT_SIZE`]]).
