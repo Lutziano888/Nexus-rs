@@ -18,7 +18,7 @@
 - Neue Abhängigkeiten genau so: `fontdb = { version = "0.24.0", default-features = false, features = ["std", "fs", "memmap"] }`, `rustybuzz = "0.20.1"`, `unicode-script = "0.5.9"`, `unicode-linebreak = "0.1.5"`. Kein swash und kein unicode-bidi in M3.
 - Standardschriften (Spec §9): serif = Times New Roman, sans-serif = Arial, monospace = Consolas. Startschrift `serif` 16px.
 - Kein rekursiver Abstieg über den DOM-Baum. Rekursion über Boxen gibt es nur innerhalb von `nexus_layout::layout`, das auf einem eigenen Thread mit 64 MiB Stack läuft. Der Box-Baum ist höchstens 512 Boxen tief.
-- Eine kaputte Seite führt nie zu Panic, NaN oder Endlosschleife. Jede Länge im Layout ist endlich und auf ±33 554 428 px begrenzt.
+- Eine kaputte Seite führt nie zu Panic, NaN oder Endlosschleife. Jede Länge im Layout ist endlich und auf ±33 554 428 px begrenzt. Schriftgrößen werden in `nexus-text` (`metrics`, `shape`) und in `LineMetrics` auf [0, 10 000] begrenzt (wie Blinks `kMaximumAllowedFontSize`), nicht endlich → 0.
 - Tests hängen nicht von installierten Schriften ab. Sie nutzen die eingebauten Testschriften. Nur Tests mit `#[cfg(windows)]` prüfen echte Systemschriften gegen Chrome-Werte.
 - Keine Debug-Ausgaben auf stdout in Bibliotheks-Crates.
 - RAM-Ziel: unter 80 MB pro Korpus-Seite (Spec §6). Schriftdateien werden gemappt, nicht kopiert.
@@ -27,9 +27,9 @@
 ## Review Focus
 
 1. **Riesiger unumbrechbarer Text:** 100 000 × `a` ohne Leerzeichen, danach 20 000 × `b `. Laufzeit linear, das lange Wort läuft über, die übrigen Zeilen brechen normal. Getestet in Task 6 (`huge_unbreakable_text_is_linear`, 4001 Zeilen).
-2. **Tiefe Verschachtelung:** 5000 verschachtelte `<div>` bzw. `<span>` und 600 verschachtelte Inline-Blöcke auf einem Thread mit 1 MB Stack. Kein Stack-Overflow, das innerste `x` erscheint. Getestet in Task 4, 5 und 7.
+2. **Tiefe Verschachtelung:** 5000 verschachtelte `<div>` bzw. `<span>` und 600 verschachtelte Inline-Blöcke auf einem Thread mit 1 MB Stack. Kein Stack-Overflow, das innerste `x` erscheint. Offene Inline-Boxen verwaltet das Inline-Layout mit einem eigenen Stack, nicht rekursiv. Getestet in Task 4, 5, 6 und 7.
 3. **Text, den keine Schrift kann, leerer Text, Schriftgröße 0/NaN/negativ:** `.notdef` mit endlicher Breite, keine Panik, kein NaN. Getestet in Task 3.
-4. **Extreme CSS-Werte:** `width:1e30px`, `height:1e40px`, große negative Margins, `line-height:0`, `letter-spacing:-1000px`, `font-size:0`, Breite 0. Die Geometrie bleibt endlich, das Layout kommt voran. Getestet in Task 5 und 6.
+4. **Extreme CSS-Werte:** `width:1e30px`, `height:1e40px`, große negative Margins, `line-height:0`, `letter-spacing:-1000px`, `font-size:0` und `font-size:1e38px`, Breite 0. Die Geometrie bleibt endlich, das Layout kommt voran. Getestet in Task 5 und 6.
 5. **Gemischte `white-space`-Modi:** `pre` mit Tabs und CR/LF, `nowrap` innerhalb von `normal`, `pre-wrap`, `pre-line`, `<br>` mit Leerzeichen davor und danach. Getestet in Task 4 und 6.
 
 ## Entscheidungen des Planers (gelten für alle Tasks)
@@ -37,6 +37,7 @@
 - **Bidi:** Keine Umordnung. RTL-Läufe (Hebräisch, Arabisch) werden RTL geshapt, ihre Glyphen in logischer Reihenfolge gespeichert, die Lauf-Reihenfolge bleibt logisch. unicode-bidi kommt später.
 - **Shaping pro Text-Item:** Über Elementgrenzen hinweg wird nicht geshapt (kein Kerning zwischen `<b>A</b>V`).
 - **Zeilenmetriken:** Nur die erste (primäre) Schrift einer Familienliste bestimmt Ascent, Descent und `line-height: normal`. Fallback-Schriften ändern die Zeilenhöhe nicht.
+- **Schriftmetriken wie DirectWrite (Chrome unter Windows):** Ascent = OS/2 `usWinAscent`, Descent = `usWinDescent`, Line-Gap = max(0, (hhea-Ascender − hhea-Descender + hhea-LineGap) − (usWinAscent + usWinDescent)). Mit gesetztem `USE_TYPO_METRICS`-Bit die sTypo-Werte, ohne OS/2-Tabelle die hhea-Werte. Gemessen: Consolas 13 px Span 15 (hhea gäbe 13), Calibri 16 px Zeile 19 (hhea gäbe 20), Yu Gothic 16 px Zeile 26 / Span 21.
 - **Blink-Rundung:** Ascent, Descent und Line-Gap werden einzeln auf ganze px gerundet; `normal` = Summe. Textbreiten in Fragmenten werden auf 1/64 px aufgerundet, Zentrier-Versätze auf 1/64 px abgerundet.
 - **`ex`/`ch`:** bleiben `0.5em` (Entscheidung aus M2), obwohl jetzt Metriken da wären. Die Kaskade läuft vor dem Schriftladen.
 - **`min()`/`max()`/`clamp()` mit Prozent:** bleiben in M3 wie in M2 (0 bzw. `auto`). Im Korpus nutzt das nur die Nachrichtenseite an wenigen Stellen.
@@ -46,7 +47,8 @@
 - **`position: absolute/fixed`** liegt an der statischen Position (Shrink-to-fit), `top/left/right/bottom` werden bis M7 ignoriert. `position: relative` verschiebt nur Block- und atomare Boxen, keine Inline-Elemente.
 - **Tabellen, Flex, Grid** sind bis M7–M9 Block-Boxen und BFC-Wurzeln. `display: table`/`inline-table` mit `width: auto` bekommt Shrink-to-fit-Breite. `table-column(-group)` erzeugt keine Box.
 - **Tiefenlimit:** Ab Box-Tiefe 512 werden Elemente wie `display: contents` behandelt; ihr Inhalt fließt in die tiefste Box.
-- **CR (U+000D)** wird wie ein Leerzeichen behandelt (CSS Text 3 §4.1).
+- **CR (U+000D)** direkt vor LF fällt weg (CRLF = ein Zeilenumbruch); sonst wird CR wie ein Leerzeichen behandelt (CSS Text 3 §4.1).
+- **Marker-Text** (`::marker`) hat wie in Chrome `white-space: pre`: das Leerzeichen in `"• "` und `"3. "` bleibt erhalten, auch am Ende des Marker-IFC.
 
 ## Chrome-Referenzwerte (Chrome, Windows 11, 1280 × 800, gemessen am 2026-12-05)
 
@@ -74,8 +76,9 @@ Diese Werte prüft die Messseite in Task 8 automatisch; die `#[cfg(windows)]`-Te
 | `pre` 3 Zeilen Consolas 13 | 45 |
 | 50 px breit: `nowrap` „aaa bbb ccc ddd“ / normal / langes Wort + „b“ | 18 / 36 / 36 |
 | Margins 20 und 30 zwischen Geschwistern | 30 |
+| Consolas 13 Zeile / Span · Calibri 16 Zeile / Span · Yu Gothic 16 Zeile / Span (y + 2) | 15 / 15 · 19 / 19 · 26 / 21 |
 
-Abgeleitete Regeln: `line-height: normal` = round(hhea-Ascent) + round(Descent) + round(LineGap); Inhaltsbereich einer Inline-Box = round(Ascent) + round(Descent); halbes Leading oben = `floor(L/2)`, unten = `L − floor(L/2)` mit L = line-height − Inhaltsbereich; `super` hebt um `floor64(eltern_fs/3 + 1)`, `sub` senkt um `floor64(eltern_fs/5 + 1)` (floor64 = auf 1/64 px abrunden).
+Abgeleitete Regeln: `line-height: normal` = round(Ascent) + round(Descent) + round(LineGap) mit den DirectWrite-Metriken (siehe Entscheidungen); Inhaltsbereich einer Inline-Box = round(Ascent) + round(Descent); halbes Leading oben = `floor(L/2)`, unten = `L − floor(L/2)` mit L = line-height − Inhaltsbereich; `super` hebt um `floor64(eltern_fs/3 + 1)`, `sub` senkt um `floor64(eltern_fs/5 + 1)` (floor64 = auf 1/64 px abrunden).
 
 ## Dateistruktur
 
@@ -234,7 +237,7 @@ git add -A && git commit -m "feat(css): presentational hints from HTML attribute
   - `fn group(&mut self, families: &[Family<'_>], weight: u16, italic: bool) -> GroupId` (zwischengespeichert, gleiche Eingabe → gleiche Id).
   - `fn primary(&self, group: GroupId) -> FaceId`; `fn metrics(&self, face: FaceId, size: f32) -> FontMetrics`; `fn face_name(&self, face: FaceId) -> &str` (PostScript-Name); `fn loaded_faces(&self) -> usize`.
   - `#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub struct GroupId(u32)`, ebenso `FaceId(u32)`.
-  - `#[derive(Clone, Copy, Debug, PartialEq)] pub struct FontMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, pub x_height: f32 }` (ungerundet, `descent` positiv, `x_height` aus OS/2 oder 0.5 em).
+  - `#[derive(Clone, Copy, Debug, PartialEq)] pub struct FontMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, pub x_height: f32 }` (ungerundet, `descent` positiv, Quelle wie DirectWrite – siehe Entscheidungen des Planers –, `x_height` aus OS/2 `sxHeight` oder 0.5 em; `size` auf [0, 10 000] begrenzt, nicht endlich → 0).
   - `pub mod testfont`: `build(family: &str, postscript: &str, weight: u16, italic: bool, ranges: &[(u32, u32)], advance_em: f32) -> Vec<u8>`; `test()`, `test_bold()`, `fallback() -> &'static [u8]` (je einmal gebaut, `OnceLock`).
 
 Auflösung einer Familie: Kleinbuchstaben-Map (alle Familiennamen der Datenbank → kanonischer Name), dann Aliasse `times` → Times New Roman, `helvetica` → Arial, `courier` → Courier New. Generisch: serif → Times New Roman, sans-serif → Arial, monospace → Consolas, cursive → Comic Sans MS, fantasy → Impact, system-ui → Segoe UI. Dann `fontdb::Query` mit Gewicht und Stil (fontdb wählt nach CSS-Regeln innerhalb der Familie). Eine Gruppe enthält die gefundenen Schriften ohne Doppelte, in Reihenfolge. Findet sich keine: serif, dann die erste Schrift der Datenbank, und bei leerer Datenbank `testfont::test()` als Notfall-Schrift.
@@ -274,7 +277,8 @@ fn statics() -> Fonts { Fonts::from_static(&[testfont::test(), testfont::test_bo
     /* Fonts::system(): Serif → "TimesNewRomanPSMT", SansSerif → "ArialMT", Monospace → "Consolas",
        Name("times") → "TimesNewRomanPSMT", Name("Helvetica") → "ArialMT", Name("courier") → "CourierNewPSMT",
        Name("SEGOE UI") → "SegoeUI", Serif 700 → "TimesNewRomanPS-BoldMT";
-       metrics(Times, 16): ascent 14.2578125, descent 3.4609375, line_gap 0.6796875, x_height 7.15625 (je ±1e-4) */
+       metrics(Times, 16): ascent 14.2578125, descent 3.4609375, line_gap 0.6796875, x_height 7.15625 (je ±1e-4);
+       metrics(Consolas, 13): ascent 11.958984375, descent 3.2626953125, line_gap 0 (DirectWrite, nicht hhea) */
 }
 ```
 
@@ -330,7 +334,7 @@ Shaping pro Lauf: `UnicodeBuffer::push_str`, `guess_segment_properties`, `ShapeP
 #[test] fn notdef_for_uncovered() { /* "\u{4E00}" → 1 Glyphe, id 0, Breite 10, Lauf-Schrift "Test-Regular" */ }
 #[test] fn degenerate_inputs() {
     /* "" → keine Läufe; Größe 0, NaN, -5 → alle Breiten 0; letter_spacing NaN → wie 0;
-       Größe 1e30 → alle Werte endlich; "\u{200B}" → Breite 0 */
+       Größe 1e38 → wie 10 000 (jede Breite 10 000); "\u{200B}" → Breite 0 */
 }
 #[test] fn rtl_runs_keep_logical_order() {
     /* "a\u{5D0}\u{5D1}\u{5D2}\u{5D3}" → Lauf 2 rtl == true, Cluster [1,3,5,7], Breiten je 5 */
@@ -394,11 +398,11 @@ Aufbau (iterativ mit eigenem Stack, kein rekursiver Abstieg):
 - Floats und OOF-Boxen landen immer als Item im aktuellen IFC (Float als `Atomic`, OOF als `OutOfFlow`), außer OOF direkt in einem Block ohne offenen Inline-Inhalt: dann Block-Kind mit `Level::OutOfFlow`.
 - Block-Kind in einem Container mit Inline-Inhalt → der bisherige Inline-Inhalt wird zu einer anonymen Block-Box. Block innerhalb eines Inline-Elements → alle offenen Inline-Elemente werden mit `Close { cont: true }` geschlossen, der Block folgt als Geschwister, danach öffnen sie mit `Open { cont: true }` neu.
 - Ein IFC, der nur kollabierbaren Leerraum enthält, entfällt. Enthält er außer Leerraum nur Floats und OOF-Items, entfällt der Leerraum.
-- Whitespace (CSS Text 3 Phase I) über Elementgrenzen hinweg im selben IFC: `normal`/`nowrap` kollabieren Leerzeichen, Tabs, Zeilenumbrüche und CR zu einem Leerzeichen; `pre`/`pre-wrap`/`break-spaces` behalten Leerzeichen und machen aus `\n` ein `Break`-Item; `pre-line` kollabiert Leerzeichen, behält `\n` und entfernt Leerzeichen um sie herum. Kollabierbarer Leerraum am IFC-Anfang und nach einem `Break` fällt weg, am IFC-Ende beim Abschluss. Tabs in erhaltendem Leerraum → Leerzeichen bis zur nächsten Spalte, die ein Vielfaches von 8 ist (Spalte zählt ab letztem `Break`). `Break`-Items stehen als `\n` im Text.
+- Whitespace (CSS Text 3 Phase I) über Elementgrenzen hinweg im selben IFC: CR direkt vor LF fällt zuerst weg; `normal`/`nowrap` kollabieren Leerzeichen, Tabs, Zeilenumbrüche und CR zu einem Leerzeichen; `pre`/`pre-wrap`/`break-spaces` behalten Leerzeichen und machen aus `\n` ein `Break`-Item; `pre-line` kollabiert Leerzeichen, behält `\n` und entfernt Leerzeichen um sie herum. Kollabierbarer Leerraum am IFC-Anfang und nach einem `Break` fällt weg, am IFC-Ende beim Abschluss. Tabs in erhaltendem Leerraum → Leerzeichen bis zur nächsten Spalte, die ein Vielfaches von 8 ist (Spalte zählt ab letztem `Break`). `Break`-Items stehen als `\n` im Text.
 - `text-transform` nach dem Kollabieren: uppercase/lowercase pro Zeichen; capitalize: Buchstabe nach Nicht-Buchstabe/Ziffer (oder am IFC-Anfang) groß.
 - `<br>` → `Break` mit den Metriken des br; `<wbr>` → Text `\u{200B}`; atomare Boxen → `\u{FFFC}` im Text; OOF → Item der Länge 0.
 - `::before`/`::after` aus `StyleMap::before/after`: Inhalt = verbundene `ContentC::Items`; Inline als Open/Close mit `Source::Before/After`, Block als Block-Box.
-- Listen: `display: list-item` mit `list-style-type` ≠ none bekommt einen Marker. Zähler pro Listen-Besitzer (nächstes Vorfahren-`ol`/`ul`/`menu`/`dir`, sonst Elternelement): Start 1, `ol start`, `reversed` (Start = Anzahl der `li`-Kinder, rückwärts), `li value` setzt den Wert für dieses und die folgenden. Texte: disc `"• "`, circle `"◦ "`, square `"▪ "`, decimal `"3. "`, lower/upper-alpha `"ab. "`/`"AB. "` (bijektive Basis 26), lower/upper-roman `"iv. "`/`"IV. "` (bis 3999, darüber dezimal). `outside` → eigene Box mit `Source::Marker`, `Level::Marker`, eigenem IFC, im Feld `marker` der li-Box; `inside` → Text am Anfang des li-IFC.
+- Listen: `display: list-item` mit `list-style-type` ≠ none bekommt einen Marker. Zähler pro Listen-Besitzer (nächstes Vorfahren-`ol`/`ul`/`menu`/`dir`, sonst Elternelement): Start 1, `ol start`, `reversed` (Start = Anzahl der `li`-Kinder, rückwärts), `li value` setzt den Wert für dieses und die folgenden. Texte: disc `"• "`, circle `"◦ "`, square `"▪ "`, decimal `"3. "`, lower/upper-alpha `"ab. "`/`"AB. "` (bijektive Basis 26), lower/upper-roman `"iv. "`/`"IV. "` (bis 3999, darüber dezimal). `outside` → eigene Box mit `Source::Marker`, `Level::Marker`, eigenem IFC, im Feld `marker` der li-Box; `inside` → Text am Anfang des li-IFC. Marker-Text wird wie `white-space: pre` behandelt (nichts kollabiert oder abgeschnitten).
 - Anonyme Boxen: Stil = vererbter Teil des Elternstils + ein einmal pro Aufbau erzeugtes `Arc<ResetStyle>` mit `display: block`.
 - Shaping: Jedes Text-Item wird beim Abschluss des IFC mit `Fonts::shape` geshapt. Gruppe und `LineMetrics` werden pro `Arc<InheritedStyle>` (Zeiger) gemerkt.
 
@@ -560,7 +564,7 @@ für jedes Kind c:
     strut.add(c.margin_top)
     r = layout(c)                       // rekursiv
     wenn c erstes-Kind-kollabiert: strut.merge(r.top_strut)
-    wenn r.collapsed_through: strut.add(c.margin_bottom); strut.merge(r.bottom_strut); weiter (Cursor bleibt)
+    wenn r.collapsed_through: c.y = cursor + strut.sum(); strut.add(c.margin_bottom); strut.merge(r.bottom_strut); weiter (Cursor bleibt)
     wenn noch kein Inhalt und box kollabiert mit erstem Kind: top_strut = strut; c.y = 0
     sonst: c.y = cursor + strut.sum()
     cursor = c.y + border_box_höhe(c); strut = Strut(c.margin_bottom) + r.bottom_strut (falls c letztes-Kind-kollabiert)
@@ -608,6 +612,7 @@ Ablauf:
 - `text-align`: start/left 0; end/right Rest; center `floor64(Rest/2)`; justify verteilt den Rest auf die Leerzeichen der Zeile (nicht auf der letzten Zeile und nicht vor einem `Break`); Rest < 0 → wie start.
 - Text-Fragment pro (Text-Item ∩ Zeile): Breite = `ceil64(Summe)`, Höhe = A + D, y = Grundlinie − A. Box-Fragment pro (Inline-Element ∩ Zeile).
 - Höhe des Containers = Summe der gespeicherten Zeilenhöhen.
+- Offene Inline-Boxen (Open/Close, beliebig tief) werden mit einem eigenen `Vec`-Stack verwaltet, nie rekursiv.
 
 - [ ] **Step 1: Failing tests schreiben**
 
@@ -655,7 +660,10 @@ Ablauf:
 }
 #[test] fn extreme_spacing_and_sizes_progress() {
     /* width:50px;letter-spacing:-1000px "aaa bbb" → ≥ 1 Zeile, alle Werte endlich;
-       font-size:0 "abc" → h 0; line-height:1e30px → endlich */
+       font-size:0 "abc" → h 0; line-height:1e30px → endlich; font-size:1e38px "abc" → alle Rechtecke endlich */
+}
+#[test] fn deep_inline_nesting_on_small_stack() {
+    /* Thread mit 1 MB Stack: 5000 verschachtelte <span>, innen "x" → build + layout laufen durch, äußerstes span (0,0,10,10) */
 }
 #[test] fn mixed_white_space_modes() {
     /* width:60px "aa <span style=\"white-space:pre\">b   b</span> cc" → ["aa","b   b","cc"];
