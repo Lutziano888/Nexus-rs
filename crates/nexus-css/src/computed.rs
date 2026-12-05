@@ -9,7 +9,7 @@ use crate::properties::{
     BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
     ListStyleType, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex,
 };
-use crate::values::{Rgba, F32, LP};
+use crate::values::{Color, Rgba, F32, LP};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SizeC {
@@ -91,7 +91,8 @@ pub struct ResetStyle {
     pub padding: [LP; 4],
     pub border_width: [F32; 4],
     pub border_style: [BorderStyle; 4],
-    pub border_color: [Rgba; 4],
+    /// Kept as specified (`currentcolor` stays a keyword); see [`ComputedStyle::border_color`].
+    pub border_color: [Color; 4],
     pub border_radius: [LP; 4],
     pub background_color: Rgba,
     pub overflow_x: Overflow,
@@ -155,7 +156,7 @@ impl ResetStyle {
             padding: [LP::ZERO; 4],
             border_width: [F32(3.0); 4],
             border_style: [BorderStyle::None; 4],
-            border_color: [Rgba::BLACK; 4],
+            border_color: [Color::CurrentColor; 4],
             border_radius: [LP::ZERO; 4],
             background_color: Rgba::TRANSPARENT,
             overflow_x: Overflow::Visible,
@@ -170,8 +171,69 @@ impl ResetStyle {
     }
 }
 
-/// Resolved custom properties (`--name` → value text), inherited.
-pub type CustomProps = HashMap<Arc<str>, Arc<str>>;
+/// Resolved custom properties (`--name` → value text), inherited. A map derived from a
+/// shared base stores only its own changes, so the many slightly different maps of a page
+/// (an inline `--x` on many elements, say) do not each copy every inherited property.
+#[derive(Debug, Default)]
+pub struct CustomProps {
+    /// Shared properties; a base has no base itself, so a lookup takes at most two steps.
+    base: Option<Arc<CustomProps>>,
+    /// Changes on top of `base`; `None` unsets a property.
+    own: HashMap<Arc<str>, Option<Arc<str>>>,
+}
+
+impl CustomProps {
+    /// Value of the custom property `name`.
+    pub fn get(&self, name: &str) -> Option<&Arc<str>> {
+        match self.own.get(name) {
+            Some(v) => v.as_ref(),
+            None => self.base.as_deref()?.own.get(name)?.as_ref(),
+        }
+    }
+
+    /// Every property that has a value, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<str>)> + '_ {
+        let base = self.base.iter().flat_map(|b| b.own.iter()).filter(|(k, _)| !self.own.contains_key(&***k));
+        self.own.iter().chain(base).filter_map(|(k, v)| Some((k, v.as_ref()?)))
+    }
+
+    /// Every property value, in no particular order.
+    pub fn values(&self) -> impl Iterator<Item = &Arc<str>> + '_ {
+        self.iter().map(|(_, v)| v)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.iter().next().is_none()
+    }
+
+    /// Entries stored by this map itself, not counting its base.
+    pub fn stored(&self) -> usize {
+        self.own.len()
+    }
+
+    /// The shared map this one is derived from.
+    pub fn base(&self) -> Option<&Arc<CustomProps>> {
+        self.base.as_ref()
+    }
+
+    /// `parent` with `changes` applied (`None` unsets).
+    pub(crate) fn derive(parent: Option<&Arc<CustomProps>>, changes: Vec<(Arc<str>, Option<Arc<str>>)>) -> CustomProps {
+        match parent {
+            None => CustomProps { base: None, own: changes.into_iter().filter(|(_, v)| v.is_some()).collect() },
+            Some(p) if p.base.is_none() => CustomProps { base: Some(p.clone()), own: changes.into_iter().collect() },
+            Some(p) => {
+                let mut own = p.own.clone();
+                own.extend(changes);
+                CustomProps { base: p.base.clone(), own }
+            }
+        }
+    }
+
+    /// The same properties, stored without a base.
+    pub(crate) fn flatten(&self) -> CustomProps {
+        CustomProps { base: None, own: self.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect() }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ComputedStyle {
@@ -208,6 +270,11 @@ fn fmt_color(c: Rgba) -> String {
 impl ComputedStyle {
     pub fn initial() -> Self {
         ComputedStyle { inherited: Arc::new(InheritedStyle::initial()), reset: Arc::new(ResetStyle::initial()), custom: None }
+    }
+
+    /// Used border color of `side` (0 = top, 1 = right, 2 = bottom, 3 = left).
+    pub fn border_color(&self, side: usize) -> Rgba {
+        self.reset.border_color[side].resolve(self.inherited.color)
     }
 
     /// One-line summary for `nexus-shot --styles`.

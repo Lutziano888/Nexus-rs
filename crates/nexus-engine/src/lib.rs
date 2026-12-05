@@ -11,8 +11,11 @@ use nexus_css::{
 use nexus_dom::{parse_html_bytes, Document, NodeId};
 pub use url::Url;
 
-/// `@import` nesting deeper than this is ignored (also stops import cycles).
+/// `@import` nesting deeper than this is ignored.
 const MAX_IMPORT_DEPTH: usize = 4;
+/// Imports are not followed once a page has this many stylesheets (bounds the fan-out of
+/// sheets that import others several times).
+const MAX_SHEETS: usize = 256;
 
 /// Fetches subresources (stylesheets, later images and fonts).
 pub trait ResourceLoader {
@@ -152,12 +155,13 @@ fn decode_css(bytes: &[u8]) -> String {
 /// `<style>` and `<link rel=stylesheet>` in document order, with imports first.
 fn collect_stylesheets(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader, device: &Device) -> Vec<Stylesheet> {
     let mut out = Vec::new();
+    let mut imports = Imports { chain: Vec::new(), sheets: 0 };
     for el in doc.descendants(doc.root()) {
         match doc.local_name(el) {
             Some("style") => {
                 let is_css = doc.attr(el, "type").is_none_or(|t| t.is_empty() || t.trim().eq_ignore_ascii_case("text/css"));
                 if is_css && media_matches(doc, el, device) {
-                    add_sheet(&doc.text_content(el), base, loader, device, 0, &mut out);
+                    add_sheet(&doc.text_content(el), base, loader, device, 0, &mut imports, &mut out);
                 }
             }
             Some("link") => {
@@ -170,7 +174,7 @@ fn collect_stylesheets(doc: &Document, base: Option<&Url>, loader: &dyn Resource
                     continue;
                 };
                 if let Some(bytes) = loader.load(&url) {
-                    add_sheet(&decode_css(&bytes), Some(&url), loader, device, 0, &mut out);
+                    add_sheet(&decode_css(&bytes), Some(&url), loader, device, 0, &mut imports, &mut out);
                 }
             }
             _ => {}
@@ -186,20 +190,38 @@ fn add_sheet(
     loader: &dyn ResourceLoader,
     device: &Device,
     depth: usize,
+    imports: &mut Imports,
     out: &mut Vec<Stylesheet>,
 ) {
+    imports.sheets += 1;
     let sheet = parse_stylesheet(css, Origin::Author);
     if depth < MAX_IMPORT_DEPTH {
+        imports.chain.extend(sheet_url.cloned());
         for rule in &sheet.rules {
             let CssRule::Import(href, media) = rule else { continue };
-            if !media.evaluate(device) {
+            if imports.sheets >= MAX_SHEETS || !media.evaluate(device) {
                 continue;
             }
             let Some(url) = resolve(sheet_url, href) else { continue };
-            if let Some(bytes) = loader.load(&url) {
-                add_sheet(&decode_css(&bytes), Some(&url), loader, device, depth + 1, out);
+            // A cycle: the sheet is already being imported further up.
+            if imports.chain.contains(&url) {
+                continue;
             }
+            if let Some(bytes) = loader.load(&url) {
+                add_sheet(&decode_css(&bytes), Some(&url), loader, device, depth + 1, imports, out);
+            }
+        }
+        if sheet_url.is_some() {
+            imports.chain.pop();
         }
     }
     out.push(sheet);
+}
+
+/// State of following `@import`s on one page.
+struct Imports {
+    /// URLs of the sheets whose imports are being followed, outermost first.
+    chain: Vec<Url>,
+    /// Stylesheets started so far.
+    sheets: usize,
 }

@@ -153,3 +153,14 @@ fn many_descendant_combinators_on_deep_dom_are_fast() {
     assert!(!m(&html, &sel, "t"));
     assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
 }
+
+#[test]
+fn nested_is_with_descendant_combinators_is_not_exponential() {
+    let sel = ":is(:is(:is(:is(:is(p *) *) *) *) *) b";
+    let start = std::time::Instant::now();
+    let miss = format!("<div>{}<b id=t></b>", "<span>".repeat(60));
+    assert!(!m(&miss, sel, "t"));
+    let hit = format!("<p>{}<b id=t></b>", "<span>".repeat(60));
+    assert!(m(&hit, sel, "t"));
+    assert!(start.elapsed() < std::time::Duration::from_millis(500), "{:?}", start.elapsed());
+}

@@ -713,9 +713,97 @@ fn decoration_bit(id: &str) -> Option<u8> {
         "underline" => Some(text_decoration::UNDERLINE),
         "overline" => Some(text_decoration::OVERLINE),
         "line-through" => Some(text_decoration::LINE_THROUGH),
-        "blink" => Some(0),
+        "blink" | "spelling-error" | "grammar-error" => Some(0),
         _ => None,
     }
+}
+
+/// Skips the arguments of the function token just consumed.
+fn skip_block(input: &mut Parser<'_>) -> Result<(), PErr> {
+    input.parse_nested_block(|i| {
+        while i.next().is_ok() {}
+        Ok::<_, PErr>(())
+    })
+}
+
+/// `calc()` and friends, allowed wherever a length is.
+fn is_math_function(name: &str) -> bool {
+    ["calc", "-webkit-calc", "-moz-calc", "min", "max", "clamp"].iter().any(|f| name.eq_ignore_ascii_case(f))
+}
+
+/// `background`: only the color is kept, but the whole value is checked against the
+/// grammar, so garbage (or a hack like `red\9`) leaves the earlier declaration in place.
+fn parse_background(input: &mut Parser<'_>) -> Result<Color, PErr> {
+    const KEYWORDS: &[&str] = &[
+        "none", "left", "right", "top", "bottom", "center", "auto", "cover", "contain", "repeat", "no-repeat",
+        "repeat-x", "repeat-y", "space", "round", "scroll", "fixed", "local", "border-box", "padding-box",
+        "content-box", "text",
+    ];
+    const IMAGES: &[&str] =
+        &["url", "image-set", "-webkit-image-set", "cross-fade", "-webkit-cross-fade", "image", "element", "-moz-element", "paint", "src"];
+    let mut color = None;
+    let mut layer_empty = true;
+    while !input.is_exhausted() {
+        if input.try_parse(|i| i.expect_comma()).is_ok() {
+            // Only the last layer may have a color.
+            if layer_empty || color.is_some() {
+                return Err(err(input));
+            }
+            layer_empty = true;
+            continue;
+        }
+        layer_empty = false;
+        if let Ok(c) = input.try_parse(parse_color) {
+            if color.replace(c).is_some() {
+                return Err(err(input));
+            }
+            continue;
+        }
+        match input.next()?.clone() {
+            Token::Ident(ref id) if KEYWORDS.iter().any(|k| id.eq_ignore_ascii_case(k)) => {}
+            Token::UnquotedUrl(_) | Token::Dimension { .. } | Token::Percentage { .. } | Token::Delim('/') => {}
+            Token::Number { value, .. } if value == 0.0 => {}
+            Token::Function(ref f)
+                if IMAGES.iter().any(|k| f.eq_ignore_ascii_case(k))
+                    || f.to_ascii_lowercase().ends_with("gradient")
+                    || is_math_function(f) =>
+            {
+                skip_block(input)?
+            }
+            _ => return Err(err(input)),
+        }
+    }
+    if layer_empty {
+        return Err(err(input));
+    }
+    Ok(color.unwrap_or(Color::Rgba(Rgba::TRANSPARENT)))
+}
+
+/// `text-decoration`: only the line is kept, but style, color and thickness are checked.
+fn parse_text_decoration(input: &mut Parser<'_>) -> Result<u8, PErr> {
+    const OTHER: &[&str] = &["solid", "double", "dotted", "dashed", "wavy", "auto", "from-font"];
+    let (mut bits, mut lines, mut none) = (0u8, false, false);
+    while !input.is_exhausted() {
+        if input.try_parse(parse_color).is_ok() {
+            continue;
+        }
+        match input.next()?.clone() {
+            Token::Ident(ref id) if id.eq_ignore_ascii_case("none") => none = true,
+            Token::Ident(ref id) if decoration_bit(id).is_some() => {
+                bits |= decoration_bit(id).unwrap_or(0);
+                lines = true;
+            }
+            Token::Ident(ref id) if OTHER.iter().any(|k| id.eq_ignore_ascii_case(k)) => {}
+            Token::Dimension { .. } | Token::Percentage { .. } => {}
+            Token::Number { value, .. } if value == 0.0 => {}
+            Token::Function(ref f) if is_math_function(f) => skip_block(input)?,
+            _ => return Err(err(input)),
+        }
+    }
+    if none && lines {
+        return Err(err(input));
+    }
+    Ok(bits)
 }
 
 fn parse_text_decoration_line<'i>(input: &mut Parser<'i>) -> Result<u8, PErr> {
@@ -790,7 +878,12 @@ fn parse_box(shorthand: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Prope
             while input.next().is_ok() {}
             break;
         }
-        vals.push(ids[0].parse_value(input)?);
+        vals.push(if shorthand == ShorthandId::BorderRadius {
+            // One radius per corner (the longhand's elliptical second value does not apply).
+            PropertyDeclaration::BorderTopLeftRadius(parse_lp_nonneg(input)?)
+        } else {
+            ids[0].parse_value(input)?
+        });
     }
     let vals = expand_box(vals).ok_or_else(|| err(input))?;
     for (id, v) in ids.iter().zip(vals) {
@@ -916,15 +1009,7 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             Ok(())
         }
         ShorthandId::Background => {
-            let mut color = None;
-            while !input.is_exhausted() {
-                if let Ok(c) = input.try_parse(parse_color) {
-                    color = Some(c);
-                    continue;
-                }
-                input.next()?;
-            }
-            out.push(P::BackgroundColor(color.unwrap_or(Color::Rgba(Rgba::TRANSPARENT))));
+            out.push(P::BackgroundColor(parse_background(input)?));
             Ok(())
         }
         ShorthandId::Font => parse_font_shorthand(input, out),
@@ -980,18 +1065,7 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             Ok(())
         }
         ShorthandId::TextDecoration => {
-            let mut bits = 0u8;
-            while !input.is_exhausted() {
-                if let Ok(b) = input.try_parse(|i| {
-                    let id = i.expect_ident()?.clone();
-                    decoration_bit(&id).ok_or_else(|| err(i))
-                }) {
-                    bits |= b;
-                    continue;
-                }
-                input.next()?;
-            }
-            out.push(P::TextDecorationLine(bits));
+            out.push(P::TextDecorationLine(parse_text_decoration(input)?));
             Ok(())
         }
     }

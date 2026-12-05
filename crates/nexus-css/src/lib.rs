@@ -23,7 +23,7 @@ pub use properties::{
     Visibility, WhiteSpace, ZIndex,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};
-pub use selectors::{matches, parse_selector_list, PseudoElement, RuleKey, Selector, SelectorList};
+pub use selectors::{matches, matches_in, parse_selector_list, MatchContext, PseudoElement, RuleKey, Selector, SelectorList};
 pub use stylesheet::{parse_stylesheet, CssRule, Origin, StyleRule, Stylesheet};
 pub use ua::ua_stylesheet;
 pub use values::{

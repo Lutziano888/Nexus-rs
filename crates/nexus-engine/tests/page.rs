@@ -151,3 +151,32 @@ fn corpus_loader_reads_manifest() {
 fn no_loader_loads_nothing() {
     assert_eq!(NoLoader.load(&Url::parse("https://ex.test/a.css").unwrap()), None);
 }
+
+#[test]
+fn import_fanout_is_bounded() {
+    // 10 imports per sheet, 4 levels deep: 11 111 sheets without a limit.
+    let fan = |next: &str| format!("{}p{{color:red}}", format!("@import '{next}';").repeat(10));
+    let (a, b, c, d) = (fan("b.css"), fan("c.css"), fan("d.css"), fan("e.css"));
+    let p = load(
+        r#"<link rel=stylesheet href="a.css"><p id=t>"#,
+        &[
+            ("https://ex.test/dir/a.css", &a),
+            ("https://ex.test/dir/b.css", &b),
+            ("https://ex.test/dir/c.css", &c),
+            ("https://ex.test/dir/d.css", &d),
+            ("https://ex.test/dir/e.css", "p{color:blue}"),
+        ],
+    );
+    assert!(p.stylesheets.len() <= 256, "{} sheets", p.stylesheets.len());
+    assert_eq!(color(&p, "t"), RED);
+}
+
+#[test]
+fn import_cycle_skips_sheets_already_on_the_chain() {
+    let p = load(
+        r#"<link rel=stylesheet href="a.css"><p id=t>"#,
+        &[("https://ex.test/dir/a.css", "@import 'b.css'; p{color:red}"), ("https://ex.test/dir/b.css", "@import 'a.css'; p{color:blue}")],
+    );
+    assert_eq!(p.stylesheets.len(), 2);
+    assert_eq!(color(&p, "t"), RED);
+}

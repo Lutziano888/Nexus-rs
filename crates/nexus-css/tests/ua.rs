@@ -131,6 +131,7 @@ fn blockquote_and_hr() {
     let hr = ua("<hr id=t>", "t");
     assert_eq!(hr.reset.border_style[0], BorderStyle::Inset);
     assert_eq!(hr.reset.border_width[0], F32(1.0));
+    assert_eq!(hr.border_color(0), Rgba { r: 128, g: 128, b: 128, a: 255 });
     assert_eq!(hr.reset.display, Display::Block);
 }
 
@@ -153,4 +154,31 @@ fn noscript_is_visible() {
 fn every_ua_rule_parses() {
     let blocks = include_str!("../src/ua.css").matches('{').count();
     assert_eq!(ua_stylesheet().style_rule_count(), blocks);
+}
+
+fn with_author(html: &str, css: &str) -> (Document, StyleMap) {
+    let doc = parse_html(html);
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let map = compute_styles(&doc, &[ua_stylesheet(), &sheet], &Device::DESKTOP);
+    (doc, map)
+}
+
+#[test]
+fn revert_rolls_back_to_the_ua_sheet() {
+    let (d, m) = with_author(
+        "<div id=a></div><ul id=b></ul><h1 id=c></h1><p id=e></p><div id=v></div><div id=w></div>",
+        "div{display:inline} div{display:revert} ul{padding:0} ul{padding-left:revert} \
+         h1{font-size:10px;font-size:revert} p{margin:0;margin-top:revert-layer;color:red} p{color:revert} \
+         #v{display:inline;display:var(--missing, revert)} #w{--r:revert;display:var(--r)}",
+    );
+    let get = |id: &str| m.get(by_id(&d, id)).unwrap().clone();
+    assert_eq!(get("a").reset.display, Display::Block);
+    assert_eq!(get("b").reset.padding[3], LP::px(40.0));
+    assert_eq!(get("c").inherited.font_size, F32(32.0));
+    assert_eq!(get("e").reset.margin[0], px(16.0));
+    assert_eq!(get("e").inherited.color, Rgba::BLACK, "no UA color: revert acts as unset");
+    assert_eq!(get("v").reset.display, Display::Block, "revert produced by var() substitution");
+    // A CSS-wide keyword on a custom property applies to that property and is not its value:
+    // --r has none, so `display: var(--r)` is invalid at computed-value time → unset → inline.
+    assert_eq!(get("w").reset.display, Display::Inline);
 }

@@ -125,3 +125,69 @@ fn longhand_metadata() {
     assert!(LonghandId::Color.inherited());
     assert!(!LonghandId::Display.inherited());
 }
+
+fn corners(css: &str) -> Vec<LengthPercentage> {
+    decls(css)
+        .into_iter()
+        .map(|d| match d.decl {
+            PropertyDeclaration::BorderTopLeftRadius(v)
+            | PropertyDeclaration::BorderTopRightRadius(v)
+            | PropertyDeclaration::BorderBottomRightRadius(v)
+            | PropertyDeclaration::BorderBottomLeftRadius(v) => v,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn border_radius_shorthand_takes_one_value_per_corner() {
+    assert_eq!(corners("border-radius: 10px 20px"), [px(10.0), px(20.0), px(10.0), px(20.0)]);
+    assert_eq!(corners("border-radius: 4px 0 0 4px"), [px(4.0), px(0.0), px(0.0), px(4.0)]);
+    assert_eq!(corners("border-radius: 8px 8px 0 0"), [px(8.0), px(8.0), px(0.0), px(0.0)]);
+    assert_eq!(corners("border-radius: 1px 2px 3px 4px / 5px"), [px(1.0), px(2.0), px(3.0), px(4.0)]);
+    assert_eq!(corners("border-radius: 50%"), [const { LengthPercentage::Percent(50.0) }; 4]);
+}
+
+fn background_color(css: &str) -> Color {
+    match &decls(css)[..] {
+        [Declaration { decl: PropertyDeclaration::BackgroundColor(c), .. }] => *c,
+        other => panic!("{css}: {other:?}"),
+    }
+}
+
+#[test]
+fn background_shorthand_rejects_garbage() {
+    let white = Color::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 });
+    let none = Color::Rgba(Rgba::TRANSPARENT);
+    assert!(decls("background: foo bar").is_empty());
+    assert!(decls("background: red\\9").is_empty());
+    assert!(decls("background: 12 monkeys").is_empty());
+    assert!(decls("background: red, url(a.png)").is_empty(), "color only in the last layer");
+    assert_eq!(background_color("background: url(a.png) no-repeat center / cover, #fff"), white);
+    assert_eq!(background_color("background: linear-gradient(to right, red, blue) 0 0 / 100% 2px no-repeat"), none);
+    assert_eq!(background_color(r#"background: #fff url("x.png") repeat-x 50% 0"#), white);
+    assert_eq!(background_color("background: none"), none);
+    assert_eq!(
+        background_color("background: transparent url(a.svg) no-repeat scroll left top / 10px calc(1em + 2px) padding-box border-box"),
+        none
+    );
+    assert_eq!(background_color("background: -webkit-gradient(linear, left top, left bottom, from(#fff), to(#000))"), none);
+}
+
+fn decoration(css: &str) -> u8 {
+    match &decls(css)[..] {
+        [Declaration { decl: PropertyDeclaration::TextDecorationLine(b), .. }] => *b,
+        other => panic!("{css}: {other:?}"),
+    }
+}
+
+#[test]
+fn text_decoration_shorthand_rejects_garbage() {
+    use text_decoration::*;
+    assert!(decls("text-decoration: frob").is_empty());
+    assert!(decls("text-decoration: underline 12").is_empty());
+    assert_eq!(decoration("text-decoration: underline dotted red"), UNDERLINE);
+    assert_eq!(decoration("text-decoration: none"), 0);
+    assert_eq!(decoration("text-decoration: 2px wavy underline overline"), UNDERLINE | OVERLINE);
+    assert_eq!(decoration("text-decoration: line-through #f00 from-font"), LINE_THROUGH);
+}

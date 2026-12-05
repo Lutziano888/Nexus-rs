@@ -181,7 +181,7 @@ fn border_width_zero_without_style_and_currentcolor() {
     let (d, m) = style("<p id=a></p><p id=b></p>", "#a{border-width:4px} #b{color:red;border:2px solid}");
     assert_eq!(s(&d, &m, "a").reset.border_width[0], F32(0.0));
     assert_eq!(s(&d, &m, "b").reset.border_width[2], F32(2.0));
-    assert_eq!(s(&d, &m, "b").reset.border_color[2], RED);
+    assert_eq!(s(&d, &m, "b").border_color(2), RED);
 }
 
 #[test]
@@ -231,4 +231,159 @@ fn deep_dom_does_not_overflow() {
         .join()
         .unwrap();
     assert!(n >= 1);
+}
+
+fn distinct_custom_maps(d: &Document, m: &StyleMap) -> usize {
+    let mut set = std::collections::HashSet::new();
+    for n in d.descendants(d.root()) {
+        if let Some(c) = m.get(n).and_then(|s| s.custom.as_ref()) {
+            set.insert(std::sync::Arc::as_ptr(c));
+        }
+    }
+    set.len()
+}
+
+#[test]
+fn custom_props_declared_on_every_element_share_one_map() {
+    // Like MDN's `:root *{--x: var(--y, …)}` polyfill or Tailwind's `*{--tw-…}`.
+    let mut css = String::from("*{--a0:xxxxxxxxxxxxxxxx;");
+    for i in 1..=10 {
+        css += &format!("--a{i}:var(--a{p}) var(--a{p});", p = i - 1);
+    }
+    for i in 0..50 {
+        css += &format!("--c{i}:var(--a10);");
+    }
+    css += "}";
+    let (d, m) = style(&"<i>x</i>".repeat(200), &css);
+    assert_eq!(distinct_custom_maps(&d, &m), 1);
+}
+
+#[test]
+fn var_substitution_has_a_page_budget() {
+    // Every element substitutes a different 34 KB value; total work and memory stay bounded.
+    let mut css = String::from(":root{--a0:xxxxxxxxxxxxxxxx;");
+    for i in 1..=11 {
+        css += &format!("--a{i}:var(--a{p}) var(--a{p});", p = i - 1);
+    }
+    css += "}";
+    let html: String = (0..2000).map(|i| format!(r#"<p style="--v: var(--a11) {i}"></p>"#)).collect();
+    let (d, m) = style(&html, &css);
+    // Retained value text; a value shared by many maps is one allocation and counts once.
+    let mut seen = std::collections::HashSet::new();
+    let mut bytes = 0;
+    for n in d.descendants(d.root()) {
+        if let Some(c) = m.get(n).and_then(|s| s.custom.as_ref()) {
+            for v in c.values() {
+                if seen.insert(std::sync::Arc::as_ptr(v) as *const u8) {
+                    bytes += v.len();
+                }
+            }
+        }
+    }
+    assert!(bytes < 24 << 20, "{} MiB of custom property values retained", bytes >> 20);
+}
+
+#[test]
+fn custom_props_set_on_many_elements_do_not_copy_inherited_ones() {
+    // A design-system-sized :root plus an inline custom property on every element.
+    let mut css = String::from(":root{");
+    for i in 0..2000 {
+        css += &format!("--c{i}: {i}px;");
+    }
+    css += "} p{width:var(--i)}";
+    let html: String = (0..2000).map(|i| format!(r#"<p style="--i: {i}px"></p>"#)).collect();
+    let (d, m) = style(&html, &css);
+    let last = d.descendants(d.root()).filter(|&n| d.local_name(n) == Some("p")).last().unwrap();
+    let p = m.get(last).unwrap();
+    assert_eq!(p.reset.width, SizeC::Lp(LP::px(1999.0)));
+    assert_eq!(p.custom.as_ref().unwrap().get("--c1999").map(|v| &**v), Some("1999px"));
+    assert!(m.custom_entries() < 10_000, "{} entries stored", m.custom_entries());
+}
+
+#[test]
+fn maps_with_many_own_changes_are_flattened_once() {
+    // body changes 100 properties on top of :root; 50 children each change a few more.
+    let mut css = String::from(":root{--r: 1px} body{");
+    for i in 0..100 {
+        css += &format!("--b{i}: {i}px;");
+    }
+    css += "} p{--b5: initial; width: var(--b7)} p:last-child{height: var(--b5, var(--r))}";
+    let html: String = (0..50).map(|i| format!(r#"<p style="--i: {i}"></p>"#)).collect();
+    let (d, m) = style(&format!("<body>{html}"), &css);
+    let last = d.descendants(d.root()).filter(|&n| d.local_name(n) == Some("p")).last().unwrap();
+    let p = m.get(last).unwrap();
+    let c = p.custom.as_ref().unwrap();
+    assert_eq!(c.get("--r").map(|v| &**v), Some("1px"));
+    assert_eq!(c.get("--b99").map(|v| &**v), Some("99px"));
+    assert_eq!(c.get("--i").map(|v| &**v), Some("49"));
+    assert!(c.get("--b5").is_none());
+    assert_eq!(c.values().count(), 101);
+    assert_eq!(p.reset.width, SizeC::Lp(LP::px(7.0)));
+    assert_eq!(p.reset.height, SizeC::Lp(LP::px(1.0)));
+    assert!(m.custom_entries() < 1000, "{} entries stored", m.custom_entries());
+}
+
+#[test]
+fn deep_var_and_block_nesting_does_not_overflow_the_stack() {
+    // 63 custom properties, each nesting 71 blocks around a reference to the previous one,
+    // declared last-first so resolution recurses through all of them.
+    let mut css = String::from(":root{");
+    for i in (1..64).rev() {
+        css += &format!("--v{i}: calc({}var(--v{}){});", "(".repeat(70), i - 1, ")".repeat(70));
+    }
+    css += "--v0: 1px; --w0: 2px; --w1: calc(var(--w0) * 2)} p{width:var(--v63)} div{width:var(--w1)}";
+    // Declared first-first: each value resolves within the limit and is pasted verbatim into
+    // the next, so the final text nests ~4500 blocks; parsing it must fail, not recurse.
+    let mut up = String::from(":root{--x0: 1px;");
+    for i in 1..64 {
+        up += &format!("--x{i}: calc({}var(--x{}){});", "(".repeat(70), i - 1, ")".repeat(70));
+    }
+    up += "} p{width:var(--x63)}";
+    let (t, u, x) = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let (d, m) = style("<p id=t></p><div id=u></div>", &css);
+            let (d2, m2) = style("<p id=x></p>", &up);
+            assert!(s(&d2, &m2, "x").custom.as_ref().unwrap().get("--x63").is_some_and(|v| v.len() > 8000));
+            (s(&d, &m, "t").reset.width, s(&d, &m, "u").reset.width, s(&d2, &m2, "x").reset.width)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(t, SizeC::Auto);
+    assert_eq!(u, SizeC::Lp(LP::px(4.0)));
+    assert_eq!(x, SizeC::Auto);
+}
+
+#[test]
+fn structural_pseudos_on_many_siblings_are_fast() {
+    let html = format!("<div>{}</div>", "<p></p>".repeat(20000));
+    let css = "p:first-child{color:red} p:last-child{color:blue} p:nth-child(2n){margin-top:1px} p:nth-last-of-type(2){margin-left:2px}";
+    let start = std::time::Instant::now();
+    let (d, m) = style(&html, css);
+    let elapsed = start.elapsed();
+    let ps: Vec<NodeId> = d.descendants(d.root()).filter(|&n| d.local_name(n) == Some("p")).collect();
+    assert_eq!(m.get(ps[0]).unwrap().inherited.color, RED);
+    assert_eq!(m.get(ps[19999]).unwrap().inherited.color, BLUE);
+    assert_eq!(m.get(ps[1]).unwrap().reset.margin[0], SizeC::Lp(LP::px(1.0)));
+    assert_eq!(m.get(ps[2]).unwrap().reset.margin[0], SizeC::Lp(LP::ZERO));
+    assert_eq!(m.get(ps[19998]).unwrap().reset.margin[3], SizeC::Lp(LP::px(2.0)));
+    assert!(elapsed < std::time::Duration::from_secs(3), "{elapsed:?}");
+}
+
+#[test]
+fn initial_border_color_is_currentcolor() {
+    let (d, m) = style("<p id=t></p>", "p{color:red;border-style:solid;border-width:2px}");
+    assert_eq!(s(&d, &m, "t").reset.border_color[0], Color::CurrentColor);
+    assert_eq!(s(&d, &m, "t").border_color(0), RED);
+    // `inherit` keeps the keyword, which then uses the child's own color.
+    let (d, m) = style(r#"<div style="color:red;border:1px solid"><p id=t style="color:blue;border-color:inherit"></p></div>"#, "");
+    assert_eq!(s(&d, &m, "t").border_color(1), BLUE);
+}
+
+#[test]
+fn garbage_shorthand_values_keep_the_earlier_declaration() {
+    let (d, m) = style("<p id=t></p>", "p{background:blue;background:red\\9;text-decoration:underline;text-decoration:frob}");
+    assert_eq!(s(&d, &m, "t").reset.background_color, BLUE);
+    assert_eq!(s(&d, &m, "t").reset.text_decoration_line, text_decoration::UNDERLINE);
 }

@@ -1,5 +1,7 @@
 //! Own selector engine: parsing, specificity and right-to-left matching.
 
+use std::collections::HashMap;
+
 use cssparser::{Parser, Token};
 use nexus_dom::{Document, LocalName, NodeData, NodeId};
 
@@ -434,13 +436,85 @@ enum MatchResult {
     NotMatchedGlobally,
 }
 
+/// Caches for matching many selectors against one unchanging document. Use one context
+/// per document, and clear the memo before the selectors it has seen are dropped.
+#[derive(Default)]
+pub struct MatchContext {
+    /// Results of `:is()`/`:not()` arguments that contain combinators, per
+    /// (selector address, element). Without it, nested `:is(… *)` is exponential.
+    memo: HashMap<(usize, NodeId), bool>,
+    /// 1-based position among element siblings, per (element, kind); kind bit 0 = from the
+    /// end, bit 1 = of the same type. Filled for all siblings at once, so `:nth-*` is linear.
+    nth: HashMap<(NodeId, u8), i32>,
+}
+
+impl MatchContext {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forgets the `:is()`/`:not()` results (bounds memory; call between elements).
+    pub fn clear_memo(&mut self) {
+        self.memo.clear();
+    }
+}
+
 /// Does `el` match `sel` (ignoring any pseudo-element part)?
 pub fn matches(sel: &Selector, doc: &Document, el: NodeId) -> bool {
-    compound_matches(&sel.compounds[0], doc, el) && match_from(sel, 0, doc, el) == MatchResult::Matched
+    matches_in(sel, doc, el, &mut MatchContext::new())
+}
+
+/// [`matches`] with caches shared across calls.
+pub fn matches_in(sel: &Selector, doc: &Document, el: NodeId, cx: &mut MatchContext) -> bool {
+    compound_matches(&sel.compounds[0], doc, el, cx) && match_from(sel, 0, doc, el, cx) == MatchResult::Matched
+}
+
+/// Memoized match for selectors inside `:is()`/`:not()`.
+fn matches_memo(sel: &Selector, doc: &Document, el: NodeId, cx: &mut MatchContext) -> bool {
+    if sel.compounds.len() == 1 {
+        return matches_in(sel, doc, el, cx);
+    }
+    let key = (sel as *const Selector as usize, el);
+    if let Some(&r) = cx.memo.get(&key) {
+        return r;
+    }
+    let r = matches_in(sel, doc, el, cx);
+    cx.memo.insert(key, r);
+    r
+}
+
+/// 1-based index of `el` among its element siblings (optionally only those of its type,
+/// optionally counted from the end).
+fn nth_index(doc: &Document, el: NodeId, from_end: bool, of_type: bool, cx: &mut MatchContext) -> i32 {
+    let kind = u8::from(from_end) | (u8::from(of_type) << 1);
+    if let Some(&i) = cx.nth.get(&(el, kind)) {
+        return i;
+    }
+    let siblings: Vec<NodeId> = match doc.node(el).parent {
+        Some(p) => doc.element_children(p).collect(),
+        None => vec![el],
+    };
+    let mut type_total: HashMap<&str, i32> = HashMap::new();
+    for &s in &siblings {
+        *type_total.entry(doc.local_name(s).unwrap_or("")).or_default() += 1;
+    }
+    let total = siblings.len() as i32;
+    let mut type_seen: HashMap<&str, i32> = HashMap::new();
+    for (pos, &s) in siblings.iter().enumerate() {
+        let name = doc.local_name(s).unwrap_or("");
+        let seen = type_seen.entry(name).or_default();
+        *seen += 1;
+        let pos = pos as i32;
+        cx.nth.insert((s, 0), pos + 1);
+        cx.nth.insert((s, 1), total - pos);
+        cx.nth.insert((s, 2), *seen);
+        cx.nth.insert((s, 3), type_total[name] - *seen + 1);
+    }
+    cx.nth.get(&(el, kind)).copied().unwrap_or(1)
 }
 
 /// `compounds[i]` already matched `el`; match the rest to the left.
-fn match_from(sel: &Selector, i: usize, doc: &Document, el: NodeId) -> MatchResult {
+fn match_from(sel: &Selector, i: usize, doc: &Document, el: NodeId, cx: &mut MatchContext) -> MatchResult {
     if i + 1 == sel.compounds.len() {
         return MatchResult::Matched;
     }
@@ -452,8 +526,8 @@ fn match_from(sel: &Selector, i: usize, doc: &Document, el: NodeId) -> MatchResu
     let mut next = step(doc, el, comb);
     loop {
         let Some(candidate) = next else { return not_found };
-        let result = if compound_matches(&sel.compounds[i + 1], doc, candidate) {
-            match_from(sel, i + 1, doc, candidate)
+        let result = if compound_matches(&sel.compounds[i + 1], doc, candidate, cx) {
+            match_from(sel, i + 1, doc, candidate, cx)
         } else {
             MatchResult::RestartFromClosestLaterSibling
         };
@@ -487,26 +561,15 @@ fn prev_element_sibling(doc: &Document, el: NodeId) -> Option<NodeId> {
     None
 }
 
-fn next_element_sibling(doc: &Document, el: NodeId) -> Option<NodeId> {
-    let mut cur = doc.node(el).next_sibling;
-    while let Some(c) = cur {
-        if doc.element(c).is_some() {
-            return Some(c);
-        }
-        cur = doc.node(c).next_sibling;
-    }
-    None
-}
-
-fn compound_matches(compound: &[Simple], doc: &Document, el: NodeId) -> bool {
-    compound.iter().all(|s| simple_matches(s, doc, el))
+fn compound_matches(compound: &[Simple], doc: &Document, el: NodeId, cx: &mut MatchContext) -> bool {
+    compound.iter().all(|s| simple_matches(s, doc, el, cx))
 }
 
 fn has_class(doc: &Document, el: NodeId, class: &str) -> bool {
     doc.attr(el, "class").is_some_and(|v| v.split_ascii_whitespace().any(|c| c == class))
 }
 
-fn simple_matches(s: &Simple, doc: &Document, el: NodeId) -> bool {
+fn simple_matches(s: &Simple, doc: &Document, el: NodeId, cx: &mut MatchContext) -> bool {
     let Some(data) = doc.element(el) else { return false };
     let local = &*data.name.local;
     match s {
@@ -526,20 +589,9 @@ fn simple_matches(s: &Simple, doc: &Document, el: NodeId) -> bool {
             NodeData::Text(t) => t.is_empty(),
             _ => false,
         }),
-        Simple::Nth { a, b, from_end, of_type } => {
-            let same = |c: NodeId| !*of_type || doc.local_name(c) == Some(local);
-            let mut index = 1i32;
-            let mut cur = if *from_end { next_element_sibling(doc, el) } else { prev_element_sibling(doc, el) };
-            while let Some(c) = cur {
-                if same(c) {
-                    index += 1;
-                }
-                cur = if *from_end { next_element_sibling(doc, c) } else { prev_element_sibling(doc, c) };
-            }
-            nth_matches(*a, *b, index)
-        }
-        Simple::Not(list) => !list.iter().any(|sel| matches(sel, doc, el)),
-        Simple::Is(list) => list.iter().any(|sel| matches(sel, doc, el)),
+        Simple::Nth { a, b, from_end, of_type } => nth_matches(*a, *b, nth_index(doc, el, *from_end, *of_type, cx)),
+        Simple::Not(list) => !list.iter().any(|sel| matches_memo(sel, doc, el, cx)),
+        Simple::Is(list) => list.iter().any(|sel| matches_memo(sel, doc, el, cx)),
         Simple::Link => matches!(local, "a" | "area") && doc.attr(el, "href").is_some(),
         Simple::Checked => match local {
             "input" => doc.attr(el, "checked").is_some(),

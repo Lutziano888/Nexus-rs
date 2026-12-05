@@ -32,3 +32,26 @@ Beobachtungen:
 - `style_ms` ist auf wikipedia/mdn/news der größte Posten (70–105 ms); Budget folgt mit M4.
 - MDN: die 26 `<style>`-Tags liegen in Declarative-Shadow-DOM-`<template>`s und wirken korrekt
   nicht auf das Light-DOM; Shadow DOM selbst wird noch nicht unterstützt.
+
+## M2 nach den Review-Fixes
+
+Messung: Release-Build · 2026-12-05 · gleicher Korpus wie oben · Median aus 3 Läufen.
+
+| Seite | Knoten | parse_ms | css_ms | style_ms | sheets | rules | styles | ram_mb |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| wikipedia | 10 481 | 12.6 | 8.3 | 70.3 | 6 | 1 478 | 85/127 | 11.2 |
+| hackernews | 1 213 | 1.4 | 0.7 | 2.1 | 2 | 170 | 16/21 | 5.6 |
+| mdn | 10 055 | 9.5 | 7.6 | 45.2 | 20 | 561 | 37/91 | 9.1 |
+| blog | 4 453 | 4.3 | 8.3 | 8.7 | 7 | 2 388 | 21/36 | 8.4 |
+| news | 7 406 | 38.2 | 17.1 | 68.2 | 3 | 3 994 | 55/146 | 18.2 |
+
+Beobachtungen:
+- MDN: RAM 20,2 → 9,1 MB, `style_ms` 103,7 → 45,2 ms. Custom-Property-Maps werden geteilt
+  (15 Maps mit zusammen 212 gespeicherten Einträgen statt einer Kopie je deklarierendem Element),
+  `var()`-Ergebnisse seitenweit gecacht.
+- Die berechneten Stile (`nexus-shot --styles`) aller 5 Seiten sind vor und nach den Fixes identisch.
+- `var()`-Seitenbudget: höchstens 17 KB von 16 MiB verbraucht (wikipedia 10 KB, mdn 17 KB, news 11 KB).
+- `parse_ms` (unveränderter Code) liegt rund 20 % über der M2-Messung – Lastschwankung der Maschine,
+  Zeiten also nur grob vergleichbar.
+- Weniger verschiedene Reset-Structs (wikipedia 129 → 127, news 174 → 146): die Border-Farbe bleibt
+  `currentcolor`, statt pro Textfarbe aufgelöst zu werden.

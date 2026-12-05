@@ -3,6 +3,7 @@
 //! styled before their children.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use cssparser::{Parser, Token};
@@ -19,16 +20,26 @@ use crate::properties::{
     parse_property, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Size, UnparsedValue, VerticalAlign,
 };
-use crate::selectors::{matches, PseudoElement, RuleKey, Selector};
+use crate::selectors::{matches_in, MatchContext, PseudoElement, RuleKey, Selector};
 use crate::stylesheet::{CssRule, Origin, Stylesheet};
 use crate::values::{err, Context, Length, LengthPercentage, PErr, F32, LP};
 
 /// Number of longhands.
 const N: usize = LonghandId::ALL.len();
-/// Upper bound for the text produced by `var()` substitution (guards against exponential growth).
+/// Upper bound for the text one `var()` substitution may produce.
 const MAX_SUBSTITUTION: usize = 64 * 1024;
-/// Upper bound for nested custom-property references.
-const MAX_VAR_DEPTH: usize = 64;
+/// Upper bound for the text all `var()` substitutions of one document may produce, custom
+/// properties included; past it they fail as invalid. Bounds time and memory on hostile
+/// pages; real pages use a small fraction (see corpus/BASELINE.md).
+const PAGE_SUBSTITUTION_BUDGET: usize = 16 << 20;
+/// Upper bound for nesting while substituting (blocks plus custom-property references);
+/// every level is a few stack frames.
+const MAX_NESTING: usize = 100;
+/// Bytes charged to the page budget per stored custom-property entry.
+const ENTRY_BYTES: usize = std::mem::size_of::<(Arc<str>, Option<Arc<str>>)>() + 8;
+/// A map with more own changes than this is flattened (once, shared) before other maps
+/// derive from it, so deriving never copies more than this many entries.
+const MAX_OWN: usize = 64;
 
 /// Computed styles of one document, indexed by node.
 pub struct StyleMap {
@@ -63,6 +74,23 @@ impl StyleMap {
         }
         (inherited.len(), reset.len())
     }
+
+    /// Entries stored by the distinct custom-property maps in use (a measure of their memory).
+    pub fn custom_entries(&self) -> usize {
+        let mut seen = HashSet::new();
+        let mut n = 0;
+        for s in self.styles.iter().flatten() {
+            let mut map = s.custom.as_ref();
+            while let Some(c) = map {
+                if !seen.insert(Arc::as_ptr(c)) {
+                    break;
+                }
+                n += c.stored();
+                map = c.base();
+            }
+        }
+        n
+    }
 }
 
 /// Computes the style of every rendered element of `doc`. `sheets` are in cascade order
@@ -70,6 +98,7 @@ impl StyleMap {
 pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet], device: &Device) -> StyleMap {
     let index = RuleIndex::new(sheets, device);
     let mut styler = Styler::new(doc, device);
+    let mut cx = MatchContext::new();
     let mut map = StyleMap { styles: vec![None; doc.len()], before: HashMap::new(), after: HashMap::new() };
     let (mut matched, mut main, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
@@ -90,7 +119,8 @@ pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet], device: &Device) -
         main.clear();
         before.clear();
         after.clear();
-        index.collect(doc, el, &mut matched);
+        cx.clear_memo();
+        index.collect(doc, el, &mut cx, &mut matched);
         for &r in &matched {
             match r.selector.pseudo_element() {
                 None => main.push(r),
@@ -177,10 +207,10 @@ impl<'a> RuleIndex<'a> {
     }
 
     /// All rules matching `el`, sorted by (specificity, source order).
-    fn collect<'s>(&'s self, doc: &Document, el: NodeId, out: &mut Vec<&'s IndexedRule<'a>>) {
+    fn collect<'s>(&'s self, doc: &Document, el: NodeId, cx: &mut MatchContext, out: &mut Vec<&'s IndexedRule<'a>>) {
         let mut consider = |list: Option<&'s Vec<IndexedRule<'a>>>| {
             for r in list.into_iter().flatten() {
-                if matches(r.selector, doc, el) {
+                if matches_in(r.selector, doc, el, cx) {
                     out.push(r);
                 }
             }
@@ -251,7 +281,7 @@ fn wide(kw: CssWideKeyword, id: LonghandId) -> Val<'static> {
     match kw {
         CssWideKeyword::Inherit => Val::Inherit,
         CssWideKeyword::Initial => Val::Initial,
-        // `revert` is treated like `unset` (no per-origin rollback).
+        // `revert` with no user-agent value to roll back to.
         CssWideKeyword::Unset | CssWideKeyword::Revert => {
             if id.inherited() {
                 Val::Inherit
@@ -262,41 +292,44 @@ fn wide(kw: CssWideKeyword, id: LonghandId) -> Val<'static> {
     }
 }
 
-/// Substituted-and-parsed `var()` values of one element, keyed by the shared value.
-type SubstCache = Vec<(*const UnparsedValue, Option<Vec<PropertyDeclaration>>)>;
-
+/// The value of the winning declaration `d`; `ua` is the user-agent declaration that
+/// `revert` rolls back to.
 fn resolve_value<'x>(
     d: Option<&'x PropertyDeclaration>,
+    ua: Option<&'x PropertyDeclaration>,
     id: LonghandId,
-    custom: Option<&CustomProps>,
-    cache: &mut SubstCache,
+    custom: Option<&Arc<CustomProps>>,
+    vars: &mut Vars,
 ) -> Val<'x> {
     let Some(d) = d else { return Val::Unspecified };
-    match d {
-        PropertyDeclaration::CssWide(_, kw) => wide(*kw, id),
-        PropertyDeclaration::Unparsed(_, u) => {
-            let key = Arc::as_ptr(u);
-            let i = match cache.iter().position(|(k, _)| *k == key) {
-                Some(i) => i,
-                None => {
-                    cache.push((key, substitute_and_parse(u, id, custom)));
-                    cache.len() - 1
-                }
-            };
+    let kw = match d {
+        PropertyDeclaration::CssWide(_, kw) => *kw,
+        PropertyDeclaration::Unparsed(_, u) => match vars.substituted(u, id, custom) {
+            Some(PropertyDeclaration::CssWide(_, kw)) => kw,
+            Some(x) => return Val::Owned(x),
             // Invalid at computed-value time: behaves as `unset`.
-            match cache[i].1.as_ref().and_then(|list| list.iter().find(|x| x.id() == Some(id))) {
-                Some(PropertyDeclaration::CssWide(_, kw)) => wide(*kw, id),
-                Some(x) => Val::Owned(x.clone()),
-                None => wide(CssWideKeyword::Unset, id),
-            }
+            None => CssWideKeyword::Unset,
+        },
+        other => return Val::Decl(other),
+    };
+    match ua {
+        // `revert` in an author or inline declaration rolls back to the user-agent value
+        // (in the user-agent sheet itself it is `unset`).
+        Some(u) if matches!(kw, CssWideKeyword::Revert) && !std::ptr::eq(u, d) => {
+            resolve_value(Some(u), None, id, custom, vars)
         }
-        other => Val::Decl(other),
+        _ => wide(kw, id),
     }
 }
 
-fn substitute_and_parse(u: &UnparsedValue, id: LonghandId, custom: Option<&CustomProps>) -> Option<Vec<PropertyDeclaration>> {
+fn substitute_and_parse(
+    u: &UnparsedValue,
+    id: LonghandId,
+    custom: Option<&CustomProps>,
+    limits: &mut Limits,
+) -> Option<Vec<PropertyDeclaration>> {
     let mut text = String::new();
-    substitute_str(&u.css, &mut MapLookup(custom), &mut text)?;
+    substitute_str(&u.css, &mut MapLookup { map: custom, limits }, &mut text)?;
     let name = u.shorthand.map_or(id.name(), |s| s.name());
     let mut input = Parser::new(&text);
     let mut out = Vec::new();
@@ -307,16 +340,154 @@ fn substitute_and_parse(u: &UnparsedValue, id: LonghandId, custom: Option<&Custo
 
 // ---------- var() substitution ----------
 
+/// Limits shared by all `var()` substitutions of one document.
+struct Limits {
+    /// Bytes of substituted text the document may still produce.
+    budget: usize,
+    /// Current nesting: blocks plus custom-property references, across nested parsers
+    /// (each of which restarts cssparser's own block count).
+    depth: usize,
+}
+
+impl Limits {
+    fn new() -> Self {
+        Limits { budget: PAGE_SUBSTITUTION_BUDGET, depth: 0 }
+    }
+
+    /// Takes `bytes` from the budget; `false`, taking nothing, if they are not left.
+    fn charge(&mut self, bytes: usize) -> bool {
+        match self.budget.checked_sub(bytes) {
+            Some(left) => {
+                self.budget = left;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// An `Arc` hashed and compared by address. Holding it keeps the address from being
+/// reused (inline `style` blocks are dropped after their element), so it can key caches.
+struct ByPtr<T: ?Sized>(Arc<T>);
+
+impl<T: ?Sized> PartialEq for ByPtr<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T: ?Sized> Eq for ByPtr<T> {}
+
+impl<T: ?Sized> Hash for ByPtr<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).cast::<()>().hash(state);
+    }
+}
+
+/// (inherited custom properties, custom declarations in cascade order).
+type CustomKey = (Option<ByPtr<CustomProps>>, Vec<(ByPtr<str>, ByPtr<str>)>);
+/// (value with `var()`, custom properties it is substituted with).
+type ValueKey = (ByPtr<UnparsedValue>, Option<ByPtr<CustomProps>>);
+
+/// `var()` state shared by all elements of one document.
+struct Vars {
+    limits: Limits,
+    /// Computed custom properties per (inherited map, declarations): elements that declare
+    /// the same custom properties under the same parent map share one map.
+    customs: HashMap<CustomKey, Option<Arc<CustomProps>>>,
+    /// Substituted-and-parsed values (all longhands of a shorthand) per (value, map).
+    values: HashMap<ValueKey, Option<Vec<PropertyDeclaration>>>,
+    /// Flattened copies of maps with many own changes, shared by the maps derived from them.
+    flat: HashMap<ByPtr<CustomProps>, Arc<CustomProps>>,
+}
+
+impl Vars {
+    fn new() -> Self {
+        Vars { limits: Limits::new(), customs: HashMap::new(), values: HashMap::new(), flat: HashMap::new() }
+    }
+
+    fn customs(
+        &mut self,
+        declared: &[(&Arc<str>, &Arc<str>)],
+        inherited: Option<Arc<CustomProps>>,
+    ) -> Option<Arc<CustomProps>> {
+        let key: CustomKey = (
+            inherited.clone().map(ByPtr),
+            declared.iter().map(|&(n, v)| (ByPtr(n.clone()), ByPtr(v.clone()))).collect(),
+        );
+        if let Some(hit) = self.customs.get(&key) {
+            return hit.clone();
+        }
+        let changes = resolve_customs(declared, inherited.as_deref(), &mut self.limits);
+        let result = if changes.is_empty() { inherited } else { self.derive(inherited, changes) };
+        self.customs.insert(key, result.clone());
+        result
+    }
+
+    /// A new map: `parent` with `changes`. Its stored entries are charged to the page
+    /// budget; past it the changes are dropped.
+    fn derive(
+        &mut self,
+        parent: Option<Arc<CustomProps>>,
+        changes: Vec<(Arc<str>, Option<Arc<str>>)>,
+    ) -> Option<Arc<CustomProps>> {
+        let mut base = parent.clone();
+        if let Some(p) = parent.as_ref().filter(|p| p.base().is_some() && p.stored() > MAX_OWN) {
+            let flat = match self.flat.get(&ByPtr(p.clone())) {
+                Some(f) => f.clone(),
+                None => {
+                    let f = Arc::new(p.flatten());
+                    if !self.limits.charge(f.stored() * ENTRY_BYTES) {
+                        return parent;
+                    }
+                    self.flat.insert(ByPtr(p.clone()), f.clone());
+                    f
+                }
+            };
+            base = Some(flat);
+        }
+        let copied = base.as_ref().filter(|b| b.base().is_some()).map_or(0, |b| b.stored());
+        if !self.limits.charge((copied + changes.len()) * ENTRY_BYTES) {
+            return parent;
+        }
+        let map = CustomProps::derive(base.as_ref(), changes);
+        if map.is_empty() { None } else { Some(Arc::new(map)) }
+    }
+
+    /// Longhand `id` of `u` after substituting its `var()`s; `None` if that makes it invalid.
+    fn substituted(
+        &mut self,
+        u: &Arc<UnparsedValue>,
+        id: LonghandId,
+        custom: Option<&Arc<CustomProps>>,
+    ) -> Option<PropertyDeclaration> {
+        let limits = &mut self.limits;
+        let list = self
+            .values
+            .entry((ByPtr(u.clone()), custom.cloned().map(ByPtr)))
+            .or_insert_with(|| substitute_and_parse(u, id, custom.map(|c| &**c), limits));
+        list.as_ref()?.iter().find(|x| x.id() == Some(id)).cloned()
+    }
+}
+
 trait Lookup {
     fn lookup(&mut self, name: &str) -> Option<Arc<str>>;
+    fn limits(&mut self) -> &mut Limits;
 }
 
 /// Lookup in already-resolved custom properties.
-struct MapLookup<'m>(Option<&'m CustomProps>);
+struct MapLookup<'m> {
+    map: Option<&'m CustomProps>,
+    limits: &'m mut Limits,
+}
 
 impl Lookup for MapLookup<'_> {
     fn lookup(&mut self, name: &str) -> Option<Arc<str>> {
-        self.0?.get(name).cloned()
+        self.map?.get(name).cloned()
+    }
+
+    fn limits(&mut self) -> &mut Limits {
+        self.limits
     }
 }
 
@@ -325,10 +496,14 @@ fn contains_var(s: &str) -> bool {
 }
 
 /// Copies `css` into `out` with every `var()` replaced. `None` if a reference is missing
-/// (and has no fallback) or the result grows past [`MAX_SUBSTITUTION`].
+/// (and has no fallback) or a limit is reached: [`MAX_SUBSTITUTION`] for this value,
+/// [`MAX_NESTING`], or the page budget.
 fn substitute_str(css: &str, lookup: &mut dyn Lookup, out: &mut String) -> Option<()> {
+    let depth = lookup.limits().depth;
     let mut input = Parser::new(css);
-    substitute(&mut input, lookup, out).ok()
+    let result = substitute(&mut input, lookup, out);
+    lookup.limits().depth = depth;
+    result.ok()
 }
 
 fn substitute(input: &mut Parser<'_>, lookup: &mut dyn Lookup, out: &mut String) -> Result<(), PErr> {
@@ -339,24 +514,41 @@ fn substitute(input: &mut Parser<'_>, lookup: &mut dyn Lookup, out: &mut String)
             Err(_) => return Ok(()),
         };
         match token {
-            Token::Function(ref name) if name.eq_ignore_ascii_case("var") => {
-                input.parse_nested_block(|i| substitute_var(i, lookup, out))?;
-            }
+            Token::Function(ref name) if name.eq_ignore_ascii_case("var") => block(input, lookup, out, true)?,
             Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
-                out.push_str(input.slice_from(start));
-                input.parse_nested_block(|i| substitute(i, lookup, out))?;
-                out.push(match token {
-                    Token::SquareBracketBlock => ']',
-                    Token::CurlyBracketBlock => '}',
-                    _ => ')',
-                });
+                push(input.slice_from(start), input, lookup, out)?;
+                block(input, lookup, out, false)?;
+                let close = match token {
+                    Token::SquareBracketBlock => "]",
+                    Token::CurlyBracketBlock => "}",
+                    _ => ")",
+                };
+                push(close, input, lookup, out)?;
             }
-            _ => out.push_str(input.slice_from(start)),
-        }
-        if out.len() > MAX_SUBSTITUTION {
-            return Err(err(input));
+            _ => push(input.slice_from(start), input, lookup, out)?,
         }
     }
+}
+
+/// Substitutes the contents of the block just consumed, one nesting level deeper.
+fn block(input: &mut Parser<'_>, lookup: &mut dyn Lookup, out: &mut String, is_var: bool) -> Result<(), PErr> {
+    let limits = lookup.limits();
+    if limits.depth >= MAX_NESTING {
+        return Err(err(input));
+    }
+    limits.depth += 1;
+    let result = input.parse_nested_block(|i| if is_var { substitute_var(i, lookup, out) } else { substitute(i, lookup, out) });
+    lookup.limits().depth -= 1;
+    result
+}
+
+/// Appends `text`, charging it to this value's cap and the page budget.
+fn push(text: &str, input: &Parser<'_>, lookup: &mut dyn Lookup, out: &mut String) -> Result<(), PErr> {
+    if out.len() + text.len() > MAX_SUBSTITUTION || !lookup.limits().charge(text.len()) {
+        return Err(err(input));
+    }
+    out.push_str(text);
+    Ok(())
 }
 
 /// The inside of `var(--name [, fallback])`.
@@ -369,7 +561,7 @@ fn substitute_var(input: &mut Parser<'_>, lookup: &mut dyn Lookup, out: &mut Str
     let has_fallback = input.try_parse(|i| i.expect_comma()).is_ok();
     match value {
         Some(v) => {
-            out.push_str(&v);
+            push(&v, input, lookup, out)?;
             while input.next_including_whitespace_and_comments().is_ok() {}
             Ok(())
         }
@@ -385,40 +577,42 @@ enum CustomState {
 
 /// Resolves the custom properties declared on one element (memoized, cycle-safe).
 struct CustomResolver<'c> {
-    /// name → (shared name, raw value); later declarations already won.
-    declared: HashMap<&'c str, (&'c Arc<str>, &'c Arc<str>)>,
+    /// name → raw value; later declarations already won.
+    declared: HashMap<&'c str, &'c Arc<str>>,
     inherited: Option<&'c CustomProps>,
     state: HashMap<&'c str, CustomState>,
-    depth: usize,
+    limits: &'c mut Limits,
 }
 
-impl<'c> CustomResolver<'c> {
+impl CustomResolver<'_> {
     fn resolve(&mut self, name: &str) -> Option<Arc<str>> {
-        let Some((&key, &(_, raw))) = self.declared.get_key_value(name) else {
+        let Some((&key, &raw)) = self.declared.get_key_value(name) else {
             return self.inherited?.get(name).cloned();
         };
+        let trimmed = raw.trim();
+        if ["inherit", "unset", "revert", "revert-layer"].iter().any(|k| trimmed.eq_ignore_ascii_case(k)) {
+            return self.inherited?.get(name).cloned();
+        }
+        if trimmed.eq_ignore_ascii_case("initial") {
+            return None;
+        }
+        if !contains_var(raw) {
+            return Some(raw.clone());
+        }
         match self.state.get(key) {
             Some(CustomState::Done(v)) => return v.clone(),
             // A reference cycle: every member is invalid.
             Some(CustomState::InProgress) => return None,
             None => {}
         }
-        let trimmed = raw.trim();
-        if ["inherit", "unset", "revert", "revert-layer"].iter().any(|k| trimmed.eq_ignore_ascii_case(k)) {
-            return self.inherited?.get(name).cloned();
-        }
-        if trimmed.eq_ignore_ascii_case("initial") || self.depth >= MAX_VAR_DEPTH {
+        if self.limits.depth >= MAX_NESTING {
             return None;
         }
         self.state.insert(key, CustomState::InProgress);
-        self.depth += 1;
-        let result = if contains_var(raw) {
-            let mut out = String::new();
-            substitute_str(raw, self, &mut out).map(|()| Arc::from(out))
-        } else {
-            Some(raw.clone())
-        };
-        self.depth -= 1;
+        self.limits.depth += 1;
+        let mut out = String::new();
+        let result = substitute_str(raw, self, &mut out).map(|()| Arc::<str>::from(out));
+        self.limits.depth -= 1;
         self.state.insert(key, CustomState::Done(result.clone()));
         result
     }
@@ -428,28 +622,43 @@ impl Lookup for CustomResolver<'_> {
     fn lookup(&mut self, name: &str) -> Option<Arc<str>> {
         self.resolve(name)
     }
+
+    fn limits(&mut self) -> &mut Limits {
+        self.limits
+    }
 }
 
-fn resolve_customs(declared: &[(&Arc<str>, &Arc<str>)], inherited: Option<&CustomProps>) -> Option<Arc<CustomProps>> {
+/// What the custom declarations `declared` (cascade order) change about `inherited`:
+/// (name, new value or `None` to unset). Empty when nothing changes.
+fn resolve_customs(
+    declared: &[(&Arc<str>, &Arc<str>)],
+    inherited: Option<&CustomProps>,
+    limits: &mut Limits,
+) -> Vec<(Arc<str>, Option<Arc<str>>)> {
     let mut resolver = CustomResolver {
-        declared: declared.iter().map(|&(n, v)| (&**n, (n, v))).collect(),
+        declared: declared.iter().map(|&(n, v)| (&**n, v)).collect(),
         inherited,
         state: HashMap::new(),
-        depth: 0,
+        limits,
     };
-    let mut map: CustomProps = inherited.cloned().unwrap_or_default();
-    let names: Vec<(&str, &Arc<str>)> = resolver.declared.iter().map(|(&k, &(n, _))| (k, n)).collect();
-    for (key, name) in names {
-        match resolver.resolve(key) {
-            Some(v) => {
-                map.insert(name.clone(), v);
-            }
-            None => {
-                map.remove(key);
-            }
+    // Declaration order, so that reference cycles resolve the same way every time.
+    let mut seen = HashSet::new();
+    let mut changes = Vec::new();
+    for &(name, _) in declared {
+        if !seen.insert(&**name) {
+            continue;
+        }
+        let value = resolver.resolve(name);
+        let same = match (&value, inherited.and_then(|m| m.get(&**name))) {
+            (Some(new), Some(old)) => Arc::ptr_eq(new, old) || new == old,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            changes.push((name.clone(), value));
         }
     }
-    if map.is_empty() { None } else { Some(Arc::new(map)) }
+    changes
 }
 
 // ---------- computed values ----------
@@ -465,6 +674,7 @@ struct Styler<'d> {
     /// Initial values with `display: block` (root, flex/grid items).
     initial_reset_block: Arc<ResetStyle>,
     root_font_size: Option<f32>,
+    vars: Vars,
 }
 
 fn is_flex_or_grid(d: Display) -> bool {
@@ -508,6 +718,7 @@ impl<'d> Styler<'d> {
             initial_reset,
             initial_reset_block,
             root_font_size: None,
+            vars: Vars::new(),
         }
     }
 
@@ -538,6 +749,8 @@ impl<'d> Styler<'d> {
         for r in rules.iter().filter(|r| r.origin == Origin::UserAgent) {
             apply_block(&mut decls, &mut customs, r.block, false);
         }
+        // What `revert` rolls back to.
+        let ua_decls = decls;
         for r in rules.iter().filter(|r| r.origin == Origin::Author) {
             apply_block(&mut decls, &mut customs, r.block, false);
         }
@@ -554,12 +767,11 @@ impl<'d> Styler<'d> {
             apply_block(&mut decls, &mut customs, r.block, true);
         }
 
-        let custom = if customs.is_empty() { parent_custom } else { resolve_customs(&customs, parent_custom.as_deref()) };
-        let custom_ref = custom.as_deref();
+        let custom = if customs.is_empty() { parent_custom } else { self.vars.customs(&customs, parent_custom) };
+        let custom_ref = custom.as_ref();
         let pr = parent.map_or_else(|| self.initial_reset.clone(), |p| p.reset.clone());
         let mut inh = (*pi).clone();
         let mut reset = (*self.initial_reset).clone();
-        let mut cache = SubstCache::new();
         let ctx_for = |font_size: f32, root: f32| Context {
             font_size,
             root_font_size: root,
@@ -568,7 +780,7 @@ impl<'d> Styler<'d> {
         };
 
         // 1. font-family (the font-size keyword rule depends on it).
-        let family = resolve_value(decls[LonghandId::FontFamily as usize], LonghandId::FontFamily, custom_ref, &mut cache);
+        let family = resolve_value(decls[LonghandId::FontFamily as usize], ua_decls[LonghandId::FontFamily as usize], LonghandId::FontFamily, custom_ref, &mut self.vars);
         match family {
             Val::Initial => inh.font_family = self.initial_inh.font_family.clone(),
             ref v => {
@@ -579,7 +791,7 @@ impl<'d> Styler<'d> {
         }
 
         // 2. font-size, relative to the parent.
-        let fs = resolve_value(decls[LonghandId::FontSize as usize], LonghandId::FontSize, custom_ref, &mut cache);
+        let fs = resolve_value(decls[LonghandId::FontSize as usize], ua_decls[LonghandId::FontSize as usize], LonghandId::FontSize, custom_ref, &mut self.vars);
         let scale = if inh.is_monospace_only() { 13.0 / 16.0 } else { 1.0 };
         let parent_size = pi.font_size.0;
         let keyword = |k: u8| (FONT_SIZE_TABLE[usize::from(k.min(7))] * scale, Some(k));
@@ -609,7 +821,7 @@ impl<'d> Styler<'d> {
         let ctx = ctx_for(own_size, root_size);
 
         // 3. color (`currentcolor` elsewhere refers to it).
-        match resolve_value(decls[LonghandId::Color as usize], LonghandId::Color, custom_ref, &mut cache) {
+        match resolve_value(decls[LonghandId::Color as usize], ua_decls[LonghandId::Color as usize], LonghandId::Color, custom_ref, &mut self.vars) {
             Val::Initial => inh.color = self.initial_inh.color,
             v => {
                 if let Some(PropertyDeclaration::Color(c)) = v.decl() {
@@ -625,7 +837,7 @@ impl<'d> Styler<'d> {
             {
                 continue;
             }
-            match resolve_value(decls[id as usize], id, custom_ref, &mut cache) {
+            match resolve_value(decls[id as usize], ua_decls[id as usize], id, custom_ref, &mut self.vars) {
                 Val::Unspecified => {}
                 Val::Inherit => copy_field(id, &pi, &pr, &mut inh, &mut reset),
                 Val::Initial => copy_field(id, &self.initial_inh, &self.initial_reset, &mut inh, &mut reset),
@@ -800,10 +1012,10 @@ fn set_value(
         P::BorderRightStyle(v) => reset.border_style[1] = *v,
         P::BorderBottomStyle(v) => reset.border_style[2] = *v,
         P::BorderLeftStyle(v) => reset.border_style[3] = *v,
-        P::BorderTopColor(c) => reset.border_color[0] = c.resolve(color),
-        P::BorderRightColor(c) => reset.border_color[1] = c.resolve(color),
-        P::BorderBottomColor(c) => reset.border_color[2] = c.resolve(color),
-        P::BorderLeftColor(c) => reset.border_color[3] = c.resolve(color),
+        P::BorderTopColor(c) => reset.border_color[0] = *c,
+        P::BorderRightColor(c) => reset.border_color[1] = *c,
+        P::BorderBottomColor(c) => reset.border_color[2] = *c,
+        P::BorderLeftColor(c) => reset.border_color[3] = *c,
         P::BorderTopLeftRadius(v) => reset.border_radius[0] = lp(v),
         P::BorderTopRightRadius(v) => reset.border_radius[1] = lp(v),
         P::BorderBottomRightRadius(v) => reset.border_radius[2] = lp(v),
