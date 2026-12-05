@@ -36,6 +36,11 @@ impl BoxTree {
         &mut self.boxes[id.0 as usize]
     }
 
+    /// Number of lines in all inline formatting contexts.
+    pub fn line_count(&self) -> usize {
+        self.inlines.iter().map(|i| i.lines.len()).sum()
+    }
+
     /// Border box of the outside list marker of `node`'s box, if it has one.
     pub fn marker_rect(&self, node: NodeId) -> Option<Rect> {
         let marker = self.get(self.box_of(node)?).marker?;

@@ -55,3 +55,45 @@ Beobachtungen:
   Zeiten also nur grob vergleichbar.
 - Weniger verschiedene Reset-Structs (wikipedia 129 → 127, news 174 → 146): die Border-Farbe bleibt
   `currentcolor`, statt pro Textfarbe aufgelöst zu werden.
+
+## M3 – Box-Baum, Text und Layout
+
+Messung: Release-Build, M3 · 2026-12-05 · gleicher Korpus · `nexus-shot corpus/<name>/index.html`,
+Median aus 3 Läufen · Gerät 1280×800 · Systemschriften (Windows 11) · RAM = Working Set nach Parsen,
+CSS, Kaskade, Box-Baum und Layout (mit Schrift-Datenbank).
+`boxes` = Boxen im Box-Baum, `lines` = Zeilen aller Inline-Kontexte, `fonts_ms` = Warten auf den
+Schrift-Scan nach dem Laden (er läuft parallel zum Parsen), `box_ms` = Box-Aufbau inklusive Shaping,
+`faces` = geladene Schriftschnitte.
+
+| Seite | Knoten | parse_ms | css_ms | style_ms | boxes | lines | fonts_ms | box_ms | layout_ms | faces | ram_mb |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| wikipedia | 10 481 | 10.1 | 7.2 | 69.7 | 1 091 | 993 | 0.1 | 31.5 | 3.1 | 24 | 21.4 |
+| hackernews | 1 213 | 1.4 | 0.7 | 2.1 | 398 | 98 | 62.1 | 4.1 | 0.8 | 6 | 8.9 |
+| mdn | 10 055 | 8.6 | 5.9 | 40.1 | 1 495 | 1 006 | 15.2 | 12.6 | 1.7 | 5 | 13.6 |
+| blog | 4 453 | 3.5 | 5.7 | 6.4 | 1 326 | 866 | 52.2 | 8.5 | 1.3 | 4 | 12.5 |
+| news | 7 406 | 34.1 | 17.7 | 67.7 | 1 455 | 778 | 0.1 | 7.0 | 1.7 | 3 | 22.1 |
+
+Chrome-Messseite (`powershell -File corpus/probe/compare.ps1`, Chrome 158 headless, Viewport 1280):
+**within 1px: 52 of 53** (98 %); die Absatzhöhen stimmen genau (Times 90, Arial 108, Times
+`line-height: 1.5` 72).
+
+Verbleibende Abweichung:
+- `cb-line` (Zeile mit `<input type=checkbox>`): Nexus 23 px, Chrome 20 px. Die Checkbox selbst
+  (13 × 13 bei x + 4) steht an derselben Stelle. Chrome legt die Grundlinie von Checkbox und Radio an
+  die Unterkante der Border-Box, der untere Margin (3 px) hängt unter die Grundlinie; Nexus nimmt für
+  alle ersetzten Elemente die untere Margin-Kante (CSS 2.1 §10.8.1). Folge: Zeilen mit Checkboxen
+  sind 3 px höher. Kandidat für später (das Layout kennt die Art des Steuerelements noch nicht).
+
+Beobachtungen:
+- Alle Seiten unter 23 MB RAM (Budget 80 MB). Gegenüber M2 kommen 0,5–10 MB hinzu: Schrift-Datenbank,
+  geladene Schnitte, geshapte Glyphen und der Box-Baum.
+- `box_ms` ist der größte neue Posten (wikipedia 31,5 ms): fast alles davon ist Shaping. Das Layout
+  selbst braucht höchstens 3,1 ms.
+- Auf kleinen Seiten (hackernews, blog) dauert der Schrift-Scan (~60 ms) länger als das Laden der
+  Seite; auf großen Seiten ist er verdeckt (`fonts_ms` 0,1).
+- Der jeweils erste Lauf hatte `css_ms`-Ausreißer bis 411 ms (kalter Datei-Cache beim Lesen der
+  CSS-Dateien); die Mediane sind davon nicht betroffen.
+- `nexus-shot --layout` auf wikipedia: Überschriften sind Blöcke (`div.mw-heading`; das `h2` darin
+  ist laut Wikipedias eigenem CSS `display: inline`), 53 von 66 Absätzen haben mehrere Zeilen.
+- Flex, Grid und Tabellen sind in M3 Block-Container (BFC-Wurzeln): Seiten, die ihr Gerüst damit
+  bauen, stehen noch untereinander statt nebeneinander.

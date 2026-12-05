@@ -119,3 +119,33 @@ fn corpus_dir_uses_linked_stylesheets() {
     assert!(s.contains(" sheets=2 "), "{s}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn rects_option_prints_positions() {
+    let f = fixture("rects.html", b"<div id=a style=\"width:100px;height:20px\"></div><span>x</span>");
+    let out = run(&[f.to_str().unwrap(), "--rects"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.lines().any(|l| l == "a 8 8 100 20"), "{s}");
+    assert!(s.trim_end().lines().last().unwrap().starts_with("nodes="), "{s}");
+}
+
+#[test]
+fn layout_option_prints_box_tree() {
+    let f = fixture("layout.html", b"<p>hi");
+    let out = run(&[f.to_str().unwrap(), "--layout"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.starts_with("block html"), "{s}");
+    assert!(s.contains("block body"), "{s}");
+}
+
+#[test]
+fn stats_include_layout_times() {
+    let f = fixture("times.html", b"<p>hi");
+    let s = stdout(&run(&[f.to_str().unwrap()]));
+    for key in [" boxes=", " lines=1 ", " fonts_ms=", " box_ms=", " layout_ms=", " faces="] {
+        assert!(s.contains(key), "{key} missing in {s}");
+    }
+    assert!(!s.contains("  "), "fields are separated by one space: {s}");
+}

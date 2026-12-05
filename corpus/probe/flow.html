@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nexus layout probe</title>
+<style>
+  body { margin: 8px; font: 16px "Times New Roman"; }
+  /* Every case is its own block formatting context of fixed height, so a wrong height in
+     one case does not move the cases after it. */
+  .case { display: flow-root; height: 200px; }
+  .ib { display: inline-block; }
+</style>
+</head>
+<body>
+<!-- One line per font: height of the div -->
+<div class=case><div id=line-times16>Times 16 Hxgj</div></div>
+<div class=case><div id=line-arial16 style="font: 16px Arial">Arial 16 Hxgj</div></div>
+<div class=case><div id=line-consolas13 style="font: 13px Consolas">Consolas 13 Hxgj</div></div>
+<div class=case><div id=line-segoe16 style="font: 16px 'Segoe UI'">Segoe UI 16 Hxgj</div></div>
+<div class=case><div id=line-georgia16 style="font: 16px Georgia">Georgia 16 Hxgj</div></div>
+<div class=case><div id=line-verdana16 style="font: 16px Verdana">Verdana 16 Hxgj</div></div>
+<div class=case><div id=line-times13 style="font-size: 13px">Times 13 Hxgj</div></div>
+<div class=case><div id=line-times20 style="font-size: 20px">Times 20 Hxgj</div></div>
+<div class=case><div id=line-arial13 style="font: 13.333px Arial">Arial 13.333 Hxgj</div></div>
+<div class=case><div id=line-arial10 style="font: 10px Arial">Arial 10 Hxgj</div></div>
+<div class=case><h1 id=h1>Heading h1</h1></div>
+
+<!-- Text widths: width of the span; its height is the content area -->
+<div class=case><span id=w-avatar-times>AVATAR Wolf quickly</span></div>
+<div class=case style="font-family: Arial"><span id=w-avatar-arial>AVATAR Wolf quickly</span></div>
+<div class=case style="font-family: Arial"><span id=w-iii>iiiiiiiiii</span></div>
+<div class=case style="font: 13px Consolas"><span id=w-digits>0123456789</span></div>
+<div class=case><span id=w-a-b>a b</span></div>
+<div class=case><span id=w-ab>ab</span></div>
+<div class=case><span id=w-hello>Hello world</span></div>
+<div class=case><span id=w-letter style="letter-spacing: 2px">abc</span></div>
+<div class=case><span id=w-word style="word-spacing: 5px">a b c</span></div>
+
+<!-- Paragraphs 600 px wide: heights must match exactly -->
+<div class=case><p id=para-times style="width: 600px; margin: 0">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.</p></div>
+<div class=case><p id=para-arial style="width: 600px; margin: 0; font-family: Arial">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.</p></div>
+<div class=case><p id=para-lh style="width: 600px; margin: 0; line-height: 1.5">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.</p></div>
+
+<!-- Empty lines -->
+<div class=case><div id=empty-br><br></div></div>
+<div class=case><div id=empty-span><span></span></div></div>
+<div class=case><div id=empty-space>   </div></div>
+
+<!-- Inline-blocks and vertical-align: height of the line -->
+<div class=case><div id=ib-baseline>x<span class=ib style="width: 10px; height: 50px"></span></div></div>
+<div class=case><div id=ib-lines>x<span id=ib-two class=ib>two<br>lines</span></div></div>
+<div class=case><div id=mixed-32>x<span style="font-size: 32px">y</span></div></div>
+<div class=case><div id=sup-line>x<sup>2</sup></div></div>
+<div class=case><div id=sub-line>x<sub>2</sub></div></div>
+<div class=case><div id=ib-middle>x<span class=ib style="width: 10px; height: 30px; vertical-align: middle"></span></div></div>
+
+<!-- Replaced elements and form controls -->
+<div class=case><div id=img-line>x<img width=20 height=40></div></div>
+<div class=case><div id=svg-line><svg id=svg></svg></div></div>
+<div class=case><div><input id=input></div></div>
+<div class=case><div id=cb-line><input id=cb type=checkbox></div></div>
+
+<!-- Lists and pre -->
+<div class=case><ul style="margin: 0"><li id=li1>one</li><li id=li2>two</li></ul></div>
+<div class=case><pre id=pre style="font: 13px Consolas; margin: 0">a
+b
+c</pre></div>
+
+<!-- 50 px wide -->
+<div class=case><div id=narrow-nowrap style="width: 50px; white-space: nowrap">aaa bbb ccc ddd</div></div>
+<div class=case><div id=narrow-normal style="width: 50px">aaa bbb ccc ddd</div></div>
+<div class=case><div id=narrow-long style="width: 50px">aaaaaaaaaaaaa b</div></div>
+
+<!-- Margins 20 and 30 between siblings collapse to 30 -->
+<div class=case><div id=m1 style="margin-bottom: 20px; height: 10px"></div><div id=m2 style="margin-top: 30px; height: 10px"></div></div>
+
+<!-- Line and span per font -->
+<div class=case><div id=line-consolas style="font: 13px Consolas">x<span id=span-consolas>y</span></div></div>
+<div class=case><div id=line-calibri style="font: 16px Calibri">x<span id=span-calibri>y</span></div></div>
+<div class=case><div id=line-yugothic style="font: 16px 'Yu Gothic'">x<span id=span-yugothic>y</span></div></div>
+
+<!-- Chrome writes "id x y width height" of every element with an id here; Nexus runs no
+     scripts, so it stays empty there. -->
+<pre id=out></pre>
+<script>
+  const out = ['clientWidth ' + document.documentElement.clientWidth];
+  for (const el of document.querySelectorAll('[id]')) {
+    if (el.id === 'out') continue;
+    const r = el.getBoundingClientRect();
+    out.push([el.id, r.x, r.y, r.width, r.height].join(' '));
+  }
+  document.getElementById('out').textContent = out.join('\n');
+</script>
+</body>
+</html>

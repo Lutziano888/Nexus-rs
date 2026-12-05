@@ -1,4 +1,4 @@
-//! Nexus engine: loads a page (HTML and its stylesheets) and computes styles.
+//! Nexus engine: loads a page (HTML and its stylesheets), computes styles and lays it out.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -9,6 +9,8 @@ use nexus_css::{
     Stylesheet,
 };
 use nexus_dom::{parse_html_bytes, Document, NodeId};
+use nexus_layout::{build_box_tree, layout, BoxTree};
+use nexus_text::Fonts;
 pub use url::Url;
 
 /// `@import` nesting deeper than this is ignored.
@@ -73,21 +75,30 @@ impl ResourceLoader for CorpusLoader {
     }
 }
 
-/// Wall-clock time of the loading phases, in milliseconds.
+/// Wall-clock time of the loading phases, in milliseconds; the layout phases are 0 until
+/// [`Page::layout`] runs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Timings {
     pub parse_ms: f64,
     pub css_ms: f64,
     pub style_ms: f64,
+    /// Building the box tree.
+    pub box_ms: f64,
+    pub layout_ms: f64,
 }
 
-/// A loaded page: DOM, author stylesheets (cascade order) and computed styles.
+/// A loaded page: DOM, author stylesheets (cascade order), computed styles and, after
+/// [`Page::layout`], its boxes.
 pub struct Page {
     pub doc: Document,
     pub styles: StyleMap,
     /// Author stylesheets in cascade order; the UA sheet comes before them.
     pub stylesheets: Vec<Stylesheet>,
     pub timings: Timings,
+    /// Width and height of the viewport, from the device the page was loaded for.
+    pub viewport: (f32, f32),
+    /// The laid-out box tree; `None` before [`Page::layout`].
+    pub boxes: Option<BoxTree>,
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -118,7 +129,26 @@ impl Page {
         let styles = compute_styles(&doc, &sheets, device);
         let style_ms = ms_since(t);
 
-        Page { doc, styles, stylesheets, timings: Timings { parse_ms, css_ms, style_ms } }
+        Page {
+            doc,
+            styles,
+            stylesheets,
+            timings: Timings { parse_ms, css_ms, style_ms, ..Timings::default() },
+            viewport: (device.width, device.height),
+            boxes: None,
+        }
+    }
+
+    /// Builds the box tree with `fonts` and lays it out in the viewport.
+    pub fn layout(&mut self, fonts: &mut Fonts) {
+        let t = Instant::now();
+        let mut tree = build_box_tree(&self.doc, &self.styles, fonts);
+        self.timings.box_ms = ms_since(t);
+
+        let t = Instant::now();
+        layout(&mut tree, self.viewport.0, self.viewport.1);
+        self.timings.layout_ms = ms_since(t);
+        self.boxes = Some(tree);
     }
 }
 

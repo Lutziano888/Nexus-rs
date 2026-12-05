@@ -943,6 +943,8 @@ version = "0.1.0"
 dependencies = [
  "nexus-css",
  "nexus-dom",
+ "nexus-layout",
+ "nexus-text",
  "url",
 ]
 
@@ -963,6 +965,7 @@ dependencies = [
  "nexus-dom",
  "nexus-engine",
  "nexus-sys",
+ "nexus-text",
 ]
 
 [[package]]

@@ -180,3 +180,17 @@ fn import_cycle_skips_sheets_already_on_the_chain() {
     assert_eq!(p.stylesheets.len(), 2);
     assert_eq!(color(&p, "t"), RED);
 }
+
+#[test]
+fn layout_produces_boxes() {
+    let mut page = Page::load(b"<p id=a>hello</p>", None, None, &NoLoader, &Device::DESKTOP);
+    assert_eq!(page.viewport, (1280.0, 800.0));
+    assert!(page.boxes.is_none());
+    page.layout(&mut nexus_text::Fonts::from_static(&[nexus_text::testfont::test()], "Test"));
+    let d = &page.doc;
+    let a = d.descendants(d.root()).find(|&n| d.attr(n, "id") == Some("a")).expect("element with id");
+    let boxes = page.boxes.as_ref().expect("laid out");
+    assert_eq!(boxes.element_rects()[&a], nexus_layout::Rect { x: 8.0, y: 16.0, width: 1264.0, height: 16.0 });
+    assert_eq!(boxes.line_count(), 1);
+    assert!(page.timings.box_ms >= 0.0 && page.timings.layout_ms >= 0.0);
+}

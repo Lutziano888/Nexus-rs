@@ -9,3 +9,4 @@ nexus-dom.workspace = true
 nexus-sys.workspace = true
 nexus-css.workspace = true
 nexus-engine.workspace = true
+nexus-text.workspace = true

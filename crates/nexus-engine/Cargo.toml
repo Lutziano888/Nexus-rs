@@ -7,4 +7,6 @@ publish.workspace = true
 [dependencies]
 nexus-dom.workspace = true
 nexus-css.workspace = true
+nexus-text.workspace = true
+nexus-layout.workspace = true
 url.workspace = true
