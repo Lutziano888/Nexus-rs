@@ -947,6 +947,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-layout"
+version = "0.1.0"
+dependencies = [
+ "nexus-css",
+ "nexus-dom",
+ "nexus-text",
+]
+
+[[package]]
 name = "nexus-shot"
 version = "0.1.0"
 dependencies = [

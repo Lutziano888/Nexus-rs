@@ -1,0 +1,279 @@
+//! Building one inline formatting context: white-space processing (CSS Text 3 phase I)
+//! across element boundaries, `text-transform`, line metrics, and shaping at the end.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use nexus_css::{ComputedStyle, FontFamily, FontStyle, GenericFamily, InheritedStyle, LineHeightC, TextTransform, WhiteSpace};
+use nexus_text::{Family, Fonts, GroupId, ShapeStyle, MAX_FONT_SIZE};
+
+use crate::tree::{BoxId, InlineContent, InlineItem, ItemKind, LineMetrics, Source};
+
+/// Largest length layout uses, in px (Blink's `LayoutUnit` range).
+pub(crate) const MAX_LEN: f32 = 33_554_428.0;
+
+/// A length layout can use: finite and within ±[`MAX_LEN`]; not finite → 0.
+pub(crate) fn clamp_len(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(-MAX_LEN, MAX_LEN) } else { 0.0 }
+}
+
+/// A usable font size: not finite or not positive → 0, at most [`MAX_FONT_SIZE`].
+fn font_size(v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 { v.min(MAX_FONT_SIZE) } else { 0.0 }
+}
+
+/// Font group and line metrics per inherited style. Styles are shared, so the pointer is
+/// the key; the map keeps each style alive so a pointer is never reused for another one.
+#[derive(Default)]
+pub(crate) struct StyleFonts {
+    map: HashMap<*const InheritedStyle, (Arc<InheritedStyle>, GroupId, LineMetrics)>,
+}
+
+impl StyleFonts {
+    pub(crate) fn get(&mut self, fonts: &mut Fonts, style: &Arc<InheritedStyle>) -> (GroupId, LineMetrics) {
+        let (_, group, metrics) = self.map.entry(Arc::as_ptr(style)).or_insert_with(|| {
+            let (group, metrics) = font_of(fonts, style);
+            (style.clone(), group, metrics)
+        });
+        (*group, *metrics)
+    }
+}
+
+fn font_of(fonts: &mut Fonts, s: &InheritedStyle) -> (GroupId, LineMetrics) {
+    let families: Vec<Family<'_>> = s
+        .font_family
+        .iter()
+        .map(|f| match f {
+            FontFamily::Named(name) => Family::Name(name),
+            FontFamily::Generic(GenericFamily::Serif) => Family::Serif,
+            FontFamily::Generic(GenericFamily::SansSerif) => Family::SansSerif,
+            FontFamily::Generic(GenericFamily::Monospace) => Family::Monospace,
+            FontFamily::Generic(GenericFamily::Cursive) => Family::Cursive,
+            FontFamily::Generic(GenericFamily::Fantasy) => Family::Fantasy,
+            FontFamily::Generic(GenericFamily::SystemUi) => Family::SystemUi,
+        })
+        .collect();
+    let group = fonts.group(&families, s.font_weight, s.font_style == FontStyle::Italic);
+    let size = font_size(s.font_size.0);
+    let m = fonts.metrics(fonts.primary(group), size);
+    // Blink rounds ascent, descent and line gap separately.
+    let (ascent, descent, gap) = (m.ascent.round(), m.descent.round(), m.line_gap.round());
+    let line_height = match s.line_height {
+        LineHeightC::Normal => ascent + descent + gap,
+        LineHeightC::Number(n) => clamp_len(n.0 * size),
+        LineHeightC::Px(v) => clamp_len(v.0),
+    };
+    let metrics = LineMetrics { ascent, descent, line_height: line_height.max(0.0), x_height: m.x_height, font_size: size };
+    (group, metrics)
+}
+
+fn same_style(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    Arc::ptr_eq(&a.inherited, &b.inherited) && Arc::ptr_eq(&a.reset, &b.reset)
+}
+
+/// Collects the text and items of one inline formatting context.
+pub(crate) struct IfcBuilder {
+    text: String,
+    items: Vec<InlineItem>,
+    /// Drop the next collapsible white space: at a line start or after a collapsible space.
+    collapse: bool,
+    /// Byte offset of a collapsible space at the end of the text that may still go.
+    trim: Option<u32>,
+    /// Characters since the last line break, for tab stops.
+    col: u32,
+    /// The last character, for `text-transform: capitalize`.
+    prev: Option<char>,
+}
+
+impl IfcBuilder {
+    pub(crate) fn new() -> IfcBuilder {
+        IfcBuilder { text: String::new(), items: Vec::new(), collapse: true, trim: None, col: 0, prev: None }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn pos(&self) -> u32 {
+        self.text.len() as u32
+    }
+
+    fn item(&mut self, kind: ItemKind, text: &str) -> u32 {
+        let start = self.pos();
+        self.text.push_str(text);
+        self.items.push(InlineItem { kind, start, end: self.pos() });
+        self.items.len() as u32 - 1
+    }
+
+    /// Appends DOM text with the white-space processing and `text-transform` of `style`.
+    pub(crate) fn text(&mut self, s: &str, style: &ComputedStyle, metrics: LineMetrics) {
+        let (collapse_spaces, keep_newlines) = match style.inherited.white_space {
+            WhiteSpace::Normal | WhiteSpace::Nowrap => (true, false),
+            WhiteSpace::PreLine => (true, true),
+            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => (false, true),
+        };
+        let transform = style.inherited.text_transform;
+        let mut chars = s.chars().peekable();
+        while let Some(mut c) = chars.next() {
+            if c == '\r' {
+                if chars.peek() == Some(&'\n') {
+                    continue;
+                }
+                c = ' ';
+            }
+            if c == '\n' && keep_newlines {
+                if collapse_spaces {
+                    self.trim_space();
+                }
+                self.line_break(metrics);
+            } else if collapse_spaces && matches!(c, ' ' | '\t' | '\n') {
+                if !self.collapse {
+                    let at = self.pos();
+                    self.put(' ', style, metrics);
+                    self.trim = Some(at);
+                    self.collapse = true;
+                }
+            } else {
+                if c == '\t' {
+                    for _ in 0..8 - self.col % 8 {
+                        self.put(' ', style, metrics);
+                    }
+                } else {
+                    self.put_transformed(c, transform, style, metrics);
+                }
+                self.collapse = false;
+                self.trim = None;
+            }
+        }
+    }
+
+    /// Appends list marker text as it is, like `white-space: pre`.
+    pub(crate) fn marker(&mut self, s: &str, style: &ComputedStyle, metrics: LineMetrics) {
+        for c in s.chars() {
+            self.put(c, style, metrics);
+        }
+        self.collapse = false;
+        self.trim = None;
+    }
+
+    fn put_transformed(&mut self, c: char, transform: TextTransform, style: &ComputedStyle, metrics: LineMetrics) {
+        let upper = match transform {
+            TextTransform::None => false,
+            TextTransform::Uppercase => true,
+            TextTransform::Lowercase => {
+                for l in c.to_lowercase() {
+                    self.put(l, style, metrics);
+                }
+                return;
+            }
+            TextTransform::Capitalize => c.is_alphabetic() && !self.prev.is_some_and(char::is_alphanumeric),
+        };
+        if upper {
+            for u in c.to_uppercase() {
+                self.put(u, style, metrics);
+            }
+        } else {
+            self.put(c, style, metrics);
+        }
+    }
+
+    /// Appends one character to the text item of `style` at the end, or starts one.
+    fn put(&mut self, c: char, style: &ComputedStyle, metrics: LineMetrics) {
+        let pos = self.pos();
+        let extend = matches!(
+            self.items.last(),
+            Some(InlineItem { kind: ItemKind::Text { style: s, .. }, end, .. }) if *end == pos && same_style(s, style)
+        );
+        if !extend {
+            let kind = ItemKind::Text { style: style.clone(), metrics, runs: 0..0 };
+            self.items.push(InlineItem { kind, start: pos, end: pos });
+        }
+        self.text.push(c);
+        let end = self.pos();
+        if let Some(last) = self.items.last_mut() {
+            last.end = end;
+        }
+        self.col += 1;
+        self.prev = Some(c);
+    }
+
+    /// A forced line break; collapsible space after it goes.
+    pub(crate) fn line_break(&mut self, metrics: LineMetrics) {
+        self.trim = None;
+        self.item(ItemKind::Break(metrics), "\n");
+        self.col = 0;
+        self.collapse = true;
+        self.prev = Some('\n');
+    }
+
+    /// An atomic inline or a float. A float is not inline content: white space collapses
+    /// across it as if it were not there.
+    pub(crate) fn atomic(&mut self, id: BoxId, float: bool) {
+        self.trim = None;
+        self.item(ItemKind::Atomic(id), "\u{FFFC}");
+        if !float {
+            self.collapse = false;
+            self.col += 1;
+            self.prev = Some('\u{FFFC}');
+        }
+    }
+
+    /// An absolutely positioned box: no text, and white space collapses across it.
+    pub(crate) fn out_of_flow(&mut self, id: BoxId) {
+        self.item(ItemKind::OutOfFlow(id), "");
+    }
+
+    /// Starts an inline box; returns its item index.
+    pub(crate) fn open(&mut self, style: ComputedStyle, source: Source, metrics: LineMetrics, cont: bool) -> u32 {
+        self.item(ItemKind::Open { style, source, metrics, cont }, "")
+    }
+
+    pub(crate) fn close(&mut self, open: u32, cont: bool) {
+        self.item(ItemKind::Close { open, cont }, "");
+    }
+
+    /// Removes a collapsible space at the end of the text; empty items after it move back.
+    fn trim_space(&mut self) {
+        let Some(at) = self.trim.take() else { return };
+        self.text.truncate(at as usize);
+        for item in self.items.iter_mut().rev() {
+            if item.end <= at {
+                break;
+            }
+            item.start = item.start.min(at);
+            item.end = at;
+        }
+        self.col = self.col.saturating_sub(1);
+    }
+
+    /// Ends the formatting context: drops trailing collapsible space and shapes the text
+    /// items. `None` if nothing is left but continuations of inline boxes split by blocks.
+    pub(crate) fn finish(mut self, fonts: &mut Fonts, cache: &mut StyleFonts, strut: LineMetrics) -> Option<InlineContent> {
+        self.trim_space();
+        let empty = self.items.iter().all(|item| match item.kind {
+            ItemKind::Open { cont, .. } | ItemKind::Close { cont, .. } => cont,
+            ItemKind::Text { .. } => item.start == item.end,
+            _ => false,
+        });
+        if empty {
+            return None;
+        }
+        let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
+        for item in &mut self.items {
+            if let ItemKind::Text { style, runs: range, .. } = &mut item.kind {
+                let (group, _) = cache.get(fonts, &style.inherited);
+                let inherited = &style.inherited;
+                let shape = ShapeStyle {
+                    group,
+                    size: inherited.font_size.0,
+                    letter_spacing: inherited.letter_spacing.0,
+                    word_spacing: inherited.word_spacing.0,
+                };
+                let first = runs.len() as u32;
+                fonts.shape(&self.text[item.start as usize..item.end as usize], item.start, &shape, &mut runs, &mut glyphs);
+                *range = first..runs.len() as u32;
+            }
+        }
+        Some(InlineContent { text: self.text, items: self.items, runs, glyphs, strut, lines: Vec::new(), frags: Vec::new() })
+    }
+}

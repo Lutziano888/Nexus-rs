@@ -24,6 +24,7 @@ rustybuzz = "0.20.1"
 unicode-script = "0.5.9"
 unicode-linebreak = "0.1.5"
 nexus-text = { path = "crates/nexus-text" }
+nexus-layout = { path = "crates/nexus-layout" }
 
 [profile.release]
 lto = "fat"

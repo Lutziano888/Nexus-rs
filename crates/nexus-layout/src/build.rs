@@ -1,0 +1,428 @@
+//! Box tree construction: one pre-order walk over the DOM with an explicit stack of
+//! frames, so deep documents cannot overflow the call stack.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use nexus_css::{ComputedStyle, ContentC, Display, Float, ListStylePosition, Position, ResetStyle, StyleMap};
+use nexus_dom::{Document, NodeData, NodeId};
+use nexus_text::Fonts;
+
+use crate::marker::{marker_text, Counters};
+use crate::text::{IfcBuilder, StyleFonts};
+use crate::tree::{BoxId, BoxKind, BoxTree, Children, Geometry, LayoutBox, Level, LineMetrics, Source};
+
+/// Boxes nest at most this deep; deeper elements are treated like `display: contents`.
+pub(crate) const MAX_DEPTH: u32 = 512;
+
+/// Elements whose content comes from outside the document. Their children are not boxes.
+const REPLACED: [&str; 12] =
+    ["img", "svg", "iframe", "video", "canvas", "embed", "object", "input", "textarea", "select", "meter", "progress"];
+
+/// Elements that own the numbering of the list items inside them.
+const LIST_OWNERS: [&str; 4] = ["ol", "ul", "menu", "dir"];
+
+/// How an element (or pseudo-element) takes part in the box tree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Skip,
+    Contents,
+    Inline,
+    Block,
+    Atomic,
+    Float,
+    OutOfFlow,
+}
+
+fn role(style: &ComputedStyle) -> Role {
+    let r = &style.reset;
+    match r.display {
+        Display::None | Display::TableColumn | Display::TableColumnGroup => Role::Skip,
+        Display::Contents => Role::Contents,
+        _ if matches!(r.position, Position::Absolute | Position::Fixed) => Role::OutOfFlow,
+        _ if r.float != Float::None => Role::Float,
+        Display::Inline => Role::Inline,
+        Display::InlineBlock | Display::InlineTable | Display::InlineFlex | Display::InlineGrid => Role::Atomic,
+        _ => Role::Block,
+    }
+}
+
+/// What a frame visits next.
+enum Next {
+    Before,
+    Child(Option<NodeId>),
+    /// The text of a pseudo-element.
+    Text(String),
+    Done,
+}
+
+enum FrameKind {
+    /// Owns the top entry of `Builder::containers`.
+    Container,
+    /// An open inline box: the top entry of the container's `open` list.
+    Inline,
+    Contents,
+}
+
+/// An element (or pseudo-element) whose children are being visited.
+struct Frame<'a> {
+    node: NodeId,
+    /// Style for text directly inside.
+    style: &'a ComputedStyle,
+    kind: FrameKind,
+    next: Next,
+    /// The element is on `Builder::owners`.
+    list_owner: bool,
+}
+
+/// A block container whose children are being built.
+struct Container {
+    id: BoxId,
+    depth: u32,
+    blocks: Vec<BoxId>,
+    ifc: IfcBuilder,
+    /// Inline boxes open at this point, outermost first.
+    open: Vec<OpenBox>,
+}
+
+struct OpenBox {
+    style: ComputedStyle,
+    source: Source,
+    metrics: LineMetrics,
+    /// Its `Open` item in the current formatting context.
+    item: u32,
+}
+
+enum Step<'a> {
+    Node(NodeId),
+    Pseudo(Source, &'a ComputedStyle),
+    Text(String),
+    End,
+}
+
+struct Builder<'a, 'f> {
+    doc: &'a Document,
+    styles: &'a StyleMap,
+    fonts: &'f mut Fonts,
+    cache: StyleFonts,
+    tree: BoxTree,
+    frames: Vec<Frame<'a>>,
+    containers: Vec<Container>,
+    /// Reset style of anonymous boxes (`display: block`).
+    anon: Arc<ResetStyle>,
+    counters: Counters,
+    /// Open `ol`/`ul`/`menu`/`dir` elements, innermost last.
+    owners: Vec<NodeId>,
+}
+
+/// Builds the box tree of `doc` from its computed styles.
+pub fn build_box_tree(doc: &Document, styles: &StyleMap, fonts: &mut Fonts) -> BoxTree {
+    let mut anon = ResetStyle::initial();
+    anon.display = Display::Block;
+    let mut b = Builder {
+        doc,
+        styles,
+        fonts,
+        cache: StyleFonts::default(),
+        tree: BoxTree { boxes: Vec::new(), inlines: Vec::new(), root: None, by_node: HashMap::new() },
+        frames: Vec::new(),
+        containers: Vec::new(),
+        anon: Arc::new(anon),
+        counters: Counters::default(),
+        owners: Vec::new(),
+    };
+    if let Some(root) = doc.element_children(doc.root()).next() {
+        b.root(root);
+        b.run();
+    }
+    b.tree
+}
+
+impl<'a> Builder<'a, '_> {
+    fn root(&mut self, n: NodeId) {
+        let styles = self.styles;
+        let Some(style) = styles.get(n) else { return };
+        if style.reset.display == Display::None {
+            return;
+        }
+        let id = self.new_box(Source::Element(n), BoxKind::Flow, Level::Block, style.clone());
+        self.tree.root = Some(id);
+        self.push_container(id, n, Source::Element(n), style, 0, Next::Before);
+    }
+
+    fn run(&mut self) {
+        while let Some(frame) = self.frames.last_mut() {
+            match advance(frame, self.doc, self.styles) {
+                Step::Node(n) => self.node(n),
+                Step::Pseudo(source, style) => self.pseudo(source, style),
+                Step::Text(text) => {
+                    if let Some(style) = self.frames.last().map(|f| f.style) {
+                        self.text(&text, style);
+                    }
+                }
+                Step::End => self.end(),
+            }
+        }
+    }
+
+    fn node(&mut self, n: NodeId) {
+        let doc = self.doc;
+        match &doc.node(n).data {
+            NodeData::Text(t) => {
+                if let Some(style) = self.frames.last().map(|f| f.style) {
+                    self.text(t, style);
+                }
+            }
+            NodeData::Element(_) => self.element(n),
+            _ => {}
+        }
+    }
+
+    fn element(&mut self, n: NodeId) {
+        let (doc, styles) = (self.doc, self.styles);
+        let Some(style) = styles.get(n) else { return };
+        let name = doc.local_name(n).unwrap_or("");
+        let replaced = REPLACED.contains(&name);
+        match role(style) {
+            Role::Skip => {}
+            // `display: contents` on a replaced element (or `br`, `wbr`) acts like `none`.
+            Role::Contents => {
+                if !replaced {
+                    self.push_frame(n, style, FrameKind::Contents, Next::Before);
+                }
+            }
+            _ if name == "br" => {
+                let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
+                if let Some(c) = self.containers.last_mut() {
+                    c.ifc.line_break(metrics);
+                }
+            }
+            _ if name == "wbr" => self.text("\u{200B}", style),
+            role if replaced => self.generate(Source::Element(n), style, role, true, Next::Done),
+            role => self.generate(Source::Element(n), style, role, false, Next::Before),
+        }
+    }
+
+    fn pseudo(&mut self, source: Source, style: &'a ComputedStyle) {
+        let ContentC::Items(items) = &style.reset.content else { return };
+        let text: String = items.iter().map(|s| &**s).collect();
+        let role = role(style);
+        if role == Role::Contents {
+            if let Source::Before(n) | Source::After(n) = source {
+                self.push_frame(n, style, FrameKind::Contents, Next::Text(text));
+            }
+            return;
+        }
+        self.generate(source, style, role, false, Next::Text(text));
+    }
+
+    /// Creates what an element or pseudo-element with `role` generates and, unless it is
+    /// replaced, starts visiting its content `next`.
+    fn generate(&mut self, source: Source, style: &'a ComputedStyle, mut role: Role, replaced: bool, next: Next) {
+        let (Source::Element(n) | Source::Before(n) | Source::After(n)) = source else { return };
+        if replaced && role == Role::Inline {
+            role = Role::Atomic;
+        }
+        let depth = self.containers.last().map_or(0, |c| c.depth) + 1;
+        if role != Role::Inline && depth >= MAX_DEPTH {
+            if !replaced {
+                self.push_frame(n, style, FrameKind::Contents, next);
+            }
+            return;
+        }
+        let kind = if replaced { BoxKind::Replaced { natural_w: 0.0, natural_h: 0.0 } } else { BoxKind::Flow };
+        let level = match role {
+            Role::Inline => {
+                let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
+                if let Some(c) = self.containers.last_mut() {
+                    let item = c.ifc.open(style.clone(), source, metrics, false);
+                    c.open.push(OpenBox { style: style.clone(), source, metrics, item });
+                }
+                self.push_frame(n, style, FrameKind::Inline, next);
+                return;
+            }
+            Role::Block => Level::Block,
+            Role::Atomic => Level::Atomic,
+            Role::Float => Level::Float,
+            Role::OutOfFlow => Level::OutOfFlow,
+            Role::Skip | Role::Contents => return,
+        };
+        if level == Level::Block {
+            self.split_for_block();
+        }
+        let id = self.new_box(source, kind, level, style.clone());
+        if let Some(c) = self.containers.last_mut() {
+            match level {
+                Level::Block => c.blocks.push(id),
+                Level::OutOfFlow if c.ifc.is_empty() && c.open.is_empty() => c.blocks.push(id),
+                Level::OutOfFlow => c.ifc.out_of_flow(id),
+                _ => c.ifc.atomic(id, level == Level::Float),
+            }
+        }
+        if !replaced {
+            self.push_container(id, n, source, style, depth, next);
+        }
+    }
+
+    /// Closes the inline content before a block-level box: open inline boxes end here and
+    /// continue after it.
+    fn split_for_block(&mut self) {
+        let Some(c) = self.containers.last_mut() else { return };
+        for o in c.open.iter().rev() {
+            c.ifc.close(o.item, true);
+        }
+        let ifc = std::mem::replace(&mut c.ifc, IfcBuilder::new());
+        let owner = c.id;
+        if let Some(inline) = self.finish_ifc(ifc, owner) {
+            let anon = self.anon_box(owner, inline);
+            if let Some(c) = self.containers.last_mut() {
+                c.blocks.push(anon);
+            }
+        }
+        if let Some(c) = self.containers.last_mut() {
+            for o in &mut c.open {
+                o.item = c.ifc.open(o.style.clone(), o.source, o.metrics, true);
+            }
+        }
+    }
+
+    fn push_frame(&mut self, n: NodeId, style: &'a ComputedStyle, kind: FrameKind, next: Next) {
+        let list_owner = matches!(next, Next::Before) && LIST_OWNERS.contains(&self.doc.local_name(n).unwrap_or(""));
+        if list_owner {
+            self.owners.push(n);
+        }
+        self.frames.push(Frame { node: n, style, kind, next, list_owner });
+    }
+
+    fn push_container(&mut self, id: BoxId, n: NodeId, source: Source, style: &'a ComputedStyle, depth: u32, next: Next) {
+        let mut ifc = IfcBuilder::new();
+        if source == Source::Element(n) && style.reset.display == Display::ListItem {
+            self.list_marker(id, n, style, &mut ifc);
+        }
+        self.containers.push(Container { id, depth, blocks: Vec::new(), ifc, open: Vec::new() });
+        self.push_frame(n, style, FrameKind::Container, next);
+    }
+
+    /// Numbers list item `n` and creates its marker: text at the start of `ifc` when
+    /// inside, a marker box of box `id` when outside.
+    fn list_marker(&mut self, id: BoxId, n: NodeId, style: &ComputedStyle, ifc: &mut IfcBuilder) {
+        let doc = self.doc;
+        let owner = match self.owners.last() {
+            Some(&o) if doc.local_name(n) == Some("li") => Some(o),
+            _ => doc.parent_element(n),
+        };
+        let value = owner.map_or(1, |o| self.counters.value(doc, o, n));
+        let Some(text) = marker_text(style.inherited.list_style_type, value) else { return };
+        let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
+        if style.inherited.list_style_position == ListStylePosition::Inside {
+            ifc.marker(&text, style, metrics);
+            return;
+        }
+        let marker_style = self.anon_style(style);
+        let mut marker_ifc = IfcBuilder::new();
+        marker_ifc.marker(&text, &marker_style, metrics);
+        let marker = self.new_box(Source::Marker(n), BoxKind::Flow, Level::Marker, marker_style);
+        if let Some(content) = marker_ifc.finish(self.fonts, &mut self.cache, metrics) {
+            self.tree.inlines.push(content);
+            self.tree.get_mut(marker).children = Children::Inline(self.tree.inlines.len() as u32 - 1);
+        }
+        self.tree.get_mut(id).marker = Some(marker);
+    }
+
+    fn text(&mut self, s: &str, style: &ComputedStyle) {
+        let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
+        if let Some(c) = self.containers.last_mut() {
+            c.ifc.text(s, style, metrics);
+        }
+    }
+
+    fn end(&mut self) {
+        let Some(frame) = self.frames.pop() else { return };
+        if frame.list_owner {
+            self.owners.pop();
+        }
+        match frame.kind {
+            FrameKind::Contents => {}
+            FrameKind::Inline => {
+                if let Some(c) = self.containers.last_mut() {
+                    if let Some(o) = c.open.pop() {
+                        c.ifc.close(o.item, false);
+                    }
+                }
+            }
+            FrameKind::Container => self.finish_container(),
+        }
+    }
+
+    fn finish_container(&mut self) {
+        let Some(mut c) = self.containers.pop() else { return };
+        let ifc = std::mem::replace(&mut c.ifc, IfcBuilder::new());
+        let inline = self.finish_ifc(ifc, c.id);
+        let children = if c.blocks.is_empty() {
+            inline.map_or(Children::Empty, Children::Inline)
+        } else {
+            if let Some(inline) = inline {
+                let anon = self.anon_box(c.id, inline);
+                c.blocks.push(anon);
+            }
+            Children::Blocks(c.blocks)
+        };
+        self.tree.get_mut(c.id).children = children;
+    }
+
+    /// Shapes the formatting context of box `owner`; its index in `tree.inlines`.
+    fn finish_ifc(&mut self, ifc: IfcBuilder, owner: BoxId) -> Option<u32> {
+        let inherited = self.tree.get(owner).style.inherited.clone();
+        let (_, strut) = self.cache.get(self.fonts, &inherited);
+        let content = ifc.finish(self.fonts, &mut self.cache, strut)?;
+        self.tree.inlines.push(content);
+        Some(self.tree.inlines.len() as u32 - 1)
+    }
+
+    fn anon_style(&self, parent: &ComputedStyle) -> ComputedStyle {
+        ComputedStyle { inherited: parent.inherited.clone(), reset: self.anon.clone(), custom: None }
+    }
+
+    /// An anonymous block box in `parent` holding inline content `inline`.
+    fn anon_box(&mut self, parent: BoxId, inline: u32) -> BoxId {
+        let style = self.anon_style(&self.tree.get(parent).style);
+        let id = self.new_box(Source::Anonymous, BoxKind::Flow, Level::Block, style);
+        self.tree.get_mut(id).children = Children::Inline(inline);
+        id
+    }
+
+    fn new_box(&mut self, source: Source, kind: BoxKind, level: Level, style: ComputedStyle) -> BoxId {
+        let id = BoxId(self.tree.boxes.len() as u32);
+        let children = Children::Empty;
+        self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default() });
+        if let Source::Element(n) = source {
+            self.tree.by_node.insert(n, id);
+        }
+        id
+    }
+}
+
+/// The next thing `frame` visits.
+fn advance<'a>(frame: &mut Frame<'a>, doc: &Document, styles: &'a StyleMap) -> Step<'a> {
+    loop {
+        match std::mem::replace(&mut frame.next, Next::Done) {
+            Next::Before => {
+                frame.next = Next::Child(doc.node(frame.node).first_child);
+                if let Some(style) = styles.before(frame.node) {
+                    return Step::Pseudo(Source::Before(frame.node), style);
+                }
+            }
+            Next::Child(Some(child)) => {
+                frame.next = Next::Child(doc.node(child).next_sibling);
+                return Step::Node(child);
+            }
+            Next::Child(None) => {
+                if let Some(style) = styles.after(frame.node) {
+                    return Step::Pseudo(Source::After(frame.node), style);
+                }
+            }
+            Next::Text(text) => return Step::Text(text),
+            Next::Done => return Step::End,
+        }
+    }
+}

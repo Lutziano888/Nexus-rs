@@ -1,0 +1,178 @@
+//! The box tree: boxes in one arena, inline content in another, linked by indices.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use nexus_css::ComputedStyle;
+use nexus_dom::NodeId;
+use nexus_text::{Glyph, ShapedRun};
+
+/// Index of a box in [`BoxTree::boxes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BoxId(pub u32);
+
+/// All boxes of a document.
+pub struct BoxTree {
+    pub boxes: Vec<LayoutBox>,
+    /// Inline formatting contexts, referenced by [`Children::Inline`].
+    pub inlines: Vec<InlineContent>,
+    /// The box of the root element; `None` if it is not rendered.
+    pub root: Option<BoxId>,
+    pub(crate) by_node: HashMap<NodeId, BoxId>,
+}
+
+impl BoxTree {
+    /// The main box of an element (not its pseudo-elements); `None` for elements without
+    /// one (inline elements, `display: none` or `contents`).
+    pub fn box_of(&self, node: NodeId) -> Option<BoxId> {
+        self.by_node.get(&node).copied()
+    }
+
+    pub fn get(&self, id: BoxId) -> &LayoutBox {
+        &self.boxes[id.0 as usize]
+    }
+
+    pub(crate) fn get_mut(&mut self, id: BoxId) -> &mut LayoutBox {
+        &mut self.boxes[id.0 as usize]
+    }
+}
+
+pub struct LayoutBox {
+    pub source: Source,
+    pub kind: BoxKind,
+    pub level: Level,
+    pub style: ComputedStyle,
+    pub children: Children,
+    /// The `::marker` box of a list item with `list-style-position: outside`.
+    pub marker: Option<BoxId>,
+    pub geo: Geometry,
+}
+
+/// What generated a box (or an inline box).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Element(NodeId),
+    Before(NodeId),
+    After(NodeId),
+    Marker(NodeId),
+    Anonymous,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BoxKind {
+    Flow,
+    /// Content from outside the document (images, form controls); natural size in px.
+    Replaced { natural_w: f32, natural_h: f32 },
+}
+
+/// How a box takes part in its parent's layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Block,
+    /// Inline-level box laid out as one unit (inline-block, inline replaced, …).
+    Atomic,
+    Float,
+    OutOfFlow,
+    Marker,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Children {
+    Empty,
+    Blocks(Vec<BoxId>),
+    /// Index into [`BoxTree::inlines`].
+    Inline(u32),
+}
+
+/// Position and box edges in px. `x`/`y` are the top left corner of the border box,
+/// `width`/`height` the content box; edge arrays are top, right, bottom, left.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Geometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub margin: [f32; 4],
+    pub border: [f32; 4],
+    pub padding: [f32; 4],
+}
+
+/// One inline formatting context: the text of all its inline content, the items that
+/// structure it, the shaped glyphs and (after layout) its lines.
+pub struct InlineContent {
+    pub text: String,
+    pub items: Vec<InlineItem>,
+    pub runs: Vec<ShapedRun>,
+    pub glyphs: Vec<Glyph>,
+    /// Metrics of the formatting context's own style.
+    pub strut: LineMetrics,
+    pub lines: Vec<LineBox>,
+    pub frags: Vec<Fragment>,
+}
+
+/// A piece of inline content covering the bytes `start..end` of the text.
+#[derive(Clone, Debug)]
+pub struct InlineItem {
+    pub kind: ItemKind,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Clone, Debug)]
+pub enum ItemKind {
+    /// Text with one style; `runs` indexes [`InlineContent::runs`].
+    Text { style: ComputedStyle, metrics: LineMetrics, runs: Range<u32> },
+    /// Start of an inline box. `cont`: continues a box split by a block.
+    Open { style: ComputedStyle, source: Source, metrics: LineMetrics, cont: bool },
+    /// End of the inline box opened by item `open`. `cont`: it continues after a block.
+    Close { open: u32, cont: bool },
+    /// An atomic inline or a float (U+FFFC in the text).
+    Atomic(BoxId),
+    /// An absolutely positioned box at this place (no text).
+    OutOfFlow(BoxId),
+    /// A forced line break (`<br>` or a preserved newline; `\n` in the text).
+    Break(LineMetrics),
+}
+
+/// Line metrics of a style in px: ascent and descent of the primary font rounded like
+/// Blink, the used `line-height`, the x-height and the font size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_height: f32,
+    pub x_height: f32,
+    pub font_size: f32,
+}
+
+/// A line of an inline formatting context, relative to the content box of its owner.
+/// `x` is the offset from indentation and alignment, `width` the width of the content
+/// without hanging spaces.
+#[derive(Clone, Debug)]
+pub struct LineBox {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub baseline: f32,
+    pub frags: Range<u32>,
+}
+
+/// A placed piece of a line, relative to the content box of the formatting context's owner.
+#[derive(Clone, Debug)]
+pub struct Fragment {
+    pub kind: FragKind,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug)]
+pub enum FragKind {
+    /// Glyphs of text item `item`; `spacing` is the extra width per space from `justify`.
+    Text { item: u32, glyphs: Range<u32>, spacing: f32 },
+    /// The part of inline box `item` (its `Open` item) on this line.
+    Box { item: u32 },
+    Atomic(BoxId),
+}
