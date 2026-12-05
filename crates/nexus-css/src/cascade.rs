@@ -14,6 +14,7 @@ use crate::computed::{
     FONT_SIZE_TABLE, MEDIUM,
 };
 use crate::declarations::{parse_declaration_block, DeclarationBlock};
+use crate::hints::presentational_hints;
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
@@ -101,6 +102,7 @@ pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet], device: &Device) -
     let mut cx = MatchContext::new();
     let mut map = StyleMap { styles: vec![None; doc.len()], before: HashMap::new(), after: HashMap::new() };
     let (mut matched, mut main, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut hints = Vec::new();
 
     for el in doc.descendants(doc.root()) {
         if doc.element(el).is_none() {
@@ -131,13 +133,15 @@ pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet], device: &Device) -
         }
 
         let inline = doc.attr(el, "style").map(parse_declaration_block);
-        let style = styler.compute(parent.as_ref(), &main, inline.as_ref(), el, is_root);
+        hints.clear();
+        presentational_hints(doc, el, &mut hints);
+        let style = styler.compute(parent.as_ref(), &main, &hints, inline.as_ref(), el, is_root);
         if style.reset.display != Display::None {
             for (rules, target) in [(&before, &mut map.before), (&after, &mut map.after)] {
                 if rules.is_empty() {
                     continue;
                 }
-                let pseudo = styler.compute(Some(&style), rules, None, el, false);
+                let pseudo = styler.compute(Some(&style), rules, &[], None, el, false);
                 if matches!(pseudo.reset.content, ContentC::Items(_)) && pseudo.reset.display != Display::None {
                     target.insert(el, pseudo);
                 }
@@ -238,6 +242,15 @@ impl<'a> RuleIndex<'a> {
 }
 
 // ---------- cascading ----------
+
+/// Records presentational hints; later calls win.
+fn apply_decls<'x>(decls: &mut [Option<&'x PropertyDeclaration>; N], hints: &'x [PropertyDeclaration]) {
+    for d in hints {
+        if let Some(id) = d.id() {
+            decls[id as usize] = Some(d);
+        }
+    }
+}
 
 /// Records the declarations of `block` with the given importance; later calls win.
 fn apply_block<'x>(
@@ -726,6 +739,7 @@ impl<'d> Styler<'d> {
         &mut self,
         parent: Option<&ComputedStyle>,
         rules: &[&IndexedRule<'_>],
+        hints: &[PropertyDeclaration],
         inline: Option<&DeclarationBlock>,
         el: NodeId,
         is_root: bool,
@@ -735,7 +749,7 @@ impl<'d> Styler<'d> {
         let pi = parent.map_or_else(|| self.initial_inh.clone(), |p| p.inherited.clone());
 
         // Fast path: nothing applies, so everything inherits or is initial.
-        if rules.is_empty() && inline.is_none_or(|b| b.decls.is_empty()) {
+        if rules.is_empty() && hints.is_empty() && inline.is_none_or(|b| b.decls.is_empty()) {
             let reset = if blockify_ctx { self.initial_reset_block.clone() } else { self.initial_reset.clone() };
             if is_root {
                 self.root_font_size = Some(pi.font_size.0);
@@ -751,6 +765,8 @@ impl<'d> Styler<'d> {
         }
         // What `revert` rolls back to.
         let ua_decls = decls;
+        // Presentational hints: author level, specificity 0, before all author rules.
+        apply_decls(&mut decls, hints);
         for r in rules.iter().filter(|r| r.origin == Origin::Author) {
             apply_block(&mut decls, &mut customs, r.block, false);
         }

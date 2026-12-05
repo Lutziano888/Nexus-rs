@@ -3,6 +3,7 @@
 mod cascade;
 mod computed;
 mod declarations;
+mod hints;
 mod interner;
 mod media;
 mod properties;
@@ -16,6 +17,7 @@ pub use computed::{
     ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
 };
 pub use declarations::{parse_declaration_block, Declaration, DeclarationBlock};
+pub use hints::parse_legacy_color;
 pub use properties::{
     text_decoration, BorderStyle, BoxSizing, Clear, Content, ContentItem, CssWideKeyword, Display, Float, FontFamily,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,
