@@ -1,5 +1,6 @@
 //! Nexus layout: box tree, block and inline layout.
 
+mod atomic;
 mod block;
 mod build;
 mod dump;

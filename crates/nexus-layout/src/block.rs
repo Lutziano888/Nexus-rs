@@ -153,12 +153,16 @@ impl Layouter<'_> {
     /// Lays out block-level box `id` in a containing block `cb_w` wide whose height is
     /// `cb_h` when definite. Sets its size and edges; the caller places it.
     pub(crate) fn layout_block(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>) -> Flow {
+        self.layout_box(id, cb_w, cb_h, false)
+    }
+
+    /// Lays out box `id` like [`Layouter::layout_block`]. With `shrink` (atomic inlines,
+    /// floats, out-of-flow boxes and markers) an `auto` width shrinks to fit and `auto`
+    /// margins are 0; tables in normal flow shrink to fit too (M3 has no table layout).
+    pub(crate) fn layout_box(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, shrink: bool) -> Flow {
         let b = self.tree.get(id);
         let style = b.style.clone();
-        let natural = match b.kind {
-            BoxKind::Replaced { natural_w, natural_h } => Some((natural_w, natural_h)),
-            BoxKind::Flow => None,
-        };
+        let replaced = matches!(b.kind, BoxKind::Replaced { .. }).then(|| self.replaced_size(id, Some(cb_w), cb_h));
         let bfc_root = self.is_bfc_root(id);
         let r = &style.reset;
         let e = edges(&style, cb_w);
@@ -167,12 +171,28 @@ impl Layouter<'_> {
         let border_box = r.box_sizing == BoxSizing::BorderBox;
         let content = |v: f32, edges: f32| if border_box { (v - edges).max(0.0) } else { v.max(0.0) };
 
-        let width = size(r.width, Some(cb_w)).map(|w| content(w, h_edges)).or(natural.map(|n| n.0));
+        let mut width = match replaced {
+            Some((w, _)) => Some(w),
+            None => size(r.width, Some(cb_w)).map(|w| content(w, h_edges)),
+        };
         let min_w = size(r.min_width, Some(cb_w)).map_or(0.0, |w| content(w, h_edges));
         let max_w = max_size(r.max_width, Some(cb_w)).map(|w| content(w, h_edges));
-        let (ml, mr, w) = block_width(cb_w, e.margin[3], e.margin[1], width, h_edges, min_w, max_w);
+        if width.is_none() && (shrink || r.display == Display::Table) {
+            let margins = e.margin[1].unwrap_or(0.0) + e.margin[3].unwrap_or(0.0);
+            width = Some(self.shrink_to_fit(id, cb_w - margins - h_edges));
+        }
+        let (ml, mr, w) = if shrink {
+            let w = width.unwrap_or(0.0);
+            let w = clamp_len(max_w.map_or(w, |m| w.min(m)).max(min_w));
+            (e.margin[3].unwrap_or(0.0), e.margin[1].unwrap_or(0.0), w)
+        } else {
+            block_width(cb_w, e.margin[3], e.margin[1], width, h_edges, min_w, max_w)
+        };
 
-        let height = size(r.height, cb_h).map(|h| content(h, v_edges)).or(natural.map(|n| n.1));
+        let height = match replaced {
+            Some((_, h)) => Some(h),
+            None => size(r.height, cb_h).map(|h| content(h, v_edges)),
+        };
         let min_h = size(r.min_height, cb_h).map_or(0.0, |h| content(h, v_edges));
         let max_h = max_size(r.max_height, cb_h).map(|h| content(h, v_edges));
         let limit = |h: f32| max_h.map_or(h, |m| h.min(m)).max(min_h);
@@ -214,6 +234,9 @@ impl Layouter<'_> {
             ((placed.cursor + placed.strut.sum()).max(0.0), Flow { top: placed.top, ..Flow::default() })
         };
         self.tree.get_mut(id).geo.height = clamp_len(limit(height.unwrap_or(auto_h)));
+        if let Some(m) = self.tree.get(id).marker {
+            self.place_marker(id, m, w);
+        }
         flow
     }
 
@@ -223,8 +246,8 @@ impl Layouter<'_> {
         let mut p = Placed::default();
         for &c in list {
             if self.tree.get(c).level == Level::OutOfFlow {
-                // At its static position; takes no space.
-                self.layout_block(c, w, cb_h);
+                // Shrinks to fit at its static position; takes no space.
+                self.layout_box(c, w, cb_h, true);
                 let g = &mut self.tree.get_mut(c).geo;
                 g.x = g.margin[3];
                 g.y = clamp_len(p.cursor + p.strut.sum() + g.margin[0]);

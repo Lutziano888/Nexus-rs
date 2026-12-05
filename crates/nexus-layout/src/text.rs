@@ -67,6 +67,20 @@ fn font_of(fonts: &mut Fonts, s: &InheritedStyle) -> (GroupId, LineMetrics) {
     (group, metrics)
 }
 
+/// Width in px of `text` shaped with the font, size and spacing of `style`.
+pub(crate) fn text_width(fonts: &mut Fonts, style: &InheritedStyle, text: &str) -> f32 {
+    let (group, _) = font_of(fonts, style);
+    let shape = ShapeStyle {
+        group,
+        size: style.font_size.0,
+        letter_spacing: style.letter_spacing.0,
+        word_spacing: style.word_spacing.0,
+    };
+    let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
+    fonts.shape(text, 0, &shape, &mut runs, &mut glyphs);
+    clamp_len(glyphs.iter().map(|g| g.advance).sum())
+}
+
 fn same_style(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     Arc::ptr_eq(&a.inherited, &b.inherited) && Arc::ptr_eq(&a.reset, &b.reset)
 }

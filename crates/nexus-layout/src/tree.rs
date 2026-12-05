@@ -36,6 +36,12 @@ impl BoxTree {
         &mut self.boxes[id.0 as usize]
     }
 
+    /// Border box of the outside list marker of `node`'s box, if it has one.
+    pub fn marker_rect(&self, node: NodeId) -> Option<Rect> {
+        let marker = self.get(self.box_of(node)?).marker?;
+        Some(self.get(marker).geo.border_box())
+    }
+
     /// The lines of the inline content of `node`'s box; empty if it has none.
     pub fn lines(&self, node: NodeId) -> &[LineBox] {
         match self.box_of(node).map(|b| &self.get(b).children) {

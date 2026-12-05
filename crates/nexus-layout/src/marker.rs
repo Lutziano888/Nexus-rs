@@ -44,7 +44,7 @@ fn start(doc: &Document, owner: NodeId) -> (i64, i64) {
 }
 
 /// HTML "rules for parsing integers", clamped to the 32-bit range.
-fn parse_integer(s: &str) -> Option<i64> {
+pub(crate) fn parse_integer(s: &str) -> Option<i64> {
     let s = s.trim_start_matches([' ', '\t', '\n', '\x0C', '\r']);
     let (negative, digits) = match s.as_bytes().first() {
         Some(b'-') => (true, &s[1..]),

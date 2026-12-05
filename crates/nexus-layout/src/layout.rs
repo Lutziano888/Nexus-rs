@@ -2,6 +2,7 @@
 //! over boxes), then turns positions relative to the parent's content box into absolute
 //! ones and applies relative positioning.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use nexus_css::Position;
@@ -21,7 +22,7 @@ pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
     let cell = Mutex::new(tree);
     let run = |cell: &Mutex<&mut BoxTree>| {
         let mut tree = cell.lock().unwrap_or_else(PoisonError::into_inner);
-        Layouter { tree: &mut tree, vw, vh }.run();
+        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new() }.run();
     };
     std::thread::scope(|s| {
         let spawned = std::thread::Builder::new()
@@ -39,6 +40,8 @@ pub(crate) struct Layouter<'t> {
     pub(crate) tree: &'t mut BoxTree,
     pub(crate) vw: f32,
     pub(crate) vh: f32,
+    /// Min- and max-content widths of content boxes, filled during this run.
+    pub(crate) memo: HashMap<BoxId, (f32, f32)>,
 }
 
 impl Layouter<'_> {

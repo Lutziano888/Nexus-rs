@@ -56,7 +56,7 @@ impl Layouter<'_> {
         let content = &tree.inlines[i];
         let style = &tree.get(container).style.inherited;
         let indent = if content.first_line { len(style.text_indent, avail_w) } else { 0.0 };
-        let spans = break_lines(content, style.white_space, avail_w, indent, &sizes);
+        let spans = break_lines(content, style.white_space, avail_w, avail_w, indent, &sizes).spans;
         let mut b = Builder::new(tree, content, &sizes, avail_w, indent, style.text_align);
         let count = spans.len();
         for (n, span) in spans.iter().enumerate() {
@@ -73,13 +73,6 @@ impl Layouter<'_> {
             g.y = top;
         }
         y
-    }
-
-    /// Lays out atomic inline, float or out-of-flow box `id` in a containing block `cb_w`
-    /// wide; returns the width and height of its margin box and its baseline from the top
-    /// of the margin box. (Task 7.)
-    pub(crate) fn layout_atomic(&mut self, _id: BoxId, _cb_w: f32) -> (f32, f32, f32) {
-        (0.0, 0.0, 0.0)
     }
 }
 
@@ -163,10 +156,27 @@ fn own_line_height(style: &ComputedStyle) -> f32 {
     })
 }
 
+/// Lines found by [`break_lines`].
+pub(crate) struct Breaks {
+    spans: Vec<Span>,
+    /// Width of the widest line without its hanging spaces, the first line with its indent.
+    pub(crate) widest: f32,
+}
+
 /// Greedy line breaking: the lines of `ifc` in a width of `avail` (the first one
 /// `indent` narrower). Breaks at UAX #14 opportunities whose character before allows
-/// wrapping, and at forced breaks. Linear in the length of the content.
-fn break_lines(ifc: &InlineContent, base_ws: WhiteSpace, avail: f32, indent: f32, sizes: &[[f32; 3]]) -> Vec<Span> {
+/// wrapping, and at forced breaks. Percentage edges of inline boxes are of `cb_w`; the
+/// margin box widths of atomic inlines are in `sizes`. Linear in the length of the
+/// content. With `avail` 0 the widest line is the min-content width, with an endless
+/// `avail` the max-content width.
+pub(crate) fn break_lines(
+    ifc: &InlineContent,
+    base_ws: WhiteSpace,
+    avail: f32,
+    cb_w: f32,
+    indent: f32,
+    sizes: &[[f32; 3]],
+) -> Breaks {
     let text = ifc.text.as_bytes();
     let mut opps = Vec::new();
     nexus_text::break_opportunities(&ifc.text, &mut opps);
@@ -178,9 +188,11 @@ fn break_lines(ifc: &InlineContent, base_ws: WhiteSpace, avail: f32, indent: f32
         start,
         cand: start,
         line_w: 0.0,
+        line_hang: 0.0,
         empty: true,
         seg_w: 0.0,
         seg_hang: 0.0,
+        widest: 0.0,
     };
     let mut next = 0usize;
     // White space of the inline boxes open around the current item.
@@ -247,7 +259,7 @@ fn break_lines(ifc: &InlineContent, base_ws: WhiteSpace, avail: f32, indent: f32
             ItemKind::Open { style, cont, .. } => {
                 ws.push(style.inherited.white_space);
                 if !cont {
-                    b.seg_w += side_edges(style, avail, false).iter().sum::<f32>();
+                    b.seg_w += side_edges(style, cb_w, false).iter().sum::<f32>();
                 }
             }
             ItemKind::Close { open, cont } => {
@@ -255,7 +267,7 @@ fn break_lines(ifc: &InlineContent, base_ws: WhiteSpace, avail: f32, indent: f32
                     ws.pop();
                 }
                 if !cont && let Some(ItemKind::Open { style, .. }) = ifc.items.get(*open as usize).map(|o| &o.kind) {
-                    b.seg_w += side_edges(style, avail, true).iter().sum::<f32>();
+                    b.seg_w += side_edges(style, cb_w, true).iter().sum::<f32>();
                 }
             }
             ItemKind::Break(_) => {
@@ -273,9 +285,9 @@ fn break_lines(ifc: &InlineContent, base_ws: WhiteSpace, avail: f32, indent: f32
     }
     b.opportunity(end);
     if b.start.item < end.item {
-        b.spans.push(Span { start: b.start, end, forced: false });
+        b.push(end, false);
     }
-    b.spans
+    Breaks { spans: b.spans, widest: b.widest }
 }
 
 /// State of the line breaker. Content since the last opportunity is the segment; it
@@ -289,14 +301,27 @@ struct Breaker {
     /// End of the content on the current line.
     cand: Pos,
     line_w: f32,
+    /// Width of the hanging spaces at the end of the current line.
+    line_hang: f32,
     empty: bool,
     seg_w: f32,
     seg_hang: f32,
+    widest: f32,
 }
 
 impl Breaker {
     fn room(&self) -> f32 {
         if self.spans.is_empty() { self.avail - self.indent } else { self.avail }
+    }
+
+    /// Ends the current line at `end`.
+    fn push(&mut self, end: Pos, forced: bool) {
+        let indent = if self.spans.is_empty() { self.indent } else { 0.0 };
+        self.widest = self.widest.max(self.line_w - self.line_hang + indent);
+        self.spans.push(Span { start: self.start, end, forced });
+        self.start = end;
+        self.line_w = 0.0;
+        self.line_hang = 0.0;
     }
 
     /// The line may end at `at`: the segment before it goes on this line or the next.
@@ -306,10 +331,10 @@ impl Breaker {
         }
         let width = self.seg_w - self.seg_hang;
         if !self.empty && width > 0.0 && self.line_w + width > self.room() {
-            self.spans.push(Span { start: self.start, end: self.cand, forced: false });
-            self.start = self.cand;
-            self.line_w = 0.0;
+            self.push(self.cand, false);
         }
+        // A segment of nothing but hanging spaces adds to the spaces before it.
+        self.line_hang = if self.seg_w == self.seg_hang { self.line_hang + self.seg_hang } else { self.seg_hang };
         self.line_w += self.seg_w;
         self.empty = false;
         self.seg_w = 0.0;
@@ -320,10 +345,8 @@ impl Breaker {
     /// The line ends at `at`.
     fn forced(&mut self, at: Pos) {
         self.opportunity(at);
-        self.spans.push(Span { start: self.start, end: at, forced: true });
-        self.start = at;
+        self.push(at, true);
         self.cand = at;
-        self.line_w = 0.0;
         self.empty = true;
     }
 }

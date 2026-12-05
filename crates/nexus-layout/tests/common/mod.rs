@@ -78,3 +78,9 @@ pub fn line_texts(l: &Laid, id: &str) -> Vec<String> {
 pub fn line_boxes(l: &Laid, id: &str) -> Vec<nexus_layout::LineBox> {
     l.tree.lines(el(l, id)).to_vec()
 }
+
+/// Border box of the outside marker of `#id`: x, y, width, height.
+pub fn marker(l: &Laid, id: &str) -> (f32, f32, f32, f32) {
+    let r = l.tree.marker_rect(el(l, id)).unwrap_or_else(|| panic!("no marker for #{id}"));
+    (r.x, r.y, r.width, r.height)
+}

@@ -4,10 +4,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use nexus_css::{ComputedStyle, ContentC, Display, Float, ListStylePosition, Position, ResetStyle, StyleMap, F32};
+use nexus_css::{
+    ComputedStyle, ContentC, Display, Float, InheritedStyle, ListStylePosition, Position, ResetStyle, StyleMap,
+    WhiteSpace, F32,
+};
 use nexus_dom::{Document, NodeData, NodeId};
 use nexus_text::Fonts;
 
+use crate::atomic::natural_size;
 use crate::marker::{marker_text, Counters};
 use crate::text::{IfcBuilder, StyleFonts};
 use crate::tree::{BoxId, BoxKind, BoxTree, Children, Geometry, LayoutBox, Level, LineMetrics, Source};
@@ -113,6 +117,9 @@ struct Builder<'a, 'f> {
     counters: Counters,
     /// Open `ol`/`ul`/`menu`/`dir` elements, innermost last.
     owners: Vec<NodeId>,
+    /// Inherited styles with `white-space: pre` for outside markers, by the pointer of the
+    /// style they derive from (kept alive, so the pointer is never reused).
+    pre: HashMap<*const InheritedStyle, (Arc<InheritedStyle>, Arc<InheritedStyle>)>,
 }
 
 /// Builds the box tree of `doc` from its computed styles.
@@ -130,6 +137,7 @@ pub fn build_box_tree(doc: &Document, styles: &StyleMap, fonts: &mut Fonts) -> B
         anon: Arc::new(anon),
         counters: Counters::default(),
         owners: Vec::new(),
+        pre: HashMap::new(),
     };
     if let Some(root) = doc.element_children(doc.root()).next() {
         b.root(root);
@@ -230,7 +238,13 @@ impl<'a> Builder<'a, '_> {
             }
             return;
         }
-        let kind = if replaced { BoxKind::Replaced { natural_w: 0.0, natural_h: 0.0 } } else { BoxKind::Flow };
+        let kind = if replaced {
+            let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
+            let (natural_w, natural_h) = natural_size(self.doc, n, style, &metrics, self.fonts);
+            BoxKind::Replaced { natural_w, natural_h }
+        } else {
+            BoxKind::Flow
+        };
         let level = match role {
             Role::Inline => {
                 let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
@@ -319,7 +333,7 @@ impl<'a> Builder<'a, '_> {
             ifc.marker(&text, style, metrics);
             return;
         }
-        let marker_style = self.anon_style(style);
+        let marker_style = self.pre_style(style);
         let mut marker_ifc = IfcBuilder::new();
         marker_ifc.marker(&text, &marker_style, metrics);
         let marker = self.new_box(Source::Marker(n), BoxKind::Flow, Level::Marker, marker_style);
@@ -383,6 +397,16 @@ impl<'a> Builder<'a, '_> {
 
     fn anon_style(&self, parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle { inherited: parent.inherited.clone(), reset: self.anon.clone(), custom: None }
+    }
+
+    /// Style of an outside marker of a list item with `style`: like an anonymous box, with
+    /// `white-space: pre`, so the space at the end of the marker text keeps its width.
+    fn pre_style(&mut self, style: &ComputedStyle) -> ComputedStyle {
+        let (_, pre) = self.pre.entry(Arc::as_ptr(&style.inherited)).or_insert_with(|| {
+            let pre = InheritedStyle { white_space: WhiteSpace::Pre, ..(*style.inherited).clone() };
+            (style.inherited.clone(), Arc::new(pre))
+        });
+        ComputedStyle { inherited: pre.clone(), reset: self.anon.clone(), custom: None }
     }
 
     /// An anonymous block box in `parent` holding inline content `inline`.

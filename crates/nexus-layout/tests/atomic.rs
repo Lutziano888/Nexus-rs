@@ -1,0 +1,134 @@
+mod common;
+
+use common::{fonts, lay, marker, rect, styled};
+use nexus_layout::{build_box_tree, layout};
+
+fn size(l: &common::Laid, id: &str) -> (f32, f32) {
+    let r = rect(l, id);
+    (r.2, r.3)
+}
+
+#[test]
+fn inline_block_shrinks_to_fit() {
+    let l = lay("<div><span id=a style=\"display:inline-block\">ab cd</span></div>");
+    assert_eq!(size(&l, "a"), (50.0, 10.0));
+    let l = lay("<div style=\"width:30px\"><span id=b style=\"display:inline-block\">ab cd</span></div>");
+    assert_eq!(size(&l, "b"), (30.0, 20.0));
+}
+
+#[test]
+fn inline_block_baseline_is_last_line() {
+    let l = lay("<div id=a>x<span id=b style=\"display:inline-block\">y<br>z</span></div>");
+    assert_eq!(rect(&l, "a").3, 20.0);
+    assert_eq!(rect(&l, "b"), (10.0, 0.0, 10.0, 20.0));
+}
+
+#[test]
+fn empty_inline_block_sits_on_baseline() {
+    let l = lay("<div id=a>x<span style=\"display:inline-block;width:10px;height:50px\"></span></div>");
+    assert_eq!(rect(&l, "a").3, 52.0);
+}
+
+#[test]
+fn vertical_align_middle_atomic() {
+    let l = lay(
+        "<div id=a>x<span id=b style=\"display:inline-block;width:10px;height:30px;vertical-align:middle\"></span></div>",
+    );
+    assert_eq!(rect(&l, "a").3, 30.0);
+    assert_eq!(rect(&l, "b").1, 0.0);
+}
+
+#[test]
+fn replaced_sizes() {
+    let l = lay("<div id=a>x<img width=20 height=40></div>");
+    assert_eq!(rect(&l, "a").3, 42.0);
+    let l = lay("<div><img id=b></div>");
+    assert_eq!(rect(&l, "b"), (0.0, 8.0, 0.0, 0.0));
+    let l = lay("<div><svg id=c></svg><iframe id=d></iframe><img id=e style=\"width:50px\"></div>");
+    assert_eq!(size(&l, "c"), (300.0, 150.0));
+    assert_eq!(size(&l, "d"), (304.0, 154.0));
+    assert_eq!(size(&l, "e"), (50.0, 0.0));
+    // One side given: the other follows the natural aspect ratio.
+    let l = lay("<div><svg id=f style=\"width:150px\"></svg></div>");
+    assert_eq!(size(&l, "f"), (150.0, 75.0));
+}
+
+#[test]
+fn form_controls() {
+    let l = lay("<div><input id=a></div>");
+    let a = rect(&l, "a");
+    assert!((a.2 - 176.6624).abs() < 0.01, "{a:?}");
+    assert_eq!(a.3, 20.0);
+    let l = lay("<div id=d><input id=b type=checkbox></div>");
+    let (b, d) = (rect(&l, "b"), rect(&l, "d"));
+    assert_eq!((b.0 - d.0, b.2, b.3), (4.0, 13.0, 13.0));
+    let l = lay("<div><select id=s><option>abc</option><option>abcdef</option></select></div>");
+    let s = rect(&l, "s");
+    assert!((s.2 - 113.998).abs() < 0.01, "{s:?}");
+    assert_eq!(s.3, 18.0);
+    let l = lay("<div><meter id=m></meter><progress id=p></progress></div>");
+    assert_eq!(size(&l, "m"), (50.0, 10.0));
+    assert_eq!(size(&l, "p"), (100.0, 10.0));
+}
+
+#[test]
+fn floats_are_top_aligned_atomics() {
+    let l = lay("<div id=p><div id=f style=\"float:left;width:20px;height:30px\"></div>text</div>");
+    assert_eq!(rect(&l, "f"), (0.0, 0.0, 20.0, 30.0));
+    assert_eq!(rect(&l, "p").3, 30.0);
+}
+
+#[test]
+fn float_columns_sit_side_by_side() {
+    let l = lay(
+        "<div style=\"width:200px\"><div id=a style=\"float:left;width:50%\">a</div> \
+         <div id=b style=\"float:left;width:50%\">b</div></div>",
+    );
+    assert_eq!(rect(&l, "a"), (0.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(&l, "b"), (100.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn out_of_flow_static_position_in_line() {
+    let l = lay("<div>abc<span id=o style=\"position:absolute\">xy</span><span id=d>d</span></div>");
+    assert_eq!(rect(&l, "o"), (30.0, 0.0, 20.0, 10.0));
+    assert_eq!(rect(&l, "d").0, 30.0);
+}
+
+#[test]
+fn tables_shrink_to_fit() {
+    let l = lay("<table id=t><tr><td>ab</td></tr></table>");
+    assert_eq!(size(&l, "t"), (22.0, 12.0));
+    let l = lay("<table id=t style=\"margin:0 auto\"><tr><td>ab</td></tr></table>");
+    assert_eq!(rect(&l, "t").0, 389.0);
+}
+
+#[test]
+fn outside_marker_placement() {
+    let l = lay("<ul style=\"margin:0;padding-left:40px\"><li id=a>one</li></ul>");
+    assert_eq!(rect(&l, "a"), (40.0, 0.0, 760.0, 10.0));
+    assert_eq!(marker(&l, "a"), (20.0, 0.0, 20.0, 10.0));
+}
+
+#[test]
+fn marker_follows_first_descendant_line() {
+    let l = lay("<ul style=\"margin:0\"><li id=a><div style=\"padding-top:5px\">x</div></li></ul>");
+    assert_eq!(marker(&l, "a").1, 5.0);
+}
+
+#[test]
+fn deep_inline_blocks_on_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let open = "<span style=\"display:inline-block\">".repeat(600);
+            let (doc, styles) = styled(&format!("<div>{open}x{}</div>", "</span>".repeat(600)));
+            let mut tree = build_box_tree(&doc, &styles, &mut fonts());
+            layout(&mut tree, 800.0, 600.0);
+            let outer = tree.element_rects()[&doc.find_first("span").expect("outer span")];
+            assert_eq!((outer.width, outer.height), (10.0, 10.0));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

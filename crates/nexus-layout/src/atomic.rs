@@ -1,0 +1,271 @@
+//! Boxes laid out as one unit (CSS 2.1 §10.3.2, §10.3.9, §10.6.2, §10.8.1): inline-blocks,
+//! replaced elements, floats and out-of-flow boxes; shrink-to-fit widths from min- and
+//! max-content sizes (CSS Sizing 3 §5); natural sizes of replaced elements; outside list
+//! markers.
+
+use nexus_css::{BoxSizing, ComputedStyle, Display, Overflow};
+use nexus_dom::{Document, NodeId};
+use nexus_text::Fonts;
+
+use crate::block::{border_box_height, edges, len, max_size, size};
+use crate::inline::break_lines;
+use crate::layout::Layouter;
+use crate::marker::parse_integer;
+use crate::text::{clamp_len, text_width, MAX_LEN};
+use crate::tree::{BoxId, BoxKind, Children, ItemKind, Level, LineMetrics};
+
+/// Natural size in px of replaced element `node` with `style` and its line `metrics`
+/// (HTML §15.4–15.5, Chrome's form controls). Text-like controls use the used
+/// `line-height`, which the UA sheet sets to `normal`.
+pub(crate) fn natural_size(
+    doc: &Document,
+    node: NodeId,
+    style: &ComputedStyle,
+    metrics: &LineMetrics,
+    fonts: &mut Fonts,
+) -> (f32, f32) {
+    let em = metrics.font_size;
+    let lh = metrics.line_height;
+    // A positive integer attribute, else `default`.
+    let count = |name: &str, default: i64| {
+        doc.attr(node, name).and_then(parse_integer).filter(|&v| v > 0).unwrap_or(default) as f32
+    };
+    let (w, h) = match doc.local_name(node).unwrap_or("") {
+        "svg" | "iframe" | "video" | "canvas" | "embed" | "object" => (300.0, 150.0),
+        "textarea" => (count("cols", 20) * 0.55 * em + 17.0, count("rows", 2) * lh),
+        "select" => {
+            let widest = doc
+                .descendants(node)
+                .filter(|&n| doc.local_name(n) == Some("option"))
+                .map(|n| {
+                    let label = match doc.attr(n, "label") {
+                        Some(label) => label.to_owned(),
+                        None => doc.text_content(n).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+                    };
+                    text_width(fonts, &style.inherited, &label)
+                })
+                .fold(0.0, f32::max);
+            (widest + 20.0, lh)
+        }
+        "meter" => (5.0 * em, em),
+        "progress" => (10.0 * em, em),
+        "input" => {
+            let ty = doc.attr(node, "type").unwrap_or("").to_ascii_lowercase();
+            match ty.as_str() {
+                "image" => (0.0, 0.0),
+                "checkbox" | "radio" => (13.0, 13.0),
+                "submit" | "reset" | "button" => {
+                    let fallback = match ty.as_str() {
+                        "submit" => "Submit",
+                        "reset" => "Reset",
+                        _ => "",
+                    };
+                    let label = doc.attr(node, "value").unwrap_or(fallback);
+                    (text_width(fonts, &style.inherited, label), lh)
+                }
+                _ => (count("size", 20) * 0.64 * em, lh + 2.0),
+            }
+        }
+        _ => (0.0, 0.0),
+    };
+    (clamp_len(w).max(0.0), clamp_len(h).max(0.0))
+}
+
+impl Layouter<'_> {
+    /// Lays out atomic inline, float or out-of-flow box `id` in a containing block `cb_w`
+    /// wide; returns the width and height of its margin box and its baseline from the top
+    /// of the margin box: that of its last line (first line for inline tables, flex and
+    /// grid boxes), else the bottom margin edge.
+    pub(crate) fn layout_atomic(&mut self, id: BoxId, cb_w: f32) -> (f32, f32, f32) {
+        self.layout_box(id, cb_w, None, true);
+        let b = self.tree.get(id);
+        let (g, r) = (b.geo, &b.style.reset);
+        let w = clamp_len(g.margin[3] + g.border_box().width + g.margin[1]);
+        let h = clamp_len(g.margin[0] + border_box_height(&g) + g.margin[2]);
+        let clips = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
+        let own = !matches!(b.kind, BoxKind::Replaced { .. }) && !clips(r.overflow_x) && !clips(r.overflow_y);
+        let first = matches!(r.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid);
+        let line = if own { self.line_baseline(id, !first) } else { None };
+        let baseline = line.map_or(h, |l| clamp_len(g.margin[0] + g.border[0] + g.padding[0] + l));
+        (w, h, baseline)
+    }
+
+    /// Baseline of the first (`last` false) or last line in box `id`, in its own inline
+    /// content or in that of an in-flow block descendant; relative to its content box.
+    pub(crate) fn line_baseline(&self, id: BoxId, last: bool) -> Option<f32> {
+        match &self.tree.get(id).children {
+            Children::Empty => None,
+            Children::Inline(i) => {
+                let lines = &self.tree.inlines[*i as usize].lines;
+                if last { lines.last() } else { lines.first() }.map(|l| l.baseline)
+            }
+            Children::Blocks(list) => {
+                let in_child = |c: &BoxId| {
+                    let child = self.tree.get(*c);
+                    if child.level == Level::OutOfFlow {
+                        return None;
+                    }
+                    let g = child.geo;
+                    self.line_baseline(*c, last).map(|b| g.y + g.border[0] + g.padding[0] + b)
+                };
+                if last { list.iter().rev().find_map(in_child) } else { list.iter().find_map(in_child) }
+            }
+        }
+    }
+
+    /// Min- and max-content width of the border box of `id`. A fixed `width` wins;
+    /// percentages count as 0.
+    fn intrinsic(&mut self, id: BoxId) -> (f32, f32) {
+        let b = self.tree.get(id);
+        let replaced = matches!(b.kind, BoxKind::Replaced { .. });
+        let style = b.style.clone();
+        let r = &style.reset;
+        let e = edges(&style, 0.0);
+        let h_edges = e.border[1] + e.border[3] + e.padding[1] + e.padding[3];
+        let outer = |w: f32| if r.box_sizing == BoxSizing::BorderBox { w.max(h_edges) } else { w.max(0.0) + h_edges };
+        let (min, max) = if let Some(w) = size(r.width, None) {
+            (outer(w), outer(w))
+        } else if replaced {
+            let w = self.replaced_size(id, None, None).0 + h_edges;
+            (w, w)
+        } else {
+            let (min, max) = self.content_sizes(id);
+            (min + h_edges, max + h_edges)
+        };
+        let max_w = max_size(r.max_width, None).map(outer);
+        let min_w = size(r.min_width, None).map_or(0.0, outer);
+        let limit = |v: f32| clamp_len(max_w.map_or(v, |m| v.min(m)).max(min_w));
+        (limit(min), limit(max))
+    }
+
+    /// Min- and max-content width of the content box of `id`, once per layout run: the
+    /// widest of its block children with their fixed margins, or of its inline content.
+    fn content_sizes(&mut self, id: BoxId) -> (f32, f32) {
+        if let Some(&sizes) = self.memo.get(&id) {
+            return sizes;
+        }
+        let (min, max) = match &self.tree.get(id).children {
+            Children::Empty => (0.0, 0.0),
+            &Children::Inline(i) => self.inline_sizes(i, id),
+            Children::Blocks(list) => {
+                let (mut min, mut max) = (0.0f32, 0.0f32);
+                for k in 0..list.len() {
+                    let Children::Blocks(list) = &self.tree.get(id).children else { break };
+                    let c = list[k];
+                    let child = self.tree.get(c);
+                    if child.level == Level::OutOfFlow {
+                        continue;
+                    }
+                    let margins = fixed_margins(&child.style);
+                    let (lo, hi) = self.intrinsic(c);
+                    min = min.max(lo + margins);
+                    max = max.max(hi + margins);
+                }
+                (min, max)
+            }
+        };
+        let min = clamp_len(min).max(0.0);
+        let sizes = (min, clamp_len(max).max(min));
+        self.memo.insert(id, sizes);
+        sizes
+    }
+
+    /// Min- and max-content width of inline content `i` of box `container`: its widest
+    /// line when it breaks at every opportunity, and when it breaks only where it must.
+    fn inline_sizes(&mut self, i: u32, container: BoxId) -> (f32, f32) {
+        let (mut mins, mut maxs) = (Vec::new(), Vec::new());
+        for k in 0..self.tree.inlines[i as usize].items.len() {
+            let id = match self.tree.inlines[i as usize].items[k].kind {
+                ItemKind::Atomic(id) => id,
+                ItemKind::OutOfFlow(_) => {
+                    mins.push([0.0; 3]);
+                    maxs.push([0.0; 3]);
+                    continue;
+                }
+                _ => continue,
+            };
+            let margins = fixed_margins(&self.tree.get(id).style);
+            let (lo, hi) = self.intrinsic(id);
+            mins.push([lo + margins, 0.0, 0.0]);
+            maxs.push([hi + margins, 0.0, 0.0]);
+        }
+        let content = &self.tree.inlines[i as usize];
+        let style = &self.tree.get(container).style.inherited;
+        let indent = if content.first_line { len(style.text_indent, 0.0) } else { 0.0 };
+        let min = break_lines(content, style.white_space, 0.0, 0.0, indent, &mins).widest;
+        let max = break_lines(content, style.white_space, MAX_LEN, 0.0, indent, &maxs).widest;
+        (min, max)
+    }
+
+    /// Shrink-to-fit width of the content box of `id` with `avail` px available for it
+    /// (CSS 2.1 §10.3.5): min(max(min-content, available), max-content). A marker never
+    /// wraps.
+    pub(crate) fn shrink_to_fit(&mut self, id: BoxId, avail: f32) -> f32 {
+        let (min, max) = self.content_sizes(id);
+        if self.tree.get(id).level == Level::Marker {
+            return max;
+        }
+        max.min(min.max(avail))
+    }
+
+    /// Used content box size of replaced box `id` (CSS 2.1 §10.3.2, §10.6.2, §10.4) in a
+    /// containing block `cb_w` × `cb_h` (`None`: indefinite): an auto side follows the
+    /// other through the natural aspect ratio when both natural sides are positive, else
+    /// it is natural; then min and max sizes, keeping the ratio of a derived side.
+    pub(crate) fn replaced_size(&self, id: BoxId, cb_w: Option<f32>, cb_h: Option<f32>) -> (f32, f32) {
+        let b = self.tree.get(id);
+        let BoxKind::Replaced { natural_w, natural_h } = b.kind else { return (0.0, 0.0) };
+        let r = &b.style.reset;
+        let e = edges(&b.style, cb_w.unwrap_or(0.0));
+        let h_edges = e.border[1] + e.border[3] + e.padding[1] + e.padding[3];
+        let v_edges = e.border[0] + e.border[2] + e.padding[0] + e.padding[2];
+        let content = |v: f32, edges: f32| {
+            if r.box_sizing == BoxSizing::BorderBox { (v - edges).max(0.0) } else { v.max(0.0) }
+        };
+        let width = size(r.width, cb_w).map(|w| content(w, h_edges));
+        let height = size(r.height, cb_h).map(|h| content(h, v_edges));
+        let min_w = size(r.min_width, cb_w).map_or(0.0, |w| content(w, h_edges));
+        let max_w = max_size(r.max_width, cb_w).map(|w| content(w, h_edges));
+        let min_h = size(r.min_height, cb_h).map_or(0.0, |h| content(h, v_edges));
+        let max_h = max_size(r.max_height, cb_h).map(|h| content(h, v_edges));
+        let limit_w = |w: f32| max_w.map_or(w, |m| w.min(m)).max(min_w);
+        let limit_h = |h: f32| max_h.map_or(h, |m| h.min(m)).max(min_h);
+        let ratio = (natural_w > 0.0 && natural_h > 0.0).then(|| natural_w / natural_h);
+        let (w, h) = match (width, height, ratio) {
+            (Some(w), Some(h), _) => (limit_w(w), limit_h(h)),
+            (_, None, Some(ratio)) => {
+                let w = limit_w(width.unwrap_or(natural_w));
+                (w, limit_h(w / ratio))
+            }
+            (None, Some(h), Some(ratio)) => {
+                let h = limit_h(h);
+                (limit_w(h * ratio), h)
+            }
+            (w, h, None) => (limit_w(w.unwrap_or(natural_w)), limit_h(h.unwrap_or(natural_h))),
+        };
+        (clamp_len(w).max(0.0), clamp_len(h).max(0.0))
+    }
+
+    /// Lays out outside marker `m` of list item `li`, whose content box is `cb_w` wide: its
+    /// right margin edge at the start of the item's content box, its baseline on the first
+    /// line of the item (also in a block descendant), else at the top of the content box.
+    pub(crate) fn place_marker(&mut self, li: BoxId, m: BoxId, cb_w: f32) {
+        self.layout_box(m, cb_w, None, true);
+        let g = self.tree.get(m).geo;
+        let own = self.line_baseline(m, false).map(|b| g.border[0] + g.padding[0] + b);
+        let y = match (self.line_baseline(li, false), own) {
+            (Some(first), Some(own)) => first - own,
+            _ => g.margin[0],
+        };
+        let x = -g.border_box().width - g.margin[1];
+        let g = &mut self.tree.get_mut(m).geo;
+        g.x = clamp_len(x);
+        g.y = clamp_len(y);
+    }
+}
+
+/// Left plus right margin of a box without percentages and `auto`.
+fn fixed_margins(style: &ComputedStyle) -> f32 {
+    let m = &style.reset.margin;
+    size(m[1], None).unwrap_or(0.0) + size(m[3], None).unwrap_or(0.0)
+}

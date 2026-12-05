@@ -92,6 +92,8 @@ input, select, button, textarea {
 input, textarea { border: 1px solid #767676; padding: 1px 2px; background-color: white; }
 textarea { font-family: monospace; white-space: pre-wrap; }
 button, select { border: 1px solid #767676; border-radius: 2px; padding: 1px 6px; background-color: #efefef; }
+input[type=checkbox i] { padding: 0; border: none; margin: 3px 3px 3px 4px; }
+input[type=radio i] { padding: 0; border: none; margin: 3px 3px 0 5px; }
 fieldset {
   display: block; margin-left: 2px; margin-right: 2px; border: 2px groove #c0c0c0;
   padding: 0.35em 0.75em 0.625em; min-width: min-content;
