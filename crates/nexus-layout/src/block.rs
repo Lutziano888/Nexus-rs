@@ -1,0 +1,277 @@
+//! Block layout: widths and heights of block-level boxes (CSS 2.1 §10.3.3, §10.6.3) and
+//! margin collapsing (§8.3.1).
+
+use nexus_css::{BoxSizing, ComputedStyle, Display, MaxSizeC, Overflow, SizeC, LP};
+
+use crate::layout::Layouter;
+use crate::text::clamp_len;
+use crate::tree::{BoxId, BoxKind, Children, Geometry, Level};
+
+/// Adjoining margins: the largest positive and the most negative one.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Strut {
+    pos: f32,
+    neg: f32,
+}
+
+impl Strut {
+    fn add(&mut self, margin: f32) {
+        if margin > 0.0 {
+            self.pos = self.pos.max(margin);
+        } else {
+            self.neg = self.neg.min(margin);
+        }
+    }
+
+    fn merge(&mut self, other: Strut) {
+        self.pos = self.pos.max(other.pos);
+        self.neg = self.neg.min(other.neg);
+    }
+
+    fn sum(self) -> f32 {
+        self.pos + self.neg
+    }
+}
+
+/// How a block-level box's margins meet its children's.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Flow {
+    /// Children's margins that collapse with the box's top margin.
+    top: Strut,
+    /// Children's margins that collapse with the box's bottom margin.
+    bottom: Strut,
+    /// The box is empty and its top and bottom margins collapse together.
+    through: bool,
+}
+
+/// `lp` resolved against `basis`, clamped.
+pub(crate) fn len(lp: LP, basis: f32) -> f32 {
+    clamp_len(lp.resolve(basis))
+}
+
+/// A `width`-like value in px; `None` for `auto` or a percentage of an indefinite basis.
+pub(crate) fn size(s: SizeC, basis: Option<f32>) -> Option<f32> {
+    match s {
+        SizeC::Auto => None,
+        SizeC::Lp(lp) if lp.pct.0 == 0.0 => Some(clamp_len(lp.px.0)),
+        SizeC::Lp(lp) => basis.map(|b| len(lp, b)),
+    }
+}
+
+/// A `max-width`-like value in px; `None` for `none` or an unresolvable percentage.
+pub(crate) fn max_size(s: MaxSizeC, basis: Option<f32>) -> Option<f32> {
+    match s {
+        MaxSizeC::None => None,
+        MaxSizeC::Lp(lp) => size(SizeC::Lp(lp), basis),
+    }
+}
+
+/// Rounds down to 1/64 px, like Blink's layout units.
+pub(crate) fn floor64(v: f32) -> f32 {
+    (v * 64.0).floor() / 64.0
+}
+
+/// Used margins (`None` = auto), borders and paddings; percentages are of `cb_w`.
+pub(crate) struct Edges {
+    pub(crate) margin: [Option<f32>; 4],
+    pub(crate) border: [f32; 4],
+    pub(crate) padding: [f32; 4],
+}
+
+pub(crate) fn edges(style: &ComputedStyle, cb_w: f32) -> Edges {
+    let r = &style.reset;
+    Edges {
+        margin: r.margin.map(|m| size(m, Some(cb_w))),
+        border: r.border_width.map(|w| clamp_len(w.0).max(0.0)),
+        padding: r.padding.map(|p| len(p, cb_w).max(0.0)),
+    }
+}
+
+/// Height of the border box.
+pub(crate) fn border_box_height(g: &Geometry) -> f32 {
+    g.border[0] + g.padding[0] + g.height + g.padding[2] + g.border[2]
+}
+
+/// Left margin, right margin and content width of a block in normal flow (CSS 2.1
+/// §10.3.3, with `min-width`/`max-width` from §10.4; `min` wins over `max`).
+fn block_width(
+    cb_w: f32,
+    ml: Option<f32>,
+    mr: Option<f32>,
+    width: Option<f32>,
+    edges: f32,
+    min: f32,
+    max: Option<f32>,
+) -> (f32, f32, f32) {
+    let solve = |width: Option<f32>| match width {
+        None => {
+            let left = ml.unwrap_or(0.0);
+            let w = clamp_len((cb_w - left - mr.unwrap_or(0.0) - edges).max(0.0));
+            (left, cb_w - left - edges - w, w)
+        }
+        Some(w) => {
+            // Auto margins are 0 when the box does not fit; the right margin takes the rest.
+            let rest = cb_w - w - edges;
+            match (ml, mr) {
+                (None, None) if rest > 0.0 => {
+                    let left = floor64(rest / 2.0);
+                    (left, rest - left, w)
+                }
+                (None, Some(right)) if rest - right > 0.0 => (rest - right, right, w),
+                (None, _) => (0.0, rest, w),
+                (Some(left), _) => (left, rest - left, w),
+            }
+        }
+    };
+    let (mut left, mut right, mut w) = solve(width);
+    if let Some(max) = max {
+        if w > max {
+            (left, right, w) = solve(Some(max));
+        }
+    }
+    if w < min {
+        (left, right, w) = solve(Some(min));
+    }
+    (clamp_len(left), clamp_len(right), w)
+}
+
+impl Layouter<'_> {
+    /// Whether box `id` establishes a block formatting context: its margins never collapse
+    /// with its children's.
+    pub(crate) fn is_bfc_root(&self, id: BoxId) -> bool {
+        let b = self.tree.get(id);
+        let r = &b.style.reset;
+        let clips = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
+        Some(id) == self.tree.root
+            || b.level != Level::Block
+            || matches!(b.kind, BoxKind::Replaced { .. })
+            || !matches!(r.display, Display::Block | Display::ListItem)
+            || clips(r.overflow_x)
+            || clips(r.overflow_y)
+    }
+
+    /// Lays out block-level box `id` in a containing block `cb_w` wide whose height is
+    /// `cb_h` when definite. Sets its size and edges; the caller places it.
+    pub(crate) fn layout_block(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>) -> Flow {
+        let b = self.tree.get(id);
+        let style = b.style.clone();
+        let natural = match b.kind {
+            BoxKind::Replaced { natural_w, natural_h } => Some((natural_w, natural_h)),
+            BoxKind::Flow => None,
+        };
+        let bfc_root = self.is_bfc_root(id);
+        let r = &style.reset;
+        let e = edges(&style, cb_w);
+        let h_edges = e.border[1] + e.border[3] + e.padding[1] + e.padding[3];
+        let v_edges = e.border[0] + e.border[2] + e.padding[0] + e.padding[2];
+        let border_box = r.box_sizing == BoxSizing::BorderBox;
+        let content = |v: f32, edges: f32| if border_box { (v - edges).max(0.0) } else { v.max(0.0) };
+
+        let width = size(r.width, Some(cb_w)).map(|w| content(w, h_edges)).or(natural.map(|n| n.0));
+        let min_w = size(r.min_width, Some(cb_w)).map_or(0.0, |w| content(w, h_edges));
+        let max_w = max_size(r.max_width, Some(cb_w)).map(|w| content(w, h_edges));
+        let (ml, mr, w) = block_width(cb_w, e.margin[3], e.margin[1], width, h_edges, min_w, max_w);
+
+        let height = size(r.height, cb_h).map(|h| content(h, v_edges)).or(natural.map(|n| n.1));
+        let min_h = size(r.min_height, cb_h).map_or(0.0, |h| content(h, v_edges));
+        let max_h = max_size(r.max_height, cb_h).map(|h| content(h, v_edges));
+        let limit = |h: f32| max_h.map_or(h, |m| h.min(m)).max(min_h);
+        let definite = height.map(limit);
+
+        let g = &mut self.tree.get_mut(id).geo;
+        g.width = w;
+        g.margin = [e.margin[0].unwrap_or(0.0), mr, e.margin[2].unwrap_or(0.0), ml];
+        g.border = e.border;
+        g.padding = e.padding;
+
+        let collapse_top = !bfc_root && e.border[0] == 0.0 && e.padding[0] == 0.0;
+        let collapse_bottom = !bfc_root && height.is_none() && e.border[2] == 0.0 && e.padding[2] == 0.0;
+        let children = std::mem::replace(&mut self.tree.get_mut(id).children, Children::Empty);
+        let placed = match &children {
+            Children::Empty => Placed::default(),
+            Children::Inline(i) => {
+                let height = self.layout_inline(*i, id, w);
+                let content = !self.tree.inlines[*i as usize].lines.is_empty();
+                Placed { cursor: height, content, ..Placed::default() }
+            }
+            Children::Blocks(list) => self.layout_children(list, w, definite, collapse_top),
+        };
+        self.tree.get_mut(id).children = children;
+
+        let through = !placed.content
+            && collapse_top
+            && e.border[2] == 0.0
+            && e.padding[2] == 0.0
+            && height.is_none_or(|h| h == 0.0)
+            && min_h == 0.0;
+        let (auto_h, flow) = if !placed.content && collapse_top {
+            // All children's margins collapse into this box's top margin.
+            let bottom = if through { placed.strut } else { Strut::default() };
+            (0.0, Flow { top: placed.strut, bottom, through })
+        } else if collapse_bottom {
+            (placed.cursor, Flow { top: placed.top, bottom: placed.strut, through: false })
+        } else {
+            ((placed.cursor + placed.strut.sum()).max(0.0), Flow { top: placed.top, ..Flow::default() })
+        };
+        self.tree.get_mut(id).geo.height = clamp_len(limit(height.unwrap_or(auto_h)));
+        flow
+    }
+
+    /// Places the block-level children of a box whose content box is `w` wide (positions
+    /// relative to it).
+    fn layout_children(&mut self, list: &[BoxId], w: f32, cb_h: Option<f32>, collapse_top: bool) -> Placed {
+        let mut p = Placed::default();
+        for &c in list {
+            if self.tree.get(c).level == Level::OutOfFlow {
+                // At its static position; takes no space.
+                self.layout_block(c, w, cb_h);
+                let g = &mut self.tree.get_mut(c).geo;
+                g.x = g.margin[3];
+                g.y = clamp_len(p.cursor + p.strut.sum() + g.margin[0]);
+                continue;
+            }
+            let flow = self.layout_block(c, w, cb_h);
+            let g = self.tree.get(c).geo;
+            p.strut.add(g.margin[0]);
+            p.strut.merge(flow.top);
+            // A child whose margins collapse with this box's top margin sits at its top.
+            let y = if !p.content && collapse_top { 0.0 } else { p.cursor + p.strut.sum() };
+            if flow.through {
+                p.strut.add(g.margin[2]);
+                p.strut.merge(flow.bottom);
+            } else {
+                if !p.content && collapse_top {
+                    p.top = p.strut;
+                }
+                p.content = true;
+                p.cursor = y + border_box_height(&g);
+                p.strut = Strut::default();
+                p.strut.add(g.margin[2]);
+                p.strut.merge(flow.bottom);
+            }
+            let g = &mut self.tree.get_mut(c).geo;
+            g.x = g.margin[3];
+            g.y = clamp_len(y);
+        }
+        p
+    }
+
+    /// Lays out inline content `ifc` of box `container` in a width of `avail_w`; returns
+    /// its height. (Task 6.)
+    pub(crate) fn layout_inline(&mut self, _ifc: u32, _container: BoxId, _avail_w: f32) -> f32 {
+        0.0
+    }
+}
+
+/// Children placed in a block container.
+#[derive(Default)]
+struct Placed {
+    /// Bottom of the last child that is not empty.
+    cursor: f32,
+    /// Margins after the cursor.
+    strut: Strut,
+    /// Margins that collapse with the container's top margin.
+    top: Strut,
+    /// Something other than margins was placed.
+    content: bool,
+}

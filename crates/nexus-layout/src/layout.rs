@@ -1,0 +1,94 @@
+//! Layout entry point: lays the tree out on a thread with a large stack (layout recurses
+//! over boxes), then turns positions relative to the parent's content box into absolute
+//! ones and applies relative positioning.
+
+use std::sync::{Mutex, PoisonError};
+
+use nexus_css::Position;
+
+use crate::block::size;
+use crate::text::clamp_len;
+use crate::tree::{BoxId, BoxTree, Children, ItemKind, LayoutBox, Level};
+
+/// Stack of the layout thread. Boxes nest at most 512 deep.
+const LAYOUT_STACK: usize = 64 << 20;
+
+/// Lays out `tree` for a viewport of the given size. Afterwards every box's geometry is in
+/// absolute coordinates.
+pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
+    let vw = clamp_len(viewport_w).max(0.0);
+    let vh = clamp_len(viewport_h).max(0.0);
+    let cell = Mutex::new(tree);
+    let run = |cell: &Mutex<&mut BoxTree>| {
+        let mut tree = cell.lock().unwrap_or_else(PoisonError::into_inner);
+        Layouter { tree: &mut tree, vw, vh }.run();
+    };
+    std::thread::scope(|s| {
+        let spawned = std::thread::Builder::new()
+            .name("nexus-layout".into())
+            .stack_size(LAYOUT_STACK)
+            .spawn_scoped(s, || run(&cell));
+        if spawned.is_err() {
+            run(&cell);
+        }
+    });
+}
+
+/// Layout state; the parts of layout live in `block.rs`, `inline.rs` and `atomic.rs`.
+pub(crate) struct Layouter<'t> {
+    pub(crate) tree: &'t mut BoxTree,
+    pub(crate) vw: f32,
+    pub(crate) vh: f32,
+}
+
+impl Layouter<'_> {
+    fn run(&mut self) {
+        let Some(root) = self.tree.root else { return };
+        self.layout_block(root, self.vw, Some(self.vh));
+        let g = &mut self.tree.get_mut(root).geo;
+        g.x = g.margin[3];
+        g.y = g.margin[0];
+        self.absolutize(root);
+    }
+
+    /// Adds each parent's content box origin and relative offsets, parents first.
+    fn absolutize(&mut self, root: BoxId) {
+        let mut stack = vec![(root, 0.0f32, 0.0f32, self.vw, Some(self.vh))];
+        while let Some((id, ox, oy, cb_w, cb_h)) = stack.pop() {
+            let b = self.tree.get_mut(id);
+            let (dx, dy) = relative_offset(b, cb_w, cb_h);
+            b.geo.x = clamp_len(b.geo.x + ox + dx);
+            b.geo.y = clamp_len(b.geo.y + oy + dy);
+            let content = b.geo.content_box();
+            let definite = size(b.style.reset.height, cb_h).map(|_| content.height);
+            let child = |k: BoxId| (k, content.x, content.y, content.width, definite);
+            let b = self.tree.get(id);
+            match &b.children {
+                Children::Empty => {}
+                Children::Blocks(list) => stack.extend(list.iter().map(|&k| child(k))),
+                Children::Inline(i) => {
+                    stack.extend(self.tree.inlines[*i as usize].items.iter().filter_map(|item| match item.kind {
+                        ItemKind::Atomic(k) | ItemKind::OutOfFlow(k) => Some(child(k)),
+                        _ => None,
+                    }))
+                }
+            }
+            if let Some(m) = b.marker {
+                stack.push(child(m));
+            }
+        }
+    }
+}
+
+/// Offset of a relatively positioned block-level or atomic box: `left`, else `-right`;
+/// `top`, else `-bottom`. Percentages of `top`/`bottom` need a definite height.
+fn relative_offset(b: &LayoutBox, cb_w: f32, cb_h: Option<f32>) -> (f32, f32) {
+    let r = &b.style.reset;
+    if r.position != Position::Relative || !matches!(b.level, Level::Block | Level::Atomic | Level::Float) {
+        return (0.0, 0.0);
+    }
+    let [top, right, bottom, left] = r.inset;
+    let dx = size(left, Some(cb_w)).or_else(|| size(right, Some(cb_w)).map(|v| -v)).unwrap_or(0.0);
+    let dy = size(top, cb_h).or_else(|| size(bottom, cb_h).map(|v| -v)).unwrap_or(0.0);
+    (dx, dy)
+}

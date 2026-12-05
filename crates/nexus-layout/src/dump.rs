@@ -1,13 +1,30 @@
 //! Text dumps of the box tree for tests and `nexus-shot`.
 
+use std::collections::HashMap;
+use std::fmt::Write;
+
 use nexus_dom::{Document, NodeId};
 
-use crate::tree::{BoxKind, BoxTree, Children, ItemKind, LayoutBox, Level, Source};
+use crate::tree::{BoxKind, BoxTree, Children, ItemKind, LayoutBox, Level, Rect, Source};
 
 impl BoxTree {
     /// The boxes from the main box of `node` down: one line per box, indented two spaces
     /// per level; empty if `node` has no box. See the M3 plan for the format.
     pub fn dump_boxes(&self, doc: &Document, node: NodeId) -> String {
+        self.dump_tree(doc, node, false)
+    }
+
+    /// Like [`BoxTree::dump_boxes`], with each box's border box (` x,y wxh`) after its name.
+    pub fn dump(&self, doc: &Document, node: NodeId) -> String {
+        self.dump_tree(doc, node, true)
+    }
+
+    /// Border boxes of all elements that have a box of their own.
+    pub fn element_rects(&self) -> HashMap<NodeId, Rect> {
+        self.by_node.iter().map(|(&node, &id)| (node, self.get(id).geo.border_box())).collect()
+    }
+
+    fn dump_tree(&self, doc: &Document, node: NodeId, geometry: bool) -> String {
         let Some(start) = self.box_of(node) else { return String::new() };
         let mut out = String::new();
         let mut stack = vec![(start, 0usize)];
@@ -19,7 +36,7 @@ impl BoxTree {
                 out.push_str("  ");
             }
             let b = self.get(id);
-            self.box_line(doc, b, &mut out);
+            self.box_line(doc, b, geometry, &mut out);
             let first = stack.len();
             match &b.children {
                 Children::Empty => {}
@@ -34,7 +51,7 @@ impl BoxTree {
         out
     }
 
-    fn box_line(&self, doc: &Document, b: &LayoutBox, out: &mut String) {
+    fn box_line(&self, doc: &Document, b: &LayoutBox, geometry: bool, out: &mut String) {
         if b.source == Source::Anonymous {
             out.push_str("anon");
         } else {
@@ -50,6 +67,11 @@ impl BoxTree {
             }
             out.push(' ');
             out.push_str(&source_name(doc, b.source));
+        }
+        if geometry {
+            // `+ 0.0` turns -0 into 0.
+            let r = b.geo.border_box();
+            let _ = write!(out, " {},{} {}x{}", r.x + 0.0, r.y + 0.0, r.width + 0.0, r.height + 0.0);
         }
         if let Some(Children::Inline(i)) = b.marker.map(|m| &self.get(m).children) {
             out.push_str(" marker=\"");

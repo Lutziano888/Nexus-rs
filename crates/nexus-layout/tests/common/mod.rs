@@ -38,3 +38,33 @@ pub fn boxes(html: &str, id: &str) -> String {
     let tree = build_box_tree(&doc, &styles, &mut fonts());
     tree.dump_boxes(&doc, find(&doc, id))
 }
+
+/// A laid-out test page.
+pub struct Laid {
+    pub doc: Document,
+    pub styles: StyleMap,
+    pub tree: nexus_layout::BoxTree,
+}
+
+/// `BASE` + `html` laid out in an 800 × 600 viewport.
+pub fn lay(html: &str) -> Laid {
+    lay_w(html, 800.0)
+}
+
+/// `BASE` + `html` laid out in a viewport `w` wide and 600 high.
+pub fn lay_w(html: &str, w: f32) -> Laid {
+    let (doc, styles) = styled(html);
+    let mut tree = build_box_tree(&doc, &styles, &mut fonts());
+    nexus_layout::layout(&mut tree, w, 600.0);
+    Laid { doc, styles, tree }
+}
+
+pub fn el(l: &Laid, id: &str) -> NodeId {
+    find(&l.doc, id)
+}
+
+/// Border box of `#id`: x, y, width, height.
+pub fn rect(l: &Laid, id: &str) -> (f32, f32, f32, f32) {
+    let r = l.tree.element_rects()[&el(l, id)];
+    (r.x, r.y, r.width, r.height)
+}

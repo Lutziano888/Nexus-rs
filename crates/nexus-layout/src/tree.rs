@@ -97,6 +97,29 @@ pub struct Geometry {
     pub padding: [f32; 4],
 }
 
+impl Geometry {
+    pub fn border_box(&self) -> Rect {
+        let [bt, br, bb, bl] = self.border;
+        let [pt, pr, pb, pl] = self.padding;
+        Rect { x: self.x, y: self.y, width: bl + pl + self.width + pr + br, height: bt + pt + self.height + pb + bb }
+    }
+
+    pub fn content_box(&self) -> Rect {
+        let x = self.x + self.border[3] + self.padding[3];
+        let y = self.y + self.border[0] + self.padding[0];
+        Rect { x, y, width: self.width, height: self.height }
+    }
+}
+
+/// An axis-aligned rectangle in px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
 /// One inline formatting context: the text of all its inline content, the items that
 /// structure it, the shaped glyphs and (after layout) its lines.
 pub struct InlineContent {
