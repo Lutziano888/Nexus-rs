@@ -1,6 +1,6 @@
 mod common;
 
-use common::{fonts, lay, marker, rect, styled};
+use common::{fonts, lay, line_texts, marker, rect, styled};
 use nexus_layout::{build_box_tree, layout};
 
 fn size(l: &common::Laid, id: &str) -> (f32, f32) {
@@ -131,4 +131,37 @@ fn deep_inline_blocks_on_small_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn shrink_to_fit_content_fits_its_width() {
+    // A shrink-to-fit width comes from the line breaking that then lays the content out in
+    // it; rounding must not move the last word to a line of its own.
+    let cases = [
+        ("<span id=s style=\"display:inline-block;text-indent:3.6087px;font-size:13.37px\">ab cd ef</span>", 1),
+        ("<span style=\"display:inline-block;font-size:13.37px\"><span id=s style=\"display:block;padding:0 1.0063px\">ab cd ef</span></span>", 1),
+        ("<span id=s style=\"display:inline-block;font-size:12.8718px\">ab cd <br>ef</span>", 2),
+        ("<span id=s style=\"display:inline-block;font-size:18.00062px\">aaa bbb</span>", 1),
+    ];
+    for (html, lines) in cases {
+        let texts = line_texts(&lay(&format!("<div>{html}</div>")), "s");
+        assert_eq!(texts.len(), lines, "{html}: {texts:?}");
+    }
+    // The same shapes over many font sizes, indents and paddings.
+    let mut wrapped = Vec::new();
+    for k in 0..300 {
+        let (size, indent, pad) = (9.0 + k as f32 * 0.0731, (k % 7) as f32 * 0.5317, (k % 5) as f32 * 0.3301);
+        let ib = format!("display:inline-block;font-size:{size}px");
+        let shapes = [
+            (format!("<span id=s style=\"{ib};text-indent:{indent}px;padding:0 {pad}px\">ab cd ef</span>"), 1),
+            (format!("<span style=\"{ib}\"><span id=s style=\"display:block;padding:0 {pad}px\">ab cd ef</span></span>"), 1),
+            (format!("<span id=s style=\"{ib};text-indent:{indent}px\">ab cd <br>ef</span>"), 2),
+        ];
+        for (html, lines) in shapes {
+            if line_texts(&lay(&format!("<div>{html}</div>")), "s").len() != lines {
+                wrapped.push(html);
+            }
+        }
+    }
+    assert!(wrapped.is_empty(), "{} of 900 wrap, e.g. {:?}", wrapped.len(), wrapped.first());
 }

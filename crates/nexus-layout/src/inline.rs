@@ -292,6 +292,11 @@ pub(crate) fn break_lines(
     Breaks { spans: b.spans, widest: b.widest }
 }
 
+/// How far content may stick out of a line and still fit: widths are sums of floats, and
+/// a shrink-to-fit width computed by one breaking must hold the same content when it is
+/// broken again, whatever the rounding. Half of Blink's layout unit (1/64 px).
+const SLACK: f32 = 1.0 / 128.0;
+
 /// State of the line breaker. Content since the last opportunity is the segment; it
 /// goes on the current line if it fits (its hanging spaces need not), else it starts the
 /// next one. A line takes at least one segment, so breaking always moves on.
@@ -332,7 +337,7 @@ impl Breaker {
             return;
         }
         let width = self.seg_w - self.seg_hang;
-        if !self.empty && width > 0.0 && self.line_w + width > self.room() {
+        if !self.empty && width > 0.0 && self.line_w + width > self.room() + SLACK {
             self.push(self.cand, false);
         }
         // A segment of nothing but hanging spaces adds to the spaces before it.
