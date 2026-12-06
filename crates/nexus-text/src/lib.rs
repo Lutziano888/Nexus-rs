@@ -2,11 +2,13 @@
 //! per-character font fallback.
 
 mod fonts;
+mod glyphs;
 mod shape;
 mod store;
 pub mod testfont;
 
 pub use fonts::{FaceId, Family, FontMetrics, Fonts, GroupId, MAX_FONT_SIZE};
+pub use glyphs::{GlyphCache, GlyphImage, PathCmd, DEFAULT_GLYPH_BUDGET, MAX_MASK_SIZE};
 pub use shape::{Glyph, ShapeStyle, ShapedRun};
 
 /// Line break opportunities of `text` (UAX #14), appended to `out` as (byte offset,
