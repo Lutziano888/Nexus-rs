@@ -1,0 +1,155 @@
+//! The frame: one window-sized pixmap that scrolls by shifting rows and painting only the exposed band.
+
+use std::path::Path;
+use std::time::Instant;
+
+use nexus_text::{Fonts, GlyphCache};
+use tiny_skia::{Color, Pixmap, PixmapMut};
+
+use crate::list::DisplayList;
+use crate::raster::{render, snap};
+
+/// The most pixels per side of a frame.
+const MAX_SIDE: u32 = 16_384;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameStats {
+    /// The whole image was painted (not only an exposed band).
+    pub full: bool,
+    /// Device rows painted.
+    pub rows: u32,
+    /// Display list items painted (not culled).
+    pub items: u32,
+    /// Time spent in [`Frame::render`].
+    pub ms: f64,
+}
+
+/// The device row at the top of the window for `scroll` px: negative and NaN count as 0.
+pub fn device_scroll(scroll: f32, scale: f32) -> i32 {
+    snap(scroll.max(0.0), scale)
+}
+
+fn valid(width: u32, height: u32, scale: f32) -> bool {
+    (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height) && scale.is_finite() && scale > 0.0
+}
+
+pub struct Frame {
+    pixmap: Pixmap,
+    scale: f32,
+    /// The document device row shown in row 0; `None` when the content is not valid.
+    top: Option<i32>,
+}
+
+impl Frame {
+    /// A frame of `width` × `height` device px; `None` for a side of 0 or above 16 384 or a bad scale.
+    pub fn new(width: u32, height: u32, scale: f32) -> Option<Frame> {
+        if !valid(width, height, scale) {
+            return None;
+        }
+        Some(Frame { pixmap: Pixmap::new(width, height)?, scale, top: None })
+    }
+
+    /// Changes size and scale; the content becomes invalid. False (and nothing changed) for a bad
+    /// size or scale or if the pixmap cannot be allocated.
+    pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> bool {
+        if !valid(width, height, scale) {
+            return false;
+        }
+        if (width, height) != (self.pixmap.width(), self.pixmap.height()) {
+            let Some(p) = Pixmap::new(width, height) else { return false };
+            self.pixmap = p;
+        }
+        self.scale = scale;
+        self.top = None;
+        true
+    }
+
+    /// The next [`Frame::render`] paints everything.
+    pub fn invalidate(&mut self) {
+        self.top = None;
+    }
+
+    /// Paints `list` scrolled by `scroll` px. Scrolling by less than the frame height moves the rows
+    /// that stay visible and paints only the exposed band; anything else paints the whole image.
+    pub fn render(&mut self, list: &DisplayList, scroll: f32, fonts: &Fonts, glyphs: &mut GlyphCache) -> FrameStats {
+        let start = Instant::now();
+        let (w, h) = (self.pixmap.width(), self.pixmap.height());
+        let t = device_scroll(scroll, self.scale);
+        let base = Color::WHITE;
+        let canvas = list.canvas;
+        let scale = self.scale;
+        let mut stats = FrameStats::default();
+        // (first row, row count, document row of the band's first row)
+        let band = match self.top {
+            Some(old) if old == t => None,
+            Some(old) if ((t as i64 - old as i64).unsigned_abs()) < h as u64 => {
+                let d = (t as i64 - old as i64) as i32;
+                let n = d.unsigned_abs();
+                let stride = w as usize * 4;
+                let data = self.pixmap.data_mut();
+                if d > 0 {
+                    data.copy_within(n as usize * stride.., 0);
+                    Some((h - n, n, t + (h - n) as i32))
+                } else {
+                    data.copy_within(..(h - n) as usize * stride, n as usize * stride);
+                    Some((0, n, t))
+                }
+            }
+            _ => {
+                stats.full = true;
+                Some((0, h, t))
+            }
+        };
+        if let Some((first, rows, doc_top)) = band {
+            let stride = w as usize * 4;
+            let data = self.pixmap.data_mut();
+            let slice = &mut data[first as usize * stride..(first + rows) as usize * stride];
+            if let Some(mut target) = PixmapMut::from_bytes(slice, w, rows) {
+                target.fill(base);
+                if canvas.a > 0 {
+                    let a = canvas.a as u32;
+                    let mix = |v: u8| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+                    target.fill(Color::from_rgba8(mix(canvas.r), mix(canvas.g), mix(canvas.b), 255));
+                }
+                stats.items = render(list, &mut target, doc_top, scale, fonts, glyphs).items;
+                stats.rows = rows;
+            }
+        }
+        self.top = Some(t);
+        stats.ms = start.elapsed().as_secs_f64() * 1000.0;
+        stats
+    }
+
+    /// The document device row shown in the first row; `None` before the first render.
+    pub fn top(&self) -> Option<i32> {
+        self.top
+    }
+
+    pub fn width(&self) -> u32 {
+        self.pixmap.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.pixmap.height()
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// The pixels as RGBA, row by row (opaque after a render, so premultiplied = straight).
+    pub fn rgba(&self) -> &[u8] {
+        self.pixmap.data()
+    }
+
+    /// The pixels as 0RGB words, row by row; copies `min(out.len(), width × height)` of them.
+    pub fn copy_xrgb(&self, out: &mut [u32]) {
+        for (o, p) in out.iter_mut().zip(self.pixmap.data().chunks_exact(4)) {
+            *o = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+        }
+    }
+
+    pub fn save_png(&self, path: &Path) -> Result<(), String> {
+        self.pixmap.save_png(path).map_err(|e| e.to_string())
+    }
+}

@@ -1,0 +1,160 @@
+mod common;
+
+use common::*;
+use nexus_css::{BorderStyle, Rgba};
+use nexus_paint::{device_scroll, snap, DisplayList, Frame, Item, PlacedGlyph, Radii};
+use nexus_text::{GlyphCache, DEFAULT_GLYPH_BUDGET};
+
+fn glyph(id: u16, x: f32) -> PlacedGlyph {
+    PlacedGlyph { id, x, y: 0.0 }
+}
+
+/// Rects, a rounded rect, borders, text and underlines spread over y = 0 … 2000, light gray canvas.
+fn sample_list() -> DisplayList {
+    let (_, face) = loaded_fonts();
+    let mut l = DisplayList::new();
+    l.canvas = Rgba { r: 235, g: 235, b: 235, a: 255 };
+    let mut y = 3.3;
+    let mut n = 0u32;
+    while y < 2000.0 {
+        let c = Rgba { r: (n * 37 % 256) as u8, g: (n * 91 % 256) as u8, b: (n * 13 % 256) as u8, a: 255 };
+        l.push(Item::Rect { rect: rect(5.5 + (n % 7) as f32, y, 60.3, 17.7), color: c, radii: Radii::default() });
+        let r = Radii([[8.0, 6.0]; 4]);
+        l.push(Item::Rect { rect: rect(80.2, y + 2.0, 50.5, 20.5), color: GREEN, radii: r });
+        l.push(Item::Border {
+            rect: rect(140.0, y, 40.7, 22.3),
+            widths: [1.0, 2.0, 3.0, 1.5],
+            styles: [BorderStyle::Solid; 4],
+            colors: [RED, BLUE, BLACK, ORANGE],
+            radii: Radii::default(),
+        });
+        l.push_text(10.0, y + 12.0, face, 13.3, BLACK, &[glyph(66, 0.0), glyph(67, 14.0)]);
+        l.push(Item::Decoration {
+            kind: nexus_paint::Deco::Underline,
+            x: 10.0,
+            width: 30.0,
+            baseline: y + 12.0,
+            ascent: 10.0,
+            font_size: 13.3,
+            color: BLACK,
+        });
+        y += 31.7;
+        n += 1;
+    }
+    l.extent = rect(0.0, 0.0, 200.0, 2000.0);
+    l
+}
+
+fn max_diff(a: &[u8], b: &[u8]) -> u8 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0)
+}
+
+#[test]
+fn shifted_frames_match_full_frames() {
+    let list = sample_list();
+    let (fonts, _) = loaded_fonts();
+    for scale in [1.0f32, 1.5, 2.0] {
+        let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+        let mut f = Frame::new(200, 100, scale).unwrap();
+        let s0 = f.render(&list, 0.0, &fonts, &mut glyphs);
+        assert!(s0.full && s0.rows == 100);
+        for (to, from) in [(37.0f32, 0.0f32), (12.0, 37.0)] {
+            let s = f.render(&list, to, &fonts, &mut glyphs);
+            let d = (snap(to, scale) - snap(from, scale)).unsigned_abs();
+            assert!(!s.full, "scale {scale} to {to}");
+            assert_eq!(s.rows, d, "scale {scale} to {to}");
+            let mut fresh = Frame::new(200, 100, scale).unwrap();
+            let sf = fresh.render(&list, to, &fonts, &mut glyphs);
+            assert!(sf.full);
+            assert_eq!(f.top(), fresh.top());
+            assert!(max_diff(f.rgba(), fresh.rgba()) <= 2, "scale {scale} to {to}");
+        }
+    }
+}
+
+#[test]
+fn big_jumps_render_full() {
+    let list = sample_list();
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut f = Frame::new(200, 100, 1.0).unwrap();
+    f.render(&list, 0.0, &fonts, &mut glyphs);
+    assert!(f.render(&list, 5000.0, &fonts, &mut glyphs).full);
+    assert!(f.render(&list, 4950.0, &fonts, &mut glyphs).rows == 50);
+    // The same position again paints nothing; invalidate forces a full image.
+    let s = f.render(&list, 4950.0, &fonts, &mut glyphs);
+    assert!(!s.full && s.rows == 0);
+    f.invalidate();
+    assert_eq!(f.top(), None);
+    assert!(f.render(&list, 4950.0, &fonts, &mut glyphs).full);
+    // Extreme scroll values stay finite.
+    for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1e30, 1e30] {
+        f.render(&list, v, &fonts, &mut glyphs);
+    }
+}
+
+#[test]
+fn scroll_is_quantized() {
+    assert_eq!(device_scroll(10.3, 1.5), 15);
+    assert_eq!(device_scroll(-4.0, 1.0), 0);
+    assert_eq!(device_scroll(f32::NAN, 1.0), 0);
+}
+
+#[test]
+fn canvas_and_white_base() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut l = DisplayList::new();
+    l.canvas = Rgba { r: 0, g: 0, b: 255, a: 128 };
+    let mut f = Frame::new(10, 10, 1.0).unwrap();
+    f.render(&l, 0.0, &fonts, &mut glyphs);
+    for p in f.rgba().chunks_exact(4) {
+        assert!(p[0].abs_diff(127) <= 1 && p[1].abs_diff(127) <= 1 && p[2] == 255 && p[3] == 255, "{p:?}");
+    }
+    l.canvas = Rgba::TRANSPARENT;
+    f.invalidate();
+    f.render(&l, 0.0, &fonts, &mut glyphs);
+    assert!(f.rgba().iter().all(|&b| b == 255));
+}
+
+#[test]
+fn xrgb_and_png() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut l = DisplayList::new();
+    l.push(Item::Rect { rect: rect(0.0, 0.0, 1000.0, 1000.0), color: RED, radii: Radii::default() });
+    let mut f = Frame::new(30, 20, 1.0).unwrap();
+    f.render(&l, 0.0, &fonts, &mut glyphs);
+    let mut out = vec![0xFFFF_FFFFu32; 30 * 20];
+    f.copy_xrgb(&mut out);
+    assert!(out.iter().all(|&v| v == 0x00FF_0000));
+    let mut short = [0u32; 5];
+    f.copy_xrgb(&mut short);
+    let path = std::env::temp_dir().join(format!("nexus-frame-{}.png", std::process::id()));
+    f.save_png(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 30);
+    assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), 20);
+}
+
+#[test]
+fn rejects_bad_sizes() {
+    assert!(Frame::new(0, 10, 1.0).is_none());
+    assert!(Frame::new(10, 0, 1.0).is_none());
+    assert!(Frame::new(20000, 10, 1.0).is_none());
+    assert!(Frame::new(10, 10, 0.0).is_none());
+    assert!(Frame::new(10, 10, f32::NAN).is_none());
+    let mut f = Frame::new(10, 10, 1.0).unwrap();
+    assert!(!f.resize(0, 5, 1.0));
+    assert!(!f.resize(5, 5, f32::NAN));
+    assert_eq!((f.width(), f.height(), f.scale()), (10, 10, 1.0));
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    f.render(&DisplayList::new(), 0.0, &fonts, &mut glyphs);
+    assert!(f.resize(8, 6, 2.0));
+    assert_eq!((f.width(), f.height(), f.scale(), f.top()), (8, 6, 2.0, None));
+    assert!(f.render(&DisplayList::new(), 0.0, &fonts, &mut glyphs).full);
+}
