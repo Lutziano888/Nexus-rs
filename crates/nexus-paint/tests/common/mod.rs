@@ -1,10 +1,11 @@
 #![allow(dead_code)]
 
-use nexus_css::Rgba;
-use nexus_layout::Rect;
-use nexus_paint::{render, DisplayList, RenderStats};
+use nexus_css::{compute_styles, parse_stylesheet, ua_stylesheet, Device, Origin, Rgba};
+use nexus_dom::{parse_html, Document};
+use nexus_layout::{build_box_tree, layout, BoxTree, Rect};
+use nexus_paint::{build_display_list, render, DisplayList, Frame, RenderStats};
 use nexus_text::{testfont, FaceId, Family, Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
-use tiny_skia::{Color, Pixmap};
+use tiny_skia::{Color, IntSize, Pixmap};
 
 pub const BLACK: Rgba = Rgba { r: 0, g: 0, b: 0, a: 255 };
 pub const WHITE: Rgba = Rgba { r: 255, g: 255, b: 255, a: 255 };
@@ -60,4 +61,46 @@ pub fn px(p: &Pixmap, x: u32, y: u32) -> [u8; 4] {
 /// True if every pixel of `p` is `v`.
 pub fn all_px(p: &Pixmap, v: [u8; 4]) -> bool {
     p.data().chunks_exact(4).all(|c| c == v)
+}
+
+/// Prepended to every page of [`build`], as in the M3 layout tests: with the test font every character is 10 px
+/// wide and a line is 10 px high (ascent 8, descent 2).
+pub const BASE: &str = "<style>body{margin:0;font-size:10px}</style>";
+
+/// `BASE` + `html` styled with the UA sheet and the page's `<style>` elements, laid out in a `w` × `h` viewport;
+/// with the fonts its box tree was built with.
+pub fn lay(html: &str, w: f32, h: f32) -> (Document, BoxTree, Fonts) {
+    let doc = parse_html(&format!("{BASE}{html}"));
+    let css: String = doc
+        .descendants(doc.root())
+        .filter(|&n| doc.local_name(n) == Some("style"))
+        .map(|n| doc.text_content(n))
+        .collect();
+    let author = parse_stylesheet(&css, Origin::Author);
+    let styles = compute_styles(&doc, &[ua_stylesheet(), &author], &Device { width: w, height: h });
+    let mut fonts = fonts();
+    let mut tree = build_box_tree(&doc, &styles, &mut fonts);
+    layout(&mut tree, w, h);
+    (doc, tree, fonts)
+}
+
+/// The display list of [`lay`]`(html, w, h)` and the fonts it was built with.
+pub fn build(html: &str, w: f32, h: f32) -> (DisplayList, Fonts) {
+    let (doc, tree, fonts) = lay(html, w, h);
+    (build_display_list(&doc, &tree, &fonts), fonts)
+}
+
+/// The display list dump of `BASE` + `html` in an 800 × 600 viewport.
+pub fn list(html: &str) -> String {
+    let (list, fonts) = build(html, 800.0, 600.0);
+    list.dump(&fonts)
+}
+
+/// `BASE` + `html` painted into a `w` × `h` device px frame at `scale`, not scrolled.
+pub fn paint(html: &str, w: u32, h: u32, scale: f32) -> Pixmap {
+    let (list, fonts) = build(html, w as f32 / scale, h as f32 / scale);
+    let mut frame = Frame::new(w, h, scale).expect("frame");
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    frame.render(&list, 0.0, &fonts, &mut glyphs);
+    Pixmap::from_vec(frame.rgba().to_vec(), IntSize::from_wh(w, h).expect("size")).expect("pixmap")
 }

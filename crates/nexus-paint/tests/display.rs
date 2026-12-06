@@ -1,0 +1,186 @@
+mod common;
+
+use common::*;
+use nexus_layout::Level;
+use nexus_paint::{build_display_list, Item};
+
+/// The dump lines of `BASE` + `html`.
+fn lines(html: &str) -> Vec<String> {
+    list(html).lines().map(str::to_owned).collect()
+}
+
+/// Index of the first line containing `needle`.
+fn pos(lines: &[String], needle: &str) -> usize {
+    lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("no {needle:?} in {lines:#?}"))
+}
+
+fn has_line(lines: &[String], line: &str) -> bool {
+    lines.iter().any(|l| l == line)
+}
+
+#[test]
+fn block_backgrounds() {
+    let d = lines("<div style=\"background:#f00;height:10px\"></div>");
+    assert!(has_line(&d, "rect 0,0 800x10 #ff0000ff"), "{d:#?}");
+}
+
+#[test]
+fn canvas_takes_root_or_body_background() {
+    let d = lines("<body style=\"background:#f00\"><div style=\"height:10px\"></div>");
+    assert_eq!(d[0], "canvas #ff0000ff");
+    assert!(d[1..].iter().all(|l| !l.contains("#ff0000ff")), "body does not paint it again: {d:#?}");
+    let d = lines(
+        "<style>html{background:#00f}</style><body style=\"background:#f00\"><div style=\"height:10px\"></div>",
+    );
+    assert_eq!(d[0], "canvas #0000ffff");
+    assert!(has_line(&d, "rect 0,0 800x10 #ff0000ff"), "{d:#?}");
+    assert!(d[1..].iter().all(|l| !l.contains("#0000ffff")), "the root does not paint it again: {d:#?}");
+    let d = lines("<div style=\"height:10px\"></div>");
+    assert_eq!(d[0], "canvas #00000000");
+}
+
+#[test]
+fn borders_and_current_color() {
+    let d = lines("<div style=\"width:20px;height:20px;border:1px solid #000\"></div>");
+    assert!(has_line(&d, "border 0,0 22x22 1 solid #000000ff"), "{d:#?}");
+    let d = lines("<div style=\"color:#0f0;border:1px solid;width:5px;height:5px\"></div>");
+    assert!(has_line(&d, "border 0,0 7x7 1 solid #00ff00ff"), "{d:#?}");
+    let d = lines("<div style=\"border-top:2px dashed #f00;border-left:1px solid #000;width:5px;height:5px\"></div>");
+    let want = "border 0,0 6x7 2,0,0,1 dashed,none,none,solid #ff0000ff,#000000ff,#000000ff,#000000ff";
+    assert!(has_line(&d, want), "{d:#?}");
+}
+
+#[test]
+fn border_radii() {
+    let d = lines("<div style=\"width:40px;height:40px;border-radius:10px;background:#000\"></div>");
+    assert!(has_line(&d, "rect 0,0 40x40 #000000ff r=10"), "{d:#?}");
+    let d = lines("<div style=\"width:60px;height:40px;border-radius:50%;background:#000\"></div>");
+    assert!(has_line(&d, "rect 0,0 60x40 #000000ff r=30:20,30:20,30:20,30:20"), "{d:#?}");
+    // Adjacent radii that do not fit their side shrink by the same factor (CSS Backgrounds 3 §5.5).
+    let d = lines("<div style=\"width:40px;height:40px;border-radius:30px;background:#000\"></div>");
+    assert!(has_line(&d, "rect 0,0 40x40 #000000ff r=20"), "{d:#?}");
+    let d = lines("<div style=\"width:40px;height:40px;border-radius:1e30px;background:#000\"></div>");
+    assert!(has_line(&d, "rect 0,0 40x40 #000000ff r=20"), "{d:#?}");
+}
+
+#[test]
+fn block_backgrounds_before_inline_content() {
+    // The order against the text is checked in Task 7 (`block_backgrounds_under_text`).
+    let d = lines(
+        "<div style=\"height:10px\">a</div><div style=\"margin-top:-10px;height:10px;background:#f00\"></div>",
+    );
+    assert!(has_line(&d, "rect 0,0 800x10 #ff0000ff"), "{d:#?}");
+}
+
+#[test]
+fn positioned_boxes_paint_last_in_tree_order() {
+    let d = lines(
+        "<div style=\"height:10px;background:#f00;position:relative\"></div>\
+         <div style=\"height:10px;margin-top:-10px;background:#00f\"></div>",
+    );
+    assert!(pos(&d, "#0000ffff") < pos(&d, "#ff0000ff"), "{d:#?}");
+    // Positioned boxes found in a positioned box come before the ones already waiting.
+    let d = lines(
+        "<div style=\"position:relative\"><div style=\"position:relative;height:5px;background:#0f0\"></div></div>\
+         <div style=\"position:relative;height:5px;background:#00f\"></div>",
+    );
+    assert!(pos(&d, "#00ff00ff") < pos(&d, "#0000ffff"), "{d:#?}");
+    // Tree order also through inline-blocks, which are painted with the inline content.
+    let d = lines(
+        "<div><span style=\"display:inline-block;width:10px;height:10px\">\
+         <span style=\"display:block;position:relative;height:5px;background:#0f0\"></span></span></div>\
+         <div style=\"position:relative;height:5px;background:#00f\"></div>",
+    );
+    assert!(pos(&d, "#00ff00ff") < pos(&d, "#0000ffff"), "{d:#?}");
+}
+
+#[test]
+fn opacity_groups() {
+    let d = lines("<div style=\"opacity:.5;height:10px;background:#f00\"></div>");
+    let n = d.len();
+    assert_eq!(d[n - 3..], ["push 0.5", "rect 0,0 800x10 #ff0000ff", "pop"], "{d:#?}");
+    let d = lines("<div style=\"opacity:0;height:10px;background:#f00\"></div>");
+    assert!(d.iter().all(|l| !l.starts_with("rect")), "{d:#?}");
+    let d = lines("<div style=\"opacity:.5\"><div style=\"position:relative;height:5px;background:#0f0\"></div></div>");
+    let (push, green, pop) = (pos(&d, "push 0.5"), pos(&d, "#00ff00ff"), pos(&d, "pop"));
+    assert!(push < green && green < pop, "{d:#?}");
+}
+
+#[test]
+fn visibility_hidden() {
+    let d = list(
+        "<div style=\"visibility:hidden;height:10px;background:#f00\">\
+         <div style=\"visibility:visible;height:5px;background:#00f\"></div></div>",
+    );
+    assert!(!d.contains("#ff0000ff") && d.contains("#0000ffff"), "{d}");
+}
+
+#[test]
+fn inline_boxes() {
+    let d = lines("<span style=\"background:#f00\">ab</span>");
+    assert!(has_line(&d, "rect 0,0 20x10 #ff0000ff"), "{d:#?}");
+    let d = lines("<div style=\"width:60px\"><span style=\"border:2px solid #000\">bbb ccc</span></div>");
+    let borders: Vec<&String> = d.iter().filter(|l| l.starts_with("border")).collect();
+    assert_eq!(borders.len(), 2, "{d:#?}");
+    assert!(borders[0].contains(" 2,0,2,2 ") && borders[1].contains(" 2,2,2,0 "), "{d:#?}");
+}
+
+#[test]
+fn floats_and_inline_blocks_paint_atomically() {
+    for kind in ["display:inline-block", "float:left"] {
+        let d = lines(&format!(
+            "<div><span style=\"{kind};width:10px;height:10px;background:#f00\">\
+             <span style=\"display:block;background:#00f;height:5px\"></span></span>\
+             <span style=\"background:#0f0\">x</span></div>"
+        ));
+        let (red, blue, green) = (pos(&d, "#ff0000ff"), pos(&d, "#0000ffff"), pos(&d, "#00ff00ff"));
+        assert!(red < blue && blue < green, "{kind}: {d:#?}");
+    }
+}
+
+#[test]
+fn extent_covers_document() {
+    let (l, _) = build("<div style=\"height:3000px\"></div>", 800.0, 600.0);
+    assert_eq!((l.extent.width, l.extent.height), (800.0, 3000.0));
+    let (l, _) = build("", 800.0, 600.0);
+    assert!(l.extent.height >= 0.0);
+    // A box moved below the root counts too.
+    let (l, _) = build("<div style=\"position:relative;top:5000px;height:10px;background:#f00\"></div>", 800.0, 600.0);
+    assert_eq!(l.extent.height, 5010.0);
+}
+
+#[test]
+fn deep_nesting_on_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let div = "<div style=\"border:1px solid;opacity:.99\">";
+            let (l, _) = build(&format!("{}x{}", div.repeat(5000), "</div>".repeat(5000)), 800.0, 600.0);
+            let pushes = l.items.iter().filter(|i| matches!(i, Item::PushOpacity { .. })).count();
+            let pops = l.items.iter().filter(|i| matches!(i, Item::PopOpacity)).count();
+            let borders = l.items.iter().filter(|i| matches!(i, Item::Border { .. })).count();
+            assert!(pushes > 500 && pops == pushes && borders == pushes, "{pushes} {pops} {borders}");
+            assert!(draw_stats(&l, 100, 100, 0, 1.0).1.max_layers <= 8);
+            let span = "<span style=\"display:inline-block;background:#f00\">";
+            let html = format!("<div>{}x{}</div>", span.repeat(600), "</span>".repeat(600));
+            let (doc, tree, fonts) = lay(&html, 800.0, 600.0);
+            // M3 nests boxes at most 512 deep (`MAX_DEPTH`, with html, body and the div): the deeper spans are
+            // like `display: contents`. Every inline-block box there is gets its rect.
+            let atomics = tree.boxes.iter().filter(|b| b.level == Level::Atomic).count();
+            assert_eq!(atomics, 509);
+            let d = build_display_list(&doc, &tree, &fonts).dump(&fonts);
+            assert_eq!(d.lines().filter(|l| l.starts_with("rect")).count(), atomics);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn end_to_end_pixels() {
+    const BLUE_PX: [u8; 4] = [0, 0, 255, 255];
+    let p = paint("<div style=\"background:#00f;height:20px\"></div>", 40, 20, 1.0);
+    assert_eq!((px(&p, 0, 0), px(&p, 39, 19)), (BLUE_PX, BLUE_PX));
+    let p = paint("<div style=\"background:#00f;height:20px\"></div>", 80, 40, 2.0);
+    assert_eq!(px(&p, 79, 39), BLUE_PX);
+}

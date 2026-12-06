@@ -610,7 +610,8 @@ impl<'a> Builder<'a> {
         let frag = (edge || !ib.culled).then(|| {
             let rel_y = base - metrics.ascent - e.padding[0] - e.border[0];
             let height = e.border[0] + e.padding[0] + metrics.ascent + metrics.descent + e.padding[2] + e.border[2];
-            let frag = Fragment { kind: FragKind::Box(b), x: self.x, y: 0.0, width: 0.0, height: clamp_len(height) };
+            let kind = FragKind::Box { ib: b, start: edge, end: false };
+            let frag = Fragment { kind, x: self.x, y: 0.0, width: 0.0, height: clamp_len(height) };
             self.push(frag, Side { anchor, rel_y, before: self.spaces, inside: 0 })
         });
         self.x = clamp_len(self.x + bl + pl);
@@ -633,8 +634,13 @@ impl<'a> Builder<'a> {
             // Culled and from the line before: its part starts at the start of the line,
             // where it opened without edges.
             let m = b.m;
-            let frag = Fragment { kind: FragKind::Box(b.b), x: 0.0, y: 0.0, width: 0.0, height: clamp_len(m.ascent + m.descent) };
+            let kind = FragKind::Box { ib: b.b, start: false, end: false };
+            let frag = Fragment { kind, x: 0.0, y: 0.0, width: 0.0, height: clamp_len(m.ascent + m.descent) };
             b.frag = Some(self.push(frag, Side { anchor: b.anchor, rel_y: b.base - m.ascent, before: 0, inside: 0 }));
+        }
+        let kind = b.frag.and_then(|f| self.frags.get_mut(f as usize)).map(|f| &mut f.kind);
+        if let Some(FragKind::Box { end, .. }) = kind {
+            *end = edge;
         }
         self.end_box(&b);
         self.x = clamp_len(self.x + mr);

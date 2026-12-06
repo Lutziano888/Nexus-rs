@@ -1,7 +1,7 @@
 mod common;
 
-use common::{fonts, lay, line_boxes, line_texts, rect, styled};
-use nexus_layout::{build_box_tree, layout};
+use common::{el, fonts, lay, line_boxes, line_texts, rect, styled, Laid};
+use nexus_layout::{build_box_tree, layout, FragKind, Source};
 
 #[test]
 fn single_line_height_is_font_line_height() {
@@ -248,4 +248,32 @@ fn inline_content_grows_linearly() {
         let (n, two_n) = (inline_parts(&page(150)), inline_parts(&page(300)));
         assert!(two_n * 10 <= n * 22, "{n} parts for 150, {two_n} for 300: {}", page(1));
     }
+}
+
+/// (start, end) of the fragments of `#id`'s inline box, in order.
+fn box_edges(l: &Laid, id: &str) -> Vec<(bool, bool)> {
+    let n = el(l, id);
+    let mut out = Vec::new();
+    for f in l.tree.inlines.iter().flat_map(|i| &i.frags) {
+        if let FragKind::Box { ib, start, end } = f.kind
+            && l.tree.inline_boxes[ib as usize].source == Source::Element(n)
+        {
+            out.push((start, end));
+        }
+    }
+    out
+}
+
+#[test]
+fn box_fragments_know_their_edges() {
+    let l = lay("<div style=\"width:60px\"><span id=s style=\"border:2px solid\">bbb ccc</span></div>");
+    assert_eq!(box_edges(&l, "s"), [(true, false), (false, true)]);
+    let l = lay("<div><span id=t>ab</span></div>");
+    assert_eq!(box_edges(&l, "t"), [(true, true)]);
+    // A culled box has no fragment on the line it continues through; it gets one where it ends.
+    let l = lay("<div style=\"width:30px\"><span id=u>aa bb cc</span></div>");
+    assert_eq!(box_edges(&l, "u"), [(true, false), (false, true)]);
+    // Across a block: it ends before the block without its end edge and goes on after it.
+    let l = lay("<div><span id=v style=\"border:1px solid\">aa<p>x</p>bb</span></div>");
+    assert_eq!(box_edges(&l, "v"), [(true, false), (false, true)]);
 }

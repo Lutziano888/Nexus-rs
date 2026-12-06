@@ -272,7 +272,8 @@ pub struct Fragment {
 pub enum FragKind {
     /// Glyphs of text item `item`; `spacing` is the extra width per space from `justify`.
     Text { item: u32, glyphs: Range<u32>, spacing: f32 },
-    /// The part of inline box `.0` on this line.
-    Box(u32),
+    /// The part of inline box `ib` on this line; `start`: the box starts on this line (its left
+    /// edge is here), `end`: it ends on it (its right edge is here).
+    Box { ib: u32, start: bool, end: bool },
     Atomic(BoxId),
 }

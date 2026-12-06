@@ -35,7 +35,7 @@ impl BoxTree {
             let ifc = &self.inlines[i as usize];
             let origin = b.geo.content_box();
             for f in &ifc.frags {
-                if let FragKind::Box(b) = f.kind {
+                if let FragKind::Box { ib: b, .. } = f.kind {
                     add(b, Rect { x: origin.x + f.x, y: origin.y + f.y, width: f.width, height: f.height });
                 }
             }

@@ -1,0 +1,319 @@
+//! The display list of a laid-out box tree: the canvas, block boxes, inline boxes and the paint order, a simplified
+//! CSS 2.1 Appendix E (see the M4 plan). Without recursion: a work stack of [`Task`]s.
+
+use nexus_css::{ComputedStyle, Position, Rgba, Visibility, ZIndex};
+use nexus_dom::Document;
+use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
+use nexus_text::Fonts;
+
+use crate::list::{clamp_len, DisplayList, Item, Radii};
+
+/// The display list of `tree` (laid out) for `doc`. Paint order: the canvas; the backgrounds and borders of the
+/// block boxes in tree order; the inline content in tree order, line by line, each fragment in turn (inline box
+/// backgrounds and borders, text, atomic inlines and floats painted whole); last the positioned boxes and those
+/// with `opacity` < 1 in tree order, each whole. The root, boxes with `opacity` < 1 and positioned boxes with a
+/// `z-index` other than `auto` are stacking contexts: their positioned descendants are painted in them. `fonts` are
+/// the ones `tree` was built with (for text).
+pub fn build_display_list(doc: &Document, tree: &BoxTree, _fonts: &Fonts) -> DisplayList {
+    let mut list = DisplayList::new();
+    let Some(root) = tree.root else { return list };
+    let donor = canvas(doc, tree, root, &mut list);
+    let mut b = Builder { tree, list, donor, inline_alpha: inline_alpha(tree), work: Vec::new(), contexts: Vec::new() };
+    b.work.push(Task::Context(root));
+    b.run();
+    let mut list = b.list;
+    list.extent = extent(tree, root, &list);
+    list
+}
+
+/// A step of painting.
+enum Task {
+    /// Paints a stacking context whole: its boxes, then the positioned boxes in it (in an opacity group if its
+    /// `opacity` is below 1).
+    Context(BoxId),
+    /// The background and border of a box, then those of its block descendants in flow, in tree order.
+    Backgrounds(BoxId),
+    /// The inline content of a box and of its block descendants in flow, in tree order.
+    Content(BoxId),
+    /// The fragments of inline formatting context `ifc` of `owner` (relative to its content box), from `next` on.
+    /// An atomic inline or a float is painted whole in between: the task stops there and goes on after it.
+    Frags { owner: BoxId, ifc: u32, next: u32 },
+    /// The next waiting positioned box of the innermost stacking context; ends the context when none is left.
+    Deferred,
+}
+
+/// A stacking context being painted.
+struct Context {
+    /// Its positioned boxes (and those with `opacity` < 1) still to paint, the next one last.
+    waiting: Vec<BoxId>,
+    /// Index of its [`Item::PushOpacity`], if it is in an opacity group.
+    group: Option<usize>,
+}
+
+struct Builder<'a> {
+    tree: &'a BoxTree,
+    list: DisplayList,
+    /// The box whose background became the canvas: it does not paint it again.
+    donor: Option<BoxId>,
+    /// Per inline box: the product of its `opacity` and that of the inline boxes it is in. Inline boxes get no
+    /// group: the alpha is multiplied into the colors of their fragments (and text).
+    inline_alpha: Vec<f32>,
+    work: Vec<Task>,
+    contexts: Vec<Context>,
+}
+
+impl Builder<'_> {
+    fn run(&mut self) {
+        while let Some(task) = self.work.pop() {
+            match task {
+                Task::Context(id) => self.context(id),
+                Task::Backgrounds(id) => self.backgrounds(id),
+                Task::Content(id) => self.content(id),
+                Task::Frags { owner, ifc, next } => self.frags(owner, ifc, next),
+                Task::Deferred => self.deferred(),
+            }
+        }
+    }
+
+    /// Starts stacking context `id`; with `opacity: 0` it paints nothing, its positioned descendants included.
+    fn context(&mut self, id: BoxId) {
+        let alpha = opacity(&self.tree.get(id).style);
+        if alpha <= 0.0 {
+            return;
+        }
+        let group = (alpha < 1.0).then(|| self.list.push_opacity(alpha));
+        let mut waiting = self.positioned(id);
+        waiting.reverse();
+        self.contexts.push(Context { waiting, group });
+        self.work.extend([Task::Deferred, Task::Content(id), Task::Backgrounds(id)]);
+    }
+
+    fn deferred(&mut self) {
+        let Some(context) = self.contexts.last_mut() else { return };
+        let Some(next) = context.waiting.pop() else {
+            if let Some(push) = self.contexts.pop().and_then(|c| c.group) {
+                self.list.pop_opacity(push);
+            }
+            return;
+        };
+        self.work.push(Task::Deferred);
+        let style = &self.tree.get(next).style;
+        let positioned = style.reset.position != Position::Static;
+        if opacity(style) < 1.0 || (positioned && style.reset.z_index != ZIndex::Auto) {
+            self.work.push(Task::Context(next));
+            return;
+        }
+        // Positioned with `z-index: auto`: the positioned boxes in it are the context's, right after it.
+        let found = self.positioned(next);
+        if let Some(context) = self.contexts.last_mut() {
+            context.waiting.extend(found.into_iter().rev());
+        }
+        self.work.extend([Task::Content(next), Task::Backgrounds(next)]);
+    }
+
+    /// The positioned descendants of `id` and those with `opacity` < 1, in tree order; not those inside such a box.
+    fn positioned(&self, id: BoxId) -> Vec<BoxId> {
+        let mut found = Vec::new();
+        let mut stack = Vec::new();
+        children(self.tree, id, &mut stack);
+        while let Some(c) = stack.pop() {
+            if deferred(self.tree.get(c)) {
+                found.push(c);
+            } else {
+                children(self.tree, c, &mut stack);
+            }
+        }
+        found
+    }
+
+    fn backgrounds(&mut self, id: BoxId) {
+        let b = self.tree.get(id);
+        self.block_box(id, b);
+        if let Children::Blocks(list) = &b.children {
+            let tree = self.tree;
+            self.work.extend(list.iter().rev().filter(|&&c| !deferred(tree.get(c))).map(|&c| Task::Backgrounds(c)));
+        }
+    }
+
+    fn content(&mut self, id: BoxId) {
+        let b = self.tree.get(id);
+        match &b.children {
+            Children::Empty => {}
+            Children::Blocks(list) => {
+                let tree = self.tree;
+                self.work.extend(list.iter().rev().filter(|&&c| !deferred(tree.get(c))).map(|&c| Task::Content(c)));
+            }
+            Children::Inline(i) => self.work.push(Task::Frags { owner: id, ifc: *i, next: 0 }),
+        }
+        // An outside marker is painted with the box's inline content, before it (its text: Task 7).
+        if let Some(m) = b.marker
+            && let Children::Inline(i) = self.tree.get(m).children
+        {
+            self.work.push(Task::Frags { owner: m, ifc: i, next: 0 });
+        }
+    }
+
+    fn frags(&mut self, owner: BoxId, ifc: u32, next: u32) {
+        let tree = self.tree;
+        let Some(content) = tree.inlines.get(ifc as usize) else { return };
+        let origin = tree.get(owner).geo.content_box();
+        for (k, f) in content.frags.iter().enumerate().skip(next as usize) {
+            match f.kind {
+                FragKind::Box { ib, start, end } => {
+                    let rect = Rect { x: origin.x + f.x, y: origin.y + f.y, width: f.width, height: f.height };
+                    self.inline_box(ib, rect, start, end);
+                }
+                // Text items and decorations: Task 7.
+                FragKind::Text { .. } => {}
+                FragKind::Atomic(id) => {
+                    if deferred(tree.get(id)) {
+                        continue;
+                    }
+                    let next = u32::try_from(k + 1).unwrap_or(u32::MAX);
+                    self.work.extend([Task::Frags { owner, ifc, next }, Task::Content(id), Task::Backgrounds(id)]);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The background and border of block-level or atomic box `b`.
+    fn block_box(&mut self, id: BoxId, b: &LayoutBox) {
+        let style = &b.style;
+        if style.inherited.visibility != Visibility::Visible {
+            return;
+        }
+        let rect = b.geo.border_box();
+        let radii = radii(style, rect.width, rect.height, [true; 4]);
+        if self.donor != Some(id) {
+            self.list.push(Item::Rect { rect, color: style.reset.background_color, radii });
+        }
+        let colors = std::array::from_fn(|s| style.border_color(s));
+        self.list.push(Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii });
+    }
+
+    /// The background and border of the part `rect` of inline box `ib` on a line: the left border and corners only
+    /// if it starts there, the right ones only if it ends there.
+    fn inline_box(&mut self, ib: u32, rect: Rect, start: bool, end: bool) {
+        let Some(b) = self.tree.inline_boxes.get(ib as usize) else { return };
+        let style = &b.style;
+        if style.inherited.visibility != Visibility::Visible {
+            return;
+        }
+        let alpha = self.inline_alpha.get(ib as usize).copied().unwrap_or(1.0);
+        let mut widths = style.reset.border_width.map(|w| clamp_len(w.0).max(0.0));
+        if !start {
+            widths[3] = 0.0;
+        }
+        if !end {
+            widths[1] = 0.0;
+        }
+        let radii = radii(style, rect.width, rect.height, [start, end, end, start]);
+        self.list.push(Item::Rect { rect, color: fade(style.reset.background_color, alpha), radii });
+        let colors = std::array::from_fn(|s| fade(style.border_color(s), alpha));
+        self.list.push(Item::Border { rect, widths, styles: style.reset.border_style, colors, radii });
+    }
+}
+
+/// Painted at the end of its stacking context, whole: positioned or with `opacity` < 1.
+fn deferred(b: &LayoutBox) -> bool {
+    b.level == Level::OutOfFlow || b.style.reset.position != Position::Static || opacity(&b.style) < 1.0
+}
+
+/// Pushes the child boxes of `id` onto `stack`, the first one last: block children, then atomic inlines, floats
+/// and out-of-flow boxes of its inline content.
+fn children(tree: &BoxTree, id: BoxId, stack: &mut Vec<BoxId>) {
+    let first = stack.len();
+    match &tree.get(id).children {
+        Children::Empty => {}
+        Children::Blocks(list) => stack.extend(list),
+        Children::Inline(i) => {
+            let Some(ifc) = tree.inlines.get(*i as usize) else { return };
+            stack.extend(ifc.items.iter().filter_map(|item| match item.kind {
+                ItemKind::Atomic(c) | ItemKind::OutOfFlow(c) => Some(c),
+                _ => None,
+            }));
+        }
+    }
+    stack[first..].reverse();
+}
+
+/// `opacity` in 0 ..= 1; NaN counts as 1.
+fn opacity(style: &ComputedStyle) -> f32 {
+    let a = style.reset.opacity.0;
+    if a.is_nan() { 1.0 } else { a.clamp(0.0, 1.0) }
+}
+
+/// See [`Builder::inline_alpha`].
+fn inline_alpha(tree: &BoxTree) -> Vec<f32> {
+    let mut out: Vec<f32> = Vec::with_capacity(tree.inline_boxes.len());
+    for b in &tree.inline_boxes {
+        // Inline boxes are made in tree order: a parent comes before its children.
+        let outer = b.parent.and_then(|p| out.get(p as usize)).copied().unwrap_or(1.0);
+        out.push(opacity(&b.style) * outer);
+    }
+    out
+}
+
+/// `c` with its alpha times `alpha`.
+fn fade(c: Rgba, alpha: f32) -> Rgba {
+    if alpha >= 1.0 { c } else { Rgba { a: (c.a as f32 * alpha).round() as u8, ..c } }
+}
+
+/// The used corner radii of a `w` × `h` border box with `style` (percentages of the width for rx, of the height
+/// for ry); corners not in `keep` (top left, top right, bottom right, bottom left) are square. A corner with an
+/// axis ≤ 0 is square; then all radii shrink by the same factor until adjacent radii fit their side
+/// (CSS Backgrounds 3 §5.5).
+fn radii(style: &ComputedStyle, w: f32, h: f32, keep: [bool; 4]) -> Radii {
+    let (w, h) = (w.max(0.0) as f64, h.max(0.0) as f64);
+    let mut c = [[0.0f64; 2]; 4];
+    for (i, lp) in style.reset.border_radius.iter().enumerate() {
+        let (px, pct) = (lp.px.0 as f64, lp.pct.0 as f64);
+        let (rx, ry) = (px + pct * w / 100.0, px + pct * h / 100.0);
+        if keep[i] && rx > 0.0 && ry > 0.0 && rx.is_finite() && ry.is_finite() {
+            c[i] = [rx, ry];
+        }
+    }
+    let mut f: f64 = 1.0;
+    for (sum, len) in [(c[0][0] + c[1][0], w), (c[3][0] + c[2][0], w), (c[0][1] + c[3][1], h), (c[1][1] + c[2][1], h)] {
+        if sum > len {
+            f = f.min(len / sum);
+        }
+    }
+    Radii(c.map(|r| r.map(|v| clamp_len((v * f) as f32).max(0.0))))
+}
+
+/// Sets the canvas color: the root element's background, else the one of `body`. Returns the box that gave it.
+fn canvas(doc: &Document, tree: &BoxTree, root: BoxId, list: &mut DisplayList) -> Option<BoxId> {
+    let r = tree.get(root);
+    let mut id = root;
+    if r.style.reset.background_color.a == 0 {
+        let Source::Element(html) = r.source else { return None };
+        if doc.local_name(html) != Some("html") {
+            return None;
+        }
+        let body = doc.element_children(html).find(|&c| doc.local_name(c) == Some("body"))?;
+        id = tree.box_of(body)?;
+    }
+    let bg = tree.get(id).style.reset.background_color;
+    if bg.a == 0 {
+        return None;
+    }
+    list.canvas = bg;
+    Some(id)
+}
+
+/// The document size: as wide as the root's margin box (which is as wide as the viewport), down to the bottom of
+/// the root's margin box or of the lowest item, the lower one.
+fn extent(tree: &BoxTree, root: BoxId, list: &DisplayList) -> Rect {
+    let g = tree.get(root).geo;
+    let bb = g.border_box();
+    let width = clamp_len(g.margin[3] + bb.width + g.margin[1]).max(0.0);
+    let mut bottom = clamp_len(bb.y + bb.height + g.margin[2]);
+    for (item, b) in list.items.iter().zip(&list.bounds) {
+        if !matches!(item, Item::PushOpacity { .. } | Item::PopOpacity) {
+            bottom = bottom.max(clamp_len(b.y + b.height));
+        }
+    }
+    Rect { x: 0.0, y: 0.0, width, height: bottom.max(0.0) }
+}
