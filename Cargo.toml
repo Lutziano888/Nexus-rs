@@ -8,6 +8,7 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
+swash = "0.2.10"
 html5ever = "0.40.1"
 encoding_rs = "0.8.44"
 winit = "0.30.13"
@@ -40,4 +41,17 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.fontdb]
+opt-level = 2
+
+# Glyph rasterization is slow unoptimized; tests rasterize a lot of text.
+[profile.dev.package.swash]
+opt-level = 2
+
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.read-fonts]
+opt-level = 2
+
+[profile.dev.package.zeno]
 opt-level = 2

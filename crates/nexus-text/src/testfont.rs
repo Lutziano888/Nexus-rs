@@ -1,7 +1,8 @@
 //! Generated TrueType fonts with simple, exact metrics: 1000 units per em, ascender 800,
 //! descender -200, no line gap, x-height 500, every glyph the same width. Tests use them so
 //! they do not depend on installed fonts; `test()` is also the last-resort font when a
-//! system has no fonts at all. The glyphs have no outlines.
+//! system has no fonts at all. Every glyph except `.notdef`, U+0020 and U+00A0 is a filled box
+//! from x = 100 to `advance - 100` and y = 0 to 700.
 
 use std::sync::OnceLock;
 
@@ -9,6 +10,13 @@ const UPEM: u16 = 1000;
 const ASCENT: i16 = 800;
 const DESCENT: i16 = -200;
 const X_HEIGHT: i16 = 500;
+/// Left and right margin and height of the box of each glyph.
+const BOX_X: i16 = 100;
+const BOX_TOP: i16 = 700;
+
+fn has_box(cp: u32) -> bool {
+    cp != 0x20 && cp != 0xA0
+}
 
 /// "Test" / "Test-Regular": ASCII, Latin-1, • ▪ ◦, 1 em wide.
 pub fn test() -> &'static [u8] {
@@ -37,13 +45,16 @@ pub fn build(family: &str, postscript: &str, weight: u16, italic: bool, ranges: 
     let num_glyphs = u16::try_from(chars + 1).expect("too many glyphs");
     let advance = (advance_em * UPEM as f32).round() as u16;
     let bold = weight >= 600;
+    let (glyf, loca) = outlines(ranges, advance);
 
     let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
         (*b"OS/2", os2(weight, bold, italic, advance)),
         (*b"cmap", cmap(ranges)),
+        (*b"glyf", glyf),
         (*b"head", head(bold, italic)),
         (*b"hhea", hhea(num_glyphs, advance.max(UPEM))),
-        (*b"hmtx", hmtx(num_glyphs, advance)),
+        (*b"hmtx", hmtx(ranges, advance)),
+        (*b"loca", loca),
         (*b"maxp", maxp(num_glyphs)),
         (*b"name", name(family, if bold { "Bold" } else { "Regular" }, postscript)),
         (*b"post", post()),
@@ -78,7 +89,7 @@ fn head(bold: bool, italic: bool) -> Vec<u8> {
     w.u16(1).u16(0).u32(0x0001_0000).u32(0).u32(0x5F0F_3CF5).u16(0b1011).u16(UPEM);
     w.bytes(&[0; 16]); // created, modified
     w.i16(0).i16(DESCENT).i16(UPEM as i16).i16(ASCENT);
-    w.u16(u16::from(bold) | (u16::from(italic) << 1)).u16(8).i16(2).i16(0).i16(0);
+    w.u16(u16::from(bold) | (u16::from(italic) << 1)).u16(8).i16(2).i16(1).i16(0); // long loca offsets
     w.0
 }
 
@@ -92,15 +103,39 @@ fn hhea(num_glyphs: u16, advance_max: u16) -> Vec<u8> {
 
 fn maxp(num_glyphs: u16) -> Vec<u8> {
     let mut w = W(Vec::new());
-    w.u32(0x0000_5000).u16(num_glyphs);
+    w.u32(0x0001_0000).u16(num_glyphs).u16(4).u16(1); // maxPoints, maxContours
+    w.bytes(&[0; 22]); // composites, zones, twilight points, storage, function defs, ...
     w.0
 }
 
-fn hmtx(num_glyphs: u16, advance: u16) -> Vec<u8> {
+/// `glyf` and long-format `loca`: glyph 0 (`.notdef`), space and no-break space are empty,
+/// every other glyph is its own copy of a box from x = 100 to `advance - 100`, y = 0 to 700.
+fn outlines(ranges: &[(u32, u32)], advance: u16) -> (Vec<u8>, Vec<u8>) {
+    let (x0, x1, y1) = (BOX_X, advance as i16 - BOX_X, BOX_TOP);
+    let mut glyf = W(Vec::new());
+    let mut loca = W(Vec::new());
+    loca.u32(0).u32(0); // .notdef is empty
+    for &(start, end) in ranges {
+        for cp in start..=end {
+            if has_box(cp) {
+                glyf.i16(1).i16(x0).i16(0).i16(x1).i16(y1); // one contour, bounding box
+                glyf.u16(3).u16(0); // endPtsOfContours, instructionLength
+                glyf.bytes(&[0x01; 4]); // on-curve, 16-bit deltas
+                glyf.i16(x0).i16(0).i16(x1 - x0).i16(0); // x deltas, clockwise: up, right, down
+                glyf.i16(0).i16(y1).i16(0).i16(-y1); // y deltas
+            }
+            loca.u32(glyf.0.len() as u32);
+        }
+    }
+    (glyf.0, loca.0)
+}
+
+/// Glyphs with a box have a left side bearing of 100 (rasterizers shift the outline to it).
+fn hmtx(ranges: &[(u32, u32)], advance: u16) -> Vec<u8> {
     let mut w = W(Vec::new());
     w.u16(UPEM).i16(0);
-    for _ in 1..num_glyphs {
-        w.u16(advance).i16(0);
+    for cp in ranges.iter().flat_map(|&(start, end)| start..=end) {
+        w.u16(advance).i16(if has_box(cp) { BOX_X } else { 0 });
     }
     w.0
 }

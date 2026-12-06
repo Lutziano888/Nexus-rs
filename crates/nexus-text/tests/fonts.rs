@@ -98,3 +98,55 @@ fn system_defaults_match_chrome() {
     assert!(close(m.descent, 3.2626953125), "{m:?}");
     assert!(close(m.line_gap, 0.0), "{m:?}");
 }
+
+#[test]
+fn glyphs_have_box_outlines() {
+    let face = ttf_parser::Face::parse(testfont::test(), 0).unwrap();
+    let bbox = |face: &ttf_parser::Face, c: char| {
+        let mut sink = Sink;
+        let r = face.outline_glyph(face.glyph_index(c).unwrap(), &mut sink)?;
+        Some((r.x_min, r.y_min, r.x_max, r.y_max))
+    };
+    assert_eq!(bbox(&face, 'a'), Some((100, 0, 900, 700)));
+    assert_eq!(bbox(&face, ' '), None);
+    assert_eq!(bbox(&face, '\u{A0}'), None);
+    assert!(face.outline_glyph(ttf_parser::GlyphId(0), &mut Sink).is_none());
+
+    let fb = ttf_parser::Face::parse(testfont::fallback(), 0).unwrap();
+    assert_eq!(bbox(&fb, 'Ж'), Some((100, 0, 400, 700)));
+    assert_eq!(bbox(&fb, ' '), None);
+}
+
+struct Sink;
+
+impl ttf_parser::OutlineBuilder for Sink {
+    fn move_to(&mut self, _: f32, _: f32) {}
+    fn line_to(&mut self, _: f32, _: f32) {}
+    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+    fn close(&mut self) {}
+}
+
+#[test]
+fn swash_rasterizes_test_glyph() {
+    use swash::scale::{image::Content, Render, ScaleContext, Source};
+    use swash::zeno::Format;
+    let font = swash::FontRef::from_index(testfont::test(), 0).expect("swash parses the test font");
+    let mut context = ScaleContext::new();
+    let mut scaler = context.builder(font).size(10.0).hint(true).build();
+    let image = Render::new(&[Source::Outline]).format(Format::Alpha).render(&mut scaler, 66).expect("glyph renders");
+    assert_eq!(image.content, Content::Mask);
+    let p = image.placement;
+    assert_eq!((p.left, p.top, p.width, p.height), (1, 7, 8, 7));
+    assert_eq!(image.data.len(), 56);
+    assert!(image.data.iter().all(|&v| v >= 250), "{:?}", image.data);
+}
+
+#[test]
+fn face_data_round_trips() {
+    let mut f = statics();
+    let g = f.group(&[Family::Name("Test")], 400, false);
+    let (data, index) = f.face_data(f.primary(g));
+    assert_eq!(index, 0);
+    assert!(std::ptr::eq(data, testfont::test()));
+}

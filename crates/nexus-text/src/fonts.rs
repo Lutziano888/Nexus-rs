@@ -79,6 +79,8 @@ pub(crate) struct Group {
 
 pub(crate) struct Face {
     pub(crate) face: rustybuzz::Face<'static>,
+    data: &'static [u8],
+    index: u32,
     name: String,
     pub(crate) upem: f32,
     /// Metrics in font units.
@@ -89,11 +91,11 @@ pub(crate) struct Face {
 }
 
 impl Face {
-    fn new(face: rustybuzz::Face<'static>, name: String) -> Face {
+    fn new(face: rustybuzz::Face<'static>, data: &'static [u8], index: u32, name: String) -> Face {
         let upem = face.units_per_em().max(1) as f32;
         let (ascent, descent, line_gap) = directwrite_metrics(&face);
         let x_height = face.x_height().filter(|&x| x > 0).map_or(upem * 0.5, f32::from);
-        Face { face, name, upem, ascent, descent, line_gap, x_height }
+        Face { face, data, index, name, upem, ascent, descent, line_gap, x_height }
     }
 }
 
@@ -326,7 +328,7 @@ impl Fonts {
         let face = rustybuzz::Face::from_slice(data, index)?;
         let name = self.db.face(id).map(|info| info.post_script_name.clone()).unwrap_or_default();
         let fid = FaceId(self.faces.len() as u32);
-        self.faces.push(Face::new(face, name));
+        self.faces.push(Face::new(face, data, index, name));
         self.by_id.insert(id, fid);
         Some(fid)
     }
@@ -393,6 +395,12 @@ impl Fonts {
     /// PostScript name of `face`.
     pub fn face_name(&self, face: FaceId) -> &str {
         &self.faces[face.0 as usize].name
+    }
+
+    /// The font file of `face` and the face's index in it (as loaded), for other font parsers.
+    pub fn face_data(&self, face: FaceId) -> (&'static [u8], u32) {
+        let f = &self.faces[face.0 as usize];
+        (f.data, f.index)
     }
 
     /// Number of faces loaded so far.

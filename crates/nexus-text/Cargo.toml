@@ -9,3 +9,4 @@ fontdb.workspace = true
 rustybuzz.workspace = true
 unicode-script.workspace = true
 unicode-linebreak.workspace = true
+swash.workspace = true
