@@ -184,7 +184,7 @@ impl Builder<'_> {
             return;
         }
         let rect = b.geo.border_box();
-        let radii = radii(style, rect.width, rect.height, [true; 4]);
+        let radii = radii(style, rect.width, rect.height);
         if self.donor != Some(id) {
             self.list.push(Item::Rect { rect, color: style.reset.background_color, radii });
         }
@@ -192,8 +192,8 @@ impl Builder<'_> {
         self.list.push(Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii });
     }
 
-    /// The background and border of the part `rect` of inline box `ib` on a line: the left border and corners only
-    /// if it starts there, the right ones only if it ends there.
+    /// The background and border of the part `rect` of inline box `ib` on a line, with radii like a box: the left
+    /// border only if it starts there, the right one only if it ends there.
     fn inline_box(&mut self, ib: u32, rect: Rect, start: bool, end: bool) {
         let Some(b) = self.tree.inline_boxes.get(ib as usize) else { return };
         let style = &b.style;
@@ -208,7 +208,7 @@ impl Builder<'_> {
         if !end {
             widths[1] = 0.0;
         }
-        let radii = radii(style, rect.width, rect.height, [start, end, end, start]);
+        let radii = radii(style, rect.width, rect.height);
         self.list.push(Item::Rect { rect, color: fade(style.reset.background_color, alpha), radii });
         let colors = std::array::from_fn(|s| fade(style.border_color(s), alpha));
         self.list.push(Item::Border { rect, widths, styles: style.reset.border_style, colors, radii });
@@ -261,16 +261,15 @@ fn fade(c: Rgba, alpha: f32) -> Rgba {
 }
 
 /// The used corner radii of a `w` × `h` border box with `style` (percentages of the width for rx, of the height
-/// for ry); corners not in `keep` (top left, top right, bottom right, bottom left) are square. A corner with an
-/// axis ≤ 0 is square; then all radii shrink by the same factor until adjacent radii fit their side
-/// (CSS Backgrounds 3 §5.5).
-fn radii(style: &ComputedStyle, w: f32, h: f32, keep: [bool; 4]) -> Radii {
+/// for ry). A corner with an axis ≤ 0 is square; then all radii shrink by the same factor until adjacent radii fit
+/// their side (CSS Backgrounds 3 §5.5).
+fn radii(style: &ComputedStyle, w: f32, h: f32) -> Radii {
     let (w, h) = (w.max(0.0) as f64, h.max(0.0) as f64);
     let mut c = [[0.0f64; 2]; 4];
     for (i, lp) in style.reset.border_radius.iter().enumerate() {
         let (px, pct) = (lp.px.0 as f64, lp.pct.0 as f64);
         let (rx, ry) = (px + pct * w / 100.0, px + pct * h / 100.0);
-        if keep[i] && rx > 0.0 && ry > 0.0 && rx.is_finite() && ry.is_finite() {
+        if rx > 0.0 && ry > 0.0 && rx.is_finite() && ry.is_finite() {
             c[i] = [rx, ry];
         }
     }
