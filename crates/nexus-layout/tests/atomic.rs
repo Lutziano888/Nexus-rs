@@ -93,6 +93,22 @@ fn svg_ratio_from_view_box() {
 }
 
 #[test]
+fn percentage_sized_replaced_elements_are_compressible() {
+    // Min-content resolves the percentage against 0, max-content keeps the natural width.
+    let l = lay(
+        "<div style=\"width:100px\"><span id=a style=\"display:inline-block\"><svg style=\"width:50%\"></svg></span></div>\
+         <div style=\"width:100px\"><span id=b style=\"display:inline-block\"><svg style=\"max-width:50%\"></svg></span></div>\
+         <div style=\"width:100px\"><span id=c style=\"display:inline-block\"><iframe style=\"width:50%\"></iframe></span></div>\
+         <div style=\"width:100px\"><div id=d style=\"float:left\"><svg style=\"width:50%\"></svg></div></div>\
+         <div style=\"width:1000px;clear:both\"><span id=e style=\"display:inline-block\"><svg style=\"width:50%\"></svg></span></div>",
+    );
+    for id in ["a", "b", "c", "d"] {
+        assert_eq!(rect(&l, id).2, 100.0, "{id}");
+    }
+    assert_eq!(rect(&l, "e").2, 300.0);
+}
+
+#[test]
 fn svg_size_attributes_are_css_lengths() {
     let l = lay(
         "<div style=\"font-size:16px\"><svg id=a width=\"1em\" height=\"1em\"></svg></div>\

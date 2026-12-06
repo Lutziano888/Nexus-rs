@@ -3,7 +3,7 @@
 //! max-content sizes (CSS Sizing 3 §5); natural sizes of replaced elements; outside list
 //! markers.
 
-use nexus_css::{BoxSizing, ComputedStyle, Display, Overflow};
+use nexus_css::{BoxSizing, ComputedStyle, Display, MaxSizeC, Overflow, SizeC};
 use nexus_dom::{Document, NodeId};
 use nexus_text::Fonts;
 
@@ -147,7 +147,9 @@ impl Layouter<'_> {
     }
 
     /// Min- and max-content width of the border box of `id`. A fixed `width` wins;
-    /// percentages count as 0.
+    /// percentages count as 0. A replaced element with a percentage `width` or `max-width`
+    /// is compressible: its min-content width resolves the percentage against 0 (CSS
+    /// Sizing 3 §5.2.2), its max-content width is natural.
     fn intrinsic(&mut self, id: BoxId) -> (f32, f32) {
         let b = self.tree.get(id);
         let replaced = matches!(b.kind, BoxKind::Replaced { .. });
@@ -160,7 +162,16 @@ impl Layouter<'_> {
             (outer(w), outer(w))
         } else if replaced {
             let w = self.replaced_size(id, None, None).0 + h_edges;
-            (w, w)
+            let mut min = match r.width {
+                SizeC::Lp(lp) if lp.pct.0 != 0.0 => outer(len(lp, 0.0)),
+                _ => w,
+            };
+            if let MaxSizeC::Lp(lp) = r.max_width
+                && lp.pct.0 != 0.0
+            {
+                min = min.min(outer(len(lp, 0.0)));
+            }
+            (min, w)
         } else {
             let (min, max) = self.content_sizes(id);
             (min + h_edges, max + h_edges)
