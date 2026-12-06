@@ -149,6 +149,7 @@ impl Frame {
         }
     }
 
+    /// Writes the pixels as a PNG file; the error is the encoder's or the file system's message.
     pub fn save_png(&self, path: &Path) -> Result<(), String> {
         self.pixmap.save_png(path).map_err(|e| e.to_string())
     }
