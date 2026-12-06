@@ -1040,6 +1040,7 @@ dependencies = [
  "nexus-css",
  "nexus-dom",
  "nexus-engine",
+ "nexus-paint",
  "nexus-sys",
  "nexus-text",
 ]

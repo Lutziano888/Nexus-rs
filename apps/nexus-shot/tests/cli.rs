@@ -149,3 +149,55 @@ fn stats_include_layout_times() {
     }
     assert!(!s.contains("  "), "fields are separated by one space: {s}");
 }
+
+fn png_size(path: &std::path::Path) -> (u32, u32) {
+    let b = std::fs::read(path).expect("png written");
+    assert_eq!(&b[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    assert_eq!(&b[12..16], b"IHDR");
+    (u32::from_be_bytes(b[16..20].try_into().unwrap()), u32::from_be_bytes(b[20..24].try_into().unwrap()))
+}
+
+fn png_path(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("nexus-shot-test-{}-{name}", std::process::id()))
+}
+
+#[test]
+fn png_option_writes_viewport_image() {
+    let f = fixture("png.html", b"<p>hi");
+    let png = png_path("out.png");
+    let out = run(&[f.to_str().unwrap(), "--png", png.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(png_size(&png), (1280, 800));
+}
+
+#[test]
+fn scale_option_scales_png() {
+    let f = fixture("scale.html", b"<p>hi");
+    let png = png_path("scaled.png");
+    let out = run(&[f.to_str().unwrap(), "--scale", "2", "--png", png.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(png_size(&png), (2560, 1600));
+    let out = run(&[f.to_str().unwrap(), "--scale", "0"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).starts_with("error: "), "{}", stderr(&out));
+}
+
+#[test]
+fn stats_include_paint_times() {
+    let f = fixture("paintstats.html", b"<p>hi");
+    let s = stdout(&run(&[f.to_str().unwrap()]));
+    for key in [" items=", " glyphs=", " paint_ms=", " raster_ms=", " first_paint_ms=", " glyph_kb="] {
+        assert!(s.contains(key), "{key} missing in {s}");
+    }
+    assert_eq!(s.trim_end().lines().count(), 1);
+}
+
+#[test]
+fn bench_scroll_prints_frame_times() {
+    let f = fixture("bench.html", b"<div style=\"height:5000px\">x</div>");
+    let out = run(&[f.to_str().unwrap(), "--bench-scroll"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    let line = s.lines().find(|l| l.starts_with("bench frames=")).unwrap_or_else(|| panic!("{s}"));
+    assert!(line.contains(" max_ms=") && line.contains(" median_ms=") && line.contains(" full_ms="), "{line}");
+}
