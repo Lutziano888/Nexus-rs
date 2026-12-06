@@ -109,6 +109,12 @@ impl App {
         }
     }
 
+    fn refresh_title(&self) {
+        if let Some(gfx) = &self.gfx {
+            gfx.window.set_title(&self.title());
+        }
+    }
+
     fn request_redraw(&self) {
         if let Some(gfx) = &self.gfx {
             gfx.window.request_redraw();
@@ -118,6 +124,11 @@ impl App {
     /// The window changed size or scale: lay out again if the width changed, keep the scroll in range.
     fn resized(&mut self) {
         let Some(gfx) = &self.gfx else { return };
+        let size = gfx.window.inner_size();
+        // Minimizing reports 0×0: keep the layout and scroll as they are.
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
         let device = device_of(&gfx.window);
         if let Content::Page(l) = &mut self.content {
             if l.page.resize(&device, &mut self.fonts)
@@ -165,6 +176,7 @@ impl App {
         let _ = buf.present();
         if painted && self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
+            self.refresh_title();
         }
     }
 
@@ -216,6 +228,7 @@ impl ApplicationHandler for App {
                 let device = device_of(&window);
                 self.gfx = Some(Gfx { window, surface });
                 self.load(&device);
+                self.refresh_title();
                 self.request_redraw();
             }
             Err(e) => {
