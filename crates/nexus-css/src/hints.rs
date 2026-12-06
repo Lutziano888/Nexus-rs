@@ -7,13 +7,14 @@
 
 use std::sync::Arc;
 
+use cssparser::Parser;
 use nexus_dom::{ns, Document, NodeId};
 
 use crate::properties::{
     BorderStyle, Clear, Float, FontFamily, FontSize, GenericFamily, ListStyleType, PropertyDeclaration as P, Size,
     TextAlign, VerticalAlign, WhiteSpace,
 };
-use crate::values::{Color, Length, LengthPercentage, Rgba};
+use crate::values::{parse_length_percentage, AllowNegative, Color, Length, LengthPercentage, Rgba};
 
 /// A value of the HTML "rules for parsing dimension values".
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -242,7 +243,12 @@ pub(crate) fn presentational_hints(doc: &Document, el: NodeId, out: &mut Vec<P>)
 
     if data.name.ns == ns!(svg) {
         if local == "svg" {
-            dimensions(attr("width"), attr("height"), false, out);
+            if let Some(w) = attr("width").and_then(svg_length) {
+                out.push(P::Width(w));
+            }
+            if let Some(h) = attr("height").and_then(svg_length) {
+                out.push(P::Height(h));
+            }
         }
         return;
     }
@@ -404,6 +410,19 @@ fn dimensions(width: Option<&str>, height: Option<&str>, ignore_zero: bool, out:
     if let Some(d) = height.and_then(parse_dimension).filter(keep) {
         out.push(P::Height(d.size()));
     }
+}
+
+/// `width` or `height` of an svg element: a CSS `<length-percentage>`, a unitless number in
+/// px; negative values are kept (layout uses them as 0). `None` if invalid.
+fn svg_length(value: &str) -> Option<Size> {
+    let mut parser = Parser::new(value);
+    let lp = parser.parse_entirely(|p| {
+        if let Ok(v) = p.try_parse(|p| p.expect_number()) {
+            return Ok(LengthPercentage::Length(Length::Px(v)));
+        }
+        parse_length_percentage(p, AllowNegative::Yes)
+    });
+    lp.ok().map(Size::Lp)
 }
 
 fn cell_align(align: Option<&str>, valign_attr: Option<&str>, out: &mut Vec<P>) {

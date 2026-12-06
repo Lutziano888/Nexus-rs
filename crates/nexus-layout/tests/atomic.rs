@@ -93,6 +93,17 @@ fn svg_ratio_from_view_box() {
 }
 
 #[test]
+fn svg_size_attributes_are_css_lengths() {
+    let l = lay(
+        "<div style=\"font-size:16px\"><svg id=a width=\"1em\" height=\"1em\"></svg></div>\
+         <div><svg id=b width=\"-5\" height=\"10\"></svg></div>",
+    );
+    assert_eq!(size(&l, "a"), (16.0, 16.0));
+    // A negative length is valid in the attribute and used as 0 (Chrome).
+    assert_eq!(size(&l, "b"), (0.0, 10.0));
+}
+
+#[test]
 fn canvas_size_comes_from_its_attributes() {
     let l = lay(
         "<div><canvas id=a style=\"width:150px\"></canvas>\

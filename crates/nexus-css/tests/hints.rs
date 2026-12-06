@@ -90,6 +90,20 @@ fn dimensions() {
 }
 
 #[test]
+fn svg_dimensions_are_css_lengths() {
+    let svg = |attrs: &str| styled(&format!("<div style=\"font-size:16px\"><svg id=a {attrs}></svg></div>"), "a");
+    let s = svg("width=\"1em\" height=\"2em\"");
+    assert_eq!((s.reset.width, s.reset.height), (px(16.0), px(32.0)));
+    assert_eq!(svg("width=\"2.5\"").reset.width, px(2.5));
+    assert_eq!(svg("width=\"1e1\"").reset.width, px(10.0));
+    assert_eq!(svg("width=\"calc(10px + 5px)\"").reset.width, px(15.0));
+    assert_eq!(svg("width=\"50%\"").reset.width, pct(50.0));
+    assert_eq!(svg("width=\" 20px \"").reset.width, px(20.0));
+    assert_eq!(svg("width=\"20 px\"").reset.width, SizeC::Auto);
+    assert_eq!(svg("width=\"foo\"").reset.width, SizeC::Auto);
+}
+
+#[test]
 fn align_and_valign() {
     assert_eq!(styled("<div id=a align=center>x</div>", "a").inherited.text_align, TextAlign::Center);
     assert_eq!(styled("<p id=a align=right>x</p>", "a").inherited.text_align, TextAlign::Right);
