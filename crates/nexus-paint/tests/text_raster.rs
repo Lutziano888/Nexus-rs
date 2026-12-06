@@ -130,8 +130,9 @@ fn nested_opacity_is_capped() {
     let (p, stats) = draw_stats(&l, 20, 20, 0, 1.0);
     assert!(stats.max_layers <= 8, "{}", stats.max_layers);
     assert!(stats.max_layers >= 1);
-    // 0.99^5000 is nothing: the rect is invisible but nothing broke.
-    assert_eq!(px(&p, 5, 5)[3], 255);
+    // 0.99^5000 is nothing: the rect is invisible. Without the alpha multiplier the 8 layers alone
+    // would leave 0.99^8 = 92% black here.
+    assert!(px(&p, 5, 5)[0] >= 250, "{:?}", px(&p, 5, 5));
     assert_eq!(px(&p, 15, 15), WHITE_PX);
 }
 
@@ -232,15 +233,47 @@ fn bands_match_full_render() {
 
 #[test]
 fn deep_groups_beyond_the_layer_cap_multiply_alpha() {
-    // 10 nested groups of 0.5: 8 layers, the last two multiplied into the colors.
+    // 10 nested groups of 0.8 around a black rect: 8 layers, the last two multiplied into the
+    // color (alpha 0.64). Composited through the 8 layers: 0.8^10 = 0.107 black over white =
+    // 255 · (1 − 0.107) = 227.6. Without the multiplier it would be 0.8^8 = 0.168 -> 212.
     let mut l = DisplayList::new();
-    let g: Vec<usize> = (0..10).map(|_| l.push_opacity(0.5)).collect();
+    let g: Vec<usize> = (0..10).map(|_| l.push_opacity(0.8)).collect();
     l.push(fill(rect(0.0, 0.0, 10.0, 10.0), BLACK));
     for &x in g.iter().rev() {
         l.pop_opacity(x);
     }
     let (p, stats) = draw_stats(&l, 20, 20, 0, 1.0);
     assert_eq!(stats.max_layers, 8);
-    // Every layer is composited with 1/2, the color has 1/4: 0.5^10 of black over white.
-    assert!(v(&p, 5, 5) >= 254);
+    let a = v(&p, 5, 5);
+    assert!((224..=231).contains(&a), "{a}");
+    assert_eq!(v(&p, 15, 15), 255);
+}
+
+#[test]
+fn bad_group_alpha_skips_or_clamps() {
+    for alpha in [f32::NAN, f32::NEG_INFINITY, -1.0, 0.0] {
+        let mut l = DisplayList::new();
+        l.push(fill(rect(0.0, 0.0, 5.0, 5.0), BLACK));
+        // Built by hand: `push_opacity` would clean the alpha already.
+        l.items.push(Item::PushOpacity { alpha, end: 3 });
+        l.bounds.push(rect(0.0, 0.0, 10.0, 10.0));
+        l.push(fill(rect(0.0, 0.0, 10.0, 10.0), RED));
+        l.items.push(Item::PopOpacity);
+        l.bounds.push(rect(0.0, 0.0, 10.0, 10.0));
+        let (p, stats) = draw_stats(&l, 20, 20, 0, 1.0);
+        assert_eq!(px(&p, 7, 7), WHITE_PX, "alpha {alpha}");
+        assert_eq!(px(&p, 2, 2), BLACK_PX);
+        assert_eq!(stats.max_layers, 0);
+    }
+    for alpha in [f32::INFINITY, 7.0] {
+        let mut l = DisplayList::new();
+        l.items.push(Item::PushOpacity { alpha, end: 2 });
+        l.bounds.push(rect(0.0, 0.0, 10.0, 10.0));
+        l.push(fill(rect(0.0, 0.0, 10.0, 10.0), RED));
+        l.items.push(Item::PopOpacity);
+        l.bounds.push(rect(0.0, 0.0, 10.0, 10.0));
+        let p = draw(&l, 20, 20, 0, 1.0);
+        // +inf is not finite: skipped; 7 is 1: painted.
+        assert_eq!(px(&p, 5, 5), if alpha.is_finite() { [255, 0, 0, 255] } else { WHITE_PX }, "alpha {alpha}");
+    }
 }

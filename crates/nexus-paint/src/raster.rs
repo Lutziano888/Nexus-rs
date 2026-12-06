@@ -3,7 +3,7 @@
 use nexus_css::Rgba;
 use nexus_layout::Rect;
 use nexus_text::{FaceId, Fonts, GlyphCache, GlyphImage, PathCmd, MAX_MASK_SIZE};
-use tiny_skia::{Color, Pixmap, PixmapMut, PixmapPaint, Transform};
+use tiny_skia::{Pixmap, PixmapMut};
 
 use crate::border;
 use crate::list::{clamp_len, Deco, DisplayList, Item, PlacedGlyph, Radii};
@@ -61,10 +61,13 @@ pub fn render(
                 // A group that is invisible or transparent is skipped to its end (a bad end only
                 // skips nothing: its items are painted into the group).
                 let e = *end as usize;
-                if e > i && e < n && (!visible || *alpha <= 0.0) {
+                // Not finite or not above 0: invisible. Above 1 counts as 1.
+                let shown = *alpha > 0.0 && alpha.is_finite();
+                let rect = group_rect(list.bounds.get(i), top, s, sf.base.width(), sf.base.height());
+                if e > i && e < n && (!visible || !shown || rect[2] <= rect[0] || rect[3] <= rect[1]) {
                     i = e;
                 } else {
-                    sf.push(*alpha);
+                    sf.push(if shown { alpha.min(1.0) } else { 0.0 }, rect);
                     stats.max_layers = stats.max_layers.max(sf.layers.len() as u32);
                 }
             }
@@ -102,6 +105,19 @@ pub fn render(
     stats
 }
 
+/// The target pixels x0, y0, x1, y1 a group with `bounds` (px) can paint on, with a margin of
+/// 2 px, clipped to a `w` × `h` target; everything if there are no bounds.
+fn group_rect(bounds: Option<&Rect>, top: i32, scale: f64, w: u32, h: u32) -> [i64; 4] {
+    let full = [0, 0, w as i64, h as i64];
+    let Some(b) = bounds else { return full };
+    let (x0, y0) = (clamp_len(b.x), clamp_len(b.y));
+    let (x1, y1) = (clamp_len(x0 + clamp_len(b.width)), clamp_len(y0 + clamp_len(b.height)));
+    let edge = |v: f32| (v as f64 * scale + 0.5).floor();
+    let r = [edge(x0) - 2.0, edge(y0) - top as f64 - 2.0, edge(x1) + 2.0, edge(y1) - top as f64 + 2.0];
+    let r = r.map(|v| if v.is_finite() { v.clamp(0.0, 1e9) as i64 } else { 0 });
+    [r[0].min(full[2]), r[1].min(full[3]), r[2].min(full[2]), r[3].min(full[3])]
+}
+
 /// `c` with its alpha times `mul` (the alpha of the groups without a layer).
 fn tint(mul: f32, c: Rgba) -> Rgba {
     if mul >= 1.0 { c } else { Rgba { a: (c.a as f32 * mul).round() as u8, ..c } }
@@ -109,8 +125,8 @@ fn tint(mul: f32, c: Rgba) -> Rgba {
 
 /// What a group took when it started.
 enum Group {
-    /// A layer: composite it with this alpha at the end.
-    Layer(f32),
+    /// A layer: composite its pixels in `rect` (x0, y0, x1, y1) with this alpha at the end.
+    Layer { alpha: f32, rect: [i64; 4] },
     /// No layer: the multiplier of the colors before the group.
     Mul(f32),
 }
@@ -139,21 +155,22 @@ impl Surfaces<'_, '_> {
         }
     }
 
-    fn push(&mut self, alpha: f32) {
+    /// Starts a group; `rect` is where it can paint (only that part of a layer is composited).
+    fn push(&mut self, alpha: f32, rect: [i64; 4]) {
         if alpha >= 1.0 {
             self.groups.push(Group::Mul(self.mul));
             return;
         }
+        // Pooled layers are transparent: `pop` clears what the group painted.
         let layer = if self.layers.len() < MAX_LAYERS {
             self.pool.pop().or_else(|| Pixmap::new(self.base.width(), self.base.height()))
         } else {
             None
         };
         match layer {
-            Some(mut l) => {
-                l.fill(Color::TRANSPARENT);
+            Some(l) => {
                 self.layers.push(l);
-                self.groups.push(Group::Layer(alpha));
+                self.groups.push(Group::Layer { alpha, rect });
             }
             None => {
                 self.groups.push(Group::Mul(self.mul));
@@ -166,13 +183,37 @@ impl Surfaces<'_, '_> {
     fn pop(&mut self) {
         match self.groups.pop() {
             Some(Group::Mul(m)) => self.mul = m,
-            Some(Group::Layer(alpha)) => {
-                let Some(layer) = self.layers.pop() else { return };
-                let paint = PixmapPaint { opacity: alpha, ..PixmapPaint::default() };
-                self.target().draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), None);
+            Some(Group::Layer { alpha, rect }) => {
+                let Some(mut layer) = self.layers.pop() else { return };
+                composite(&mut self.target(), &mut layer, rect, alpha);
                 self.pool.push(layer);
             }
             None => {}
+        }
+    }
+}
+
+/// Source-over of `layer` (premultiplied) times `alpha` onto `dst` in `rect`, which is cleared in
+/// `layer` afterwards. Pixel by pixel, so a band gives the pixels of a full render.
+fn composite(dst: &mut PixmapMut<'_>, layer: &mut Pixmap, rect: [i64; 4], alpha: f32) {
+    let w = dst.width() as usize;
+    let (x0, x1) = (rect[0].max(0) as usize, (rect[2].max(0) as usize).min(w));
+    let y1 = (rect[3].max(0) as usize).min(dst.height() as usize);
+    if x1 <= x0 {
+        return;
+    }
+    let m = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let (d, l) = (dst.data_mut(), layer.data_mut());
+    for y in (rect[1].max(0) as usize)..y1 {
+        let row = (y * w + x0) * 4..(y * w + x1) * 4;
+        for (d, l) in d[row.clone()].chunks_exact_mut(4).zip(l[row].chunks_exact_mut(4)) {
+            if l[3] != 0 {
+                let ia = 255 - (l[3] as u32 * m + 127) / 255;
+                for k in 0..4 {
+                    d[k] = ((l[k] as u32 * m + 127) / 255 + (d[k] as u32 * ia + 127) / 255).min(255) as u8;
+                }
+            }
+            l.fill(0);
         }
     }
 }
