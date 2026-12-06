@@ -8,10 +8,14 @@
 //! Whole-pixel rects go through tiny-skia.
 
 use nexus_css::Rgba;
+use nexus_text::PathCmd;
 use tiny_skia::{Paint, PixmapMut, Rect as SkRect, Transform};
 
 /// κ: control point distance of a quarter ellipse as a cubic, relative to the radius.
 const KAPPA: f64 = 0.5523;
+
+/// The error allowed when a glyph outline is cut into lines, in device px.
+const FLATNESS: f64 = 0.05;
 
 /// How far beyond the target edges an item still counts as visible.
 const MARGIN: f64 = 2.0;
@@ -211,6 +215,74 @@ impl Shape {
         self.pts = pts;
     }
 
+    /// Adds the contours of glyph outline `cmds`, shifted by (dx, dy); every contour is closed. Curves
+    /// become lines (error below about 0.05 px, at most 256 lines per curve). Coverage is the
+    /// absolute winding sum, at most 1, which is what non-zero filling gives for the contours of
+    /// a font.
+    pub fn outline(&mut self, cmds: &[PathCmd], dx: f64, dy: f64) {
+        let at = |x: f32, y: f32| (x as f64 + dx, y as f64 + dy);
+        let (mut start, mut cur) = ((0.0, 0.0), (0.0, 0.0));
+        let mut open = false;
+        for cmd in cmds {
+            match *cmd {
+                PathCmd::Move(x, y) => {
+                    if open {
+                        self.edge(cur, start, false);
+                    }
+                    (start, cur, open) = (at(x, y), at(x, y), true);
+                }
+                PathCmd::Line(x, y) => {
+                    let p = at(x, y);
+                    self.edge(cur, p, false);
+                    (cur, open) = (p, true);
+                }
+                PathCmd::Quad(cx, cy, x, y) => {
+                    let (c, p) = (at(cx, cy), at(x, y));
+                    let n = curve_lines(0.25 * second_difference(cur, c, p));
+                    let mut last = cur;
+                    for i in 1..=n {
+                        let t = i as f64 / n as f64;
+                        let u = 1.0 - t;
+                        let q = (
+                            u * u * cur.0 + 2.0 * u * t * c.0 + t * t * p.0,
+                            u * u * cur.1 + 2.0 * u * t * c.1 + t * t * p.1,
+                        );
+                        self.edge(last, q, false);
+                        last = q;
+                    }
+                    (cur, open) = (p, true);
+                }
+                PathCmd::Cubic(c1x, c1y, c2x, c2y, x, y) => {
+                    let (c1, c2, p) = (at(c1x, c1y), at(c2x, c2y), at(x, y));
+                    let d = second_difference(cur, c1, c2).max(second_difference(c1, c2, p));
+                    let n = curve_lines(0.75 * d);
+                    let mut last = cur;
+                    for i in 1..=n {
+                        let t = i as f64 / n as f64;
+                        let u = 1.0 - t;
+                        let (a, b, c, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                        let q = (
+                            a * cur.0 + b * c1.0 + c * c2.0 + e * p.0,
+                            a * cur.1 + b * c1.1 + c * c2.1 + e * p.1,
+                        );
+                        self.edge(last, q, false);
+                        last = q;
+                    }
+                    (cur, open) = (p, true);
+                }
+                PathCmd::Close => {
+                    if open {
+                        self.edge(cur, start, false);
+                    }
+                    (cur, open) = (start, false);
+                }
+            }
+        }
+        if open {
+            self.edge(cur, start, false);
+        }
+    }
+
     /// x0, y0, x1, y1 of all segments.
     fn bounds(&self) -> (f64, f64, f64, f64) {
         let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
@@ -219,6 +291,17 @@ impl Shape {
         }
         b
     }
+}
+
+/// |a − 2b + c|: how much a curve through a, b, c bends.
+fn second_difference(a: Pt, b: Pt, c: Pt) -> f64 {
+    ((a.0 - 2.0 * b.0 + c.0).powi(2) + (a.1 - 2.0 * b.1 + c.1).powi(2)).sqrt()
+}
+
+/// The number of lines for a curve that deviates `m`/n² px from n lines (not finite → 1).
+fn curve_lines(m: f64) -> usize {
+    let n = (m / FLATNESS).sqrt().ceil();
+    if n.is_finite() { n.clamp(1.0, 256.0) as usize } else { 1 }
 }
 
 /// Appends a corner from p[0] to p[3]: one point if square, else the cubic in lines; the number
@@ -320,7 +403,7 @@ impl Scratch {
 
 /// Source-over of color `c` with alpha `a` (coverage included) on premultiplied RGBA `p`:
 /// dst = (c·a + dst·(255 − a)) / 255.
-fn blend(p: &mut [u8], c: Rgba, a: u32) {
+pub(crate) fn blend(p: &mut [u8], c: Rgba, a: u32) {
     if a >= 255 {
         p.copy_from_slice(&[c.r, c.g, c.b, 255]);
         return;
@@ -408,4 +491,53 @@ fn line(acc: &mut [f64], xa: f64, xb: f64, d: f64) {
         acc[i1 - 1] += d * (1.0 - a2 - am);
     }
     acc[i1] += d * am;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiny_skia::Pixmap;
+
+    /// A circle of radius 10 from four cubics and one from eight quads fills about π·100 px.
+    #[test]
+    fn curved_outlines_fill_their_area() {
+        let k = 10.0 * KAPPA as f32;
+        let cubic = [
+            PathCmd::Move(30.0, 20.0),
+            PathCmd::Cubic(30.0, 20.0 + k, 20.0 + k, 30.0, 20.0, 30.0),
+            PathCmd::Cubic(20.0 - k, 30.0, 10.0, 20.0 + k, 10.0, 20.0),
+            PathCmd::Cubic(10.0, 20.0 - k, 20.0 - k, 10.0, 20.0, 10.0),
+            PathCmd::Cubic(20.0 + k, 10.0, 30.0, 20.0 - k, 30.0, 20.0),
+            PathCmd::Close,
+        ];
+        let mut quads = vec![PathCmd::Move(30.0, 20.0)];
+        for i in 1..=8 {
+            let (a, b) = ((i as f32 - 0.5) * std::f32::consts::FRAC_PI_4, i as f32 * std::f32::consts::FRAC_PI_4);
+            let r = 10.0 / (std::f32::consts::FRAC_PI_8).cos();
+            let (cx, cy) = (20.0 + r * a.cos(), 20.0 + r * a.sin());
+            quads.push(PathCmd::Quad(cx, cy, 20.0 + 10.0 * b.cos(), 20.0 + 10.0 * b.sin()));
+        }
+        for cmds in [&cubic[..], &quads[..]] {
+            let mut sc = Scratch::default();
+            sc.shape.outline(cmds, 0.0, 0.0);
+            let mut pm = Pixmap::new(40, 40).unwrap();
+            sc.fill_shape(&mut pm.as_mut(), Rgba { r: 0, g: 0, b: 0, a: 255 }, false);
+            let area: f64 = pm.data().chunks_exact(4).map(|p| p[3] as f64 / 255.0).sum();
+            assert!((area - 314.16).abs() < 3.0, "{area}");
+        }
+    }
+
+    #[test]
+    fn degenerate_outlines_do_not_blow_up() {
+        let mut shape = Shape::default();
+        let cmds = [
+            PathCmd::Cubic(1e30, 0.0, 0.0, 1e30, 5.0, 5.0),
+            PathCmd::Quad(f32::MAX, f32::MAX, 0.0, 0.0),
+            PathCmd::Move(1.0, 1.0),
+            PathCmd::Close,
+            PathCmd::Close,
+        ];
+        shape.outline(&cmds, 1e300, -1e300);
+        assert!(shape.segs.len() < 1000);
+    }
 }

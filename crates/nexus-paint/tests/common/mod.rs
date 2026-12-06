@@ -3,7 +3,7 @@
 use nexus_css::Rgba;
 use nexus_layout::Rect;
 use nexus_paint::{render, DisplayList, RenderStats};
-use nexus_text::{testfont, Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
+use nexus_text::{testfont, FaceId, Family, Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
 use tiny_skia::{Color, Pixmap};
 
 pub const BLACK: Rgba = Rgba { r: 0, g: 0, b: 0, a: 255 };
@@ -23,6 +23,14 @@ pub fn fonts() -> Fonts {
     Fonts::from_static(&[testfont::test(), testfont::test_bold(), testfont::fallback()], "Test")
 }
 
+/// The test fonts with the face "Test" loaded, and that face. Every call gives the same face id.
+pub fn loaded_fonts() -> (Fonts, FaceId) {
+    let mut f = fonts();
+    let g = f.group(&[Family::Name("Test")], 400, false);
+    let face = f.primary(g);
+    (f, face)
+}
+
 pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect { x, y, width, height }
 }
@@ -36,7 +44,7 @@ pub fn draw(list: &DisplayList, w: u32, h: u32, top: i32, scale: f32) -> Pixmap 
 pub fn draw_stats(list: &DisplayList, w: u32, h: u32, top: i32, scale: f32) -> (Pixmap, RenderStats) {
     let mut p = Pixmap::new(w, h).expect("pixmap");
     p.fill(Color::WHITE);
-    let fonts = fonts();
+    let (fonts, _) = loaded_fonts();
     let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
     let stats = render(list, &mut p.as_mut(), top, scale, &fonts, &mut glyphs);
     (p, stats)
