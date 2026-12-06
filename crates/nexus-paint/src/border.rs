@@ -273,6 +273,8 @@ fn extends(b: &Single, s: usize, t: usize) -> bool {
 /// Sides without radii, in the order top, right, bottom, left.
 fn sides_square(pm: &mut PixmapMut<'_>, sc: &mut Scratch, b: &Single, i: [i64; 4]) {
     let win = window(pm, sc.oy);
+    // `s` names the side everywhere (colors, widths, kinds, neighbors), not just an index.
+    #[allow(clippy::needless_range_loop)]
     for s in 0..4 {
         let c = b.color[s];
         if b.w[s] <= 0 || c.a == 0 {
@@ -352,6 +354,8 @@ fn span(pm: &mut PixmapMut<'_>, sc: &Scratch, side: &Side, a0: f64, a1: f64, c: 
     // Beyond the window everything is cut off at whole pixels, which changes nothing visible.
     let win = window(pm, sc.oy);
     let (a0, a1) = if side.horiz { (a0.max(win.x0), a1.min(win.x1)) } else { (a0.max(win.y0), a1.min(win.y1)) };
+    // Written so that NaN returns, too.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(a1 > a0) {
         return;
     }
@@ -425,6 +429,8 @@ fn sides_rounded(pm: &mut PixmapMut<'_>, sc: &mut Scratch, b: &Single, i: [i64; 
         let across = |p: &Pt| if side.horiz { p.1 } else { p.0 };
         let q0 = quad.iter().map(across).fold(f64::MAX, f64::min);
         let q1 = quad.iter().map(across).fold(f64::MIN, f64::max);
+        // All visible dashes go into one shape (they do not overlap): one clipped fill per side.
+        sc.shape.clear();
         let (mut k, k1) = side.visible(&win, step, d, n);
         while k <= k1 {
             let a = side.o0 + k * step;
@@ -438,8 +444,10 @@ fn sides_rounded(pm: &mut PixmapMut<'_>, sc: &mut Scratch, b: &Single, i: [i64; 
             for h in halves.iter().flatten() {
                 clip(&mut sc.poly, &mut sc.tmp, *h);
             }
-            sc.fill_poly(pm, c, true);
+            sc.shape.polygon(&sc.poly);
             k += 1.0;
         }
+        sc.poly.clear();
+        sc.fill_shape(pm, c, true);
     }
 }

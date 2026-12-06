@@ -82,11 +82,7 @@ pub(crate) fn device_radii(r: &[[f32; 2]; 4], scale: f64, w: f64, h: f64) -> Cor
 pub(crate) fn inset_radii(c: &Corners, d: [i64; 4]) -> Corners {
     let [t, r, b, l] = d.map(|v| v as f64);
     let sides = [(l, t), (r, t), (r, b), (l, b)];
-    let mut out = [[0.0; 2]; 4];
-    for i in 0..4 {
-        out[i] = [(c[i][0] - sides[i].0).max(0.0), (c[i][1] - sides[i].1).max(0.0)];
-    }
-    out
+    std::array::from_fn(|i| [(c[i][0] - sides[i].0).max(0.0), (c[i][1] - sides[i].1).max(0.0)])
 }
 
 /// The half-plane a·x + b·y + c ≥ 0.
@@ -282,8 +278,9 @@ impl Scratch {
             let b = self.clip.bounds();
             (lo, r0, hi, r1) = (lo.min(b.0), r0.max(b.1), hi.max(b.2), r1.min(b.3));
         }
-        // Columns lo..hi hold every write: from the leftmost x (or 0) to one past the rightmost x.
-        let lo = lo.floor().clamp(0.0, wf) as usize;
+        // Columns lo..hi hold every write: from one before the leftmost x (an interpolated x may fall
+        // a hair below the minimum) or 0 to one past the rightmost x.
+        let lo = (lo.floor() - 1.0).clamp(0.0, wf) as usize;
         let hi = (hi.ceil() + 2.0).clamp(0.0, wf + 2.0) as usize;
         let (r0, r1) = ((r0.floor() + oy).clamp(0.0, h) as usize, (r1.ceil() + oy).clamp(0.0, h) as usize);
         if lo >= hi || r0 >= r1 {
@@ -340,6 +337,8 @@ fn blend(p: &mut [u8], c: Rgba, a: u32) {
 fn accumulate(acc: &mut [f64], w: f64, p: Pt, q: Pt, row: f64) {
     let (dir, a, b) = if p.1 < q.1 { (1.0, p, q) } else { (-1.0, q, p) };
     let (ya, yb) = (a.1.max(row), b.1.min(row + 1.0));
+    // Written so that NaN returns, too.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(yb > ya) {
         return;
     }
@@ -378,7 +377,7 @@ fn accumulate(acc: &mut [f64], w: f64, p: Pt, q: Pt, row: f64) {
 }
 
 /// Adds a line within one row from x = xa to xb (both in 0 ..= w) of signed height `d` to `acc`:
-/// each pixel gets the area left of the line within it, the rest goes to the next pixel.
+/// each pixel gets the area right of the line within it, the rest goes to the next pixel.
 fn line(acc: &mut [f64], xa: f64, xb: f64, d: f64) {
     let (x0, x1) = (xa.min(xb), xa.max(xb));
     let x0f = x0.floor();
