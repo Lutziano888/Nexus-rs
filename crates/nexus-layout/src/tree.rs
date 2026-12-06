@@ -108,8 +108,10 @@ pub enum Source {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BoxKind {
     Flow,
-    /// Content from outside the document (images, form controls); natural size in px.
-    Replaced { natural_w: f32, natural_h: f32 },
+    /// Content from outside the document (images, form controls); natural size in px (a
+    /// missing side is the default object size, 300×150) and natural aspect ratio
+    /// (width / height), if the content has one.
+    Replaced { natural_w: f32, natural_h: f32, ratio: Option<f32> },
 }
 
 /// How a box takes part in its parent's layout.

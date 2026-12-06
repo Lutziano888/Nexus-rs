@@ -288,9 +288,10 @@ pub(crate) fn presentational_hints(doc: &Document, el: NodeId, out: &mut Vec<P>)
                 out.push(P::FontSize(FontSize::Keyword(n)));
             }
         }
-        "img" | "iframe" | "video" | "canvas" | "embed" | "object" => {
+        // Not canvas: its width and height are the bitmap size, its natural size (HTML §15.4.3).
+        "img" | "iframe" | "video" | "embed" | "object" => {
             dimensions(attr("width"), attr("height"), false, out);
-            if local != "video" && local != "canvas" {
+            if local != "video" {
                 if let Some(v) = attr("align") {
                     replaced_align(v, out);
                 }

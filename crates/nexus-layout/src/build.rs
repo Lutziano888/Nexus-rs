@@ -184,6 +184,10 @@ impl<'a> Builder<'a, '_> {
         let (doc, styles) = (self.doc, self.styles);
         let Some(style) = styles.get(n) else { return };
         let name = doc.local_name(n).unwrap_or("");
+        // An embed with neither `src` nor `type` represents nothing (HTML §4.8.6).
+        if name == "embed" && doc.attr(n, "src").is_none() && doc.attr(n, "type").is_none() {
+            return;
+        }
         let replaced = REPLACED.contains(&name);
         match role(style) {
             Role::Skip => {}
@@ -234,8 +238,8 @@ impl<'a> Builder<'a, '_> {
         }
         let kind = if replaced {
             let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
-            let (natural_w, natural_h) = natural_size(self.doc, n, style, &metrics, self.fonts);
-            BoxKind::Replaced { natural_w, natural_h }
+            let (natural_w, natural_h, ratio) = natural_size(self.doc, n, style, &metrics, self.fonts);
+            BoxKind::Replaced { natural_w, natural_h, ratio }
         } else {
             BoxKind::Flow
         };

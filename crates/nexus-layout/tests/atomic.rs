@@ -1,6 +1,6 @@
 mod common;
 
-use common::{fonts, lay, line_texts, marker, rect, styled};
+use common::{el, fonts, lay, line_texts, marker, rect, styled};
 use nexus_layout::{build_box_tree, layout};
 
 fn size(l: &common::Laid, id: &str) -> (f32, f32) {
@@ -48,9 +48,76 @@ fn replaced_sizes() {
     assert_eq!(size(&l, "c"), (300.0, 150.0));
     assert_eq!(size(&l, "d"), (304.0, 154.0));
     assert_eq!(size(&l, "e"), (50.0, 0.0));
-    // One side given: the other follows the natural aspect ratio.
+    // One side given, no natural aspect ratio: the other side is the default (Chrome).
     let l = lay("<div><svg id=f style=\"width:150px\"></svg></div>");
-    assert_eq!(size(&l, "f"), (150.0, 75.0));
+    assert_eq!(size(&l, "f"), (150.0, 150.0));
+}
+
+#[test]
+fn replaced_without_natural_ratio() {
+    // svg without viewBox, iframe, object and video: a missing side is 300 or 150 (Chrome).
+    let l = lay(
+        "<div><svg id=a style=\"width:150px\"></svg><svg id=b style=\"height:40px\"></svg>\
+         <iframe id=c style=\"width:150px\"></iframe><object id=d style=\"width:150px\"></object>\
+         <video id=e style=\"width:150px\"></video><embed id=f type=x style=\"width:150px\"></div>",
+    );
+    assert_eq!(size(&l, "a"), (150.0, 150.0));
+    assert_eq!(size(&l, "b"), (300.0, 40.0));
+    assert_eq!(size(&l, "c"), (154.0, 154.0));
+    assert_eq!(size(&l, "d"), (150.0, 150.0));
+    assert_eq!(size(&l, "e"), (150.0, 150.0));
+    assert_eq!(size(&l, "f"), (150.0, 150.0));
+    // Form controls have natural sizes but no ratio.
+    let wide = rect(&lay("<div><input id=a></div>"), "a").2;
+    let l = lay("<div><input id=a style=\"height:40px\"></div>");
+    assert_eq!(rect(&l, "a").2, wide);
+}
+
+#[test]
+fn svg_ratio_from_view_box() {
+    let l = lay(
+        "<div><svg id=a viewBox=\"0 0 100 20\" style=\"width:120px\"></svg>\
+         <svg id=b viewBox=\"0 0 24 24\" style=\"width:24px\"></svg>\
+         <svg id=c viewBox=\"0,0,100,20\" style=\"width:120px\"></svg>\
+         <svg id=d viewBox=\"0 0 100 20\" style=\"height:10px\"></svg>\
+         <svg id=e viewBox=\"0 0 0 20\" style=\"width:120px\"></svg>\
+         <svg id=f viewBox=\"0 0 100\" style=\"width:120px\"></svg></div>",
+    );
+    assert_eq!(size(&l, "a"), (120.0, 24.0));
+    assert_eq!(size(&l, "b"), (24.0, 24.0));
+    assert_eq!(size(&l, "c"), (120.0, 24.0));
+    assert_eq!(size(&l, "d"), (50.0, 10.0));
+    // An invalid viewBox gives no ratio.
+    assert_eq!(size(&l, "e"), (120.0, 150.0));
+    assert_eq!(size(&l, "f"), (120.0, 150.0));
+}
+
+#[test]
+fn canvas_size_comes_from_its_attributes() {
+    let l = lay(
+        "<div><canvas id=a style=\"width:150px\"></canvas>\
+         <canvas id=b width=100 height=50 style=\"height:20px\"></canvas>\
+         <canvas id=c width=0 height=300 style=\"width:100px\"></canvas>\
+         <canvas id=d width=abc height=50></canvas></div>\
+         <div style=\"width:400px\"><canvas id=e width=600 height=300 style=\"width:100%\"></canvas></div>",
+    );
+    assert_eq!(size(&l, "a"), (150.0, 75.0));
+    assert_eq!(size(&l, "b"), (40.0, 20.0));
+    // A side of 0 gives no ratio.
+    assert_eq!(size(&l, "c"), (100.0, 300.0));
+    assert_eq!(size(&l, "d"), (300.0, 50.0));
+    assert_eq!(size(&l, "e"), (400.0, 200.0));
+}
+
+#[test]
+fn embed_without_src_or_type_has_no_box() {
+    let l = lay("<div id=p><embed id=a></div><div id=q>x<embed id=b style=\"display:block;width:150px\">y</div>");
+    assert_eq!(rect(&l, "p").3, 0.0);
+    assert_eq!(rect(&l, "q").3, 10.0);
+    let rects = l.tree.element_rects();
+    assert!(!rects.contains_key(&el(&l, "a")) && !rects.contains_key(&el(&l, "b")));
+    let l = lay("<div><embed id=a src=x.swf></div>");
+    assert_eq!(size(&l, "a"), (300.0, 150.0));
 }
 
 #[test]

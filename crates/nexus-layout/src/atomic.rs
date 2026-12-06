@@ -14,24 +14,34 @@ use crate::marker::parse_integer;
 use crate::text::{clamp_len, text_width, MAX_LEN};
 use crate::tree::{BoxId, BoxKind, Children, ItemKind, Level, LineMetrics};
 
-/// Natural size in px of replaced element `node` with `style` and its line `metrics`
-/// (HTML §15.4–15.5, Chrome's form controls). Text-like controls use the used
-/// `line-height`, which the UA sheet sets to `normal`.
+/// Natural width, height and aspect ratio of replaced element `node` with `style` and its
+/// line `metrics` (HTML §15.4–15.5, Chrome's form controls). Text-like controls use the
+/// used `line-height`, which the UA sheet sets to `normal`. Only images, canvases and svg
+/// with a valid `viewBox` have a ratio; svg, iframe, video, embed and object without one
+/// take the default object size 300×150 for a missing side (CSS Images 3 §5.2).
 pub(crate) fn natural_size(
     doc: &Document,
     node: NodeId,
     style: &ComputedStyle,
     metrics: &LineMetrics,
     fonts: &mut Fonts,
-) -> (f32, f32) {
+) -> (f32, f32, Option<f32>) {
     let em = metrics.font_size;
     let lh = metrics.line_height;
     // A positive integer attribute, else `default`.
     let count = |name: &str, default: i64| {
         doc.attr(node, name).and_then(parse_integer).filter(|&v| v > 0).unwrap_or(default) as f32
     };
-    let (w, h) = match doc.local_name(node).unwrap_or("") {
-        "svg" | "iframe" | "video" | "canvas" | "embed" | "object" => (300.0, 150.0),
+    let name = doc.local_name(node).unwrap_or("");
+    let (w, h) = match name {
+        "svg" | "iframe" | "video" | "embed" | "object" => (300.0, 150.0),
+        // The bitmap size: non-negative integer attributes, else 300×150 (HTML §4.12.5).
+        "canvas" => {
+            let side = |name: &str, default: i64| {
+                doc.attr(node, name).and_then(parse_integer).filter(|&v| v >= 0).unwrap_or(default) as f32
+            };
+            (side("width", 300), side("height", 150))
+        }
         "textarea" => (count("cols", 20) * 0.55 * em + 17.0, count("rows", 2) * lh),
         "select" => {
             let widest = doc
@@ -68,7 +78,30 @@ pub(crate) fn natural_size(
         }
         _ => (0.0, 0.0),
     };
-    (clamp_len(w).max(0.0), clamp_len(h).max(0.0))
+    let (w, h) = (clamp_len(w).max(0.0), clamp_len(h).max(0.0));
+    let ratio = match name {
+        "img" | "canvas" => (w > 0.0 && h > 0.0).then(|| w / h),
+        "svg" => doc.attr(node, "viewBox").and_then(view_box_ratio),
+        _ => None,
+    };
+    (w, h, ratio.filter(|r| r.is_finite() && *r > 0.0))
+}
+
+/// Width / height of SVG `viewBox` value `v`: four numbers separated by whitespace and/or a
+/// comma, width and height positive; `None` if invalid.
+fn view_box_ratio(v: &str) -> Option<f32> {
+    let mut parts = v
+        .split([',', ' ', '\t', '\n', '\r', '\x0C'])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<f32>().ok().filter(|n| n.is_finite()));
+    let mut n = [0.0f32; 4];
+    for slot in &mut n {
+        *slot = parts.next()??;
+    }
+    if parts.next().is_some() || n[2] <= 0.0 || n[3] <= 0.0 {
+        return None;
+    }
+    Some(n[2] / n[3])
 }
 
 impl Layouter<'_> {
@@ -211,11 +244,11 @@ impl Layouter<'_> {
 
     /// Used content box size of replaced box `id` (CSS 2.1 §10.3.2, §10.6.2, §10.4) in a
     /// containing block `cb_w` × `cb_h` (`None`: indefinite): an auto side follows the
-    /// other through the natural aspect ratio when both natural sides are positive, else
-    /// it is natural; then min and max sizes, keeping the ratio of a derived side.
+    /// other through the natural aspect ratio if there is one, else it is natural; then
+    /// min and max sizes, keeping the ratio of a derived side.
     pub(crate) fn replaced_size(&self, id: BoxId, cb_w: Option<f32>, cb_h: Option<f32>) -> (f32, f32) {
         let b = self.tree.get(id);
-        let BoxKind::Replaced { natural_w, natural_h } = b.kind else { return (0.0, 0.0) };
+        let BoxKind::Replaced { natural_w, natural_h, ratio } = b.kind else { return (0.0, 0.0) };
         let r = &b.style.reset;
         let e = edges(&b.style, cb_w.unwrap_or(0.0));
         let h_edges = e.border[1] + e.border[3] + e.padding[1] + e.padding[3];
@@ -231,7 +264,6 @@ impl Layouter<'_> {
         let max_h = max_size(r.max_height, cb_h).map(|h| content(h, v_edges));
         let limit_w = |w: f32| max_w.map_or(w, |m| w.min(m)).max(min_w);
         let limit_h = |h: f32| max_h.map_or(h, |m| h.min(m)).max(min_h);
-        let ratio = (natural_w > 0.0 && natural_h > 0.0).then(|| natural_w / natural_h);
         let (w, h) = match (width, height, ratio) {
             (Some(w), Some(h), _) => (limit_w(w), limit_h(h)),
             (_, None, Some(ratio)) => {
