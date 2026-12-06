@@ -1,0 +1,10 @@
+//! Nexus paint: the display list (what to paint, in CSS px and document coordinates) and the
+//! rasterizer that paints it into a band of device rows.
+
+mod border;
+mod list;
+mod path;
+mod raster;
+
+pub use list::{Deco, DisplayList, Item, PlacedGlyph, Radii};
+pub use raster::{render, snap, RenderStats};

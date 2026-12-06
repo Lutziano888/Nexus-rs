@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 swash = "0.2.10"
+tiny-skia = "0.12.0"
 html5ever = "0.40.1"
 encoding_rs = "0.8.44"
 winit = "0.30.13"
@@ -26,6 +27,7 @@ unicode-script = "0.5.9"
 unicode-linebreak = "0.1.5"
 nexus-text = { path = "crates/nexus-text" }
 nexus-layout = { path = "crates/nexus-layout" }
+nexus-paint = { path = "crates/nexus-paint" }
 
 [profile.release]
 lto = "fat"
@@ -54,4 +56,11 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.zeno]
+opt-level = 2
+
+# Rasterization is slow unoptimized; tests rasterize a lot of rects and borders.
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.tiny-skia-path]
 opt-level = 2

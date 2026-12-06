@@ -1,0 +1,600 @@
+mod common;
+
+use common::*;
+use nexus_css::{BorderStyle, Rgba};
+use nexus_layout::Rect;
+use nexus_paint::{snap, Deco, DisplayList, Item, PlacedGlyph, Radii};
+use nexus_text::Family;
+
+fn fill(r: Rect, color: Rgba) -> Item {
+    Item::Rect { rect: r, color, radii: Radii::default() }
+}
+
+fn rounded(r: Rect, color: Rgba, rx: f32, ry: f32) -> Item {
+    Item::Rect { rect: r, color, radii: Radii([[rx, ry]; 4]) }
+}
+
+fn border(r: Rect, w: f32, style: BorderStyle, color: Rgba) -> Item {
+    Item::Border { rect: r, widths: [w; 4], styles: [style; 4], colors: [color; 4], radii: Radii::default() }
+}
+
+fn list(items: Vec<Item>) -> DisplayList {
+    let mut l = DisplayList::new();
+    for item in items {
+        l.push(item);
+    }
+    l
+}
+
+/// The runs of pixels in row `y` whose red channel is below 128, as (start, length).
+fn dark_runs(p: &tiny_skia::Pixmap, y: u32) -> Vec<(u32, u32)> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for x in 0..=p.width() {
+        let dark = x < p.width() && px(p, x, y)[0] < 128;
+        match (dark, start) {
+            (true, None) => start = Some(x),
+            (false, Some(s)) => {
+                runs.push((s, x - s));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    runs
+}
+
+#[test]
+fn rect_edges_snap_to_device_pixels() {
+    let l = list(vec![fill(rect(10.0, 280.0, 30.4, 10.6), BLACK), fill(rect(60.5, 280.5, 20.0, 10.0), BLACK)]);
+    let p = draw(&l, 100, 300, 0, 1.0);
+    assert_eq!(px(&p, 10, 280), BLACK_PX);
+    assert_eq!(px(&p, 39, 290), BLACK_PX);
+    assert_eq!(px(&p, 40, 284), WHITE_PX);
+    assert_eq!(px(&p, 20, 291), WHITE_PX);
+    assert_eq!(px(&p, 9, 284), WHITE_PX);
+    assert_eq!(px(&p, 20, 279), WHITE_PX);
+    assert_eq!(px(&p, 60, 285), WHITE_PX);
+    assert_eq!(px(&p, 61, 285), BLACK_PX);
+    assert_eq!(px(&p, 80, 285), BLACK_PX);
+    assert_eq!(px(&p, 81, 285), WHITE_PX);
+    assert_eq!(px(&p, 70, 280), WHITE_PX);
+    assert_eq!(px(&p, 70, 281), BLACK_PX);
+    assert_eq!(px(&p, 70, 290), BLACK_PX);
+    assert_eq!(px(&p, 70, 291), WHITE_PX);
+
+    let p = draw(&l, 200, 600, 0, 2.0);
+    for (x, y) in [(20, 560), (80, 560), (20, 580), (80, 580), (50, 570)] {
+        assert_eq!(px(&p, x, y), BLACK_PX, "({x},{y})");
+    }
+    for (x, y) in [(81, 570), (50, 581), (19, 570), (50, 559)] {
+        assert_eq!(px(&p, x, y), WHITE_PX, "({x},{y})");
+    }
+    assert_eq!(px(&p, 121, 570), BLACK_PX);
+    assert_eq!(px(&p, 160, 570), BLACK_PX);
+    assert_eq!(px(&p, 120, 570), WHITE_PX);
+    assert_eq!(px(&p, 161, 570), WHITE_PX);
+}
+
+#[test]
+fn snap_rounds_half_up_and_saturates() {
+    assert_eq!(snap(10.3, 1.25), 13);
+    assert_eq!(snap(60.5, 1.0), 61);
+    assert_eq!(snap(-0.5, 1.0), 0);
+    assert_eq!(snap(-0.6, 1.0), -1);
+    assert_eq!(snap(f32::NAN, 1.0), 0);
+    assert_eq!(snap(1.0, f32::INFINITY), 0);
+    assert_eq!(snap(3.0e7, 1.0e30), 1 << 30);
+    assert_eq!(snap(-3.0e7, 1.0e30), -(1 << 30));
+}
+
+#[test]
+fn adjacent_rects_have_no_seam() {
+    let half = Rgba { r: 0, g: 0, b: 0, a: 128 };
+    let l = list(vec![fill(rect(0.0, 0.0, 10.3, 10.0), half), fill(rect(10.3, 0.0, 20.0 - 10.3, 10.0), half)]);
+    for scale in [1.25, 1.5] {
+        let p = draw(&l, 40, 20, 0, scale);
+        let end = snap(20.0, scale) as u32;
+        let first = px(&p, 0, 2)[0];
+        assert!(first == 127 || first == 128, "scale {scale}: {first}");
+        for x in 0..end {
+            assert_eq!(px(&p, x, 2)[0], first, "scale {scale}, column {x}");
+        }
+        assert_eq!(px(&p, end, 2), WHITE_PX, "scale {scale}");
+    }
+}
+
+#[test]
+fn rounded_rect_corners() {
+    let p = draw(&list(vec![rounded(rect(0.0, 0.0, 40.0, 40.0), BLACK, 10.0, 10.0)]), 50, 50, 0, 1.0);
+    assert_eq!(px(&p, 0, 0), WHITE_PX);
+    assert_eq!(px(&p, 1, 1), WHITE_PX);
+    assert!(px(&p, 3, 3)[0] < 55, "{:?}", px(&p, 3, 3));
+    assert_eq!(px(&p, 20, 20), BLACK_PX);
+    assert_eq!(px(&p, 0, 20), BLACK_PX);
+    assert_eq!(px(&p, 39, 20), BLACK_PX);
+    assert_eq!(px(&p, 40, 20), WHITE_PX);
+    assert_eq!(px(&p, 39, 39), WHITE_PX);
+
+    let p = draw(&list(vec![rounded(rect(0.0, 0.0, 60.0, 40.0), BLACK, 30.0, 20.0)]), 70, 50, 0, 1.0);
+    assert_eq!(px(&p, 0, 0), WHITE_PX);
+    assert_eq!(px(&p, 5, 3), WHITE_PX);
+    assert_eq!(px(&p, 30, 20), BLACK_PX);
+    assert!(px(&p, 30, 0)[0] < 10, "{:?}", px(&p, 30, 0));
+    assert!(px(&p, 0, 20)[0] < 10, "{:?}", px(&p, 0, 20));
+}
+
+#[test]
+fn solid_border_ring() {
+    let p = draw(&list(vec![border(rect(0.0, 0.0, 22.0, 22.0), 1.0, BorderStyle::Solid, BLACK)]), 30, 30, 0, 1.0);
+    for (x, y) in [(0, 0), (21, 21), (10, 0), (0, 10), (21, 10), (10, 21)] {
+        assert_eq!(px(&p, x, y), BLACK_PX, "({x},{y})");
+    }
+    for (x, y) in [(1, 1), (10, 10), (20, 20), (22, 10)] {
+        assert_eq!(px(&p, x, y), WHITE_PX, "({x},{y})");
+    }
+    // A half pixel border is one device pixel wide at any scale.
+    let p = draw(&list(vec![border(rect(0.0, 0.0, 22.0, 22.0), 0.5, BorderStyle::Solid, BLACK)]), 50, 50, 0, 2.0);
+    assert_eq!(px(&p, 20, 0), BLACK_PX);
+    assert_eq!(px(&p, 20, 1), WHITE_PX);
+}
+
+#[test]
+fn double_border_bands() {
+    let p = draw(&list(vec![border(rect(0.0, 0.0, 48.0, 28.0), 4.0, BorderStyle::Double, BLACK)]), 60, 40, 0, 1.0);
+    let col: Vec<[u8; 4]> = (0..5).map(|y| px(&p, 20, y)).collect();
+    assert_eq!(col, [BLACK_PX, WHITE_PX, WHITE_PX, BLACK_PX, WHITE_PX]);
+    let row: Vec<[u8; 4]> = (0..5).map(|x| px(&p, x, 14)).collect();
+    assert_eq!(row, [BLACK_PX, WHITE_PX, WHITE_PX, BLACK_PX, WHITE_PX]);
+    let bottom: Vec<[u8; 4]> = (23..28).map(|y| px(&p, 20, y)).collect();
+    assert_eq!(bottom, [WHITE_PX, BLACK_PX, WHITE_PX, WHITE_PX, BLACK_PX]);
+}
+
+#[test]
+fn dashed_and_dotted_sides() {
+    let p = draw(&list(vec![border(rect(0.0, 0.0, 42.0, 20.0), 1.0, BorderStyle::Dashed, BLACK)]), 50, 30, 0, 1.0);
+    let runs = dark_runs(&p, 0);
+    assert_eq!(runs.len(), 9, "{runs:?}");
+    assert_eq!(runs[0], (0, 3));
+    assert_eq!(runs[8], (39, 3));
+
+    let p = draw(&list(vec![border(rect(0.0, 0.0, 44.0, 20.0), 2.0, BorderStyle::Dotted, BLACK)]), 50, 30, 0, 1.0);
+    let runs = dark_runs(&p, 0);
+    assert_eq!(runs.len(), 12, "{runs:?}");
+    assert!(runs.iter().all(|r| r.1 == 2), "{runs:?}");
+    assert_eq!(runs[0].0, 0);
+    assert_eq!(runs[11].0, 42);
+
+    // Round dots from 3 px on: the middle of each dot is dark, the corners of its square are light.
+    let p = draw(&list(vec![border(rect(0.0, 0.0, 60.0, 30.0), 6.0, BorderStyle::Dotted, BLACK)]), 70, 40, 0, 1.0);
+    assert_eq!(px(&p, 13, 3), BLACK_PX);
+    assert!(px(&p, 11, 0)[0] > 128, "{:?}", px(&p, 11, 0));
+    assert_eq!(px(&p, 8, 3), WHITE_PX);
+}
+
+#[test]
+fn three_d_border_colors() {
+    let r = rect(0.0, 0.0, 40.0, 30.0);
+    let sides = |style, color| {
+        let p = draw(&list(vec![border(r, 4.0, style, color)]), 50, 40, 0, 1.0);
+        // top, right, bottom, left (middle of the side, inner and outer row)
+        [px(&p, 20, 0)[0], px(&p, 39, 15)[0], px(&p, 20, 29)[0], px(&p, 0, 15)[0], px(&p, 20, 3)[0], px(&p, 3, 15)[0]]
+    };
+    assert_eq!(sides(BorderStyle::Inset, GRAY), [44, 212, 212, 44, 44, 44]);
+    assert_eq!(sides(BorderStyle::Outset, GRAY), [212, 44, 44, 212, 212, 212]);
+    assert_eq!(sides(BorderStyle::Groove, GRAY), [44, 212, 212, 44, 212, 212]);
+    assert_eq!(sides(BorderStyle::Ridge, GRAY), [212, 44, 44, 212, 44, 44]);
+    let black = sides(BorderStyle::Inset, BLACK);
+    assert!((black[0] as i32 - 84).abs() <= 1, "{black:?}");
+    assert!((black[2] as i32 - 168).abs() <= 1, "{black:?}");
+    // The other channels and alpha follow: gray stays gray.
+    let p = draw(&list(vec![border(r, 4.0, BorderStyle::Inset, GRAY)]), 50, 40, 0, 1.0);
+    assert_eq!(px(&p, 20, 1), [44, 44, 44, 255]);
+}
+
+#[test]
+fn side_colors_meet_diagonally() {
+    let item = Item::Border {
+        rect: rect(0.0, 0.0, 50.0, 26.0),
+        widths: [3.0; 4],
+        styles: [BorderStyle::Solid; 4],
+        colors: [RED, GREEN, BLUE, ORANGE],
+        radii: Radii::default(),
+    };
+    let p = draw(&list(vec![item]), 60, 30, 0, 1.0);
+    assert_eq!(px(&p, 2, 0), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 0, 2), [255, 165, 0, 255]);
+    let mixed = px(&p, 1, 1);
+    assert_eq!(mixed[0], 255, "{mixed:?}");
+    assert!(mixed[1] > 30 && mixed[1] < 140, "{mixed:?}");
+    // the other corners are split as well
+    assert_eq!(px(&p, 47, 0), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 49, 2), [0, 128, 0, 255]);
+    assert_eq!(px(&p, 49, 23), [0, 128, 0, 255]);
+    assert_eq!(px(&p, 47, 25), [0, 0, 255, 255]);
+    assert_eq!(px(&p, 2, 25), [0, 0, 255, 255]);
+    assert_eq!(px(&p, 0, 23), [255, 165, 0, 255]);
+    assert_eq!(px(&p, 25, 13), WHITE_PX);
+}
+
+#[test]
+fn rounded_border_ring() {
+    let mut item = border(rect(0.0, 0.0, 48.0, 48.0), 4.0, BorderStyle::Solid, BLACK);
+    if let Item::Border { radii, .. } = &mut item {
+        *radii = Radii([[12.0, 12.0]; 4]);
+    }
+    let p = draw(&list(vec![item]), 60, 60, 0, 1.0);
+    assert_eq!(px(&p, 0, 0), WHITE_PX);
+    assert_eq!(px(&p, 24, 1), BLACK_PX);
+    assert_eq!(px(&p, 24, 10), WHITE_PX);
+    assert_eq!(px(&p, 1, 24), BLACK_PX);
+    assert_eq!(px(&p, 24, 24), WHITE_PX);
+
+    // Different sides with a radius: each side is cut by the ring.
+    let item = Item::Border {
+        rect: rect(0.0, 0.0, 48.0, 48.0),
+        widths: [4.0; 4],
+        styles: [BorderStyle::Solid, BorderStyle::Dashed, BorderStyle::Double, BorderStyle::Dotted],
+        colors: [RED, GREEN, BLUE, ORANGE],
+        radii: Radii([[12.0, 12.0]; 4]),
+    };
+    let p = draw(&list(vec![item]), 60, 60, 0, 1.0);
+    assert_eq!(px(&p, 0, 0), WHITE_PX);
+    assert_eq!(px(&p, 24, 1), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 24, 10), WHITE_PX);
+    assert_eq!(px(&p, 24, 47), [0, 0, 255, 255]);
+    assert_eq!(px(&p, 24, 45), WHITE_PX);
+    assert_eq!(px(&p, 24, 24), WHITE_PX);
+}
+
+#[test]
+fn items_outside_band_are_culled() {
+    let mut l = DisplayList::new();
+    for i in 0..1000 {
+        l.push(fill(rect(0.0, i as f32 * 20.0, 50.0, 10.0), BLACK));
+    }
+    let (p, stats) = draw_stats(&l, 100, 50, 10000, 1.0);
+    assert!(stats.items >= 3 && stats.items <= 4, "{stats:?}");
+    // document rows 10000..10010 are black, 10010..10020 white
+    assert_eq!(px(&p, 5, 0), BLACK_PX);
+    assert_eq!(px(&p, 5, 9), BLACK_PX);
+    assert_eq!(px(&p, 5, 10), WHITE_PX);
+    assert_eq!(px(&p, 5, 20), BLACK_PX);
+
+    // A group outside the band is skipped up to its end.
+    let mut l = DisplayList::new();
+    let g = l.push_opacity(0.5);
+    for i in 0..100 {
+        l.push(fill(rect(0.0, i as f32 * 20.0, 50.0, 10.0), BLACK));
+    }
+    l.pop_opacity(g);
+    l.push(fill(rect(0.0, 10000.0, 50.0, 10.0), BLACK));
+    let (_, stats) = draw_stats(&l, 100, 50, 10000, 1.0);
+    assert_eq!(stats.items, 1, "{stats:?}");
+}
+
+#[test]
+fn invalid_items_draw_nothing() {
+    let nan = f32::NAN;
+    let inf = f32::INFINITY;
+    let l = list(vec![
+        fill(rect(nan, nan, nan, nan), BLACK),
+        fill(rect(0.0, 0.0, nan, 10.0), BLACK),
+        fill(rect(0.0, 0.0, inf, 10.0), BLACK),
+        fill(rect(0.0, 0.0, 10.0, -5.0), BLACK),
+        fill(rect(0.0, 0.0, 10.0, 10.0), Rgba::TRANSPARENT),
+        // The brief's case: in f32, -1e30 + 1e30 == 0, so the clamped rect ends at x = 0 and y = 0.
+        fill(rect(-1e30, -1e30, 1e30, 1e30), BLACK),
+    ]);
+    assert!(l.items.len() <= 1, "{:?}", l.items);
+    for (top, scale) in [(0, 1.0), (500, 1.0), (0, 2.0)] {
+        assert!(all_px(&draw(&l, 50, 50, top, scale), WHITE_PX));
+    }
+
+    // A rect far bigger than the band fills all of it.
+    let l = list(vec![fill(rect(-1e7, -1e7, 1e30, 1e30), BLACK)]);
+    for (top, scale) in [(0, 1.0), (5000, 1.0), (0, 2.0), (-300, 1.5)] {
+        assert!(all_px(&draw(&l, 50, 50, top, scale), BLACK_PX), "top {top}, scale {scale}");
+    }
+    // Bands at the ends of the device range lie outside the document: no panic, nothing painted.
+    for top in [i32::MAX, i32::MAX - 10, i32::MIN] {
+        assert!(all_px(&draw(&l, 50, 50, top, 1.0), WHITE_PX), "top {top}");
+        assert!(all_px(&draw(&l, 50, 50, top, 1e6), WHITE_PX), "top {top}");
+    }
+
+    // Radius 1e30: the radii shrink to fit, a square becomes a circle.
+    let p = draw(&list(vec![rounded(rect(0.0, 0.0, 40.0, 40.0), BLACK, 1e30, 1e30)]), 50, 50, 0, 1.0);
+    assert_eq!(px(&p, 0, 0), WHITE_PX);
+    assert_eq!(px(&p, 3, 3), WHITE_PX);
+    assert_eq!(px(&p, 20, 20), BLACK_PX);
+    let p = draw(&list(vec![rounded(rect(0.0, 0.0, 60.0, 40.0), BLACK, 1e30, 1e30)]), 70, 50, 0, 1.0);
+    assert_eq!(px(&p, 0, 0), WHITE_PX);
+    assert_eq!(px(&p, 30, 20), BLACK_PX);
+    // Huge rounded shapes reaching far outside the band.
+    let huge = list(vec![
+        rounded(rect(-1e7, -1e7, 3e7, 3e7), BLACK, 1e30, 1e30),
+        rounded(rect(-1e7, 5.0, 3e7, 3e7), BLACK, 100.0, 100.0),
+    ]);
+    for scale in [1.0, 7.5, 1e6] {
+        draw(&huge, 50, 50, 0, scale);
+        draw(&huge, 50, 50, 1 << 29, scale);
+    }
+
+    // Border width 1e6 in every style: the box is all border, no panic.
+    let styles = [
+        BorderStyle::Solid,
+        BorderStyle::Dashed,
+        BorderStyle::Dotted,
+        BorderStyle::Double,
+        BorderStyle::Groove,
+        BorderStyle::Ridge,
+        BorderStyle::Inset,
+        BorderStyle::Outset,
+    ];
+    for style in styles {
+        let p = draw(&list(vec![border(rect(0.0, 0.0, 50.0, 50.0), 1e6, style, BLACK)]), 60, 60, 0, 1.0);
+        // (double keeps its gap in the middle of the box)
+        assert_ne!(px(&p, 2, 2), WHITE_PX, "{style:?}");
+        let mut item = border(rect(-1e7, -1e7, 3e7, 3e7), 1e6, style, BLACK);
+        if let Item::Border { radii, .. } = &mut item {
+            *radii = Radii([[1e30, 1e30]; 4]);
+        }
+        let mut mixed = item.clone();
+        if let Item::Border { colors, .. } = &mut mixed {
+            colors[1] = RED;
+        }
+        let l = list(vec![item, mixed]);
+        for scale in [1.0, 3.0] {
+            draw(&l, 50, 50, 0, scale);
+        }
+    }
+    // Long dashed sides only draw the dashes in the band.
+    let l = list(vec![border(rect(-3e7, 10.0, 6e7, 20.0), 1.0, BorderStyle::Dashed, BLACK)]);
+    let p = draw(&l, 50, 50, 10, 1.0);
+    assert!(!dark_runs(&p, 0).is_empty() && px(&p, 0, 1) == WHITE_PX);
+    for scale in [7.5, 30.0, 1e6] {
+        draw(&l, 50, 50, snap(10.0, scale), scale);
+    }
+
+    // A 1 × 1 pixmap with everything in it.
+    let mut item = border(rect(0.0, 0.0, 22.0, 22.0), 3.0, BorderStyle::Dotted, BLACK);
+    if let Item::Border { radii, .. } = &mut item {
+        *radii = Radii([[5.0, 5.0]; 4]);
+    }
+    let l = list(vec![
+        fill(rect(0.0, 0.0, 10.0, 10.0), BLACK),
+        rounded(rect(0.0, 0.0, 10.0, 10.0), BLACK, 3.0, 3.0),
+        border(rect(0.0, 0.0, 22.0, 22.0), 3.0, BorderStyle::Dashed, BLACK),
+        item,
+    ]);
+    let p = draw(&l, 1, 1, 0, 1.0);
+    assert_eq!(px(&p, 0, 0), BLACK_PX);
+
+    // Scale 0, NaN and ∞ paint nothing.
+    let l = list(vec![fill(rect(0.0, 0.0, 10.0, 10.0), BLACK)]);
+    for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let (p, stats) = draw_stats(&l, 20, 20, 0, scale);
+        assert!(all_px(&p, WHITE_PX), "scale {scale}");
+        assert_eq!(stats.items, 0);
+    }
+}
+
+#[test]
+fn list_discards_and_bounds() {
+    let mut f = fonts();
+    let g = f.group(&[Family::Name("Test")], 400, false);
+    let face = f.primary(g);
+    let mut l = DisplayList::new();
+    l.push(fill(rect(0.0, 0.0, 0.0, 10.0), BLACK));
+    l.push(border(rect(0.0, 0.0, 10.0, 10.0), 1.0, BorderStyle::Solid, Rgba::TRANSPARENT));
+    l.push(border(rect(0.0, 0.0, 10.0, 10.0), 1.0, BorderStyle::None, BLACK));
+    l.push_text(0.0, 8.0, face, 10.0, BLACK, &[]);
+    l.push_text(0.0, 8.0, face, 10.0, Rgba::TRANSPARENT, &[PlacedGlyph { id: 66, x: 0.0, y: 0.0 }]);
+    assert!(l.items.is_empty() && l.bounds.is_empty() && l.glyphs.is_empty(), "{:?}", l.items);
+
+    l.push(fill(rect(5.0, 1e9, 10.0, 1e9), BLACK));
+    assert_eq!(l.bounds[0], rect(5.0, 33_554_428.0, 10.0, 33_554_428.0));
+    let glyphs = [PlacedGlyph { id: 66, x: 0.0, y: 0.0 }, PlacedGlyph { id: 67, x: 10.0, y: -2.0 }];
+    l.push_text(20.0, 100.0, face, 10.0, BLACK, &glyphs);
+    assert_eq!(l.bounds[1], rect(10.0, 78.0, 30.0, 32.0));
+    assert_eq!(l.glyphs.len(), 2);
+    let deco = Item::Decoration {
+        kind: Deco::Underline,
+        x: 3.0,
+        width: 20.0,
+        baseline: 50.0,
+        ascent: 8.0,
+        font_size: 10.0,
+        color: BLACK,
+    };
+    l.push(deco);
+    assert_eq!(l.bounds[2], rect(3.0, 40.0, 20.0, 20.0));
+
+    let outer = l.push_opacity(0.5);
+    l.push(fill(rect(0.0, 200.0, 10.0, 10.0), BLACK));
+    let inner = l.push_opacity(0.25);
+    l.push(fill(rect(-5.0, 300.0, 10.0, 10.0), BLACK));
+    l.pop_opacity(inner);
+    l.pop_opacity(outer);
+    assert_eq!(l.bounds[inner], rect(-5.0, 300.0, 10.0, 10.0));
+    assert_eq!(l.bounds[outer], rect(-5.0, 200.0, 15.0, 110.0));
+    assert!(matches!(l.items[outer], Item::PushOpacity { end, .. } if end as usize == l.items.len() - 1));
+    assert!(matches!(l.items[inner], Item::PushOpacity { end, .. } if end as usize == l.items.len() - 2));
+    assert_eq!(l.items.len(), l.bounds.len());
+    // A pop for something that is not a push changes nothing.
+    let n = l.items.len();
+    l.pop_opacity(0);
+    l.pop_opacity(10_000);
+    assert_eq!(l.items.len(), n);
+}
+
+#[test]
+fn dump_format() {
+    let mut f = fonts();
+    let g = f.group(&[Family::Name("Test")], 400, false);
+    let face = f.primary(g);
+
+    let mut l = DisplayList::new();
+    l.push(fill(rect(0.0, 0.0, 10.0, 5.0), RED));
+    assert_eq!(l.dump(&f), "canvas #00000000\nrect 0,0 10x5 #ff0000ff");
+
+    let mut l = DisplayList::new();
+    l.canvas = BLUE;
+    l.push(rounded(rect(-0.0, 0.5, 40.0, 40.0), BLACK, 10.0, 10.0));
+    l.push(rounded(rect(0.0, 0.0, 60.0, 40.0), BLACK, 30.0, 20.0));
+    l.push(border(rect(0.0, 0.0, 22.0, 22.0), 1.0, BorderStyle::Solid, BLACK));
+    l.push(Item::Border {
+        rect: rect(0.0, 0.0, 6.0, 7.0),
+        widths: [2.0, 0.0, 0.0, 1.0],
+        styles: [BorderStyle::Dashed, BorderStyle::None, BorderStyle::None, BorderStyle::Solid],
+        colors: [RED, BLACK, BLACK, BLACK],
+        radii: Radii([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]]),
+    });
+    let push = l.push_opacity(0.5);
+    let glyphs = [PlacedGlyph { id: 66, x: 0.0, y: 0.0 }, PlacedGlyph { id: 67, x: 10.0, y: -1.5 }];
+    l.push_text(0.0, 8.0, face, 10.0, BLACK, &glyphs);
+    l.push(Item::Decoration {
+        kind: Deco::Underline,
+        x: 0.0,
+        width: 20.0,
+        baseline: 8.0,
+        ascent: 8.0,
+        font_size: 10.0,
+        color: BLACK,
+    });
+    l.push(Item::Decoration {
+        kind: Deco::LineThrough,
+        x: 0.0,
+        width: 20.0,
+        baseline: 8.0,
+        ascent: 8.0,
+        font_size: 10.0,
+        color: RED,
+    });
+    l.push(Item::Decoration {
+        kind: Deco::Overline,
+        x: 1.5,
+        width: 20.0,
+        baseline: 8.0,
+        ascent: 8.0,
+        font_size: 10.0,
+        color: RED,
+    });
+    l.pop_opacity(push);
+    let expected = [
+        "canvas #0000ffff",
+        "rect 0,0.5 40x40 #000000ff r=10",
+        "rect 0,0 60x40 #000000ff r=30:20,30:20,30:20,30:20",
+        "border 0,0 22x22 1 solid #000000ff",
+        "border 0,0 6x7 2,0,0,1 dashed,none,none,solid #ff0000ff,#000000ff,#000000ff,#000000ff r=1:2,3:4,5:6,7:8",
+        "push 0.5",
+        "text 0,8 Test-Regular 10 #000000ff [66@0 67@10:-1.5]",
+        "underline 0,8 20 asc=8 fs=10 #000000ff",
+        "line-through 0,8 20 asc=8 fs=10 #ff0000ff",
+        "overline 1.5,8 20 asc=8 fs=10 #ff0000ff",
+        "pop",
+    ];
+    assert_eq!(l.dump(&f), expected.join("\n"));
+}
+
+/// Rects, rounded rects and borders of every style, solid and mixed, with and without radii.
+fn sample() -> DisplayList {
+    let styles = [
+        BorderStyle::Solid,
+        BorderStyle::Dashed,
+        BorderStyle::Dotted,
+        BorderStyle::Double,
+        BorderStyle::Groove,
+        BorderStyle::Ridge,
+        BorderStyle::Inset,
+        BorderStyle::Outset,
+    ];
+    let half = Rgba { r: 0, g: 0, b: 255, a: 128 };
+    let mut l = DisplayList::new();
+    l.push(fill(rect(3.3, 2.6, 50.0, 30.0), half));
+    l.push(rounded(rect(60.0, 5.5, 40.0, 25.0), RED, 12.0, 8.0));
+    for (i, style) in styles.into_iter().enumerate() {
+        let y = 40.0 + i as f32 * 33.0;
+        l.push(border(rect(2.0, y, 45.0, 28.0), 5.0, style, GRAY));
+        let mut item = border(rect(52.0, y + 0.5, 45.0, 28.0), 6.0, style, GREEN);
+        if let Item::Border { radii, colors, .. } = &mut item {
+            *radii = Radii([[10.0, 10.0], [4.0, 14.0], [0.0, 0.0], [20.0, 20.0]]);
+            colors[1] = ORANGE;
+        }
+        l.push(item);
+    }
+    l
+}
+
+#[test]
+fn bands_match_full_render() {
+    let l = sample();
+    for scale in [1.0, 1.5, 2.0] {
+        let h = snap(310.0, scale) as u32;
+        let full = draw(&l, 210, h, 0, scale);
+        for band in [1, 7, 50] {
+            let mut top = 0;
+            while top < h {
+                let rows = band.min(h - top);
+                let p = draw(&l, 210, rows, top as i32, scale);
+                let at = (top * 210 * 4) as usize;
+                let expected = &full.data()[at..at + p.data().len()];
+                assert!(p.data() == expected, "scale {scale}, band {band}, top {top}");
+                top += rows;
+            }
+        }
+    }
+}
+
+#[test]
+fn extreme_values_never_panic() {
+    let vals = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.5, 3.0, 10.3, -7.7, 1e6, 3e7, -3e7, 1e30, -1e30];
+    let styles = [
+        BorderStyle::Hidden,
+        BorderStyle::Solid,
+        BorderStyle::Dashed,
+        BorderStyle::Dotted,
+        BorderStyle::Double,
+        BorderStyle::Groove,
+        BorderStyle::Ridge,
+        BorderStyle::Inset,
+    ];
+    let half = Rgba { r: 10, g: 200, b: 30, a: 128 };
+    let n = vals.len();
+    let mut l = DisplayList::new();
+    for i in 0..n {
+        for j in 0..n {
+            let (x, y, w, h) = (vals[i], vals[j], vals[(i * 7 + j * 3) % n], vals[(i * 5 + j * 11 + 1) % n]);
+            let (r, bw) = (vals[(i + j * 2) % n], vals[(i * 3 + j + 2) % n]);
+            let (s1, s2) = (styles[(i + j) % styles.len()], styles[(i * 3 + j * 7) % styles.len()]);
+            let radii = Radii([[r, r], [r, 0.0], [bw, r], [1.0, 2.0]]);
+            l.push(Item::Rect { rect: rect(x, y, w, h), color: half, radii });
+            let (widths, styles) = ([bw, w, 1.0, 3.0], [s1, s2, s1, BorderStyle::Dotted]);
+            let colors = [BLACK, RED, half, BLACK];
+            l.push(Item::Border { rect: rect(x, y, w, h), widths, styles, colors, radii: Radii([[r, r]; 4]) });
+            let (widths, colors) = ([bw; 4], [BLACK; 4]);
+            let radii = Radii([[r, h]; 4]);
+            l.push(Item::Border { rect: rect(x, y, 100.0, 60.0), widths, styles: [s1; 4], colors, radii });
+        }
+    }
+    // Items set directly, without push: nothing is clamped, bounds and ends don't fit.
+    let radii = Radii([[1e38; 2]; 4]);
+    l.items.push(Item::Rect { rect: rect(f32::NAN, 1e38, f32::INFINITY, 3e38), color: BLACK, radii });
+    l.items.push(Item::Border {
+        rect: rect(-3e38, -3e38, 3e38, 3e38),
+        widths: [f32::INFINITY; 4],
+        styles: [BorderStyle::Dashed; 4],
+        colors: [BLACK; 4],
+        radii: Radii([[3e38, 3e38]; 4]),
+    });
+    l.items.push(Item::PushOpacity { alpha: 0.5, end: 3 });
+    l.items.push(Item::PushOpacity { alpha: 0.5, end: u32::MAX });
+    for (w, h) in [(1, 1), (7, 3), (120, 80)] {
+        for scale in [1e-30, 0.5, 1.0, 1.25, 30.0, 1e6, 3e38] {
+            for top in [i32::MIN, -100, 0, 1000, 1 << 29, i32::MAX] {
+                draw(&l, w, h, top, scale);
+            }
+        }
+    }
+    l.dump(&fonts());
+}

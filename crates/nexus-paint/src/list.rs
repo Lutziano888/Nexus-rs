@@ -1,0 +1,315 @@
+//! The display list: what to paint, in CSS px and document coordinates, in paint order.
+
+use std::fmt::{self, Write};
+use std::ops::Range;
+
+use nexus_css::{BorderStyle, Rgba};
+use nexus_layout::Rect;
+use nexus_text::{FaceId, Fonts};
+
+/// Largest coordinate in the list, as in layout: f32 still has a fraction step below 4 there.
+pub(crate) const MAX_LEN: f32 = 33_554_428.0;
+
+/// A coordinate the list can hold: finite and within ±[`MAX_LEN`]; not finite → 0.
+pub(crate) fn clamp_len(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(-MAX_LEN, MAX_LEN) } else { 0.0 }
+}
+
+/// Corner radii: top left, top right, bottom right, bottom left; each (rx, ry) in px.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Radii(pub [[f32; 2]; 4]);
+
+/// A glyph of a text item, relative to the item's origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedGlyph {
+    pub id: u16,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A text decoration line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deco {
+    Underline,
+    Overline,
+    LineThrough,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    /// A filled border box, clipped to its radii.
+    Rect { rect: Rect, color: Rgba, radii: Radii },
+    /// The border of `rect`: widths, styles and colors per side (top, right, bottom, left).
+    Border { rect: Rect, widths: [f32; 4], styles: [BorderStyle; 4], colors: [Rgba; 4], radii: Radii },
+    /// Glyphs `glyphs` of [`DisplayList::glyphs`]; (x, y) is the origin on the baseline.
+    Text { x: f32, y: f32, face: FaceId, size: f32, color: Rgba, glyphs: Range<u32> },
+    /// A decoration line of a text run from x to x + width.
+    Decoration { kind: Deco, x: f32, width: f32, baseline: f32, ascent: f32, font_size: f32, color: Rgba },
+    /// Start of a group composited with `alpha`; `end` is the index of its [`Item::PopOpacity`].
+    PushOpacity { alpha: f32, end: u32 },
+    PopOpacity,
+}
+
+pub struct DisplayList {
+    /// The canvas color; the rasterizer's caller paints it under everything.
+    pub canvas: Rgba,
+    pub items: Vec<Item>,
+    /// `bounds[i]`: where `items[i]` may paint, in px; used to skip items outside a band.
+    pub bounds: Vec<Rect>,
+    pub glyphs: Vec<PlacedGlyph>,
+    /// The document size.
+    pub extent: Rect,
+}
+
+impl Default for DisplayList {
+    fn default() -> DisplayList {
+        DisplayList::new()
+    }
+}
+
+/// Bounds that are never culled.
+const EVERYWHERE: Rect = Rect { x: -MAX_LEN, y: -MAX_LEN, width: 2.0 * MAX_LEN, height: 2.0 * MAX_LEN };
+
+fn clamp_rect(r: Rect) -> Rect {
+    Rect { x: clamp_len(r.x), y: clamp_len(r.y), width: clamp_len(r.width), height: clamp_len(r.height) }
+}
+
+/// The rect from (x0, y0) to (x1, y1).
+fn ltrb(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+    Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    ltrb(a.x.min(b.x), a.y.min(b.y), (a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height))
+}
+
+fn clamp_radii(r: Radii) -> Radii {
+    Radii(r.0.map(|c| c.map(|v| clamp_len(v).max(0.0))))
+}
+
+fn visible_side(width: f32, style: BorderStyle, color: Rgba) -> bool {
+    width > 0.0 && color.a > 0 && !matches!(style, BorderStyle::None | BorderStyle::Hidden)
+}
+
+impl DisplayList {
+    pub fn new() -> DisplayList {
+        DisplayList {
+            canvas: Rgba::TRANSPARENT,
+            items: Vec::new(),
+            bounds: Vec::new(),
+            glyphs: Vec::new(),
+            extent: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 },
+        }
+    }
+
+    /// Appends `item` with its coordinates clamped. Leaves out rects and borders without area,
+    /// borders without a visible side, fully transparent colors and text without glyphs.
+    pub fn push(&mut self, item: Item) {
+        let (item, bounds) = match item {
+            Item::Rect { rect, color, radii } => {
+                let rect = clamp_rect(rect);
+                if rect.width <= 0.0 || rect.height <= 0.0 || color.a == 0 {
+                    return;
+                }
+                (Item::Rect { rect, color, radii: clamp_radii(radii) }, rect)
+            }
+            Item::Border { rect, widths, styles, colors, radii } => {
+                let rect = clamp_rect(rect);
+                let widths = widths.map(|w| clamp_len(w).max(0.0));
+                let visible = (0..4).any(|s| visible_side(widths[s], styles[s], colors[s]));
+                if rect.width <= 0.0 || rect.height <= 0.0 || !visible {
+                    return;
+                }
+                (Item::Border { rect, widths, styles, colors, radii: clamp_radii(radii) }, rect)
+            }
+            Item::Text { x, y, face, size, color, glyphs } => {
+                let Some(placed) = self.glyphs.get(glyphs.start as usize..glyphs.end as usize) else { return };
+                if placed.is_empty() || color.a == 0 {
+                    return;
+                }
+                let (x, y, size) = (clamp_len(x), clamp_len(y), clamp_len(size).max(0.0));
+                let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                for g in placed {
+                    (x0, x1) = (x0.min(g.x), x1.max(g.x));
+                    (y0, y1) = (y0.min(g.y), y1.max(g.y));
+                }
+                let b = ltrb(x + x0 - size, y + y0 - 2.0 * size, x + x1 + size, y + y1 + size);
+                (Item::Text { x, y, face, size, color, glyphs }, clamp_rect(b))
+            }
+            Item::Decoration { kind, x, width, baseline, ascent, font_size, color } => {
+                let (x, width, baseline) = (clamp_len(x), clamp_len(width), clamp_len(baseline));
+                let (ascent, font_size) = (clamp_len(ascent), clamp_len(font_size).max(0.0));
+                if width <= 0.0 || color.a == 0 {
+                    return;
+                }
+                let b = clamp_rect(Rect { x, y: baseline - font_size, width, height: 2.0 * font_size });
+                (Item::Decoration { kind, x, width, baseline, ascent, font_size, color }, b)
+            }
+            Item::PushOpacity { alpha, end } => (Item::PushOpacity { alpha: clamp_alpha(alpha), end }, EVERYWHERE),
+            Item::PopOpacity => (Item::PopOpacity, EVERYWHERE),
+        };
+        self.items.push(item);
+        self.bounds.push(bounds);
+    }
+
+    /// Appends a text item with `glyphs` (relative to (x, y), the origin on the baseline).
+    pub fn push_text(&mut self, x: f32, y: f32, face: FaceId, size: f32, color: Rgba, glyphs: &[PlacedGlyph]) {
+        let start = self.glyphs.len();
+        if glyphs.is_empty() || color.a == 0 || start + glyphs.len() > u32::MAX as usize {
+            return;
+        }
+        self.glyphs.extend(glyphs.iter().map(|g| PlacedGlyph { id: g.id, x: clamp_len(g.x), y: clamp_len(g.y) }));
+        let range = start as u32..self.glyphs.len() as u32;
+        let n = self.items.len();
+        self.push(Item::Text { x, y, face, size, color, glyphs: range });
+        if self.items.len() == n {
+            self.glyphs.truncate(start);
+        }
+    }
+
+    /// Starts a group painted with `alpha`; returns the index to pass to [`DisplayList::pop_opacity`].
+    pub fn push_opacity(&mut self, alpha: f32) -> usize {
+        self.items.push(Item::PushOpacity { alpha: clamp_alpha(alpha), end: 0 });
+        self.bounds.push(EVERYWHERE);
+        self.items.len() - 1
+    }
+
+    /// Ends the group started at index `push`: the group's bounds are the union of its items'.
+    /// Does nothing if `push` is not a group start.
+    pub fn pop_opacity(&mut self, push: usize) {
+        if !matches!(self.items.get(push), Some(Item::PushOpacity { .. })) || self.bounds.len() != self.items.len() {
+            return;
+        }
+        let end = self.items.len();
+        let Ok(end32) = u32::try_from(end) else { return };
+        // Inner groups already hold the union of their items: jump over them.
+        let mut b: Option<Rect> = None;
+        let mut i = push + 1;
+        while i < end {
+            b = Some(b.map_or(self.bounds[i], |b| union(b, self.bounds[i])));
+            i = match self.items[i] {
+                Item::PushOpacity { end: e, .. } if e as usize > i && (e as usize) < end => e as usize + 1,
+                _ => i + 1,
+            };
+        }
+        let b = b.unwrap_or(Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 });
+        if let Item::PushOpacity { end, .. } = &mut self.items[push] {
+            *end = end32;
+        }
+        self.bounds[push] = b;
+        self.items.push(Item::PopOpacity);
+        self.bounds.push(b);
+    }
+
+    /// One line per item, the canvas first.
+    pub fn dump(&self, fonts: &Fonts) -> String {
+        let mut out = format!("canvas {}", Hex(self.canvas));
+        for item in &self.items {
+            out.push('\n');
+            let _ = self.dump_item(&mut out, item, fonts);
+        }
+        out
+    }
+
+    fn dump_item(&self, out: &mut String, item: &Item, fonts: &Fonts) -> fmt::Result {
+        match item {
+            Item::Rect { rect, color, radii } => {
+                write!(out, "rect {} {}{}", Geo(rect), Hex(*color), Rad(radii))
+            }
+            Item::Border { rect, widths, styles, colors, radii } => {
+                write!(out, "border {} ", Geo(rect))?;
+                let same = (1..4).all(|s| widths[s] == widths[0] && styles[s] == styles[0] && colors[s] == colors[0]);
+                if same {
+                    write!(out, "{} {} {}", N(widths[0]), styles[0].as_str(), Hex(colors[0]))?;
+                } else {
+                    let [t, r, b, l] = *widths;
+                    write!(out, "{},{},{},{} ", N(t), N(r), N(b), N(l))?;
+                    let [s0, s1, s2, s3] = styles.map(|s| s.as_str());
+                    write!(out, "{s0},{s1},{s2},{s3} ")?;
+                    let [c0, c1, c2, c3] = colors.map(Hex);
+                    write!(out, "{c0},{c1},{c2},{c3}")?;
+                }
+                write!(out, "{}", Rad(radii))
+            }
+            Item::Text { x, y, face, size, color, glyphs } => {
+                write!(out, "text {},{} {} {} {} [", N(*x), N(*y), fonts.face_name(*face), N(*size), Hex(*color))?;
+                let placed = self.glyphs.get(glyphs.start as usize..glyphs.end as usize).unwrap_or_default();
+                for (i, g) in placed.iter().enumerate() {
+                    let sep = if i == 0 { "" } else { " " };
+                    write!(out, "{sep}{}@{}", g.id, N(g.x))?;
+                    if g.y != 0.0 {
+                        write!(out, ":{}", N(g.y))?;
+                    }
+                }
+                out.push(']');
+                Ok(())
+            }
+            Item::Decoration { kind, x, width, baseline, ascent, font_size, color } => {
+                let name = match kind {
+                    Deco::Underline => "underline",
+                    Deco::Overline => "overline",
+                    Deco::LineThrough => "line-through",
+                };
+                let (x, b, w, a, fs) = (N(*x), N(*baseline), N(*width), N(*ascent), N(*font_size));
+                write!(out, "{name} {x},{b} {w} asc={a} fs={fs} {}", Hex(*color))
+            }
+            Item::PushOpacity { alpha, .. } => write!(out, "push {}", N(*alpha)),
+            Item::PopOpacity => write!(out, "pop"),
+        }
+    }
+}
+
+/// Group alpha in 0 ..= 1; NaN → 0.
+fn clamp_alpha(a: f32) -> f32 {
+    if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) }
+}
+
+/// A number in `{}` format without "-0".
+struct N(f32);
+
+impl fmt::Display for N {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0 + 0.0)
+    }
+}
+
+/// `#rrggbbaa`.
+struct Hex(Rgba);
+
+impl fmt::Display for Hex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let c = self.0;
+        write!(f, "#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
+    }
+}
+
+/// `x,y wxh`.
+struct Geo<'a>(&'a Rect);
+
+impl fmt::Display for Geo<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let r = self.0;
+        write!(f, "{},{} {}x{}", N(r.x), N(r.y), N(r.width), N(r.height))
+    }
+}
+
+/// ` r=10` if all corners are the same circle, ` r=tlx:tly,…` otherwise, nothing without radii.
+struct Rad<'a>(&'a Radii);
+
+impl fmt::Display for Rad<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let c = &self.0.0;
+        if c.iter().all(|r| r[0] == 0.0 && r[1] == 0.0) {
+            return Ok(());
+        }
+        if c.iter().all(|r| *r == c[0]) && c[0][0] == c[0][1] {
+            return write!(f, " r={}", N(c[0][0]));
+        }
+        write!(f, " r=")?;
+        for (i, r) in c.iter().enumerate() {
+            let sep = if i == 0 { "" } else { "," };
+            write!(f, "{sep}{}:{}", N(r[0]), N(r[1]))?;
+        }
+        Ok(())
+    }
+}
