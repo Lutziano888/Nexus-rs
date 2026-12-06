@@ -194,3 +194,119 @@ fn layout_produces_boxes() {
     assert_eq!(boxes.line_count(), 1);
     assert!(page.timings.box_ms >= 0.0 && page.timings.layout_ms >= 0.0);
 }
+
+fn test_fonts() -> nexus_text::Fonts {
+    nexus_text::Fonts::from_static(
+        &[nexus_text::testfont::test(), nexus_text::testfont::test_bold(), nexus_text::testfont::fallback()],
+        "Test",
+    )
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("nexus-engine-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn open_file_reads_corpus_dirs() {
+    let dir = temp_dir("open");
+    std::fs::create_dir_all(dir.join("css")).unwrap();
+    std::fs::write(dir.join("index.html"), "<link rel=stylesheet href=\"https://x.test/a.css\"><p id=a>hi").unwrap();
+    std::fs::write(dir.join("url.txt"), "https://x.test/").unwrap();
+    std::fs::write(dir.join("resources.txt"), "https://x.test/a.css\tcss/00.css").unwrap();
+    std::fs::write(dir.join("css").join("00.css"), "#a{color:red}").unwrap();
+    let opened = open_file(&dir.join("index.html"), &Device::DESKTOP).unwrap();
+    assert_eq!(opened.page.stylesheets.len(), 1);
+    assert_eq!(opened.encoding, "UTF-8");
+    assert_eq!(color(&opened.page, "a"), RED);
+
+    std::fs::write(dir.join("bin.dat"), [b'a', 0, 0, 1, 2]).unwrap();
+    let err = open_file(&dir.join("bin.dat"), &Device::DESKTOP).err().expect("binary file is rejected");
+    assert!(err.contains("not an HTML"), "{err}");
+    assert!(open_file(&dir.join("missing.html"), &Device::DESKTOP).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn paint_builds_display_list() {
+    let mut fonts = test_fonts();
+    let mut page = Page::load(b"<div style=\"background:#f00;height:10px\">x</div>", None, None, &NoLoader, &Device::DESKTOP);
+    assert!(page.display.is_none());
+    page.layout(&mut fonts);
+    page.paint(&fonts);
+    let list = page.display.as_ref().expect("painted");
+    let dump = list.dump(&fonts);
+    assert!(dump.contains("#ff0000ff"), "{dump}");
+    assert!(dump.lines().any(|l| l.starts_with("text")), "{dump}");
+    assert!(page.timings.paint_ms >= 0.0);
+}
+
+#[test]
+fn scrolling_never_relayouts() {
+    let mut fonts = test_fonts();
+    let mut page = Page::load(b"<div style=\"height:5000px\">x</div>", None, None, &NoLoader, &Device::DESKTOP);
+    page.layout(&mut fonts);
+    page.paint(&fonts);
+    assert_eq!(page.layout_count, 1);
+    let mut frame = nexus_paint::Frame::new(200, 100, 1.0).expect("frame");
+    let mut glyphs = nexus_text::GlyphCache::new(nexus_text::DEFAULT_GLYPH_BUDGET);
+    let list = page.display.as_ref().unwrap();
+    for i in 0..20 {
+        frame.render(list, i as f32 * 100.0, &fonts, &mut glyphs);
+    }
+    assert_eq!(page.layout_count, 1);
+}
+
+#[test]
+fn resize_relayouts_on_width_change_only() {
+    let mut fonts = test_fonts();
+    let html = "<style>@media (max-width: 500px){#a{width:10px}}</style><div id=a style=\"height:5px\"></div>";
+    let mut page = Page::load(html.as_bytes(), None, None, &NoLoader, &Device::DESKTOP);
+    page.layout(&mut fonts);
+    assert_eq!(page.layout_count, 1);
+    assert!(!page.resize(&Device { width: 1280.0, height: 600.0 }, &mut fonts));
+    assert_eq!(page.layout_count, 1);
+    assert_eq!(page.viewport, (1280.0, 600.0));
+    assert_eq!(page.device.height, 600.0);
+    assert!(page.resize(&Device { width: 400.0, height: 600.0 }, &mut fonts));
+    assert_eq!(page.layout_count, 2);
+    assert!(page.display.is_some());
+    let d = &page.doc;
+    let a = d.descendants(d.root()).find(|&n| d.attr(n, "id") == Some("a")).unwrap();
+    assert_eq!(page.boxes.as_ref().unwrap().element_rects()[&a].width, 10.0);
+}
+
+#[test]
+fn content_height_of_page() {
+    let mut fonts = test_fonts();
+    let mut page = Page::load(b"<div style=\"height:3000px\"></div>", None, None, &NoLoader, &Device::DESKTOP);
+    assert_eq!(page.content_height(), 0.0);
+    page.layout(&mut fonts);
+    page.paint(&fonts);
+    assert_eq!(page.content_height(), 3016.0);
+}
+
+#[test]
+fn scroll_clamps_and_steps() {
+    let mut s = Scroll::new();
+    s.set_extent(3000.0, 800.0);
+    assert!(s.by(100.0));
+    assert_eq!(s.y(), 100.0);
+    assert!(s.by(-500.0));
+    assert_eq!(s.y(), 0.0);
+    assert!(!s.by(-500.0));
+    assert!(s.to(1e9));
+    assert_eq!(s.y(), 2200.0);
+    assert!(!s.by(f32::NAN));
+    assert!(!s.to(f32::INFINITY));
+    assert_eq!(s.y(), 2200.0);
+    assert_eq!(s.page(), 700.0);
+    s.set_extent(500.0, 800.0);
+    assert_eq!(s.y(), 0.0);
+    s.set_extent(f32::NAN, 800.0);
+    assert_eq!(s.y(), 0.0);
+    s.set_extent(3000.0, 10.0);
+    assert_eq!(s.page(), Scroll::LINE);
+}

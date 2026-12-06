@@ -10,8 +10,12 @@ use nexus_css::{
 };
 use nexus_dom::{parse_html_bytes, Document, NodeId};
 use nexus_layout::{build_box_tree, layout, BoxTree};
+use nexus_paint::{build_display_list, DisplayList};
 use nexus_text::Fonts;
 pub use url::Url;
+
+mod scroll;
+pub use scroll::Scroll;
 
 /// `@import` nesting deeper than this is ignored.
 const MAX_IMPORT_DEPTH: usize = 4;
@@ -85,6 +89,8 @@ pub struct Timings {
     /// Building the box tree.
     pub box_ms: f64,
     pub layout_ms: f64,
+    /// Building the display list.
+    pub paint_ms: f64,
 }
 
 /// A loaded page: DOM, author stylesheets (cascade order), computed styles and, after
@@ -99,6 +105,12 @@ pub struct Page {
     pub viewport: (f32, f32),
     /// The laid-out box tree; `None` before [`Page::layout`].
     pub boxes: Option<BoxTree>,
+    /// The device the styles were last computed for.
+    pub device: Device,
+    /// The display list; `None` before [`Page::paint`].
+    pub display: Option<DisplayList>,
+    /// How often [`Page::layout`] has run.
+    pub layout_count: u32,
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -123,10 +135,7 @@ impl Page {
         let css_ms = ms_since(t);
 
         let t = Instant::now();
-        let mut sheets: Vec<&Stylesheet> = Vec::with_capacity(stylesheets.len() + 1);
-        sheets.push(ua_stylesheet());
-        sheets.extend(stylesheets.iter());
-        let styles = compute_styles(&doc, &sheets, device);
+        let styles = styles_for(&doc, &stylesheets, device);
         let style_ms = ms_since(t);
 
         Page {
@@ -136,6 +145,9 @@ impl Page {
             timings: Timings { parse_ms, css_ms, style_ms, ..Timings::default() },
             viewport: (device.width, device.height),
             boxes: None,
+            device: *device,
+            display: None,
+            layout_count: 0,
         }
     }
 
@@ -149,7 +161,85 @@ impl Page {
         layout(&mut tree, self.viewport.0, self.viewport.1);
         self.timings.layout_ms = ms_since(t);
         self.boxes = Some(tree);
+        self.layout_count += 1;
     }
+
+    /// Builds the display list from the laid-out boxes; does nothing before [`Page::layout`].
+    pub fn paint(&mut self, fonts: &Fonts) {
+        let Some(tree) = &self.boxes else { return };
+        let t = Instant::now();
+        self.display = Some(build_display_list(&self.doc, tree, fonts));
+        self.timings.paint_ms = ms_since(t);
+    }
+
+    /// Adapts the page to a new window size. A different width recomputes the styles (`@media`,
+    /// `vw`) from the stored sheets, lays out and paints again and returns true. A different
+    /// height only updates the stored height: no new layout, the result is false.
+    pub fn resize(&mut self, device: &Device, fonts: &mut Fonts) -> bool {
+        let width_changed = device.width != self.device.width;
+        self.viewport = (device.width, device.height);
+        if !width_changed {
+            self.device.height = device.height;
+            return false;
+        }
+        self.device = *device;
+        let t = Instant::now();
+        self.styles = styles_for(&self.doc, &self.stylesheets, device);
+        self.timings.style_ms = ms_since(t);
+        self.layout(fonts);
+        self.paint(fonts);
+        true
+    }
+
+    /// Height of the document in CSS px (0 before [`Page::paint`]).
+    pub fn content_height(&self) -> f32 {
+        self.display.as_ref().map_or(0.0, |d| d.extent.height)
+    }
+}
+
+/// Computed styles of `doc` with the UA sheet followed by the author sheets.
+fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device) -> StyleMap {
+    let mut sheets: Vec<&Stylesheet> = Vec::with_capacity(author.len() + 1);
+    sheets.push(ua_stylesheet());
+    sheets.extend(author.iter());
+    compute_styles(doc, &sheets, device)
+}
+
+/// A page opened from a file and the encoding its HTML was decoded with.
+pub struct OpenedFile {
+    pub page: Page,
+    pub encoding: &'static str,
+}
+
+/// WHATWG "binary data byte" sniff on the first 8 KiB: control bytes that never occur
+/// in text mean binary. Files with a byte-order mark (e.g. UTF-16) are always text.
+fn looks_binary(bytes: &[u8]) -> bool {
+    if nexus_dom::encoding_rs::Encoding::for_bom(bytes).is_some() {
+        return false;
+    }
+    bytes[..bytes.len().min(8 * 1024)]
+        .iter()
+        .any(|&b| matches!(b, 0x00..=0x08 | 0x0B | 0x0E..=0x1A | 0x1C..=0x1F))
+}
+
+/// Loads the HTML file at `path`. If `url.txt` and `resources.txt` lie next to it (a saved corpus
+/// page), linked stylesheets are loaded from there and `content-type.txt` is honored.
+pub fn open_file(path: &Path, device: &Device) -> Result<OpenedFile, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if looks_binary(&bytes) {
+        return Err("not an HTML/text file".into());
+    }
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let (loader, base, content_type): (Box<dyn ResourceLoader>, Option<Url>, Option<String>) = match CorpusLoader::open(dir) {
+        Some((loader, base)) => {
+            let ct = std::fs::read_to_string(dir.join("content-type.txt")).ok().map(|s| s.trim().to_owned());
+            (Box::new(loader), Some(base), ct.filter(|s| !s.is_empty()))
+        }
+        None => (Box::new(NoLoader), None, None),
+    };
+    let encoding = nexus_dom::decode_html(&bytes, content_type.as_deref()).encoding.name();
+    let page = Page::load(&bytes, content_type.as_deref(), base.as_ref(), loader.as_ref(), device);
+    Ok(OpenedFile { page, encoding })
 }
 
 /// The document base URL: the first `<base href>`, resolved against the page URL.
