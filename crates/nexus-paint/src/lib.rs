@@ -7,6 +7,7 @@ mod frame;
 mod list;
 mod path;
 mod raster;
+mod text;
 
 pub use build::build_display_list;
 pub use frame::{device_scroll, Frame, FrameStats};

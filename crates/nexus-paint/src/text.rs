@@ -1,0 +1,229 @@
+//! Text in the display list: one text item per shaped run a fragment touches, and the text decorations that apply
+//! to it, which come from the element that declares them and go to its descendants in flow.
+
+use nexus_css::{text_decoration, ComputedStyle, Rgba, Visibility};
+use nexus_layout::{BoxTree, FragKind, Fragment, InlineContent, ItemKind, LayoutBox, Level, Rect};
+use nexus_text::{Glyph, MAX_FONT_SIZE};
+
+use crate::build::fade;
+use crate::list::{clamp_len, Deco, DisplayList, Item, PlacedGlyph};
+
+/// At most this many decoration lines on one chain; lines declared further in are left out. Nested elements with
+/// many different colors would otherwise give every fragment hundreds of lines.
+const MAX_LINES: u16 = 16;
+
+/// A chain of decoration lines: the index of its innermost line in [`Decorations`], `None` without lines.
+pub(crate) type Chain = Option<u32>;
+
+/// A decoration line and the lines declared further out.
+struct Line {
+    kind: Deco,
+    color: Rgba,
+    outer: Chain,
+    /// Number of lines on the chain up to this one.
+    len: u16,
+}
+
+/// All decoration chains of a display list, sharing their outer parts.
+#[derive(Default)]
+pub(crate) struct Decorations {
+    lines: Vec<Line>,
+}
+
+impl Decorations {
+    /// `chain` plus the lines `style` declares, in its color; a line already on the chain with that color is not
+    /// added again.
+    pub(crate) fn add(&mut self, mut chain: Chain, style: &ComputedStyle) -> Chain {
+        let bits = style.reset.text_decoration_line;
+        if bits == 0 {
+            return chain;
+        }
+        let color = style.inherited.color;
+        let kinds = [
+            (text_decoration::UNDERLINE, Deco::Underline),
+            (text_decoration::OVERLINE, Deco::Overline),
+            (text_decoration::LINE_THROUGH, Deco::LineThrough),
+        ];
+        for (bit, kind) in kinds {
+            if bits & bit == 0 || self.iter(chain).any(|l| l.kind == kind && l.color == color) {
+                continue;
+            }
+            let len = chain.and_then(|i| self.lines.get(i as usize)).map_or(0, |l| l.len);
+            let Ok(index) = u32::try_from(self.lines.len()) else { break };
+            if len >= MAX_LINES {
+                break;
+            }
+            self.lines.push(Line { kind, color, outer: chain, len: len + 1 });
+            chain = Some(index);
+        }
+        chain
+    }
+
+    /// The chain of box `b` in a box with chain `outer`. Atomic inlines, floats, out-of-flow boxes and markers
+    /// get no decorations from outside: theirs start with their own.
+    pub(crate) fn of_box(&mut self, outer: Chain, b: &LayoutBox) -> Chain {
+        let outer = if matches!(b.level, Level::Atomic | Level::Float | Level::OutOfFlow | Level::Marker) {
+            None
+        } else {
+            outer
+        };
+        self.add(outer, &b.style)
+    }
+
+    /// The chain of every inline box (its lines and those of the inline boxes it is in, not of block boxes).
+    pub(crate) fn of_inline_boxes(&mut self, tree: &BoxTree) -> Vec<Chain> {
+        let mut out: Vec<Chain> = Vec::with_capacity(tree.inline_boxes.len());
+        for b in &tree.inline_boxes {
+            // Inline boxes are made in tree order: a parent comes before its children.
+            let outer = b.parent.and_then(|p| out.get(p as usize)).copied().flatten();
+            out.push(self.add(outer, &b.style));
+        }
+        out
+    }
+
+    /// The lines of `chain`, innermost first.
+    fn iter(&self, chain: Chain) -> impl Iterator<Item = &Line> + '_ {
+        // `outer` always points to an earlier line: the walk ends.
+        std::iter::successors(chain.and_then(|i| self.lines.get(i as usize)), |l| {
+            l.outer.and_then(|i| self.lines.get(i as usize))
+        })
+    }
+}
+
+/// Per inline formatting context and item: the innermost inline box the item is in.
+pub(crate) fn item_boxes(tree: &BoxTree) -> Vec<Vec<Option<u32>>> {
+    tree.inlines
+        .iter()
+        .map(|ifc| {
+            let mut current = ifc.carried;
+            ifc.items
+                .iter()
+                .map(|item| {
+                    match item.kind {
+                        ItemKind::Open(b) => current = Some(b),
+                        ItemKind::Close(b) => current = tree.inline_boxes.get(b as usize).and_then(|b| b.parent),
+                        _ => {}
+                    }
+                    current
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Builds text items and decorations; holds the decoration chains and buffers reused between fragments.
+#[derive(Default)]
+pub(crate) struct TextPainter {
+    pub(crate) decos: Decorations,
+    glyphs: Vec<PlacedGlyph>,
+    lines: Vec<(Deco, Rgba)>,
+}
+
+impl TextPainter {
+    /// Paints text fragment `f` of `content`, whose owner's content box is `origin`: underlines and overlines, the
+    /// text, line-throughs. `chains` are the decorations of the owner (block part) and of the innermost inline box
+    /// around the text (inline part); `alpha` is the opacity of the inline boxes around it. Returns the bottom of
+    /// the fragment and of what was painted for it.
+    pub(crate) fn fragment(
+        &mut self,
+        list: &mut DisplayList,
+        content: &InlineContent,
+        origin: Rect,
+        f: &Fragment,
+        chains: [Chain; 2],
+        alpha: f32,
+    ) -> f32 {
+        let (x, top) = (clamp_len(origin.x + f.x), clamp_len(origin.y + f.y));
+        let mut bottom = clamp_len(top + f.height);
+        let FragKind::Text { item, ref glyphs, spacing } = f.kind else { return bottom };
+        let Some(ItemKind::Text { style, metrics, runs }) = content.items.get(item as usize).map(|i| &i.kind) else {
+            return bottom;
+        };
+        let size = font_size(style.inherited.font_size.0);
+        if style.inherited.visibility != Visibility::Visible || size <= 0.0 {
+            return bottom;
+        }
+        let (baseline, ascent) = (clamp_len(top + metrics.ascent), metrics.ascent);
+        let deco = |kind, color| Item::Decoration { kind, x, width: f.width, baseline, ascent, font_size: size, color };
+        self.collect(chains);
+        for &(kind, color) in self.lines.iter().filter(|l| l.0 != Deco::LineThrough) {
+            let n = list.items.len();
+            list.push(deco(kind, fade(color, alpha)));
+            if kind == Deco::Underline && list.items.len() > n {
+                bottom = bottom.max(underline_bottom(baseline, size));
+            }
+        }
+
+        let color = fade(style.inherited.color, alpha);
+        let all = content.runs.get(runs.start as usize..runs.end as usize).unwrap_or_default();
+        // The pen from the fragment's start; each run it touches becomes an item of its own.
+        let mut pen = 0.0f32;
+        let first = all.partition_point(|r| r.glyphs.end <= glyphs.start);
+        for run in &all[first..] {
+            let (lo, hi) = (run.glyphs.start.max(glyphs.start), run.glyphs.end.min(glyphs.end));
+            if lo >= glyphs.end {
+                break;
+            }
+            let Some(section) = content.glyphs.get(lo as usize..hi as usize) else { continue };
+            let width = self.place(&content.text, section, run.rtl, spacing);
+            list.push_text(clamp_len(x + pen), baseline, run.face, size, color, &self.glyphs);
+            pen = clamp_len(pen + width);
+        }
+
+        for &(kind, color) in self.lines.iter().filter(|l| l.0 == Deco::LineThrough) {
+            list.push(deco(kind, fade(color, alpha)));
+        }
+        bottom
+    }
+
+    /// Fills `self.glyphs` with `section` placed from 0, in visual order (reversed for right-to-left); `spacing` is
+    /// added after every space. Returns the section's width.
+    fn place(&mut self, text: &str, section: &[Glyph], rtl: bool, spacing: f32) -> f32 {
+        self.glyphs.clear();
+        let mut pen = 0.0f32;
+        // The same count as the line layout's for `text-align: justify`.
+        let space = |g: &Glyph| {
+            matches!(text.get(g.cluster as usize..).and_then(|s| s.chars().next()), Some(' ' | '\u{A0}'))
+        };
+        let mut step = |g: &Glyph| {
+            self.glyphs.push(PlacedGlyph { id: g.id, x: clamp_len(pen + g.x_offset), y: clamp_len(-g.y_offset) });
+            let extra = if spacing != 0.0 && space(g) { spacing } else { 0.0 };
+            pen = clamp_len(pen + g.advance + extra);
+        };
+        if rtl {
+            section.iter().rev().for_each(&mut step);
+        } else {
+            section.iter().for_each(&mut step);
+        }
+        pen
+    }
+
+    /// Sets `self.lines` to the lines of `chains`, each chain outermost first, every (line, color) once.
+    fn collect(&mut self, chains: [Chain; 2]) {
+        self.lines.clear();
+        for chain in chains {
+            let start = self.lines.len();
+            self.lines.extend(self.decos.iter(chain).map(|l| (l.kind, l.color)));
+            self.lines[start..].reverse();
+        }
+        let mut i = 0;
+        while i < self.lines.len() {
+            if self.lines[..i].contains(&self.lines[i]) {
+                self.lines.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+/// A usable font size, as in nexus-text: not finite or not positive → 0, at most [`MAX_FONT_SIZE`].
+fn font_size(v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 { v.min(MAX_FONT_SIZE) } else { 0.0 }
+}
+
+/// The bottom of an underline at `baseline` for font size `fs`, in px at scale 1 (the rasterizer's rule).
+fn underline_bottom(baseline: f32, fs: f32) -> f32 {
+    let t = (fs as f64 / 10.0).max(1.0);
+    clamp_len((baseline as f64 + (t / 2.0).ceil().max(1.0) + t.floor().max(1.0)) as f32)
+}

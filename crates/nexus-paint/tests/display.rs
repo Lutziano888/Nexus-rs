@@ -123,10 +123,17 @@ fn inline_boxes() {
     let borders: Vec<&String> = d.iter().filter(|l| l.starts_with("border")).collect();
     assert_eq!(borders.len(), 2, "{d:#?}");
     assert!(borders[0].contains(" 2,0,2,2 ") && borders[1].contains(" 2,2,2,0 "), "{d:#?}");
-    // Radii like a box on every fragment.
+    // Radii like a box, but square corners where a line cuts the box (Chrome: `box-decoration-break: slice`).
     let d = lines("<div style=\"width:60px\"><span style=\"border-radius:4px;background:#f00\">bbb ccc</span></div>");
     let rects: Vec<&String> = d.iter().filter(|l| l.starts_with("rect")).collect();
-    assert_eq!(rects, ["rect 0,0 30x10 #ff0000ff r=4", "rect 0,10 30x10 #ff0000ff r=4"], "{d:#?}");
+    let want = ["rect 0,0 30x10 #ff0000ff r=4:4,0:0,0:0,4:4", "rect 0,10 30x10 #ff0000ff r=0:0,4:4,4:4,0:0"];
+    assert_eq!(rects, want, "{d:#?}");
+    let d = lines("<span style=\"border-radius:4px;background:#f00\">ab</span>");
+    assert!(has_line(&d, "rect 0,0 20x10 #ff0000ff r=4"), "{d:#?}");
+    // The middle line of a span over three lines has neither edge.
+    let span = "<span style=\"border-radius:4px;background:#f00\">bbb ccc ddd</span>";
+    let d = lines(&format!("<div style=\"width:40px\">{span}</div>"));
+    assert!(has_line(&d, "rect 0,10 30x10 #ff0000ff"), "{d:#?}");
 }
 
 #[test]
