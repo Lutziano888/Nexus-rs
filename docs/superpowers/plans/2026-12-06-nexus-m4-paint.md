@@ -136,7 +136,7 @@ corpus/BASELINE.md                     (T12) Abschnitt M4
 ### Task 1: Testschrift mit Umrissen, swash, Schriftdaten
 
 **Files:**
-- Modify: `Cargo.toml` (Workspace-Abhängigkeiten `swash`, `tiny-skia`; `[profile.dev.package.<name>] opt-level = 2` für tiny-skia, tiny-skia-path, swash, skrifa, read-fonts, zeno), `crates/nexus-text/Cargo.toml` (swash), `crates/nexus-text/src/testfont.rs`, `crates/nexus-text/src/fonts.rs`
+- Modify: `Cargo.toml` (Workspace-Abhängigkeit `swash`; `[profile.dev.package.<name>] opt-level = 2` für swash, skrifa, read-fonts, zeno; die Einträge für tiny-skia folgen in Task 3, sonst warnt cargo „did not match any packages“), `crates/nexus-text/Cargo.toml` (swash), `crates/nexus-text/src/testfont.rs`, `crates/nexus-text/src/fonts.rs`
 - Test: `crates/nexus-text/tests/fonts.rs`
 
 **Interfaces:**
@@ -258,12 +258,12 @@ git commit -m "feat(text): glyph cache with subpixel offsets, color glyphs and b
 ### Task 3: `nexus-paint` – Display-Liste und Rasterung von Flächen und Rahmen
 
 **Files:**
-- Create: `crates/nexus-paint/Cargo.toml`, `src/lib.rs`, `src/list.rs`, `src/raster.rs`, `src/border.rs`, `src/path.rs`
-- Modify: `Cargo.toml` (`nexus-paint`-Pfad)
+- Create: `crates/nexus-paint/Cargo.toml` (nexus-css, nexus-layout, nexus-text, tiny-skia), `src/lib.rs`, `src/list.rs`, `src/raster.rs`, `src/border.rs`, `src/path.rs`
+- Modify: `Cargo.toml` (`nexus-paint`-Pfad, Workspace-Abhängigkeit `tiny-skia`, `[profile.dev.package.<name>] opt-level = 2` für tiny-skia und tiny-skia-path). Der Download von tiny-skia ist durch die Erlaubnis aus Task 1 gedeckt.
 - Test: `crates/nexus-paint/tests/common/mod.rs`, `tests/raster.rs`
 
 **Interfaces:**
-- Consumes: `nexus_layout::Rect`, `nexus_css::{Rgba, BorderStyle}`, `nexus_text::{Fonts, FaceId, GlyphCache}`.
+- Consumes: `nexus_layout::Rect`, `nexus_css::{Rgba, BorderStyle}`, `nexus_text::{Fonts, FaceId, GlyphCache}`, `Fonts::face_name(FaceId) -> &str` (PostScript-Name, gibt es schon; für `dump`).
 - Produces (in `list.rs`, alles `pub`):
   - `pub struct DisplayList { pub canvas: Rgba, pub items: Vec<Item>, pub bounds: Vec<Rect>, pub glyphs: Vec<PlacedGlyph>, pub extent: Rect }` (`bounds[i]` = Malbereich von `items[i]` in CSS-px, für das Culling; `extent` = Dokumentgröße, Task 6 füllt sie).
   - `pub enum Item { Rect { rect: Rect, color: Rgba, radii: Radii }, Border { rect: Rect, widths: [f32; 4], styles: [BorderStyle; 4], colors: [Rgba; 4], radii: Radii }, Text { x: f32, y: f32, face: FaceId, size: f32, color: Rgba, glyphs: Range<u32> }, Decoration { kind: Deco, x: f32, width: f32, baseline: f32, ascent: f32, font_size: f32, color: Rgba }, PushOpacity { alpha: f32, end: u32 }, PopOpacity }` (`Text.x/y` = Ursprung auf der Grundlinie; `end` = Index des passenden `PopOpacity`).
@@ -371,7 +371,7 @@ Regeln:
        (11,13), (18,19), (21,15) schwarz; (10,15), (19,15), (11,12), (11,20) weiß */
 }
 #[test] fn subpixel_text_position() { /* x = 10.25: (11,15) zwischen 40 und 90 (Deckung ≈ 0.75), (19,15) zwischen 170 und 215 */ }
-#[test] fn text_scales_with_hidpi() { /* Skalierung 2, wie oben: (22,26) und (37,39) schwarz; (21,30), (38,30) und (22,25) weiß */ }
+#[test] fn text_scales_with_hidpi() { /* Skalierung 2, Pixmap 120 × 60, sonst wie oben: (22,26) und (37,39) schwarz; (21,30), (38,30) und (22,25) weiß */ }
 #[test] fn text_color_alpha_blends() { /* Farbe (0,0,0,128): (11,15) = 127 ± 1 */ }
 #[test] fn underline_geometry() {
     /* Unterstreichung x 0, Breite 30, Grundlinie 8, asc 8, fs 10 → Zeile 9 schwarz (x 0–29), Zeilen 8 und 10 weiß;
@@ -477,7 +477,7 @@ git commit -m "feat(paint): frame with scroll-by-shift band rendering, xrgb and 
 
 **Files:**
 - Create: `crates/nexus-paint/src/build.rs`
-- Modify: `crates/nexus-paint/Cargo.toml` (nexus-dom, nexus-css, nexus-layout), `src/lib.rs`, `tests/common/mod.rs`; `crates/nexus-layout/src/tree.rs`, `src/inline.rs`, `src/dump.rs` (alle CRLF)
+- Modify: `crates/nexus-paint/Cargo.toml` (nexus-dom), `src/lib.rs`, `tests/common/mod.rs`; `crates/nexus-layout/src/tree.rs`, `src/inline.rs`, `src/dump.rs` (alle CRLF)
 - Test: `crates/nexus-paint/tests/display.rs`, `crates/nexus-layout/tests/inline.rs`
 
 **Interfaces:**
@@ -520,7 +520,7 @@ Regeln:
 }
 #[test] fn block_backgrounds_before_inline_content() {
     /* <div style="height:10px">a</div><div style="margin-top:-10px;height:10px;background:#f00"></div>
-       → die rect-Zeile steht vor jeder text-Zeile (Text erscheint in Task 7; bis dahin: rect vorhanden) */
+       → die rect-Zeile ist vorhanden (die Reihenfolge zum Text prüft Task 7, `block_backgrounds_under_text`) */
 }
 #[test] fn positioned_boxes_paint_last_in_tree_order() {
     /* <div style="height:10px;background:#f00;position:relative"></div><div style="height:10px;margin-top:-10px;background:#00f"></div>
@@ -616,6 +616,12 @@ Regeln:
 #[test] fn aligned_and_atomic_text() {
     /* <div style="width:100px;text-align:center">ab</div> → "text 40,8 …";
        <div>a<span style="display:inline-block">b</span></div> → "text 10,8 Test-Regular 10 #000000ff [67@0]" */
+}
+#[test] fn block_backgrounds_under_text() {
+    /* <div style="height:10px">a</div><div style="margin-top:-10px;height:10px;background:#f00"></div>
+       → "rect 0,0 800x10 #ff0000ff" steht vor "text 0,8 Test-Regular 10 #000000ff [66@0]";
+       <div style="position:relative;height:10px;background:#f00"></div><div style="margin-top:-10px">a</div>
+       → die text-Zeile steht vor der rect-Zeile */
 }
 #[test] fn decorations_and_order() {
     /* <div style="text-decoration:underline">ab</div> → "underline 0,8 20 asc=8 fs=10 #000000ff" vor der text-Zeile;
@@ -864,7 +870,7 @@ git commit -m "test(corpus): chrome pixel probe for decorations, borders, radii 
 
 - [ ] **Step 1: Erlaubnis für den Seiten-Download einholen, dann holen**
 
-Den Nutzer fragen. Danach: `powershell -ExecutionPolicy Bypass -File corpus/fetch.ps1 -Only blog-post`
+Den Nutzer fragen. Danach: `powershell -ExecutionPolicy Bypass -File corpus/fetch.ps1 -Only blog-post`. Liefert die URL 404, den neuesten Release-Beitrag von `https://blog.rust-lang.org/releases/` nehmen und das in `BASELINE.md` vermerken.
 Expected: `corpus/blog-post/index.html`, `css/*.css`, `resources.txt`, `url.txt`, `content-type.txt`; die anderen Korpus-Ordner unverändert (`git status` zeigt dort nichts)
 
 - [ ] **Step 2: Vergleichsbilder erzeugen**
