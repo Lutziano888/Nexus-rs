@@ -165,6 +165,14 @@ fn dashed_and_dotted_sides() {
     assert_eq!(runs[0].0, 0);
     assert_eq!(runs[11].0, 42);
 
+    // Square dots sit on whole pixels (Chrome: starts 0, 3, 7, 11, ...): no partly covered pixels.
+    for x in 0..44 {
+        let v = px(&p, x, 0);
+        assert!(v == BLACK_PX || v == WHITE_PX, "x {x}: {v:?}");
+    }
+    let starts: Vec<u32> = runs.iter().map(|r| r.0).collect();
+    assert_eq!(&starts[..4], &[0, 3, 7, 11], "{starts:?}");
+
     // Round dots from 3 px on: the middle of each dot is dark, the corners of its square are light.
     let p = draw(&list(vec![border(rect(0.0, 0.0, 60.0, 30.0), 6.0, BorderStyle::Dotted, BLACK)]), 70, 40, 0, 1.0);
     assert_eq!(px(&p, 13, 3), BLACK_PX);

@@ -242,6 +242,26 @@ fn dashes(kind: Kind, w: f64, len: f64) -> Option<(f64, f64, f64)> {
     (n >= 2.0 && gap > 0.0).then_some((d + gap, d, n))
 }
 
+/// Start of dash `k` (of `n`) along a side. Square dots (dotted, under 3 px) sit on whole pixels
+/// like Chrome's, so they stay crisp: whole gaps, and the leftover pixels go one each to the gaps
+/// in the middle, so the gaps at both ends stay the narrowest. Everything else keeps its
+/// fractional position.
+fn dot_start(kind: Kind, w: f64, o0: f64, k: f64, step: f64, n: f64, d: f64) -> f64 {
+    let plain = o0 + k * step;
+    if kind != Kind::Dotted || round_dots(kind, w) || n < 2.0 {
+        return plain;
+    }
+    let (gaps, gap) = (n - 1.0, step - d);
+    let total = (gap * gaps).round();
+    if (gap * gaps - total).abs() > 1e-3 || total < 0.0 {
+        return o0 + (k * step + 1e-6).floor();
+    }
+    let whole = (gap + 1e-9).floor();
+    let extra = (total - whole * gaps).clamp(0.0, gaps);
+    let first = ((gaps - extra) / 2.0).floor();
+    o0 + k * (d + whole) + (k - first).clamp(0.0, extra)
+}
+
 fn round_dots(kind: Kind, w: f64) -> bool {
     kind == Kind::Dotted && w >= 3.0
 }
@@ -303,7 +323,7 @@ fn sides_square(pm: &mut PixmapMut<'_>, sc: &mut Scratch, b: &Single, i: [i64; 4
         let (skip0, skip1) = (shared(lo), shared(hi));
         let (mut k, k1) = side.visible(&win, step, d, n);
         while k <= k1 {
-            let a = side.o0 + k * step;
+            let a = dot_start(b.kind[s], w, side.o0, k, step, n, d);
             if round_dots(b.kind[s], w) {
                 if (k == 0.0 && skip0) || (k == n - 1.0 && skip1) {
                     k += 1.0;
@@ -433,7 +453,7 @@ fn sides_rounded(pm: &mut PixmapMut<'_>, sc: &mut Scratch, b: &Single, i: [i64; 
         sc.shape.clear();
         let (mut k, k1) = side.visible(&win, step, d, n);
         while k <= k1 {
-            let a = side.o0 + k * step;
+            let a = dot_start(b.kind[s], w, side.o0, k, step, n, d);
             if round_dots(b.kind[s], w) {
                 let (x, y) = side.pt(a + d / 2.0, (side.out + side.inn) / 2.0);
                 sc.poly.clear();
