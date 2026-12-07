@@ -232,7 +232,8 @@ pub fn open_file(path: &Path, device: &Device) -> Result<OpenedFile, String> {
         return Err("not an HTML/text file".into());
     }
     let dir = path.parent().unwrap_or(Path::new("."));
-    let (loader, base, content_type): (Box<dyn ResourceLoader>, Option<Url>, Option<String>) = match CorpusLoader::open(dir) {
+    type Loaded = (Box<dyn ResourceLoader>, Option<Url>, Option<String>);
+    let (loader, base, content_type): Loaded = match CorpusLoader::open(dir) {
         Some((loader, base)) => {
             let ct = std::fs::read_to_string(dir.join("content-type.txt")).ok().map(|s| s.trim().to_owned());
             (Box::new(loader), Some(base), ct.filter(|s| !s.is_empty()))
@@ -275,13 +276,19 @@ fn decode_css(bytes: &[u8]) -> String {
 }
 
 /// `<style>` and `<link rel=stylesheet>` in document order, with imports first.
-fn collect_stylesheets(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader, device: &Device) -> Vec<Stylesheet> {
+fn collect_stylesheets(
+    doc: &Document,
+    base: Option<&Url>,
+    loader: &dyn ResourceLoader,
+    device: &Device,
+) -> Vec<Stylesheet> {
     let mut out = Vec::new();
     let mut imports = Imports { chain: Vec::new(), sheets: 0 };
     for el in doc.descendants(doc.root()) {
         match doc.local_name(el) {
             Some("style") => {
-                let is_css = doc.attr(el, "type").is_none_or(|t| t.is_empty() || t.trim().eq_ignore_ascii_case("text/css"));
+                let is_css =
+                    doc.attr(el, "type").is_none_or(|t| t.is_empty() || t.trim().eq_ignore_ascii_case("text/css"));
                 if is_css && media_matches(doc, el, device) {
                     add_sheet(&doc.text_content(el), base, loader, device, 0, &mut imports, &mut out);
                 }
@@ -292,7 +299,8 @@ fn collect_stylesheets(doc: &Document, base: Option<&Url>, loader: &dyn Resource
                 if !has("stylesheet") || has("alternate") || !media_matches(doc, el, device) {
                     continue;
                 }
-                let Some(url) = doc.attr(el, "href").filter(|h| !h.trim().is_empty()).and_then(|h| resolve(base, h)) else {
+                let href = doc.attr(el, "href").filter(|h| !h.trim().is_empty());
+                let Some(url) = href.and_then(|h| resolve(base, h)) else {
                     continue;
                 };
                 if let Some(bytes) = loader.load(&url) {

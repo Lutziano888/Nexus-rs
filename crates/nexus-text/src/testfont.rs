@@ -24,7 +24,7 @@ pub fn test() -> &'static [u8] {
     FONT.get_or_init(|| build("Test", "Test-Regular", 400, false, TEST_RANGES, 1.0))
 }
 
-/// "Test" / "Test-Bold": like [`test`], weight 700.
+/// "Test" / "Test-Bold": like [`test()`], weight 700.
 pub fn test_bold() -> &'static [u8] {
     static FONT: OnceLock<Vec<u8>> = OnceLock::new();
     FONT.get_or_init(|| build("Test", "Test-Bold", 700, false, TEST_RANGES, 1.0))

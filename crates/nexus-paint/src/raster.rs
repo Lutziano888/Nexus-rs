@@ -31,7 +31,7 @@ pub fn snap(v: f32, scale: f32) -> i32 {
 
 /// Paints `list` from device row `top` on: row 0 of `target` is document row `top` at `scale`.
 /// The canvas color is not painted (the caller does that). Groups get a transparent layer the size
-/// of `target` (at most [`MAX_LAYERS`] at a time), composited with the group's alpha at the end.
+/// of `target` (at most 8 at a time), composited with the group's alpha at the end.
 pub fn render(
     list: &DisplayList,
     target: &mut PixmapMut<'_>,

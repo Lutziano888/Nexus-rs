@@ -49,28 +49,23 @@ fn parse_args() -> Result<Args, String> {
             "--layout" => args.layout = true,
             "--rects" => args.rects = true,
             "--bench-scroll" => args.bench_scroll = true,
-            "--png" => args.png = Some(it.next().ok_or_else(|| format!("--png needs a file
-{USAGE}"))?),
+            "--png" => args.png = Some(it.next().ok_or_else(|| format!("--png needs a file\n{USAGE}"))?),
             "--scale" => {
-                let v = it.next().ok_or_else(|| format!("--scale needs a number
-{USAGE}"))?;
+                let v = it.next().ok_or_else(|| format!("--scale needs a number\n{USAGE}"))?;
                 args.scale = match v.parse::<f32>() {
                     Ok(s) if s.is_finite() && (0.25..=4.0).contains(&s) => s,
                     _ => return Err(format!("--scale must be a number from 0.25 to 4, got {v}")),
                 };
             }
             "--scroll" => {
-                let v = it.next().ok_or_else(|| format!("--scroll needs a number
-{USAGE}"))?;
+                let v = it.next().ok_or_else(|| format!("--scroll needs a number\n{USAGE}"))?;
                 args.scroll = match v.parse::<f32>() {
                     Ok(s) if s.is_finite() => s,
                     _ => return Err(format!("--scroll must be a finite number of CSS px, got {v}")),
                 };
             }
-            s if s.starts_with("--") => return Err(format!("unknown option {s}
-{USAGE}")),
-            _ if path.is_some() => return Err(format!("more than one file given
-{USAGE}")),
+            s if s.starts_with("--") => return Err(format!("unknown option {s}\n{USAGE}")),
+            _ if path.is_some() => return Err(format!("more than one file given\n{USAGE}")),
             _ => path = Some(a),
         }
     }

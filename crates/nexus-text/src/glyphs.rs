@@ -168,7 +168,8 @@ impl GlyphCache {
     /// Drops the oldest entries (never `keep`) until at most 3/4 of the budget is used.
     fn evict(&mut self, keep: Key) {
         let target = self.budget / 4 * 3;
-        let mut order: Vec<(u64, Key)> = self.entries.iter().filter(|(k, _)| **k != keep).map(|(k, e)| (e.stamp, *k)).collect();
+        let mut order: Vec<(u64, Key)> =
+            self.entries.iter().filter(|(k, _)| **k != keep).map(|(k, e)| (e.stamp, *k)).collect();
         order.sort_unstable_by_key(|&(stamp, _)| stamp);
         for (_, k) in order {
             if self.bytes <= target {
