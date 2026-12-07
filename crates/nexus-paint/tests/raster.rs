@@ -404,7 +404,7 @@ fn list_discards_and_bounds() {
     assert_eq!(l.bounds[0], rect(5.0, 33_554_428.0, 10.0, 33_554_428.0));
     let glyphs = [PlacedGlyph { id: 66, x: 0.0, y: 0.0 }, PlacedGlyph { id: 67, x: 10.0, y: -2.0 }];
     l.push_text(20.0, 100.0, face, 10.0, BLACK, &glyphs);
-    assert_eq!(l.bounds[1], rect(10.0, 78.0, 30.0, 32.0));
+    assert_eq!(l.bounds[1], rect(0.0, 78.0, 50.0, 32.0));
     assert_eq!(l.glyphs.len(), 2);
     let deco = Item::Decoration {
         kind: Deco::Underline,
@@ -416,7 +416,7 @@ fn list_discards_and_bounds() {
         color: BLACK,
     };
     l.push(deco);
-    assert_eq!(l.bounds[2], rect(3.0, 40.0, 20.0, 20.0));
+    assert_eq!(l.bounds[2], rect(3.0, 37.0, 20.0, 25.0));
 
     let outer = l.push_opacity(0.5);
     l.push(fill(rect(0.0, 200.0, 10.0, 10.0), BLACK));

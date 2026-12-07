@@ -54,7 +54,11 @@ pub struct DisplayList {
     /// The canvas color; the rasterizer's caller paints it under everything.
     pub canvas: Rgba,
     pub items: Vec<Item>,
-    /// `bounds[i]`: where `items[i]` may paint, in px; used to skip items outside a band.
+    /// `bounds[i]`: where `items[i]` may paint, in px. Contract: every pixel the rasterizer paints for the item
+    /// lies inside, at any scale up to 4 (to within the 2 px margin of a group's layer). Band culling skips items
+    /// whose bounds miss the band, and a group copies out of its layer, and clears, only the union of its items'
+    /// bounds: a pixel outside them vanishes or is left behind for a later group. A group's bounds are the union of
+    /// its items'; push and pop markers are everywhere.
     pub bounds: Vec<Rect>,
     pub glyphs: Vec<PlacedGlyph>,
     /// The document size.
@@ -133,7 +137,8 @@ impl DisplayList {
                     (x0, x1) = (x0.min(g.x), x1.max(g.x));
                     (y0, y1) = (y0.min(g.y), y1.max(g.y));
                 }
-                let b = ltrb(x + x0 - size, y + y0 - 2.0 * size, x + x1 + size, y + y1 + size);
+                // The margins of `Raster::text`'s `near` test: a glyph it paints is inside.
+                let b = ltrb(x + x0 - 2.0 * size, y + y0 - 2.0 * size, x + x1 + 2.0 * size, y + y1 + size);
                 (Item::Text { x, y, face, size, color, glyphs }, clamp_rect(b))
             }
             Item::Decoration { kind, x, width, baseline, ascent, font_size, color } => {
@@ -142,7 +147,11 @@ impl DisplayList {
                 if width <= 0.0 || color.a == 0 {
                     return;
                 }
-                let b = clamp_rect(Rect { x, y: baseline - font_size, width, height: 2.0 * font_size });
+                // The overline starts at baseline - ascent - thickness, thickness <= max(1, font_size / 10):
+                // above `baseline - font_size` for an ascent above the font size. The underline ends
+                // below the baseline by at most font_size / 5 + 2.
+                let top = baseline - (font_size.max(ascent) + font_size / 10.0 + 2.0);
+                let b = clamp_rect(ltrb(x, top, x + width, baseline + font_size + 2.0));
                 (Item::Decoration { kind, x, width, baseline, ascent, font_size, color }, b)
             }
             Item::PushOpacity { alpha, end } => (Item::PushOpacity { alpha: clamp_alpha(alpha), end }, EVERYWHERE),
