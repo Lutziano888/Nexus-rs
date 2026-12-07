@@ -201,3 +201,28 @@ fn bench_scroll_prints_frame_times() {
     let line = s.lines().find(|l| l.starts_with("bench frames=")).unwrap_or_else(|| panic!("{s}"));
     assert!(line.contains(" max_ms=") && line.contains(" median_ms=") && line.contains(" full_ms="), "{line}");
 }
+
+#[test]
+fn takes_a_url() {
+    use nexus_net::{Reply, TestServer};
+    let server = TestServer::start(|_| Reply::Normal {
+        status: 200,
+        headers: vec![("content-type".to_string(), "text/html".to_string())],
+        body: b"<p>hi".to_vec(),
+    });
+    let out = run(&[server.url("/").as_str(), "--dump"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.starts_with("#document\n"), "{s}");
+    assert!(s.contains("\"hi\""), "{s}");
+}
+
+#[test]
+fn unreachable_url_is_error() {
+    let server = nexus_net::TestServer::start(|_| nexus_net::Reply::Silent);
+    let url = server.url("/");
+    drop(server);
+    let out = run(&[url.as_str()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).starts_with("error: Keine Verbindung zum Server."), "{}", stderr(&out));
+}

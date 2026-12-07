@@ -1,5 +1,5 @@
-//! nexus-shot: loads an HTML file without a window, computes its styles, lays it out, paints
-//! one frame and reports statistics. Optionally writes the frame as PNG or benchmarks scrolling.
+//! nexus-shot: loads an HTML file or an `http(s)` URL without a window, computes its styles, lays it
+//! out, paints one frame and reports statistics. Optionally writes the frame as PNG or benchmarks scrolling.
 //!
 //! If `url.txt` and `resources.txt` lie next to the file (a saved corpus page), linked
 //! stylesheets are loaded from there and `content-type.txt` is honored.
@@ -10,11 +10,14 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use nexus_css::{ua_stylesheet, Device};
-use nexus_engine::{open_file, Page};
+use nexus_engine::{load_target, open_file, Client, Page, Target, Url};
 use nexus_paint::Frame;
 use nexus_text::{Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
 
-const USAGE: &str = "usage: nexus-shot <file.html> [--dump] [--styles] [--layout] [--rects] [--png <file>] [--scale <s>] [--scroll <css-px>] [--bench-scroll]";
+const USAGE: &str = concat!(
+    "usage: nexus-shot <file.html|url> [--dump] [--styles] [--layout] [--rects] [--png <file>] [--scale <s>]",
+    " [--scroll <css-px>] [--bench-scroll]"
+);
 
 struct Args {
     path: String,
@@ -149,12 +152,24 @@ fn bench_scroll(page: &Page, frame: &mut Frame, fonts: &Fonts, glyphs: &mut Glyp
     println!("bench frames={frames} median_ms={median_ms:.2} max_ms={max:.2} full_ms={:.2}", median(&mut full));
 }
 
+/// Loads `arg`: an `http(s)` URL over the network, anything else as a file.
+fn open(arg: &str) -> Result<(Page, &'static str), String> {
+    if arg.starts_with("http://") || arg.starts_with("https://") {
+        let mut url = Url::parse(arg).map_err(|e| format!("invalid URL {arg}: {e}"))?;
+        url.set_fragment(None);
+        let loaded = load_target(&Target::Url(url), &Device::DESKTOP, &Client::new())
+            .map_err(|e| format!("{} ({})", e.message, e.url))?;
+        return Ok((loaded.page, loaded.encoding));
+    }
+    let opened = open_file(Path::new(arg), &Device::DESKTOP)?;
+    Ok((opened.page, opened.encoding))
+}
+
 fn run(start: Instant) -> Result<(), String> {
     // The font scan runs in the background while the page loads.
     let mut fonts = Fonts::system();
     let args = parse_args()?;
-    let opened = open_file(Path::new(&args.path), &Device::DESKTOP)?;
-    let (mut page, encoding) = (opened.page, opened.encoding);
+    let (mut page, encoding) = open(&args.path)?;
 
     let t = Instant::now();
     fonts.ready();

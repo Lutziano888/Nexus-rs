@@ -14,7 +14,10 @@ use nexus_paint::{build_display_list, DisplayList};
 use nexus_text::Fonts;
 pub use url::Url;
 
+mod load;
 mod scroll;
+pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
+pub use nexus_net::Client;
 pub use scroll::Scroll;
 
 /// `@import` nesting deeper than this is ignored.
@@ -86,6 +89,8 @@ impl ResourceLoader for CorpusLoader {
 /// [`Page::layout`] runs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Timings {
+    /// Fetching the HTML over the network (0 for files).
+    pub net_ms: f64,
     pub parse_ms: f64,
     pub css_ms: f64,
     pub style_ms: f64,
@@ -114,6 +119,8 @@ pub struct Page {
     pub display: Option<DisplayList>,
     /// How often [`Page::layout`] has run.
     pub layout_count: u32,
+    /// The document base URL (the first `<base href>`, else the page URL), for resolving links.
+    pub base: Option<Url>,
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -151,6 +158,7 @@ impl Page {
             device: *device,
             display: None,
             layout_count: 0,
+            base,
         }
     }
 
@@ -227,16 +235,33 @@ fn looks_binary(bytes: &[u8]) -> bool {
         .any(|&b| matches!(b, 0x00..=0x08 | 0x0B | 0x0E..=0x1A | 0x1C..=0x1F))
 }
 
+/// Why a file could not be opened as a page.
+enum FileError {
+    Unreadable(std::io::Error),
+    Binary,
+}
+
 /// Loads the HTML file at `path`. If `url.txt` and `resources.txt` lie next to it (a saved corpus
 /// page), linked stylesheets are loaded from there and `content-type.txt` is honored.
 pub fn open_file(path: &Path, device: &Device) -> Result<OpenedFile, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let file_url = std::path::absolute(path).ok().and_then(|p| Url::from_file_path(p).ok());
+    match open_path(path, file_url.as_ref(), device) {
+        Ok((opened, _)) => Ok(opened),
+        Err(FileError::Unreadable(e)) => Err(format!("cannot read {}: {e}", path.display())),
+        Err(FileError::Binary) => Err("not an HTML/text file".into()),
+    }
+}
+
+/// [`open_file`] with `file_url` as the page URL of a plain file; also returns the URL from `url.txt` of a
+/// corpus page.
+fn open_path(path: &Path, file_url: Option<&Url>, device: &Device) -> Result<(OpenedFile, Option<Url>), FileError> {
+    let bytes = std::fs::read(path).map_err(FileError::Unreadable)?;
     if looks_binary(&bytes) {
-        return Err("not an HTML/text file".into());
+        return Err(FileError::Binary);
     }
     let dir = path.parent().unwrap_or(Path::new("."));
-    type Loaded = (Box<dyn ResourceLoader>, Option<Url>, Option<String>);
-    let (loader, base, content_type): Loaded = match CorpusLoader::open(dir) {
+    type Source = (Box<dyn ResourceLoader>, Option<Url>, Option<String>);
+    let (loader, corpus_url, content_type): Source = match CorpusLoader::open(dir) {
         Some((loader, base)) => {
             let ct = std::fs::read_to_string(dir.join("content-type.txt")).ok().map(|s| s.trim().to_owned());
             (Box::new(loader), Some(base), ct.filter(|s| !s.is_empty()))
@@ -244,8 +269,9 @@ pub fn open_file(path: &Path, device: &Device) -> Result<OpenedFile, String> {
         None => (Box::new(NoLoader), None, None),
     };
     let encoding = nexus_dom::decode_html(&bytes, content_type.as_deref()).encoding.name();
-    let page = Page::load(&bytes, content_type.as_deref(), base.as_ref(), loader.as_ref(), device);
-    Ok(OpenedFile { page, encoding })
+    let page_url = corpus_url.as_ref().or(file_url);
+    let page = Page::load(&bytes, content_type.as_deref(), page_url, loader.as_ref(), device);
+    Ok((OpenedFile { page, encoding }, corpus_url))
 }
 
 /// The document base URL: the first `<base href>`, resolved against the page URL.
