@@ -10,7 +10,7 @@ use nexus_css::{
 };
 use nexus_dom::{parse_html_bytes, Document, NodeId};
 use nexus_layout::{build_box_tree, layout, BoxTree};
-use nexus_paint::{build_display_list, DisplayList};
+use nexus_paint::{build_display_list, element_top, hit_test, DisplayList};
 use nexus_text::Fonts;
 pub use url::Url;
 
@@ -208,6 +208,66 @@ impl Page {
     pub fn content_height(&self) -> f32 {
         self.display.as_ref().map_or(0.0, |d| d.extent.height)
     }
+
+    /// The target of the link at (`x`, `y`) (document coordinates in CSS px): of the first `a` or `area` with an
+    /// `href` at or above the element hit there, resolved against [`Page::base`]. `None` before [`Page::layout`],
+    /// without such a link, for an empty `href` or one that does not resolve. Any scheme is returned.
+    pub fn link_at(&self, x: f32, y: f32) -> Option<Url> {
+        let tree = self.boxes.as_ref()?;
+        let d = &self.doc;
+        let hit = hit_test(tree, x, y)?;
+        let link = std::iter::successors(Some(hit), |&n| d.parent_element(n))
+            .find(|&n| matches!(d.local_name(n), Some("a" | "area")) && d.attr(n, "href").is_some())?;
+        let href = d.attr(link, "href")?.trim();
+        if href.is_empty() {
+            return None;
+        }
+        resolve(self.base.as_ref(), href)
+    }
+
+    /// The top (document coordinates in CSS px) of the target of `#fragment` (without the `#`): the fragment is
+    /// percent-decoded (UTF-8, invalid bytes replaced); the first element with that `id`, else the first `a` with
+    /// that `name` (`None` if it has no box). Without such an element: 0 for an empty fragment or `top` (any case),
+    /// else `None`. Always `None` before [`Page::layout`].
+    pub fn anchor_top(&self, fragment: &str) -> Option<f32> {
+        let tree = self.boxes.as_ref()?;
+        let name = percent_decode(fragment);
+        if !name.is_empty() {
+            let d = &self.doc;
+            let target = d
+                .descendants(d.root())
+                .find(|&n| d.attr(n, "id") == Some(&name))
+                .or_else(|| {
+                    d.descendants(d.root()).find(|&n| d.local_name(n) == Some("a") && d.attr(n, "name") == Some(&name))
+                });
+            if let Some(n) = target {
+                return element_top(tree, n);
+            }
+        }
+        (name.is_empty() || name.eq_ignore_ascii_case("top")).then_some(0.0)
+    }
+}
+
+/// `s` with every `%` and two hex digits replaced by that byte, as UTF-8 (invalid sequences become U+FFFD); a `%`
+/// without two hex digits stays as it is.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |k: usize| bytes.get(k).and_then(|&b| (b as char).to_digit(16));
+        match (bytes[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Computed styles of `doc` with the UA sheet followed by the author sheets.

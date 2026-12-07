@@ -104,21 +104,21 @@ impl Decorations {
 
 /// Per inline formatting context and item: the innermost inline box the item is in.
 pub(crate) fn item_boxes(tree: &BoxTree) -> Vec<Vec<Option<u32>>> {
-    tree.inlines
+    tree.inlines.iter().map(|ifc| ifc_item_boxes(tree, ifc)).collect()
+}
+
+/// Per item of `ifc`: the innermost inline box the item is in.
+pub(crate) fn ifc_item_boxes(tree: &BoxTree, ifc: &InlineContent) -> Vec<Option<u32>> {
+    let mut current = ifc.carried;
+    ifc.items
         .iter()
-        .map(|ifc| {
-            let mut current = ifc.carried;
-            ifc.items
-                .iter()
-                .map(|item| {
-                    match item.kind {
-                        ItemKind::Open(b) => current = Some(b),
-                        ItemKind::Close(b) => current = tree.inline_boxes.get(b as usize).and_then(|b| b.parent),
-                        _ => {}
-                    }
-                    current
-                })
-                .collect()
+        .map(|item| {
+            match item.kind {
+                ItemKind::Open(b) => current = Some(b),
+                ItemKind::Close(b) => current = tree.inline_boxes.get(b as usize).and_then(|b| b.parent),
+                _ => {}
+            }
+            current
         })
         .collect()
 }

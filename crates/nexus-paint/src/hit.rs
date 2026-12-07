@@ -1,0 +1,308 @@
+//! Hit testing: the element painted last at a point, in the paint order of the display list (see
+//! [`crate::build_display_list`]); and the top of an element, for scrolling to it. Without recursion: a work stack
+//! of [`Task`]s like the display list builder's.
+
+use std::collections::HashSet;
+
+use nexus_css::Visibility;
+use nexus_dom::NodeId;
+use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
+
+use crate::build::{box_alpha, children, deferred, inline_alpha, own_context};
+use crate::text::{block_inlines, ifc_item_boxes};
+
+/// The nearest element at or above a box.
+type Elem = Option<NodeId>;
+
+/// The element painted last at (`x`, `y`) (page coordinates in CSS px) of `tree` (laid out), in paint order: the
+/// backgrounds and borders of the block boxes in flow, then the inline content in flow (inline boxes and text),
+/// then the positioned boxes and those with `opacity` < 1 in tree order, each whole. Text counts for the innermost
+/// inline box it is in, else for the owner of its line; anonymous boxes and pseudo-elements count for the nearest
+/// element above. Boxes with `visibility` other than `visible` are not hit; boxes with `opacity: 0` are (as in
+/// browsers). `None` outside every box or for a point that is not finite.
+pub fn hit_test(tree: &BoxTree, x: f32, y: f32) -> Option<NodeId> {
+    let root = tree.root?;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    let inline_alpha = inline_alpha(tree);
+    let block_inlines = block_inlines(tree);
+    let mut hit = Hit {
+        tree,
+        x,
+        y,
+        alpha: box_alpha(tree, &inline_alpha, &block_inlines),
+        item_boxes: None,
+        found: None,
+        work: Vec::new(),
+        contexts: Vec::new(),
+    };
+    hit.work.push(Task::Context(root, node(tree.get(root).source)));
+    hit.run();
+    hit.found
+}
+
+/// A step of the walk in paint order; the tasks of [`crate::build`] with the element of the box instead of its
+/// decorations.
+enum Task {
+    Context(BoxId, Elem),
+    Backgrounds(BoxId, Elem),
+    Content(BoxId, Elem),
+    Frags { owner: BoxId, ifc: u32, next: u32, elem: Elem },
+    Deferred,
+}
+
+struct Hit<'a> {
+    tree: &'a BoxTree,
+    x: f32,
+    y: f32,
+    /// Per box: its alpha for deferring, as in the display list builder.
+    alpha: Vec<f32>,
+    /// The innermost inline box of every item of one inline formatting context, made when a text in it is hit.
+    item_boxes: Option<(u32, Vec<Option<u32>>)>,
+    /// The element of the last box, inline box or text at the point.
+    found: Elem,
+    work: Vec<Task>,
+    /// Per open stacking context: its deferred boxes still to walk, the next one last.
+    contexts: Vec<Vec<(BoxId, Elem)>>,
+}
+
+impl Hit<'_> {
+    fn run(&mut self) {
+        while let Some(task) = self.work.pop() {
+            match task {
+                Task::Context(id, elem) => self.context(id, elem),
+                Task::Backgrounds(id, elem) => self.backgrounds(id, elem),
+                Task::Content(id, elem) => self.content(id, elem),
+                Task::Frags { owner, ifc, next, elem } => self.frags(owner, ifc, next, elem),
+                Task::Deferred => self.deferred(),
+            }
+        }
+    }
+
+    /// Like the builder's, but also for `opacity: 0`: such boxes are hit though not painted.
+    fn context(&mut self, id: BoxId, elem: Elem) {
+        let mut waiting = self.positioned(id, elem);
+        waiting.reverse();
+        self.contexts.push(waiting);
+        self.work.extend([Task::Deferred, Task::Content(id, elem), Task::Backgrounds(id, elem)]);
+    }
+
+    fn deferred(&mut self) {
+        let Some(waiting) = self.contexts.last_mut() else { return };
+        let Some((next, elem)) = waiting.pop() else {
+            self.contexts.pop();
+            return;
+        };
+        self.work.push(Task::Deferred);
+        if own_context(self.tree.get(next), self.alpha(next)) {
+            self.work.push(Task::Context(next, elem));
+            return;
+        }
+        let found = self.positioned(next, elem);
+        if let Some(waiting) = self.contexts.last_mut() {
+            waiting.extend(found.into_iter().rev());
+        }
+        self.work.extend([Task::Content(next, elem), Task::Backgrounds(next, elem)]);
+    }
+
+    /// The deferred descendants of `id` (with element `elem`) in tree order, with their elements; not those inside
+    /// such a box.
+    fn positioned(&self, id: BoxId, elem: Elem) -> Vec<(BoxId, Elem)> {
+        let mut found = Vec::new();
+        let mut stack = Vec::new();
+        children(self.tree, id, elem, &mut stack);
+        while let Some((c, outer)) = stack.pop() {
+            let elem = self.elem(outer, c);
+            if deferred(self.tree.get(c), self.alpha(c)) {
+                found.push((c, elem));
+            } else {
+                children(self.tree, c, elem, &mut stack);
+            }
+        }
+        found
+    }
+
+    fn backgrounds(&mut self, id: BoxId, elem: Elem) {
+        let b = self.tree.get(id);
+        if b.style.inherited.visibility == Visibility::Visible && self.contains(b.geo.border_box()) {
+            self.found = elem;
+        }
+        if let Children::Blocks(list) = &b.children {
+            for &c in list.iter().rev() {
+                if !deferred(self.tree.get(c), self.alpha(c)) {
+                    let elem = self.elem(elem, c);
+                    self.work.push(Task::Backgrounds(c, elem));
+                }
+            }
+        }
+    }
+
+    fn content(&mut self, id: BoxId, elem: Elem) {
+        let tree = self.tree;
+        let b = tree.get(id);
+        match &b.children {
+            Children::Empty => {}
+            Children::Blocks(list) => {
+                for &c in list.iter().rev() {
+                    if !deferred(tree.get(c), self.alpha(c)) {
+                        let elem = self.elem(elem, c);
+                        self.work.push(Task::Content(c, elem));
+                    }
+                }
+            }
+            Children::Inline(i) => self.work.push(Task::Frags { owner: id, ifc: *i, next: 0, elem }),
+        }
+        if let Some(m) = b.marker
+            && let Children::Inline(i) = tree.get(m).children
+        {
+            let elem = self.elem(elem, m);
+            self.work.push(Task::Frags { owner: m, ifc: i, next: 0, elem });
+        }
+    }
+
+    fn frags(&mut self, owner: BoxId, ifc: u32, next: u32, elem: Elem) {
+        let tree = self.tree;
+        let Some(content) = tree.inlines.get(ifc as usize) else { return };
+        let origin = tree.get(owner).geo.content_box();
+        for (k, f) in content.frags.iter().enumerate().skip(next as usize) {
+            let rect = Rect { x: origin.x + f.x, y: origin.y + f.y, width: f.width, height: f.height };
+            match f.kind {
+                FragKind::Box { ib, .. } => {
+                    let style = tree.inline_boxes.get(ib as usize).map(|b| &b.style);
+                    let visible = style.is_some_and(|s| s.inherited.visibility == Visibility::Visible);
+                    if visible && self.contains(rect) {
+                        self.found = self.inline_elem(Some(ib), elem);
+                    }
+                }
+                FragKind::Text { item, .. } => {
+                    let visible = match content.items.get(item as usize).map(|i| &i.kind) {
+                        Some(ItemKind::Text { style, .. }) => style.inherited.visibility == Visibility::Visible,
+                        _ => false,
+                    };
+                    if visible && self.contains(rect) {
+                        let ib = self.item_box(ifc, item);
+                        self.found = self.inline_elem(ib, elem);
+                    }
+                }
+                FragKind::Atomic(id) => {
+                    if deferred(tree.get(id), self.alpha(id)) {
+                        continue;
+                    }
+                    let next = u32::try_from(k + 1).unwrap_or(u32::MAX);
+                    let inner = self.elem(elem, id);
+                    let resume = Task::Frags { owner, ifc, next, elem };
+                    self.work.extend([resume, Task::Content(id, inner), Task::Backgrounds(id, inner)]);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn alpha(&self, id: BoxId) -> f32 {
+        self.alpha.get(id.0 as usize).copied().unwrap_or(1.0)
+    }
+
+    /// The point is in `r` (left and top edges included). NaN never is.
+    fn contains(&self, r: Rect) -> bool {
+        self.x >= r.x && self.x < r.x + r.width && self.y >= r.y && self.y < r.y + r.height
+    }
+
+    /// The element of box `id` in a box with element `outer`.
+    fn elem(&self, outer: Elem, id: BoxId) -> Elem {
+        node(self.tree.get(id).source).or(outer)
+    }
+
+    /// The element of inline box `ib` (or of the nearest inline box around it that has one), else `owner`.
+    fn inline_elem(&self, ib: Option<u32>, owner: Elem) -> Elem {
+        let boxes = &self.tree.inline_boxes;
+        std::iter::successors(ib, |&b| boxes.get(b as usize).and_then(|b| b.parent))
+            .take(boxes.len())
+            .find_map(|b| boxes.get(b as usize).and_then(|b| node(b.source)))
+            .or(owner)
+    }
+
+    /// The innermost inline box item `item` of inline formatting context `ifc` is in.
+    fn item_box(&mut self, ifc: u32, item: u32) -> Option<u32> {
+        if self.item_boxes.as_ref().is_none_or(|(i, _)| *i != ifc) {
+            let content = self.tree.inlines.get(ifc as usize)?;
+            self.item_boxes = Some((ifc, ifc_item_boxes(self.tree, content)));
+        }
+        self.item_boxes.as_ref().and_then(|(_, v)| v.get(item as usize)).copied().flatten()
+    }
+}
+
+/// The element that generated a box: the element itself, or the one of its pseudo-element; `None` if anonymous.
+fn node(source: Source) -> Option<NodeId> {
+    match source {
+        Source::Element(n) | Source::Before(n) | Source::After(n) | Source::Marker(n) => Some(n),
+        Source::Anonymous => None,
+    }
+}
+
+/// The top of element `node` of `tree` (laid out) in page coordinates: of its border box; for an inline element,
+/// the top of its first (topmost) fragment: a part of its inline box, text, an atomic inline or a block in it.
+/// `None` for an element without boxes (`display: none`, `contents`) or a top that is not finite.
+pub fn element_top(tree: &BoxTree, node: NodeId) -> Option<f32> {
+    if let Some(b) = tree.box_of(node) {
+        return Some(tree.get(b).geo.border_box().y).filter(|y| y.is_finite());
+    }
+    let target = Source::Element(node);
+    let ib = tree.inline_boxes.iter().position(|b| b.source == target)?;
+    let ib = u32::try_from(ib).ok()?;
+    let boxes = &tree.inline_boxes;
+    // Inline box `inner` is `ib` or in it.
+    let within = |inner: Option<u32>| {
+        let mut chain = std::iter::successors(inner, |&b| boxes.get(b as usize).and_then(|b| b.parent));
+        chain.by_ref().take(boxes.len()).any(|b| b == ib)
+    };
+    let mut owners = vec![None; tree.inlines.len()];
+    for (i, b) in tree.boxes.iter().enumerate() {
+        if let Children::Inline(c) = b.children
+            && let Some(slot) = owners.get_mut(c as usize)
+        {
+            *slot = u32::try_from(i).ok().map(BoxId);
+        }
+    }
+    let mut top: Option<f32> = None;
+    let mut add = |y: f32| {
+        if y.is_finite() {
+            top = Some(top.map_or(y, |t| t.min(y)));
+        }
+    };
+    for (content, owner) in tree.inlines.iter().zip(&owners) {
+        let Some(owner) = *owner else { continue };
+        let opens = content.items.iter().any(|i| matches!(i.kind, ItemKind::Open(b) if b == ib));
+        if !opens && !within(content.carried) {
+            continue;
+        }
+        let items = ifc_item_boxes(tree, content);
+        let atomics: HashSet<BoxId> = content
+            .items
+            .iter()
+            .zip(&items)
+            .filter_map(|(i, &b)| match i.kind {
+                ItemKind::Atomic(c) if within(b) => Some(c),
+                _ => None,
+            })
+            .collect();
+        let origin = tree.get(owner).geo.content_box();
+        for f in &content.frags {
+            let ours = match f.kind {
+                FragKind::Box { ib: b, .. } => within(Some(b)),
+                FragKind::Text { item, .. } => within(items.get(item as usize).copied().flatten()),
+                FragKind::Atomic(c) => atomics.contains(&c),
+            };
+            if ours {
+                add(origin.y + f.y);
+            }
+        }
+    }
+    // Blocks in the element split it: they are its content too.
+    for (b, inline) in tree.boxes.iter().zip(block_inlines(tree)) {
+        if within(inline) {
+            add(b.geo.border_box().y);
+        }
+    }
+    top
+}

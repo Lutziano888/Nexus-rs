@@ -130,9 +130,7 @@ impl Builder<'_> {
             return;
         };
         self.work.push(Task::Deferred);
-        let style = &self.tree.get(next).style;
-        let positioned = style.reset.position != Position::Static;
-        if self.alpha(next) < 1.0 || (positioned && style.reset.z_index != ZIndex::Auto) {
+        if own_context(self.tree.get(next), self.alpha(next)) {
             self.work.push(Task::Context(next, chain));
             return;
         }
@@ -283,13 +281,21 @@ impl Builder<'_> {
 }
 
 /// Painted at the end of its stacking context, whole: positioned or with `alpha` (see [`Builder::alpha`]) < 1.
-fn deferred(b: &LayoutBox, alpha: f32) -> bool {
+pub(crate) fn deferred(b: &LayoutBox, alpha: f32) -> bool {
     b.level == Level::OutOfFlow || b.style.reset.position != Position::Static || alpha < 1.0
 }
 
-/// Pushes the child boxes of `id` onto `stack` with `chain` (the decorations of `id`), the first one last: block
-/// children, then atomic inlines, floats and out-of-flow boxes of its inline content.
-fn children(tree: &BoxTree, id: BoxId, chain: Chain, stack: &mut Vec<(BoxId, Chain)>) {
+/// A deferred box (see [`deferred`]) that is a stacking context of its own: `alpha` < 1 or positioned with a
+/// `z-index` other than `auto`. Positioned boxes inside it are painted in it, not in the context around it.
+pub(crate) fn own_context(b: &LayoutBox, alpha: f32) -> bool {
+    let style = &b.style;
+    alpha < 1.0 || (style.reset.position != Position::Static && style.reset.z_index != ZIndex::Auto)
+}
+
+/// Pushes the child boxes of `id` onto `stack` with `chain` (the decorations of `id`, or what else goes with
+/// them), the first one last: block children, then atomic inlines, floats and out-of-flow boxes of its inline
+/// content.
+pub(crate) fn children<T: Copy>(tree: &BoxTree, id: BoxId, chain: T, stack: &mut Vec<(BoxId, T)>) {
     let first = stack.len();
     match &tree.get(id).children {
         Children::Empty => {}
@@ -312,7 +318,7 @@ fn opacity(style: &ComputedStyle) -> f32 {
 }
 
 /// See [`Builder::inline_alpha`].
-fn inline_alpha(tree: &BoxTree) -> Vec<f32> {
+pub(crate) fn inline_alpha(tree: &BoxTree) -> Vec<f32> {
     let mut out: Vec<f32> = Vec::with_capacity(tree.inline_boxes.len());
     for b in &tree.inline_boxes {
         // Inline boxes are made in tree order: a parent comes before its children.
@@ -323,7 +329,7 @@ fn inline_alpha(tree: &BoxTree) -> Vec<f32> {
 }
 
 /// See [`Builder::alpha`].
-fn box_alpha(tree: &BoxTree, inline_alpha: &[f32], block_inlines: &[Option<u32>]) -> Vec<f32> {
+pub(crate) fn box_alpha(tree: &BoxTree, inline_alpha: &[f32], block_inlines: &[Option<u32>]) -> Vec<f32> {
     let around = |i: usize| block_inlines.get(i).copied().flatten().and_then(|ib| inline_alpha.get(ib as usize));
     tree.boxes.iter().enumerate().map(|(i, b)| opacity(&b.style) * around(i).copied().unwrap_or(1.0)).collect()
 }

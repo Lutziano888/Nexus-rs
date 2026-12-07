@@ -1,0 +1,111 @@
+mod common;
+
+use common::*;
+use nexus_dom::{Document, NodeId};
+use nexus_paint::{element_top, hit_test};
+
+fn by_id(doc: &Document, id: &str) -> NodeId {
+    doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some(id)).expect("element with id")
+}
+
+/// The id of the element hit at (`x`, `y`) in `BASE` + `html` (800 × 600), `None` without a hit or an id.
+fn hit(html: &str, x: f32, y: f32) -> Option<String> {
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    hit_test(&tree, x, y).map(|n| doc.attr(n, "id").unwrap_or("<no id>").to_owned())
+}
+
+#[test]
+fn text_in_a_link_hits_the_link() {
+    // Every character is 10 × 10 px: "ab" covers 0..20, " cd" 20..50.
+    let html = "<p id=p style=\"margin:0\"><a id=l>ab</a> cd</p>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("l"));
+    assert_eq!(hit(html, 15.0, 9.0).as_deref(), Some("l"));
+    assert_eq!(hit(html, 35.0, 5.0).as_deref(), Some("p"));
+    // Beside the text: the paragraph's own box.
+    assert_eq!(hit(html, 300.0, 5.0).as_deref(), Some("p"));
+}
+
+#[test]
+fn text_in_nested_inlines_hits_the_innermost() {
+    let html = "<p id=p style=\"margin:0\"><a id=l>a<b id=b>b</b>c</a></p>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("l"));
+    assert_eq!(hit(html, 15.0, 5.0).as_deref(), Some("b"));
+    assert_eq!(hit(html, 25.0, 5.0).as_deref(), Some("l"));
+}
+
+#[test]
+fn block_in_a_link_hits_the_block() {
+    let html = "<a id=l><div id=d style=\"height:20px\">x</div></a>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("d"));
+    assert_eq!(hit(html, 300.0, 15.0).as_deref(), Some("d"));
+}
+
+#[test]
+fn anonymous_blocks_count_for_the_element_above() {
+    // "a" and "c" are in anonymous blocks beside the paragraph.
+    let html = "<div id=d>a<p id=p style=\"margin:0\">b</p>c</div>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("d"));
+    assert_eq!(hit(html, 300.0, 5.0).as_deref(), Some("d"));
+    assert_eq!(hit(html, 5.0, 15.0).as_deref(), Some("p"));
+    assert_eq!(hit(html, 5.0, 25.0).as_deref(), Some("d"));
+}
+
+#[test]
+fn positioned_box_wins_over_flow() {
+    let html = "<div style=\"height:50px\">x</div><div id=o style=\"position:relative;top:-50px;height:50px\"></div>";
+    assert_eq!(hit(html, 5.0, 10.0).as_deref(), Some("o"));
+    // A later positioned box wins over an earlier one; a block in flow painted after it does not.
+    let html = "<div id=a style=\"position:relative;height:20px\"></div>\
+                <div id=b style=\"position:relative;margin-top:-10px;height:20px\"></div>\
+                <div id=c style=\"margin-top:-20px;height:20px\">x</div>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("a"));
+    assert_eq!(hit(html, 5.0, 15.0).as_deref(), Some("b"));
+    assert_eq!(hit(html, 5.0, 25.0).as_deref(), Some("b"));}
+
+#[test]
+fn translucent_box_is_painted_last() {
+    let html = "<div id=t style=\"opacity:0.5;height:20px\"></div><div id=f style=\"margin-top:-20px\">x</div>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("t"));
+    // Invisible overlays are still hit, as in Chrome.
+    let html = "<div id=f style=\"height:20px\">x</div>\
+                <div id=t style=\"opacity:0;margin-top:-20px;height:20px\"></div>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("t"));
+}
+
+#[test]
+fn hidden_boxes_are_not_hit() {
+    let html = "<div id=o style=\"height:20px\"><div id=h style=\"visibility:hidden;height:20px\"></div></div>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("o"));
+    let html = "<p id=p style=\"margin:0\"><span id=s style=\"visibility:hidden\">ab</span></p>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("p"));
+}
+
+#[test]
+fn points_outside_hit_nothing() {
+    let html = "<div style=\"height:20px\">x</div>";
+    assert_eq!(hit(html, -5.0, -5.0), None);
+    assert_eq!(hit(html, 5.0, 1e9), None);
+    assert_eq!(hit(html, f32::NAN, 5.0), None);
+    assert_eq!(hit(html, 5.0, f32::INFINITY), None);
+    assert_eq!(hit(html, f32::NEG_INFINITY, f32::NAN), None);
+}
+
+#[test]
+fn element_top_of_blocks_and_inlines() {
+    let html = "<div style=\"height:30px\"></div><p id=b style=\"margin:0\">x <span id=s>y</span></p>\
+                <span style=display:none id=n>z</span>\
+                <p style=\"margin:0\"><a id=a style=\"vertical-align:top\">w</a></p>";
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    assert_eq!(element_top(&tree, by_id(&doc, "b")), Some(30.0));
+    assert_eq!(element_top(&tree, by_id(&doc, "s")), Some(30.0));
+    assert_eq!(element_top(&tree, by_id(&doc, "n")), None);
+    assert_eq!(element_top(&tree, by_id(&doc, "a")), Some(40.0));
+}
+
+#[test]
+fn element_top_of_an_inline_on_a_later_line() {
+    // 30 px wide: "aa bb" breaks after "aa"; the span starts on the second line.
+    let html = "<p style=\"margin:0;width:30px\">aa <span id=s>bb</span></p>";
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    assert_eq!(element_top(&tree, by_id(&doc, "s")), Some(10.0));
+}
