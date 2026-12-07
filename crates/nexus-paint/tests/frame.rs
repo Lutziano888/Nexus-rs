@@ -38,6 +38,33 @@ fn sample_list() -> DisplayList {
             font_size: 13.3,
             color: BLACK,
         });
+        // An opacity group with a rounded rect and a decoration whose ascent is above the font size.
+        let g = l.push_opacity(0.6);
+        l.push(Item::Rect { rect: rect(150.0, y + 1.0, 30.5, 14.0), color: BLUE, radii: Radii([[5.0, 5.0]; 4]) });
+        l.push(Item::Decoration {
+            kind: nexus_paint::Deco::Overline,
+            x: 150.0,
+            width: 30.0,
+            baseline: y + 30.0,
+            ascent: 35.0,
+            font_size: 32.0,
+            color: RED,
+        });
+        l.pop_opacity(g);
+        // Dashed and dotted borders.
+        let style = if n % 2 == 0 { BorderStyle::Dashed } else { BorderStyle::Dotted };
+        l.push(Item::Border {
+            rect: rect(5.0, y + 4.0, 70.5, 12.4),
+            widths: [1.0; 4],
+            styles: [style; 4],
+            colors: [BLACK; 4],
+            radii: Radii::default(),
+        });
+        // A glyph filled from its outline (above 512 device px), now and then.
+        if n % 9 == 0 {
+            let size = if n % 18 == 0 { 300.0 } else { 600.0 };
+            l.push_text(20.0, y + 10.0, face, size, ORANGE, &[glyph(66, 0.0)]);
+        }
         y += 31.7;
         n += 1;
     }
@@ -68,7 +95,7 @@ fn shifted_frames_match_full_frames() {
             let sf = fresh.render(&list, to, &fonts, &mut glyphs);
             assert!(sf.full);
             assert_eq!(f.top(), fresh.top());
-            assert!(max_diff(f.rgba(), fresh.rgba()) <= 2, "scale {scale} to {to}");
+            assert_eq!(max_diff(f.rgba(), fresh.rgba()), 0, "scale {scale} to {to}");
         }
     }
 }

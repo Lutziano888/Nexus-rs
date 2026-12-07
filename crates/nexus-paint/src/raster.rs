@@ -384,3 +384,84 @@ fn blit(pm: &mut PixmapMut<'_>, img: &GlyphImage, x0: i64, y0: i64, color: Rgba,
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiny_skia::Color;
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+
+    /// A 2 × 2 color glyph, premultiplied: opaque red, half-transparent green, nothing, opaque blue.
+    fn color_glyph() -> GlyphImage {
+        let data = vec![255, 0, 0, 255, 0, 64, 0, 128, 0, 0, 0, 0, 0, 0, 255, 255];
+        GlyphImage { left: 0, top: 0, width: 2, height: 2, color: true, data }
+    }
+
+    fn white(w: u32, h: u32) -> Pixmap {
+        let mut p = Pixmap::new(w, h).unwrap();
+        p.fill(Color::WHITE);
+        p
+    }
+
+    fn px(p: &Pixmap, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * p.width() as usize + x) * 4;
+        p.data()[i..i + 4].try_into().unwrap()
+    }
+
+    fn near(a: [u8; 4], b: [u8; 4]) -> bool {
+        a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1)
+    }
+
+    /// The text color is ignored: a color glyph shows its own colors.
+    #[test]
+    fn color_glyph_keeps_its_colors() {
+        let mut p = white(4, 4);
+        let black = Rgba { r: 0, g: 0, b: 0, a: 255 };
+        blit(&mut p.as_mut(), &color_glyph(), 1, 1, black, 1.0);
+        assert_eq!(px(&p, 1, 1), RED);
+        assert_eq!(px(&p, 2, 2), [0, 0, 255, 255]);
+        // Half-transparent green over white: 64 + 255 · 127 / 255, the alpha stays opaque.
+        assert!(near(px(&p, 2, 1), [127, 191, 127, 255]), "{:?}", px(&p, 2, 1));
+        // Nothing for the empty pixel, nothing outside the glyph.
+        assert_eq!(px(&p, 1, 2), [255; 4]);
+        assert_eq!(px(&p, 0, 0), [255; 4]);
+        assert_eq!(px(&p, 3, 3), [255; 4]);
+    }
+
+    /// A glyph partly outside the target is clipped.
+    #[test]
+    fn color_glyph_is_clipped() {
+        let mut p = white(2, 2);
+        blit(&mut p.as_mut(), &color_glyph(), -1, -1, Rgba::default(), 1.0);
+        assert_eq!(px(&p, 0, 0), [0, 0, 255, 255]);
+        assert_eq!(px(&p, 1, 1), [255; 4]);
+        blit(&mut p.as_mut(), &color_glyph(), 5, 5, Rgba::default(), 1.0);
+        blit(&mut p.as_mut(), &color_glyph(), i64::MAX, i64::MIN, Rgba::default(), 1.0);
+    }
+
+    /// In a group without a layer the alpha of the group is multiplied in.
+    #[test]
+    fn color_glyph_in_a_layerless_group() {
+        let mut p = white(4, 4);
+        blit(&mut p.as_mut(), &color_glyph(), 1, 1, Rgba::default(), 0.5);
+        assert!(near(px(&p, 1, 1), [255, 127, 127, 255]), "{:?}", px(&p, 1, 1));
+        assert!(near(px(&p, 2, 2), [127, 127, 255, 255]), "{:?}", px(&p, 2, 2));
+    }
+
+    /// In a group with a layer the glyph goes premultiplied into the transparent layer, and the composite with the
+    /// group's alpha gives what the layerless group gives.
+    #[test]
+    fn color_glyph_in_a_layer() {
+        let mut base = white(4, 4);
+        let mut layer = Pixmap::new(4, 4).unwrap();
+        blit(&mut layer.as_mut(), &color_glyph(), 1, 1, Rgba::default(), 1.0);
+        assert_eq!(px(&layer, 1, 1), RED);
+        assert_eq!(px(&layer, 2, 1), [0, 64, 0, 128]);
+        composite(&mut base.as_mut(), &mut layer, [0, 0, 4, 4], 0.5);
+        assert!(near(px(&base, 1, 1), [255, 127, 127, 255]), "{:?}", px(&base, 1, 1));
+        assert!(near(px(&base, 2, 2), [127, 127, 255, 255]), "{:?}", px(&base, 2, 2));
+        assert_eq!(px(&base, 0, 0), [255; 4]);
+        assert!(layer.data().iter().all(|&b| b == 0), "the layer is cleared for reuse");
+    }
+}
