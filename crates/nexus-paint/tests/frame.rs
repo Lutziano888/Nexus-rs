@@ -158,3 +158,32 @@ fn rejects_bad_sizes() {
     assert_eq!((f.width(), f.height(), f.scale(), f.top()), (8, 6, 2.0, None));
     assert!(f.render(&DisplayList::new(), 0.0, &fonts, &mut glyphs).full);
 }
+
+fn bar(color: Rgba) -> DisplayList {
+    let mut l = DisplayList::new();
+    l.push(Item::Rect { rect: rect(0.0, 0.0, 10.0, 10.0), color, radii: Radii::default() });
+    l
+}
+
+/// A frame shown a different display list at the same scroll position paints it, without `invalidate`.
+#[test]
+fn a_new_display_list_is_painted_at_the_same_scroll_position() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut f = Frame::new(20, 20, 1.0).unwrap();
+    let (a, b) = (bar(RED), bar(BLUE));
+    f.render(&a, 0.0, &fonts, &mut glyphs);
+    assert_eq!(&f.rgba()[..4], &[255, 0, 0, 255]);
+    // The same list again paints nothing.
+    let s = f.render(&a, 0.0, &fonts, &mut glyphs);
+    assert!(!s.full && s.rows == 0);
+    let s = f.render(&b, 0.0, &fonts, &mut glyphs);
+    assert!(s.full, "{s:?}");
+    assert_eq!(&f.rgba()[..4], &[0, 0, 255, 255]);
+    // A list changed after it was painted counts as new.
+    let mut c = bar(RED);
+    f.render(&c, 0.0, &fonts, &mut glyphs);
+    c.push(Item::Rect { rect: rect(0.0, 0.0, 10.0, 10.0), color: GREEN, radii: Radii::default() });
+    f.render(&c, 0.0, &fonts, &mut glyphs);
+    assert_eq!(&f.rgba()[..4], &[0, 128, 0, 255]);
+}

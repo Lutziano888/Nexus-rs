@@ -151,7 +151,8 @@ impl Page {
         }
     }
 
-    /// Builds the box tree with `fonts` and lays it out in the viewport.
+    /// Builds the box tree with `fonts` and lays it out in the viewport. The display list no longer matches
+    /// the boxes and is dropped: call [`Page::paint`] next.
     pub fn layout(&mut self, fonts: &mut Fonts) {
         let t = Instant::now();
         let mut tree = build_box_tree(&self.doc, &self.styles, fonts);
@@ -161,6 +162,7 @@ impl Page {
         layout(&mut tree, self.viewport.0, self.viewport.1);
         self.timings.layout_ms = ms_since(t);
         self.boxes = Some(tree);
+        self.display = None;
         self.layout_count += 1;
     }
 

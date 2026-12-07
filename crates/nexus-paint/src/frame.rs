@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::time::Instant;
 
+use nexus_css::Rgba;
 use nexus_text::{Fonts, GlyphCache};
 use tiny_skia::{Color, Pixmap, PixmapMut};
 
@@ -38,6 +39,8 @@ pub struct Frame {
     scale: f32,
     /// The document device row shown in row 0; `None` when the content is not valid.
     top: Option<i32>,
+    /// The generation and canvas of the list the content shows.
+    shown: Option<(u64, Rgba)>,
 }
 
 impl Frame {
@@ -46,7 +49,7 @@ impl Frame {
         if !valid(width, height, scale) {
             return None;
         }
-        Some(Frame { pixmap: Pixmap::new(width, height)?, scale, top: None })
+        Some(Frame { pixmap: Pixmap::new(width, height)?, scale, top: None, shown: None })
     }
 
     /// Changes size and scale; the content becomes invalid. False (and nothing changed) for a bad
@@ -69,7 +72,10 @@ impl Frame {
         self.top = None;
     }
 
-    /// Paints `list` scrolled by `scroll` px. Scrolling by less than the frame height moves the rows
+    /// Paints `list` scrolled by `scroll` px. `fonts` and `glyphs` must be the [`Fonts`] the list was built with and
+    /// a [`GlyphCache`] used with only those (a `FaceId` indexes one `Fonts`). A list that is not the one the
+    /// content shows (another list, or changed by its methods since: see [`DisplayList::generation`]) is painted
+    /// in full; the same list at the same position paints nothing. Scrolling by less than the frame height moves the rows
     /// that stay visible and paints only the exposed band; anything else paints the whole image.
     pub fn render(&mut self, list: &DisplayList, scroll: f32, fonts: &Fonts, glyphs: &mut GlyphCache) -> FrameStats {
         let start = Instant::now();
@@ -80,7 +86,12 @@ impl Frame {
         let scale = self.scale;
         let mut stats = FrameStats::default();
         // (first row, row count, document row of the band's first row)
+        let key = (list.generation(), canvas);
         let band = match self.top {
+            Some(_) if self.shown != Some(key) => {
+                stats.full = true;
+                Some((0, h, t))
+            }
             Some(old) if old == t => None,
             Some(old) if ((t as i64 - old as i64).unsigned_abs()) < h as u64 => {
                 let d = (t as i64 - old as i64) as i32;
@@ -116,6 +127,7 @@ impl Frame {
             }
         }
         self.top = Some(t);
+        self.shown = Some(key);
         stats.ms = start.elapsed().as_secs_f64() * 1000.0;
         stats
     }

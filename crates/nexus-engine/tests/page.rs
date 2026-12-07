@@ -310,3 +310,17 @@ fn scroll_clamps_and_steps() {
     s.set_extent(3000.0, 10.0);
     assert_eq!(s.page(), Scroll::LINE);
 }
+
+#[test]
+fn layout_drops_the_stale_display_list() {
+    let mut fonts = test_fonts();
+    let mut page = Page::load(b"<div style=\"height:50px\">x</div>", None, None, &NoLoader, &Device::DESKTOP);
+    page.layout(&mut fonts);
+    page.paint(&fonts);
+    assert!(page.display.is_some());
+    page.layout(&mut fonts);
+    assert!(page.display.is_none(), "the old display list no longer matches the boxes");
+    assert_eq!(page.content_height(), 0.0);
+    page.paint(&fonts);
+    assert!(page.display.is_some());
+}

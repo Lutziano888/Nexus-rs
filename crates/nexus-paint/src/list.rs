@@ -2,6 +2,7 @@
 
 use std::fmt::{self, Write};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexus_css::{BorderStyle, Rgba};
 use nexus_layout::Rect;
@@ -50,7 +51,20 @@ pub enum Item {
     PopOpacity,
 }
 
+/// The last generation handed out; 0 is never used.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn next_generation() -> u64 {
+    GENERATION.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// What to paint. Build it with the methods ([`DisplayList::push`] and the others): they change the generation.
+/// The faces of its text items are [`FaceId`]s, indexes into one [`Fonts`]: render the list only with the `Fonts`
+/// it was built with, and with a [`nexus_text::GlyphCache`] used with only that `Fonts`.
 pub struct DisplayList {
+    /// Changes with every method that changes the list, and is different for every list: a frame compares it to
+    /// know that it must paint again. Changing the public fields directly does not change it.
+    generation: u64,
     /// The canvas color; the rasterizer's caller paints it under everything.
     pub canvas: Rgba,
     pub items: Vec<Item>,
@@ -98,12 +112,18 @@ fn visible_side(width: f32, style: BorderStyle, color: Rgba) -> bool {
 impl DisplayList {
     pub fn new() -> DisplayList {
         DisplayList {
+            generation: next_generation(),
             canvas: Rgba::TRANSPARENT,
             items: Vec::new(),
             bounds: Vec::new(),
             glyphs: Vec::new(),
             extent: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 },
         }
+    }
+
+    /// Identifies this content: another list or a change by one of the methods gives another value.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Appends `item` with its coordinates clamped. Leaves out rects and borders without area,
@@ -159,6 +179,7 @@ impl DisplayList {
         };
         self.items.push(item);
         self.bounds.push(bounds);
+        self.generation = next_generation();
     }
 
     /// Appends a text item with `glyphs` (relative to (x, y), the origin on the baseline).
@@ -180,6 +201,7 @@ impl DisplayList {
     pub fn push_opacity(&mut self, alpha: f32) -> usize {
         self.items.push(Item::PushOpacity { alpha: clamp_alpha(alpha), end: 0 });
         self.bounds.push(EVERYWHERE);
+        self.generation = next_generation();
         self.items.len() - 1
     }
 
@@ -208,6 +230,7 @@ impl DisplayList {
         self.bounds[push] = b;
         self.items.push(Item::PopOpacity);
         self.bounds.push(b);
+        self.generation = next_generation();
     }
 
     /// One line per item, the canvas first.
