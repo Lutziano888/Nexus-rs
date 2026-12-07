@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nexus paint probe</title>
+<style>
+  /* Normal flow only (no top/left before M7): every probe sits in a floated cell so that all of
+     them fit into the 1280 x 800 screenshot, and has margin-left: 10px inside it. */
+  body { margin: 0; font: 16px "Times New Roman"; color: #000; background: #fff; }
+  .cell { float: left; width: 130px; height: 60px; }
+  .cell > * { margin-left: 10px; }
+  .deco { width: 100px; height: 40px; white-space: pre; }
+  .bx { width: 40px; height: 20px; margin-bottom: 10px; }
+  .wide { width: 230px; }
+  .tx { width: 200px; height: 30px; }
+</style>
+</head>
+<body>
+<!-- Underline: Times 16, Arial 16, Arial 12, Consolas 13, Arial 20, Arial 24, Times 32 -->
+<div class=cell><div class=deco id=u-times16 style="font: 16px 'Times New Roman'; text-decoration: underline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=u-arial16 style="font: 16px Arial; text-decoration: underline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=u-arial12 style="font: 12px Arial; text-decoration: underline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=u-consolas13 style="font: 13px Consolas; text-decoration: underline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=u-arial20 style="font: 20px Arial; text-decoration: underline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=u-arial24 style="font: 24px Arial; text-decoration: underline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=u-times32 style="font: 32px 'Times New Roman'; text-decoration: underline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<!-- Line-through and overline: Times 16, Arial 16, Times 32 -->
+<div class=cell><div class=deco id=s-times16 style="font: 16px 'Times New Roman'; text-decoration: line-through">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=s-arial16 style="font: 16px Arial; text-decoration: line-through">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=s-times32 style="font: 32px 'Times New Roman'; text-decoration: line-through">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=o-times16 style="font: 16px 'Times New Roman'; text-decoration: overline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=o-arial16 style="font: 16px Arial; text-decoration: overline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<div class=cell><div class=deco id=o-times32 style="font: 32px 'Times New Roman'; text-decoration: overline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div></div>
+<!-- Border styles -->
+<div class=cell><div class=bx id=b-dashed style="border: 1px dashed #000"></div></div>
+<div class=cell><div class=bx id=b-dotted style="border: 2px dotted #000"></div></div>
+<div class=cell><div class=bx id=b-double style="border: 4px double #000"></div></div>
+<div class=cell><div class=bx id=b-inset style="border: 4px inset #808080"></div></div>
+<div class=cell><div class=bx id=b-outset style="border: 4px outset #808080"></div></div>
+<div class=cell><div class=bx id=b-groove style="border: 4px groove #808080"></div></div>
+<div class=cell><div class=bx id=b-ridge style="border: 4px ridge #808080"></div></div>
+<div class=cell><div class=bx id=b-inset-black style="border: 4px inset #000"></div></div>
+<div class=cell><div class=bx id=b-outset-black style="border: 4px outset #000"></div></div>
+<div class=cell><div class=bx id=b-colors style="border: 3px solid #000; border-color: red green blue orange"></div></div>
+<!-- Radii -->
+<div class=cell><div id=r-fill style="width: 40px; height: 40px; background: #000; border-radius: 10px"></div></div>
+<div class=cell><div id=r-border style="width: 32px; height: 32px; border: 4px solid #000; border-radius: 12px"></div></div>
+<div class=cell><div id=r-ellipse style="width: 60px; height: 40px; background: #000; border-radius: 50%"></div></div>
+<!-- Snapping -->
+<div class=cell><div id=sn-size style="width: 30.4px; height: 10.6px; background: #000"></div></div>
+<div class=cell><div id=sn-offset style="width: 20px; height: 10px; background: #000; margin-left: 60.5px; margin-top: 0.5px"></div></div>
+<div class=cell><div id=sn-border style="width: 20px; height: 10px; border: 0.5px solid #000"></div></div>
+<!-- Text (reported, not scored) -->
+<div class="cell wide"><div class=tx id=t-times style="font: 16px 'Times New Roman'">Hamburgefonstiv</div></div>
+<div class="cell wide"><div class=tx id=t-arial style="font: 16px Arial">Hamburgefonstiv</div></div>
+
+<pre id=out style="clear: both; margin-top: 900px"></pre>
+<script>
+  const out = ['clientWidth ' + document.documentElement.clientWidth];
+  for (const el of document.querySelectorAll('[id]')) {
+    if (el.id === 'out') continue;
+    const r = el.getBoundingClientRect();
+    out.push([el.id, r.x, r.y, r.width, r.height].join(' '));
+  }
+  document.getElementById('out').textContent = out.join('\n');
+</script>
+</body>
+</html>
