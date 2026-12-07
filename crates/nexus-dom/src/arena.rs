@@ -2,9 +2,8 @@
 
 use std::num::NonZeroU32;
 
-use html5ever::tendril::StrTendril;
 use html5ever::tree_builder::QuirksMode;
-use html5ever::{Attribute, QualName};
+use html5ever::QualName;
 
 /// Handle to a node in a [`Document`]: index + 1, so `Option<NodeId>` is 4 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -26,16 +25,23 @@ impl NodeId {
 #[derive(Debug)]
 pub enum NodeData {
     Document,
-    Doctype { name: StrTendril },
+    Doctype { name: String },
     Element(Box<ElementData>),
-    Text(StrTendril),
-    Comment(StrTendril),
+    Text(String),
+    Comment(String),
+}
+
+/// One attribute with an owned value (html5ever's tendrils are not `Send`).
+#[derive(Debug, Clone)]
+pub struct Attr {
+    pub name: QualName,
+    pub value: Box<str>,
 }
 
 #[derive(Debug)]
 pub struct ElementData {
     pub name: QualName,
-    pub attrs: Vec<Attribute>,
+    pub attrs: Vec<Attr>,
     /// For `<template>`: the document fragment holding its contents.
     pub template_contents: Option<NodeId>,
 }

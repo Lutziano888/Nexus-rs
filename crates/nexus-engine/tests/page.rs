@@ -324,3 +324,71 @@ fn layout_drops_the_stale_display_list() {
     page.paint(&fonts);
     assert!(page.display.is_some());
 }
+
+#[derive(Debug, PartialEq)]
+enum Call {
+    Prefetch(Vec<String>),
+    Load(String),
+}
+
+/// Records every call; serves the given files.
+struct Recorder {
+    files: HashMap<String, Vec<u8>>,
+    calls: std::sync::Mutex<Vec<Call>>,
+}
+
+impl ResourceLoader for Recorder {
+    fn load(&self, url: &Url) -> Option<Vec<u8>> {
+        self.calls.lock().unwrap().push(Call::Load(url.to_string()));
+        self.files.get(url.as_str()).cloned()
+    }
+
+    fn prefetch(&self, urls: &[Url]) {
+        self.calls.lock().unwrap().push(Call::Prefetch(urls.iter().map(|u| u.to_string()).collect()));
+    }
+}
+
+fn record(html: &str, files: &[(&str, &str)]) -> (Page, Vec<Call>) {
+    let files = files.iter().map(|(u, c)| (u.to_string(), c.as_bytes().to_vec())).collect();
+    let rec = Recorder { files, calls: Default::default() };
+    let base = Url::parse("https://x.test/").unwrap();
+    let page = Page::load(html.as_bytes(), None, Some(&base), &rec, &Device::DESKTOP);
+    (page, rec.calls.into_inner().unwrap())
+}
+
+fn urls(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn stylesheets_are_prefetched_first() {
+    let html = r#"<link rel=stylesheet href=a.css><link rel=stylesheet media=print href=p.css>
+        <style>@import "i.css";</style><link rel=stylesheet href=b.css><link rel=stylesheet href=a.css>"#;
+    let (_, calls) = record(html, &[]);
+    assert_eq!(calls[0], Call::Prefetch(urls(&["https://x.test/a.css", "https://x.test/b.css"])));
+    assert!(!format!("{calls:?}").contains("p.css"));
+    assert!(calls.contains(&Call::Prefetch(urls(&["https://x.test/i.css"]))));
+}
+
+#[test]
+fn imports_are_prefetched_per_sheet() {
+    let html = "<link rel=stylesheet href=a.css>";
+    let files = [
+        ("https://x.test/a.css", "@import 'c.css'; @import 'd.css'; p{color:red}"),
+        ("https://x.test/c.css", "p{color:blue}"),
+        ("https://x.test/d.css", "b{}"),
+    ];
+    let (page, calls) = record(html, &files);
+    let at = |c: &Call| calls.iter().position(|x| x == c).unwrap();
+    let pre = at(&Call::Prefetch(urls(&["https://x.test/c.css", "https://x.test/d.css"])));
+    assert!(pre < at(&Call::Load("https://x.test/c.css".into())));
+    assert!(at(&Call::Load("https://x.test/a.css".into())) < pre);
+    // Cascade order stays imports first: c, d, a (plus the UA sheet is not in `stylesheets`).
+    assert_eq!(page.stylesheets.len(), 3);
+}
+
+#[test]
+fn page_is_send() {
+    fn send<T: Send>() {}
+    send::<nexus_engine::Page>();
+}

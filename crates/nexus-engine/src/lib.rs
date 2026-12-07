@@ -26,6 +26,9 @@ const MAX_SHEETS: usize = 256;
 /// Fetches subresources (stylesheets, later images and fonts).
 pub trait ResourceLoader {
     fn load(&self, url: &Url) -> Option<Vec<u8>>;
+
+    /// Announces URLs that `load` will be asked for next, so a loader can fetch them in parallel.
+    fn prefetch(&self, _urls: &[Url]) {}
 }
 
 /// Loads nothing: pages render with inline styles only.
@@ -284,6 +287,16 @@ fn collect_stylesheets(
 ) -> Vec<Stylesheet> {
     let mut out = Vec::new();
     let mut imports = Imports { chain: Vec::new(), sheets: 0 };
+    let linked: Vec<Url> = doc.descendants(doc.root()).filter_map(|el| link_url(doc, el, base, device)).collect();
+    let mut first = Vec::new();
+    for url in &linked {
+        if !first.contains(url) {
+            first.push(url.clone());
+        }
+    }
+    if !first.is_empty() {
+        loader.prefetch(&first);
+    }
     for el in doc.descendants(doc.root()) {
         match doc.local_name(el) {
             Some("style") => {
@@ -294,15 +307,7 @@ fn collect_stylesheets(
                 }
             }
             Some("link") => {
-                let rel = doc.attr(el, "rel").unwrap_or("");
-                let has = |token: &str| rel.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(token));
-                if !has("stylesheet") || has("alternate") || !media_matches(doc, el, device) {
-                    continue;
-                }
-                let href = doc.attr(el, "href").filter(|h| !h.trim().is_empty());
-                let Some(url) = href.and_then(|h| resolve(base, h)) else {
-                    continue;
-                };
+                let Some(url) = link_url(doc, el, base, device) else { continue };
                 if let Some(bytes) = loader.load(&url) {
                     add_sheet(&decode_css(&bytes), Some(&url), loader, device, 0, &mut imports, &mut out);
                 }
@@ -311,6 +316,20 @@ fn collect_stylesheets(
         }
     }
     out
+}
+
+/// The absolute URL of a `<link rel=stylesheet>` that applies to `device`; `None` for anything else.
+fn link_url(doc: &Document, el: NodeId, base: Option<&Url>, device: &Device) -> Option<Url> {
+    if doc.local_name(el) != Some("link") {
+        return None;
+    }
+    let rel = doc.attr(el, "rel").unwrap_or("");
+    let has = |token: &str| rel.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(token));
+    if !has("stylesheet") || has("alternate") || !media_matches(doc, el, device) {
+        return None;
+    }
+    let href = doc.attr(el, "href").filter(|h| !h.trim().is_empty())?;
+    resolve(base, href)
 }
 
 /// Parses `css`, appends its (media-matching) imports recursively, then the sheet itself.
@@ -327,6 +346,7 @@ fn add_sheet(
     let sheet = parse_stylesheet(css, Origin::Author);
     if depth < MAX_IMPORT_DEPTH {
         imports.chain.extend(sheet_url.cloned());
+        let mut wanted = Vec::new();
         for rule in &sheet.rules {
             let CssRule::Import(href, media) = rule else { continue };
             if imports.sheets >= MAX_SHEETS || !media.evaluate(device) {
@@ -336,6 +356,21 @@ fn add_sheet(
             // A cycle: the sheet is already being imported further up.
             if imports.chain.contains(&url) {
                 continue;
+            }
+            wanted.push(url);
+        }
+        let mut unique: Vec<Url> = Vec::new();
+        for url in &wanted {
+            if !unique.contains(url) {
+                unique.push(url.clone());
+            }
+        }
+        if !unique.is_empty() {
+            loader.prefetch(&unique);
+        }
+        for url in wanted {
+            if imports.sheets >= MAX_SHEETS {
+                break;
             }
             if let Some(bytes) = loader.load(&url) {
                 add_sheet(&decode_css(&bytes), Some(&url), loader, device, depth + 1, imports, out);

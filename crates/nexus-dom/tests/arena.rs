@@ -9,7 +9,7 @@ fn el(doc: &mut Document, name: &str) -> NodeId {
 }
 
 fn text(doc: &mut Document, s: &str) -> NodeId {
-    doc.create(NodeData::Text(StrTendril::from(s)))
+    doc.create(NodeData::Text(s.to_string()))
 }
 
 fn names(doc: &Document, p: NodeId) -> Vec<String> {
@@ -95,7 +95,7 @@ fn text_content_concatenates_descendants() {
 
 #[test]
 fn node_is_compact() {
-    assert!(std::mem::size_of::<Node>() <= 48, "Node is {} bytes", std::mem::size_of::<Node>());
+    assert!(std::mem::size_of::<Node>() <= 56, "Node is {} bytes", std::mem::size_of::<Node>());
     assert_eq!(std::mem::size_of::<Option<NodeId>>(), 4);
 }
 

@@ -7,7 +7,7 @@ use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::{Attribute, QualName};
 
-use crate::arena::{Document, ElementData, NodeData, NodeId};
+use crate::arena::{Attr, Document, ElementData, NodeData, NodeId};
 
 #[derive(Default)]
 pub(crate) struct DomSink {
@@ -25,12 +25,16 @@ pub fn parse_html(html: &str) -> Document {
     html5ever::parse_document(DomSink::default(), opts).one(html)
 }
 
+fn to_attr(a: Attribute) -> Attr {
+    Attr { name: a.name, value: Box::from(&*a.value) }
+}
+
 impl DomSink {
     /// Adds text to `prev` if it is a text node; returns false otherwise.
-    fn merge_text(doc: &mut Document, prev: Option<NodeId>, text: &StrTendril) -> bool {
+    fn merge_text(doc: &mut Document, prev: Option<NodeId>, text: &str) -> bool {
         if let Some(p) = prev {
             if let NodeData::Text(t) = &mut doc.node_data_mut(p) {
-                t.push_tendril(text);
+                t.push_str(text);
                 return true;
             }
         }
@@ -60,18 +64,19 @@ impl TreeSink for DomSink {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
+        let attrs = attrs.into_iter().map(to_attr).collect();
         let mut doc = self.doc.borrow_mut();
         let template_contents = flags.template.then(|| doc.create(NodeData::Document));
         doc.create(NodeData::Element(Box::new(ElementData { name, attrs, template_contents })))
     }
 
     fn create_comment(&self, text: StrTendril) -> NodeId {
-        self.doc.borrow_mut().create(NodeData::Comment(text))
+        self.doc.borrow_mut().create(NodeData::Comment(text.to_string()))
     }
 
     fn create_pi(&self, _target: StrTendril, data: StrTendril) -> NodeId {
         // Processing instructions only occur in XML; keep them as comments.
-        self.doc.borrow_mut().create(NodeData::Comment(data))
+        self.doc.borrow_mut().create(NodeData::Comment(data.to_string()))
     }
 
     fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) {
@@ -81,7 +86,7 @@ impl TreeSink for DomSink {
             NodeOrText::AppendText(text) => {
                 let last = doc.node(*parent).last_child;
                 if !Self::merge_text(&mut doc, last, &text) {
-                    let t = doc.create(NodeData::Text(text));
+                    let t = doc.create(NodeData::Text(text.to_string()));
                     doc.append(*parent, t);
                 }
             }
@@ -105,7 +110,7 @@ impl TreeSink for DomSink {
     fn append_doctype_to_document(&self, name: StrTendril, _public_id: StrTendril, _system_id: StrTendril) {
         let mut doc = self.doc.borrow_mut();
         let root = doc.root();
-        let d = doc.create(NodeData::Doctype { name });
+        let d = doc.create(NodeData::Doctype { name: name.to_string() });
         doc.append(root, d);
     }
 
@@ -132,7 +137,7 @@ impl TreeSink for DomSink {
             NodeOrText::AppendText(text) => {
                 let prev = doc.node(*sibling).prev_sibling;
                 if !Self::merge_text(&mut doc, prev, &text) {
-                    let t = doc.create(NodeData::Text(text));
+                    let t = doc.create(NodeData::Text(text.to_string()));
                     doc.insert_before(*sibling, t);
                 }
             }
@@ -142,7 +147,7 @@ impl TreeSink for DomSink {
     fn add_attrs_if_missing(&self, target: &NodeId, attrs: Vec<Attribute>) {
         let mut doc = self.doc.borrow_mut();
         if let NodeData::Element(e) = doc.node_data_mut(*target) {
-            for a in attrs {
+            for a in attrs.into_iter().map(to_attr) {
                 if !e.attrs.iter().any(|x| x.name == a.name) {
                     e.attrs.push(a);
                 }
