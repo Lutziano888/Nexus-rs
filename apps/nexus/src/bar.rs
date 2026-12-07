@@ -1,0 +1,430 @@
+//! The address bar: its display list in CSS px (rastered into a frame of its own), the regions a click can hit and the
+//! caret position for a click in the field. Pure, no window.
+
+use nexus_css::{BorderStyle, Rgba};
+use nexus_layout::Rect;
+use nexus_paint::{DisplayList, Item, PlacedGlyph, Radii};
+use nexus_text::{Family, Fonts, Glyph, GroupId, ShapeStyle, ShapedRun};
+
+use crate::field::TextField;
+
+/// Height of the bar in CSS px.
+pub const BAR_HEIGHT: f32 = 40.0;
+
+/// Top and bottom of the buttons and the field.
+const TOP: f32 = 6.0;
+const BOTTOM: f32 = 34.0;
+const BACK: (f32, f32) = (8.0, 36.0);
+const FORWARD: (f32, f32) = (40.0, 68.0);
+const FIELD_LEFT: f32 = 80.0;
+/// Distance of the field from the right edge.
+const MARGIN: f32 = 8.0;
+/// Distance of the text from the field's edges.
+const PAD: f32 = 10.0;
+const FONT_SIZE: f32 = 14.0;
+
+const BACKGROUND: Rgba = rgb(0xf1, 0xf3, 0xf4);
+const LINE: Rgba = rgb(0xda, 0xdc, 0xe0);
+const WHITE: Rgba = rgb(0xff, 0xff, 0xff);
+const ACCENT: Rgba = rgb(0x1a, 0x73, 0xe8);
+const TEXT: Rgba = rgb(0x20, 0x21, 0x24);
+const ARROW: Rgba = rgb(0x5f, 0x63, 0x68);
+const ARROW_OFF: Rgba = rgb(0xbd, 0xc1, 0xc6);
+const SELECTION: Rgba = rgb(0xc2, 0xdb, 0xff);
+
+const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+    Rgba { r, g, b, a: 255 }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BarPart {
+    Back,
+    Forward,
+    Field,
+    None,
+}
+
+/// The part of the bar at (x, y) in CSS px for a bar `width` px wide. Ranges are half-open.
+pub fn bar_hit(x: f32, y: f32, width: f32) -> BarPart {
+    if !(TOP..BOTTOM).contains(&y) {
+        return BarPart::None;
+    }
+    if (BACK.0..BACK.1).contains(&x) {
+        BarPart::Back
+    } else if (FORWARD.0..FORWARD.1).contains(&x) {
+        BarPart::Forward
+    } else if (FIELD_LEFT..width - MARGIN).contains(&x) {
+        BarPart::Field
+    } else {
+        BarPart::None
+    }
+}
+
+/// What the bar shows.
+pub struct BarView<'a> {
+    pub field: &'a TextField,
+    pub focused: bool,
+    pub can_back: bool,
+    pub can_forward: bool,
+    pub loading: bool,
+}
+
+/// The bar's state that outlives a frame: how far the text is scrolled to keep the caret in view.
+pub struct Bar {
+    scroll_x: f32,
+}
+
+/// Text shaped on one line: glyphs in order with the pen position of each.
+struct Line {
+    runs: Vec<ShapedRun>,
+    glyphs: Vec<Glyph>,
+    /// `pens[i]`: x of the left edge of `glyphs[i]`.
+    pens: Vec<f32>,
+    width: f32,
+    /// Length of the text in bytes.
+    len: usize,
+}
+
+impl Line {
+    fn shape(fonts: &mut Fonts, group: GroupId, text: &str) -> Line {
+        let style = ShapeStyle { group, size: FONT_SIZE, letter_spacing: 0.0, word_spacing: 0.0 };
+        let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
+        fonts.shape(text, 0, &style, &mut runs, &mut glyphs);
+        let mut pen = 0.0f32;
+        let pens = glyphs
+            .iter()
+            .map(|g| {
+                let at = pen;
+                pen += g.advance;
+                at
+            })
+            .collect();
+        Line { runs, glyphs, pens, width: pen, len: text.len() }
+    }
+
+    /// x of the boundary before byte `offset`; inside a cluster, the start of that cluster.
+    fn x_of(&self, offset: usize) -> f32 {
+        if offset >= self.len {
+            return self.width;
+        }
+        let mut best: Option<(u32, f32)> = None;
+        for (g, &x) in self.glyphs.iter().zip(&self.pens) {
+            if g.cluster as usize <= offset && best.is_none_or(|(c, _)| g.cluster > c) {
+                best = Some((g.cluster, x));
+            }
+        }
+        best.map_or(0.0, |(_, x)| x)
+    }
+}
+
+/// A coordinate that is finite and not negative; anything else gives 0.
+fn sane(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+fn fill(list: &mut DisplayList, x: f32, y: f32, width: f32, height: f32, color: Rgba) {
+    list.push(Item::Rect { rect: Rect { x, y, width, height }, color, radii: Radii::default() });
+}
+
+impl Bar {
+    pub fn new() -> Bar {
+        Bar { scroll_x: 0.0 }
+    }
+
+    /// The display list of the bar `width` px wide and [`BAR_HEIGHT`] high. Keeps the caret in view (adjusts the
+    /// scroll) and leaves out the glyphs that do not fit the field: the rasterizer does not clip.
+    pub fn build(&mut self, view: &BarView, width: f32, fonts: &mut Fonts) -> DisplayList {
+        let width = sane(width);
+        let mut list = DisplayList::new();
+        list.canvas = BACKGROUND;
+        list.extent = Rect { x: 0.0, y: 0.0, width, height: BAR_HEIGHT };
+        let group = fonts.group(&[Family::SansSerif], 400, false);
+        let face = fonts.primary(group);
+        let m = fonts.metrics(face, FONT_SIZE);
+        let line_h = m.ascent + m.descent;
+        let line_top = ((TOP + BOTTOM) / 2.0 - line_h / 2.0).round();
+        let baseline = line_top + m.ascent.round();
+
+        for (part, enabled, glyph) in [(BACK, view.can_back, "\u{2190}"), (FORWARD, view.can_forward, "\u{2192}")] {
+            let arrow = Line::shape(fonts, group, glyph);
+            // A character no font has would show as .notdef: draw nothing.
+            if let (Some(run), Some(g)) = (arrow.runs.first(), arrow.glyphs.first()) {
+                if g.id != 0 {
+                    let x = (part.0 + part.1 - arrow.width) / 2.0;
+                    let placed = [PlacedGlyph { id: g.id, x: 0.0, y: 0.0 }];
+                    list.push_text(x, baseline, run.face, FONT_SIZE, if enabled { ARROW } else { ARROW_OFF }, &placed);
+                }
+            }
+        }
+
+        let right = width - MARGIN;
+        if right > FIELD_LEFT {
+            let field = Rect { x: FIELD_LEFT, y: TOP, width: right - FIELD_LEFT, height: BOTTOM - TOP };
+            list.push(Item::Rect { rect: field, color: WHITE, radii: Radii::default() });
+            let (border, color) = if view.focused { (2.0, ACCENT) } else { (1.0, LINE) };
+            list.push(Item::Border {
+                rect: field,
+                widths: [border; 4],
+                styles: [BorderStyle::Solid; 4],
+                colors: [color; 4],
+                radii: Radii::default(),
+            });
+            self.build_text(&mut list, view, fonts, group, (right - PAD, line_top, line_h, baseline));
+        } else {
+            self.scroll_x = 0.0;
+        }
+
+        fill(&mut list, 0.0, BAR_HEIGHT - 1.0, width, 1.0, LINE);
+        if view.loading {
+            fill(&mut list, 0.0, BAR_HEIGHT - 2.0, width, 2.0, ACCENT);
+        }
+        list
+    }
+
+    /// Selection, text and caret. `(area_right, line_top, line_height, baseline)` place the line.
+    fn build_text(&mut self, list: &mut DisplayList, view: &BarView, fonts: &mut Fonts, group: GroupId, at: (f32, f32, f32, f32)) {
+        let (area_right, line_top, line_h, baseline) = at;
+        let area_left = FIELD_LEFT + PAD;
+        let area_right = area_right.max(area_left);
+        let area_w = area_right - area_left;
+        let text = view.field.text();
+        let line = Line::shape(fonts, group, text);
+        let caret_x = line.x_of(view.field.caret().min(text.len()));
+
+        self.scroll_x = if view.focused && area_w > 1.0 {
+            let most = (line.width + 1.0 - area_w).max(0.0);
+            let mut s = sane(self.scroll_x).min(most);
+            if caret_x - s > area_w - 1.0 {
+                s = caret_x - (area_w - 1.0);
+            }
+            if caret_x < s {
+                s = caret_x;
+            }
+            s.clamp(0.0, most)
+        } else {
+            0.0
+        };
+        let origin = area_left - self.scroll_x;
+
+        if view.focused {
+            if let Some(sel) = view.field.selection() {
+                let x0 = (origin + line.x_of(sel.start)).clamp(area_left, area_right);
+                let x1 = (origin + line.x_of(sel.end)).clamp(area_left, area_right);
+                fill(list, x0, line_top, x1 - x0, line_h, SELECTION);
+            }
+        }
+
+        for run in &line.runs {
+            let (first, end) = (run.glyphs.start as usize, run.glyphs.end as usize);
+            let Some(start_pen) = line.pens.get(first) else { continue };
+            let placed: Vec<PlacedGlyph> = (first..end)
+                .filter(|&i| {
+                    let left = origin + line.pens[i];
+                    left >= area_left && left + line.glyphs[i].advance <= area_right
+                })
+                .map(|i| PlacedGlyph { id: line.glyphs[i].id, x: line.pens[i] - start_pen, y: -line.glyphs[i].y_offset })
+                .collect();
+            // The item's origin is the run's first glyph, wherever the visible part starts.
+            list.push_text(origin + start_pen, baseline, run.face, FONT_SIZE, TEXT, &placed);
+        }
+
+        if view.focused && area_w > 1.0 {
+            fill(list, origin + caret_x, line_top, 1.0, line_h, TEXT);
+        }
+    }
+
+    /// The char boundary of the field's text nearest to the click at `x` (CSS px in the bar), with the scroll of the
+    /// last [`Bar::build`].
+    pub fn caret_at(&self, x: f32, field: &TextField, fonts: &mut Fonts) -> usize {
+        let text = field.text();
+        let group = fonts.group(&[Family::SansSerif], 400, false);
+        let line = Line::shape(fonts, group, text);
+        let target = if x.is_finite() { x - (FIELD_LEFT + PAD) + self.scroll_x } else { 0.0 };
+        let mut best = (0usize, f32::MAX);
+        for offset in text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())) {
+            let d = (line.x_of(offset) - target).abs();
+            if d < best.1 {
+                best = (offset, d);
+            }
+        }
+        best.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::field::TextField;
+    use nexus_text::{testfont, Fonts};
+
+    /// The test font plus a font with only the two arrows (1 em wide): the arrows come from the fallback.
+    fn fonts() -> Fonts {
+        let arrows: &'static [u8] =
+            Box::leak(testfont::build("Arrows", "Arrows-Regular", 400, false, &[(0x2190, 0x2190), (0x2192, 0x2192)], 1.0).into_boxed_slice());
+        Fonts::from_static(&[testfont::test(), arrows], "Test")
+    }
+
+    fn view(field: &TextField) -> BarView<'_> {
+        BarView { field, focused: false, can_back: true, can_forward: true, loading: false }
+    }
+
+    #[test]
+    fn hit_regions() {
+        assert_eq!(bar_hit(20.0, 20.0, 800.0), BarPart::Back);
+        assert_eq!(bar_hit(50.0, 20.0, 800.0), BarPart::Forward);
+        assert_eq!(bar_hit(400.0, 20.0, 800.0), BarPart::Field);
+        assert_eq!(bar_hit(75.0, 20.0, 800.0), BarPart::None);
+        assert_eq!(bar_hit(400.0, 3.0, 800.0), BarPart::None);
+        // Half-open edges.
+        assert_eq!(bar_hit(8.0, 6.0, 800.0), BarPart::Back);
+        assert_eq!(bar_hit(36.0, 20.0, 800.0), BarPart::None);
+        assert_eq!(bar_hit(792.0, 20.0, 800.0), BarPart::None);
+        assert_eq!(bar_hit(791.9, 33.9, 800.0), BarPart::Field);
+        assert_eq!(bar_hit(400.0, 34.0, 800.0), BarPart::None);
+        // Narrow or odd widths: no field, no panic.
+        assert_eq!(bar_hit(90.0, 20.0, 50.0), BarPart::None);
+        assert_eq!(bar_hit(20.0, 20.0, 0.0), BarPart::Back);
+        assert_eq!(bar_hit(f32::NAN, 20.0, 800.0), BarPart::None);
+    }
+
+    #[test]
+    fn buttons_grey_out_without_history() {
+        let mut fonts = fonts();
+        let field = TextField::new();
+        let mut v = view(&field);
+        v.can_back = false;
+        let dump = Bar::new().build(&v, 800.0, &mut fonts).dump(&fonts);
+        // Glyph 1 is ← and 2 is → in the arrow font; each is centred in its 28 px button (14 px wide).
+        assert!(dump.contains("text 15,24 Arrows-Regular 14 #bdc1c6ff [1@0]"), "{dump}");
+        assert!(dump.contains("text 47,24 Arrows-Regular 14 #5f6368ff [2@0]"), "{dump}");
+        assert!(dump.starts_with("canvas #f1f3f4ff"), "{dump}");
+        assert!(dump.contains("rect 0,39 800x1 #dadce0ff"), "{dump}");
+    }
+
+    #[test]
+    fn missing_arrow_glyph_draws_nothing() {
+        let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
+        let field = TextField::new();
+        let dump = Bar::new().build(&view(&field), 800.0, &mut fonts).dump(&fonts);
+        assert!(!dump.contains("text "), "{dump}");
+    }
+
+    #[test]
+    fn focus_ring_and_loading_bar() {
+        let mut fonts = fonts();
+        let field = TextField::new();
+        let mut bar = Bar::new();
+        let plain = bar.build(&view(&field), 800.0, &mut fonts).dump(&fonts);
+        assert!(plain.contains("border 80,6 712x28 1 solid #dadce0ff"), "{plain}");
+        assert!(plain.contains("rect 80,6 712x28 #ffffffff"), "{plain}");
+        assert!(!plain.contains("0,38 800x2"), "{plain}");
+        let mut v = view(&field);
+        v.focused = true;
+        v.loading = true;
+        let dump = bar.build(&v, 800.0, &mut fonts).dump(&fonts);
+        assert!(dump.contains("border 80,6 712x28 2 solid #1a73e8ff"), "{dump}");
+        assert!(dump.contains("rect 0,38 800x2 #1a73e8ff"), "{dump}");
+    }
+
+    /// The lines of the dump that start with `prefix`.
+    fn lines<'a>(dump: &'a str, prefix: &str) -> Vec<&'a str> {
+        dump.lines().filter(|l| l.starts_with(prefix)).collect()
+    }
+
+    #[test]
+    fn caret_stays_visible_in_long_text() {
+        let mut fonts = fonts();
+        let mut field = TextField::new();
+        field.set(&"a".repeat(300)); // 14 px per glyph, 4200 px
+        let mut bar = Bar::new();
+        let mut v = view(&field);
+        v.focused = true;
+        let list = bar.build(&v, 400.0, &mut fonts);
+        let dump = list.dump(&fonts);
+        // Text area 90 ..= 382. The last glyph ends inside it.
+        let text = lines(&dump, "text ").into_iter().find(|l| l.contains(" Test-Regular ")).expect("text item");
+        let x: f32 = text["text ".len()..].split(',').next().unwrap().parse().unwrap();
+        let last = list.glyphs.last().unwrap();
+        assert!(x + last.x + 14.0 <= 392.0 - 10.0, "{text}");
+        assert!(x + list.glyphs.iter().filter(|g| g.id == 66).next().unwrap().x >= 90.0, "{text}");
+        // Every glyph lies entirely inside the area.
+        for g in list.glyphs.iter().filter(|g| g.id == 66) {
+            assert!(x + g.x >= 90.0 && x + g.x + 14.0 <= 382.0, "{text}");
+        }
+        // The caret: a 1 px wide #202124 rect inside the field.
+        let caret = lines(&dump, "rect ").into_iter().find(|l| l.contains(" #202124ff")).expect("caret");
+        let (pos, size) = caret["rect ".len()..].split_once(' ').unwrap();
+        let cx: f32 = pos.split(',').next().unwrap().parse().unwrap();
+        assert!(size.starts_with("1x"), "{caret}");
+        assert!(cx >= 80.0 && cx + 1.0 <= 392.0, "{caret}");
+        // Without focus: no caret, text from x 90.
+        v.focused = false;
+        let dump = bar.build(&v, 400.0, &mut fonts).dump(&fonts);
+        assert!(dump.contains("text 90,"), "{dump}");
+        assert!(!dump.contains("#202124ff\n") && lines(&dump, "rect ").iter().all(|l| !l.contains(" #202124ff")), "{dump}");
+    }
+
+    #[test]
+    fn selection_is_clamped_to_the_text_area() {
+        let mut fonts = fonts();
+        let mut field = TextField::new();
+        field.set(&"a".repeat(300));
+        field.select_all();
+        let mut v = view(&field);
+        v.focused = true;
+        let dump = Bar::new().build(&v, 400.0, &mut fonts).dump(&fonts);
+        let sel = lines(&dump, "rect ").into_iter().find(|l| l.contains(" #c2dbffff")).expect("selection");
+        let (pos, size) = sel["rect ".len()..].split_once(' ').unwrap();
+        let x: f32 = pos.split(',').next().unwrap().parse().unwrap();
+        let w: f32 = size.split('x').next().unwrap().parse().unwrap();
+        assert!(x >= 90.0 && x + w <= 382.0, "{sel}");
+    }
+
+    #[test]
+    fn click_places_caret() {
+        let mut fonts = fonts();
+        let mut field = TextField::new();
+        field.set("abcd");
+        let bar = Bar::new();
+        let w = 14.0; // every character of the test font is 1 em wide
+        assert_eq!(bar.caret_at(90.0 + w + 1.0, &field, &mut fonts), 1);
+        assert_eq!(bar.caret_at(90.0 + w - 1.0, &field, &mut fonts), 1);
+        assert_eq!(bar.caret_at(90.0 + 6.0, &field, &mut fonts), 0);
+        assert_eq!(bar.caret_at(0.0, &field, &mut fonts), 0);
+        assert_eq!(bar.caret_at(10_000.0, &field, &mut fonts), 4);
+        assert_eq!(bar.caret_at(f32::NAN, &field, &mut fonts), 0);
+        field.set("ä€x"); // multi-byte characters: only char boundaries come back
+        assert_eq!(bar.caret_at(10_000.0, &field, &mut fonts), field.text().len());
+        assert!(field.text().is_char_boundary(bar.caret_at(100.0, &field, &mut fonts)));
+    }
+
+    #[test]
+    fn click_uses_the_scroll_of_the_last_build() {
+        let mut fonts = fonts();
+        let mut field = TextField::new();
+        field.set(&"a".repeat(300));
+        let mut bar = Bar::new();
+        let mut v = view(&field);
+        v.focused = true;
+        bar.build(&v, 400.0, &mut fonts);
+        // Scrolled so the end is at the right edge: clicking there gives (about) the end.
+        assert_eq!(bar.caret_at(381.0, &field, &mut fonts), 300);
+    }
+
+    #[test]
+    fn tiny_widths_do_not_panic() {
+        let mut fonts = fonts();
+        let mut field = TextField::new();
+        field.set("hello");
+        field.select_all();
+        let mut v = view(&field);
+        v.focused = true;
+        v.loading = true;
+        for w in [0.0, 1.0, 50.0, 80.0, 88.0, 100.0, 108.0, 120.0, f32::NAN, f32::INFINITY, -5.0] {
+            let mut bar = Bar::new();
+            let dump = bar.build(&v, w, &mut fonts).dump(&fonts);
+            assert!(!dump.contains("NaN") && !dump.contains("inf"), "{w}: {dump}");
+            let _ = bar.caret_at(100.0, &field, &mut fonts);
+        }
+    }
+}

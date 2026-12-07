@@ -21,6 +21,9 @@ use winit::window::{Window, WindowId};
 #[cfg_attr(not(test), allow(dead_code))] // wired into the window in Task 9
 mod field;
 
+#[cfg_attr(not(test), allow(dead_code))] // wired into the window in Task 9
+mod bar;
+
 const BACKGROUND: u32 = 0x00FF_FFFF;
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
 

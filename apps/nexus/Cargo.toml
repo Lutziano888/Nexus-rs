@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 nexus-css.workspace = true
 nexus-engine.workspace = true
+nexus-layout.workspace = true
 nexus-paint.workspace = true
 nexus-sys.workspace = true
 nexus-text.workspace = true
