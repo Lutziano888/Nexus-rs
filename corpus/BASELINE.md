@@ -97,3 +97,81 @@ Beobachtungen:
   ist laut Wikipedias eigenem CSS `display: inline`), 53 von 66 Absätzen haben mehrere Zeilen.
 - Flex, Grid und Tabellen sind in M3 Block-Container (BFC-Wurzeln): Seiten, die ihr Gerüst damit
   bauen, stehen noch untereinander statt nebeneinander.
+
+## M4 – Malen, Scrollen, Fenster
+
+Messung: Release-Build, M4 · 2026-12-07 · Korpus mit neuer Seite `blog-post` (Rust 1.100.0-Release-Beitrag,
+`https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/`, per `fetch.ps1 -Only blog-post`; die URL lieferte
+200, der Ausweichbeitrag war nicht nötig) · `nexus-shot corpus/<name>/index.html --bench-scroll`,
+Median aus 3 Läufen · Gerät 1280×800, Skalierung 1; die Spalten „S2“ sind ein einzelner Lauf mit
+`--scale 2` · Systemschriften (Windows 11) · RAM = Working Set nach dem ersten Bild.
+`items` = Einträge der Anzeigeliste, `glyphs` = platzierte Glyphen, `paint_ms` = Anzeigeliste bauen,
+`raster_ms` = erstes Bild rastern, `first_paint_ms` = Start bis erstes Bild, `Scroll` = Median/Maximum
+der Bildzeit beim Durchscrollen der ganzen Seite (ein Bild je 100 px), `glyph_kb` = Glyphen-Cache.
+
+| Seite | items | glyphs | paint_ms | raster_ms | first_paint_ms | Scroll med/max ms | Scroll S2 med/max ms | glyph_kb | glyph_kb S2 | ram_mb | ram_mb S2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| wikipedia | 4 413 | 48 496 | 2.6 | 9.9 | 176.0 | 0.69 / 4.46 | 2.58 / 4.12 | 19 | 43 | 28.0 | 39.2 |
+| hackernews | 428 | 3 686 | 0.3 | 12.6 | 113.4 | 0.74 / 1.19 | 2.16 / 2.81 | 39 | 90 | 13.4 | 25.2 |
+| mdn | 1 888 | 23 695 | 1.3 | 10.6 | 119.0 | 0.54 / 1.74 | 1.84 / 7.25 | 41 | 111 | 18.8 | 30.5 |
+| blog | 1 679 | 15 683 | 0.9 | 3.3 | 86.3 | 0.57 / 1.18 | 2.04 / 4.17 | 30 | 94 | 17.5 | 29.3 |
+| news | 691 | 11 122 | 0.7 | 9.8 | 153.1 | 0.45 / 2.11 | 1.87 / 3.63 | 51 | 135 | 25.7 | 37.3 |
+| blog-post | 1 006 | 13 234 | 0.7 | 4.5 | 101.1 | 0.64 / 2.39 | 2.65 / 6.24 | 34 | 101 | 19.6 | 31.4 |
+
+Budgets (Skalierung 1, alle 6 Seiten): RAM < 80 MB (schlechteste: wikipedia 28.0), `first_paint_ms` < 300
+(wikipedia 176.0), Scroll-`max_ms` < 16 (wikipedia 4.46). Alle eingehalten; kein Fix nötig. Die Rohwerte
+aller 3 Läufe stehen im Task-Bericht. `layout_count` bleibt beim Scrollen 1 (Test `scrolling_never_relayouts`).
+Bei Skalierung 2 liegen RAM unter 40 MB und das Scroll-Maximum unter 7.3 ms.
+
+Abnahme:
+- `cargo test --workspace`: 359 Tests, 0 fehlgeschlagen. `cargo build --workspace --release`: 0 Warnungen.
+- `powershell -File corpus/probe/paint.ps1`: **regions within tolerance: 29 of 29** (keine Abweichler;
+  Textproben `t-*` werden nur gemeldet: Tinte Nexus/Chrome 1,02 bzw. 1,05, Chrome zeichnet mit ClearType).
+- `powershell -File corpus/probe/compare.ps1`: **within 1px: 52 of 53**, unverändert (`cb-line`, siehe M3).
+
+Binärgröße (Release, KB):
+
+| Programm | vor M4 (Commit ae8335d, Stand Ende M3) | nach M4 |
+|---|---:|---:|
+| nexus.exe | 1 369.5 | 4 169.5 |
+| nexus-shot.exe | 2 732.5 | 3 982.0 |
+
+„Vor M4“ aus einem `git archive ae8335d` in einem eigenen Verzeichnis mit eigenem `CARGO_TARGET_DIR`
+(`cargo build --release --offline`). Der Zuwachs von `nexus.exe` kommt vom Fenster (M4 Task 10/11), beide
+tragen tiny-skia und swash.
+
+Augenvergleich (`powershell -File corpus/compare/shoot.ps1` → `corpus/shots/index.html`, Nexus links,
+Chrome 158 headless rechts, 1280×800, offline, helles Schema, Skripte entfernt). Beschreibung aus dem
+Vergleich der Bilder; Chrome malt Text mit ClearType, Nexus in Graustufen (gewollt).
+- **blog-post** (Ziel der Aufgabe): gleich sind Farben und Flächen (weißer Grund, gelber Balken unter der
+  Überschrift), die Überschrift „Announcing Rust 1.100.0“ in Schriftgröße und Fettung, Datumszeile, Absätze mit
+  gleichem Zeilenumbruch und gleichen Abständen, Inline-Code mit grauem Hintergrund, Rahmen und
+  Rundung, der `$ rustup update stable`-Block mit Hintergrund, Rahmen und Rundung, Linkfarbe. Abweichungen:
+  die Navigation (Flex-Zeile in Chrome) steht in Nexus untereinander und zentriert, wodurch der Artikel in
+  Nexus 257 px tiefer beginnt; das Logo „Rust Blog“ sitzt in Nexus bei x = 88, in Chrome bei x = 9
+  (Flex-/Margin-Folge derselben Zeile); Schrift Fira Sans fehlt, Fallback ist Arial/Times.
+- **blog**: Fließtext, Links, dunkler Footer-Streifen und weiße Überschrift „Posts in 2026“ stimmen in Farbe und
+  Schrift; Navigation untereinander statt nebeneinander; die Beitragsliste (Datum | Titel, Flex/Grid) steht in
+  Nexus untereinander, daher beginnt der Streifen 257 px tiefer.
+- **wikipedia**: Linkfarben und Inhaltsverzeichnis-Schrift stimmen, die Seite hat aber kein Mehrspalten-Gerüst
+  (Flex/Grid, Tabellen): Menü, Suchfeld und Spalten stehen untereinander, Infobox und Artikeltext fehlen im
+  ersten Bildschirm; Logo und Bilder fehlen (Chrome zeigt hier ein Platzhaltersymbol).
+- **hackernews**: Farben (orange Kopfzeile, beiger Grund), Schrift und graue Domain-/Metazeilen stimmen; die
+  Tabellenzeilen (Rang | Titel) werden als Blöcke untereinander gestellt, Titel zentriert, Seite nur 1074 px
+  breit; es sind ca. 9 statt 22 Einträge sichtbar.
+- **mdn**: Schrift, Überschrift mit grau hinterlegtem `display`, grüne Baseline-Plakette, Hinweisbox und
+  Links stimmen; Kopfleiste, Seitenleisten und Navigation (Flex/Grid) fehlen oder stehen untereinander,
+  SVG-Symbole werden als schwarze Quadrate gemalt, Text überlappt in der Kopfzone.
+- **news**: Container (grauer Rand, weiße Spalte), Kicker-Plakette, blaue Überschrift und Teaser stimmen,
+  auch die Schrift; Kopfzeile mit Logo und Menü fehlt (Bilder/Flex), die Bildfläche (Chrome: grauer Platzhalter) ist
+  in Nexus leer, daher beginnt der Text 80 px tiefer.
+
+Urteil des Nutzers: ausstehend
+
+Bekannte Lücken (M4):
+- Flex-Navigation steht untereinander, Tabellen und Grid sind Block-Container (wie M3).
+- Bilder, Web-Fonts (Fira Sans → Arial) und SVG werden nicht geladen/gemalt.
+- Text in einem Block, der in einem dekorierten Inline sitzt, bekommt keine Dekoration (Entscheidung R11,
+  bekannte Lücke).
+- Die Sichtprüfung des Fensters (Scrollen, Größenänderung, HiDPI) steht beim Nutzer aus (R12).
+- Chrome malt Text mit ClearType, Nexus in Graustufen (gewollt); `t-*`-Proben werden deshalb nur gemeldet.

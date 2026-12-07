@@ -2,7 +2,9 @@
 # linked stylesheets (and their @imports, one level deep).
 # Per page it writes: index.html, content-type.txt, url.txt, css/<nn>.css and resources.txt
 # (lines "absolute-url<TAB>relative-path", read by nexus-engine's CorpusLoader).
-# Usage: powershell -ExecutionPolicy Bypass -File corpus/fetch.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File corpus/fetch.ps1 [-Only <name>]
+#   -Only fetches just that page (e.g. blog-post) and leaves the other folders untouched.
+param([string]$Only)
 $ErrorActionPreference = 'Stop'
 $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Nexus/0.1'
 $pages = [ordered]@{
@@ -11,6 +13,7 @@ $pages = [ordered]@{
     mdn        = 'https://developer.mozilla.org/de/docs/Web/CSS/display'
     blog       = 'https://blog.rust-lang.org/'
     news       = 'https://www.tagesschau.de/'
+    'blog-post' = 'https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/'
 }
 
 # Value of attribute $name in tag text $tag (double, single or no quotes), or $null.
@@ -21,7 +24,8 @@ function Get-Attr([string]$tag, [string]$name) {
     return $null
 }
 
-foreach ($name in $pages.Keys) {
+foreach ($name in @($pages.Keys)) {
+    if ($Only -and $name -ne $Only) { continue }
     $dir = Join-Path $PSScriptRoot $name
     New-Item -ItemType Directory -Force $dir | Out-Null
     $resp = Invoke-WebRequest -UseBasicParsing -Uri $pages[$name] -UserAgent $ua
