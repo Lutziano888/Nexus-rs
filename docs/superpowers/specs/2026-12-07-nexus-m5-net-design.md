@@ -1,6 +1,6 @@
 # Nexus M5 – Netzwerk, Adressleiste, Links · Design
 
-Stand: 2026-12-07 · Status: Entwurf, wartet auf Freigabe
+Stand: 2026-12-07 · Status: vom Nutzer freigegeben (2026-12-07)
 Grundlage: `docs/superpowers/specs/2026-12-04-nexus-engine-design.md` (im Folgenden „Spec“), §5.2 und §7 (M5).
 Übergabe nach M4: `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`, Schritt 4.
 
