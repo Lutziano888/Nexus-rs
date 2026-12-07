@@ -195,8 +195,9 @@ früh mit einem Kompiliertest; ist ein Teil nicht `Send`, wird das behoben, nich
 
 ### 6.5 Verlauf und Anker
 
-- Verlauf: eine Liste von Einträgen (Lade-URL nach §6.2, Scrollposition) und ein Index. Eine neue Navigation verwirft die
-  Einträge hinter dem Index (die „Vor“-Einträge). Beim Verlassen einer Seite wird ihre Scrollposition im Eintrag gemerkt; Zurück/Vor
+- Verlauf: eine Liste von Einträgen (Lade-URL nach §6.2, Scrollposition) und ein Index. Eine neue Navigation
+  verwirft die Einträge hinter dem Index (die „Vor“-Einträge). Beim Verlassen einer Seite wird ihre Scrollposition
+  im Eintrag gemerkt; Zurück/Vor
   lädt neu und stellt sie nach dem Layout wieder her.
 - Der Verlauf ist auf 100 Einträge begrenzt (die ältesten fallen weg).
 - **Anker:** Unterscheidet sich das Ziel von der Dokument-URL der angezeigten Seite (§6.2) nur im Fragment (`#…`),
