@@ -21,6 +21,7 @@ nexus-css = { path = "crates/nexus-css" }
 nexus-engine = { path = "crates/nexus-engine" }
 cssparser = "0.38.0"
 url = "2"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "gzip", "brotli", "cookies"] }
 fontdb = { version = "0.24.0", default-features = false, features = ["std", "fs", "memmap"] }
 rustybuzz = "0.20.1"
 unicode-script = "0.5.9"
@@ -28,6 +29,7 @@ unicode-linebreak = "0.1.5"
 nexus-text = { path = "crates/nexus-text" }
 nexus-layout = { path = "crates/nexus-layout" }
 nexus-paint = { path = "crates/nexus-paint" }
+nexus-net = { path = "crates/nexus-net" }
 
 [profile.release]
 lto = "fat"

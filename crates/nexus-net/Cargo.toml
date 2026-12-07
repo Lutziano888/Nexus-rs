@@ -1,0 +1,17 @@
+[package]
+name = "nexus-net"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+# Local HTTP/1.1 server for tests of this and other crates.
+test-server = []
+
+[dependencies]
+ureq.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+nexus-net = { path = ".", features = ["test-server"] }
+flate2 = "1"

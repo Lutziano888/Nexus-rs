@@ -1,0 +1,286 @@
+//! Nexus net: HTTP(S) fetching over ureq (rustls with ring) with the browser's limits.
+//!
+//! One [`Client`] shares connections and cookies between all its fetches. Bodies are
+//! bounded: a document over its limit is cut off, a stylesheet over its limit is an error.
+
+use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use ureq::ResponseExt;
+use url::Url;
+
+#[cfg(feature = "test-server")]
+mod test_server;
+#[cfg(feature = "test-server")]
+pub use test_server::{Reply, Request, TestServer};
+
+/// The User-Agent sent with every request.
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Nexus/0.1";
+/// The Accept-Language sent with every request.
+pub const ACCEPT_LANGUAGE: &str = "de,en;q=0.8";
+/// Most fetches `fetch_many` runs at the same time.
+pub const MAX_PARALLEL: usize = 6;
+
+/// Limits of one fetch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Time to resolve the name and open the connection (TLS included).
+    pub connect: Duration,
+    /// Time for the whole fetch: redirects, headers and body.
+    pub total: Duration,
+    /// Most redirects followed.
+    pub redirects: u32,
+    /// Most body bytes of a document; more are cut off.
+    pub html_bytes: u64,
+    /// Most body bytes of a stylesheet; more is an error.
+    pub css_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            connect: Duration::from_secs(10),
+            total: Duration::from_secs(30),
+            redirects: 10,
+            html_bytes: 16 << 20,
+            css_bytes: 4 << 20,
+        }
+    }
+}
+
+/// What is fetched; picks the size limit and the Accept header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Document,
+    Stylesheet,
+}
+
+impl Kind {
+    fn accept(self) -> &'static str {
+        match self {
+            Kind::Document => "text/html,*/*;q=0.8",
+            Kind::Stylesheet => "text/css,*/*;q=0.1",
+        }
+    }
+}
+
+/// A response with any status (4xx and 5xx included).
+#[derive(Clone, Debug)]
+pub struct Response {
+    /// The final URL after redirects.
+    pub url: Url,
+    pub status: u16,
+    pub content_type: Option<String>,
+    /// The decoded body (gzip and brotli undone).
+    pub body: Vec<u8>,
+    /// True if the body was cut off at the document limit.
+    pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetErrorKind {
+    /// Not an http or https URL.
+    Scheme,
+    /// The host name does not resolve.
+    Dns,
+    Connect,
+    Tls,
+    Timeout,
+    TooManyRedirects,
+    /// A stylesheet over its size limit.
+    TooLarge,
+    /// Anything else: bad HTTP, bad encoding, bad URL.
+    Protocol,
+}
+
+/// A failed fetch: the kind decides the message, `detail` is for logs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetError {
+    pub kind: NetErrorKind,
+    pub detail: String,
+}
+
+impl NetError {
+    /// The German message shown to the user.
+    pub fn message(&self) -> &'static str {
+        match self.kind {
+            NetErrorKind::Scheme => "Diese Adresse kann Nexus nicht öffnen.",
+            NetErrorKind::Dns => "Der Server wurde nicht gefunden.",
+            NetErrorKind::Connect => "Keine Verbindung zum Server.",
+            NetErrorKind::Tls => "Die sichere Verbindung ist fehlgeschlagen.",
+            NetErrorKind::Timeout => "Der Server hat nicht rechtzeitig geantwortet.",
+            NetErrorKind::TooManyRedirects => "Zu viele Weiterleitungen.",
+            NetErrorKind::TooLarge | NetErrorKind::Protocol => "Die Antwort des Servers ist fehlerhaft.",
+        }
+    }
+
+    fn from_ureq(err: ureq::Error) -> NetError {
+        NetError { kind: kind_of(&err), detail: err.to_string() }
+    }
+}
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.message(), self.detail)
+    }
+}
+
+impl std::error::Error for NetError {}
+
+/// Windows: `WSAHOST_NOT_FOUND` and `WSANO_DATA`, what name resolution fails with.
+const WSAHOST_NOT_FOUND: i32 = 11001;
+const WSANO_DATA: i32 = 11004;
+
+fn kind_of(err: &ureq::Error) -> NetErrorKind {
+    use ureq::Error as E;
+    match err {
+        E::HostNotFound => NetErrorKind::Dns,
+        E::Io(e) => match e.raw_os_error() {
+            Some(WSAHOST_NOT_FOUND | WSANO_DATA) => NetErrorKind::Dns,
+            _ if e.kind() == std::io::ErrorKind::TimedOut => NetErrorKind::Timeout,
+            _ => NetErrorKind::Connect,
+        },
+        E::ConnectionFailed => NetErrorKind::Connect,
+        E::Timeout(_) => NetErrorKind::Timeout,
+        E::Tls(_) | E::Rustls(_) | E::Pem(_) | E::TlsRequired => NetErrorKind::Tls,
+        E::TooManyRedirects => NetErrorKind::TooManyRedirects,
+        E::BodyExceedsLimit(_) => NetErrorKind::TooLarge,
+        _ => NetErrorKind::Protocol,
+    }
+}
+
+/// An HTTP(S) client. Clones share connections and cookies.
+#[derive(Clone)]
+pub struct Client {
+    agent: ureq::Agent,
+    limits: Limits,
+}
+
+impl Default for Client {
+    fn default() -> Client {
+        Client::new()
+    }
+}
+
+impl Client {
+    pub fn new() -> Client {
+        Client::with_limits(Limits::default())
+    }
+
+    pub fn with_limits(limits: Limits) -> Client {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(limits.redirects)
+            .max_redirects_will_error(true)
+            .timeout_connect(Some(limits.connect))
+            .timeout_global(Some(limits.total))
+            .user_agent(USER_AGENT)
+            .build();
+        Client { agent: ureq::Agent::new_with_config(config), limits }
+    }
+
+    /// Fetches `url` (without its fragment) with GET, following redirects.
+    pub fn fetch(&self, url: &Url, kind: Kind) -> Result<Response, NetError> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(NetError { kind: NetErrorKind::Scheme, detail: format!("scheme {}", url.scheme()) });
+        }
+        let mut target = url.clone();
+        target.set_fragment(None);
+        let mut res = self
+            .agent
+            .get(target.as_str())
+            .header("accept", kind.accept())
+            .header("accept-language", ACCEPT_LANGUAGE)
+            .call()
+            .map_err(NetError::from_ureq)?;
+        let final_url = Url::parse(&res.get_uri().to_string()).unwrap_or(target);
+        let status = res.status().as_u16();
+        let content_type = res.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let (body, truncated) = match kind {
+            Kind::Document => {
+                let limit = self.limits.html_bytes;
+                let mut body = Vec::new();
+                res.body_mut()
+                    .as_reader()
+                    .take(limit.saturating_add(1))
+                    .read_to_end(&mut body)
+                    .map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
+                let truncated = body.len() as u64 > limit;
+                if truncated {
+                    body.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+                }
+                (body, truncated)
+            }
+            Kind::Stylesheet => {
+                let body = res
+                    .body_mut()
+                    .with_config()
+                    .limit(self.limits.css_bytes)
+                    .read_to_vec()
+                    .map_err(NetError::from_ureq)?;
+                (body, false)
+            }
+        };
+        Ok(Response { url: final_url, status, content_type, body, truncated })
+    }
+
+    /// Fetches all `urls` with at most [`MAX_PARALLEL`] at a time; results in input order.
+    pub fn fetch_many(&self, urls: &[Url], kind: Kind) -> Vec<Result<Response, NetError>> {
+        let next = AtomicUsize::new(0);
+        let workers = urls.len().min(MAX_PARALLEL);
+        let mut slots: Vec<Option<Result<Response, NetError>>> = (0..urls.len()).map(|_| None).collect();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut done = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(url) = urls.get(i) else { break };
+                            done.push((i, self.fetch(url, kind)));
+                        }
+                        done
+                    })
+                })
+                .collect();
+            for handle in handles {
+                for (i, res) in handle.join().unwrap_or_default() {
+                    slots[i] = Some(res);
+                }
+            }
+        });
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.unwrap_or_else(|| {
+                    Err(NetError { kind: NetErrorKind::Protocol, detail: "fetch thread failed".to_string() })
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dns_errors_are_mapped() {
+        assert_eq!(kind_of(&ureq::Error::HostNotFound), NetErrorKind::Dns);
+        let io = std::io::Error::from_raw_os_error(11001);
+        assert_eq!(kind_of(&ureq::Error::Io(io)), NetErrorKind::Dns);
+        let io = std::io::Error::from_raw_os_error(11004);
+        assert_eq!(kind_of(&ureq::Error::Io(io)), NetErrorKind::Dns);
+    }
+
+    #[test]
+    fn other_errors_are_mapped() {
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        assert_eq!(kind_of(&ureq::Error::Io(refused)), NetErrorKind::Connect);
+        assert_eq!(kind_of(&ureq::Error::TooManyRedirects), NetErrorKind::TooManyRedirects);
+        assert_eq!(kind_of(&ureq::Error::BodyExceedsLimit(1)), NetErrorKind::TooLarge);
+        assert_eq!(kind_of(&ureq::Error::Tls("bad")), NetErrorKind::Tls);
+        assert_eq!(kind_of(&ureq::Error::BadUri("x".into())), NetErrorKind::Protocol);
+    }
+}
