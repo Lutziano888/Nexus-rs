@@ -52,7 +52,7 @@ fn sample_list() -> DisplayList {
         });
         l.pop_opacity(g);
         // Dashed and dotted borders.
-        let style = if n % 2 == 0 { BorderStyle::Dashed } else { BorderStyle::Dotted };
+        let style = if n.is_multiple_of(2) { BorderStyle::Dashed } else { BorderStyle::Dotted };
         l.push(Item::Border {
             rect: rect(5.0, y + 4.0, 70.5, 12.4),
             widths: [1.0; 4],
@@ -61,8 +61,8 @@ fn sample_list() -> DisplayList {
             radii: Radii::default(),
         });
         // A glyph filled from its outline (above 512 device px), now and then.
-        if n % 9 == 0 {
-            let size = if n % 18 == 0 { 300.0 } else { 600.0 };
+        if n.is_multiple_of(9) {
+            let size = if n.is_multiple_of(18) { 300.0 } else { 600.0 };
             l.push_text(20.0, y + 10.0, face, size, ORANGE, &[glyph(66, 0.0)]);
         }
         y += 31.7;
