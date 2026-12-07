@@ -7,7 +7,7 @@ use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, LayoutBox, Leve
 use nexus_text::Fonts;
 
 use crate::list::{clamp_len, DisplayList, Item, Radii};
-use crate::text::{item_boxes, Chain, TextPainter};
+use crate::text::{block_inlines, item_boxes, Chain, TextPainter};
 
 /// The display list of `tree` (laid out) for `doc`. Paint order: the canvas; the backgrounds and borders of the
 /// block boxes in tree order; the inline content in tree order, line by line, each fragment in turn (inline box
@@ -21,7 +21,7 @@ pub fn build_display_list(doc: &Document, tree: &BoxTree, _fonts: &Fonts) -> Dis
     let donor = canvas(doc, tree, root, &mut list);
     let mut text = TextPainter::default();
     let inline_decos = text.decos.of_inline_boxes(tree);
-    let chain = text.decos.of_box(None, tree.get(root));
+    let chain = text.decos.of_box(None, tree.get(root), tree, None);
     let mut b = Builder {
         tree,
         list,
@@ -29,6 +29,7 @@ pub fn build_display_list(doc: &Document, tree: &BoxTree, _fonts: &Fonts) -> Dis
         inline_alpha: inline_alpha(tree),
         inline_decos,
         item_boxes: item_boxes(tree),
+        block_inlines: block_inlines(tree),
         text,
         text_bottom: 0.0,
         work: Vec::new(),
@@ -78,6 +79,8 @@ struct Builder<'a> {
     inline_decos: Vec<Chain>,
     /// Per inline formatting context and item: the innermost inline box the item is in.
     item_boxes: Vec<Vec<Option<u32>>>,
+    /// Per box: the innermost inline box a block inside inline content is in.
+    block_inlines: Vec<Option<u32>>,
     text: TextPainter,
     /// The lowest bottom of the line boxes, text fragments and underlines painted.
     text_bottom: f32,
@@ -141,9 +144,8 @@ impl Builder<'_> {
         let mut stack = Vec::new();
         children(self.tree, id, chain, &mut stack);
         while let Some((c, outer)) = stack.pop() {
-            let b = self.tree.get(c);
-            let chain = self.text.decos.of_box(outer, b);
-            if deferred(b) {
+            let chain = self.chain(outer, c);
+            if deferred(self.tree.get(c)) {
                 found.push((c, chain));
             } else {
                 children(self.tree, c, chain, &mut stack);
@@ -170,7 +172,7 @@ impl Builder<'_> {
                 for &c in list.iter().rev() {
                     let cb = tree.get(c);
                     if !deferred(cb) {
-                        let chain = self.text.decos.of_box(chain, cb);
+                        let chain = self.chain(chain, c);
                         self.work.push(Task::Content(c, chain));
                     }
                 }
@@ -213,13 +215,19 @@ impl Builder<'_> {
                         continue;
                     }
                     let next = u32::try_from(k + 1).unwrap_or(u32::MAX);
-                    let chain = self.text.decos.of_box(deco, b);
+                    let chain = self.chain(deco, id);
                     let resume = Task::Frags { owner, ifc, next, deco };
                     self.work.extend([resume, Task::Content(id, chain), Task::Backgrounds(id)]);
                     return;
                 }
             }
         }
+    }
+
+    /// The decorations of box `id` in a box with decorations `outer`.
+    fn chain(&mut self, outer: Chain, id: BoxId) -> Chain {
+        let inline = self.block_inlines.get(id.0 as usize).copied().flatten();
+        self.text.decos.of_box(outer, self.tree.get(id), self.tree, inline)
     }
 
     /// The background and border of block-level or atomic box `b`.

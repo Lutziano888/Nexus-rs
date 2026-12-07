@@ -161,6 +161,87 @@ fn decorations_skip_atomics_floats_and_markers() {
 }
 
 #[test]
+fn decorations_reach_blocks_inside_inline_boxes() {
+    // A block inside a decorated inline box splits it; the box's lines, in its color, reach the block's text.
+    // Not a block after the inline box ends.
+    let d = lines(
+        "<div><span style=\"text-decoration:underline;color:#f00\">a<p style=\"margin:0;color:#00f\">b</p>c</span>\
+         <p style=\"margin:0\">d</p></div>",
+    );
+    let want = [
+        "underline 0,8 10 asc=8 fs=10 #ff0000ff",
+        "underline 0,18 10 asc=8 fs=10 #ff0000ff",
+        "underline 0,28 10 asc=8 fs=10 #ff0000ff",
+    ];
+    assert_eq!(starting(&d, "underline"), want, "{d:#?}");
+    assert!(has_line(&d, "text 0,18 Test-Regular 10 #0000ffff [67@0]"), "{d:#?}");
+    assert!(has_line(&d, "text 0,38 Test-Regular 10 #000000ff [69@0]"), "{d:#?}");
+}
+
+#[test]
+fn link_around_a_heading_underlines_it() {
+    // Links are underlined (UA `:link`), so a heading in one is too: in the link's color, at the heading's size.
+    let d = lines("<a href=x>t</a>");
+    assert_eq!(starting(&d, "underline"), ["underline 0,8 10 asc=8 fs=10 #0000eeff"], "{d:#?}");
+    let d = lines("<a href=x><h3>T</h3></a>");
+    let under = starting(&d, "underline");
+    assert_eq!(under.len(), 1, "{d:#?}");
+    assert!(under[0].contains(" fs=11.7") && under[0].ends_with(" #0000eeff"), "{d:#?}");
+}
+
+#[test]
+fn nested_inline_decorations_reach_blocks_outermost_first() {
+    // Two decorated inline boxes around a block and the block's own line: outermost first, each in the color of
+    // the element that declares it. The second block follows the first with nothing in between (no inline
+    // content there) and gets the same lines; so does the paragraph in the div.
+    let d = lines(
+        "<u style=\"color:#f00\">a<s style=\"color:#00f\">\
+         <div><p style=\"margin:0;text-decoration:overline;color:#080\">b</p></div><p style=\"margin:0\">c</p>\
+         </s></u>",
+    );
+    let text_b = at(&d, "text 0,18 Test-Regular 10 #008800ff [67@0]");
+    let under_b = at(&d, "underline 0,18 10 asc=8 fs=10 #ff0000ff");
+    let over_b = at(&d, "overline 0,18 10 asc=8 fs=10 #008800ff");
+    assert!(under_b < over_b && over_b < text_b, "{d:#?}");
+    assert!(text_b < at(&d, "line-through 0,18 10 asc=8 fs=10 #0000ffff"), "{d:#?}");
+    let text_c = at(&d, "text 0,28 Test-Regular 10 #0000ffff [68@0]");
+    assert!(at(&d, "underline 0,28 10 asc=8 fs=10 #ff0000ff") < text_c, "{d:#?}");
+    assert!(text_c < at(&d, "line-through 0,28 10 asc=8 fs=10 #0000ffff"), "{d:#?}");
+    assert_eq!(starting(&d, "underline").len(), 3, "{d:#?}");
+    assert_eq!(starting(&d, "line-through").len(), 2, "{d:#?}");
+    assert_eq!(starting(&d, "overline").len(), 1, "{d:#?}");
+}
+
+#[test]
+fn block_in_inline_decorations_skip_atomics_and_floats() {
+    // The block's own text gets the inline box's underline, an inline-block and a float in it do not.
+    let d = lines(
+        "<span style=\"text-decoration:underline\">a<p style=\"margin:0\">b<span style=\"display:inline-block\">c\
+         </span><span style=\"float:right\">d</span></p></span>",
+    );
+    let want = ["underline 0,8 10 asc=8 fs=10 #000000ff", "underline 0,18 10 asc=8 fs=10 #000000ff"];
+    assert_eq!(starting(&d, "underline"), want, "{d:#?}");
+    assert!(has_line(&d, "text 10,18 Test-Regular 10 #000000ff [68@0]"), "{d:#?}");
+    assert!(pos(&d, " [69@0]") > 0, "{d:#?}");
+}
+
+#[test]
+fn block_in_inline_decorations_reach_positioned_and_translucent_blocks() {
+    // Painted later, but in flow: they keep the inline box's line. An absolutely positioned box does not get it.
+    let d = lines(
+        "<span style=\"text-decoration:underline\">a<p style=\"margin:0;position:relative\">b</p>\
+         <p style=\"margin:0;opacity:.5\">c</p><div style=\"position:absolute;top:100px\">e</div></span>",
+    );
+    let want = [
+        "underline 0,8 10 asc=8 fs=10 #000000ff",
+        "underline 0,18 10 asc=8 fs=10 #000000ff",
+        "underline 0,28 10 asc=8 fs=10 #000000ff",
+    ];
+    assert_eq!(starting(&d, "underline"), want, "{d:#?}");
+    assert!(pos(&d, "[70@0]") > 0, "{d:#?}");
+}
+
+#[test]
 fn hidden_and_transparent_text() {
     let d = lines("<div style=\"visibility:hidden\">a</div>");
     assert!(starting(&d, "text ").is_empty(), "{d:#?}");

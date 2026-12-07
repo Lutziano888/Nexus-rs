@@ -2,7 +2,7 @@
 //! to it, which come from the element that declares them and go to its descendants in flow.
 
 use nexus_css::{text_decoration, ComputedStyle, Rgba, Visibility};
-use nexus_layout::{BoxTree, FragKind, Fragment, InlineContent, ItemKind, LayoutBox, Level, Rect};
+use nexus_layout::{BoxTree, Children, FragKind, Fragment, InlineContent, ItemKind, LayoutBox, Level, Rect, Source};
 use nexus_text::{Glyph, MAX_FONT_SIZE};
 
 use crate::build::fade;
@@ -28,6 +28,8 @@ struct Line {
 #[derive(Default)]
 pub(crate) struct Decorations {
     lines: Vec<Line>,
+    /// Reused by [`Decorations::of_box`]: the inline boxes a block is in, innermost first.
+    open: Vec<u32>,
 }
 
 impl Decorations {
@@ -59,15 +61,25 @@ impl Decorations {
         chain
     }
 
-    /// The chain of box `b` in a box with chain `outer`. Atomic inlines, floats, out-of-flow boxes and markers
-    /// get no decorations from outside: theirs start with their own.
-    pub(crate) fn of_box(&mut self, outer: Chain, b: &LayoutBox) -> Chain {
-        let outer = if matches!(b.level, Level::Atomic | Level::Float | Level::OutOfFlow | Level::Marker) {
-            None
-        } else {
-            outer
-        };
-        self.add(outer, &b.style)
+    /// The chain of box `b` of `tree` in a box with chain `outer`. Atomic inlines, floats, out-of-flow boxes and
+    /// markers get no decorations from outside: theirs start with their own. A block in inline box `inline` (see
+    /// [`block_inlines`]) gets the lines of that box and of the inline boxes it is in, outermost first, between
+    /// those of `outer` and its own.
+    pub(crate) fn of_box(&mut self, outer: Chain, b: &LayoutBox, tree: &BoxTree, inline: Option<u32>) -> Chain {
+        if matches!(b.level, Level::Atomic | Level::Float | Level::OutOfFlow | Level::Marker) {
+            return self.add(None, &b.style);
+        }
+        let mut open = std::mem::take(&mut self.open);
+        open.clear();
+        open.extend(std::iter::successors(inline, |&i| tree.inline_boxes.get(i as usize).and_then(|b| b.parent)));
+        let mut chain = outer;
+        for &i in open.iter().rev() {
+            if let Some(ib) = tree.inline_boxes.get(i as usize) {
+                chain = self.add(chain, &ib.style);
+            }
+        }
+        self.open = open;
+        self.add(chain, &b.style)
     }
 
     /// The chain of every inline box (its lines and those of the inline boxes it is in, not of block boxes).
@@ -109,6 +121,32 @@ pub(crate) fn item_boxes(tree: &BoxTree) -> Vec<Vec<Option<u32>>> {
                 .collect()
         })
         .collect()
+}
+
+/// Per box: the innermost inline box it is in, for a block box inside inline content; `None` for other boxes.
+/// Such a block splits the inline boxes around it: the inline content before and after it are anonymous blocks
+/// beside it, and the one after it carries that box ([`InlineContent::carried`]). Between two blocks the inline
+/// boxes have no items and there is no inline content: the next one after a block carries the box it is in.
+pub(crate) fn block_inlines(tree: &BoxTree) -> Vec<Option<u32>> {
+    let mut out = vec![None; tree.boxes.len()];
+    for b in &tree.boxes {
+        let Children::Blocks(list) = &b.children else { continue };
+        let mut carried = None;
+        for &c in list.iter().rev() {
+            let cb = tree.get(c);
+            match cb.children {
+                Children::Inline(i) if cb.source == Source::Anonymous => {
+                    carried = tree.inlines.get(i as usize).and_then(|ifc| ifc.carried);
+                }
+                _ => {
+                    if let Some(slot) = out.get_mut(c.0 as usize) {
+                        *slot = carried;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Builds text items and decorations; holds the decoration chains and buffers reused between fragments.
