@@ -119,8 +119,9 @@ der Bildzeit beim Durchscrollen der ganzen Seite (ein Bild je 100 px), `glyph_kb
 | blog-post | 1 006 | 13 234 | 0.7 | 4.5 | 101.1 | 0.64 / 2.39 | 2.65 / 6.24 | 34 | 101 | 19.6 | 31.4 |
 
 Budgets (Skalierung 1, alle 6 Seiten): RAM < 80 MB (schlechteste: wikipedia 28.0), `first_paint_ms` < 300
-(wikipedia 176.0), Scroll-`max_ms` < 16 (wikipedia 4.46). Alle eingehalten; kein Fix nötig. Die Rohwerte
-aller 3 Läufe stehen im Task-Bericht. `layout_count` bleibt beim Scrollen 1 (Test `scrolling_never_relayouts`).
+(wikipedia 176.0), Scroll-`max_ms` < 16 (wikipedia 4.46). Alle eingehalten; kein Fix nötig. Die Spalten
+„Scroll med/max“ sind der Median über die 3 Läufe des Medians bzw. des Maximums, das jeder Lauf über
+alle Bilder misst. `layout_count` bleibt beim Scrollen 1 (Test `scrolling_never_relayouts`).
 Bei Skalierung 2 liegen RAM unter 40 MB und das Scroll-Maximum unter 7.3 ms.
 
 Abnahme:
@@ -137,8 +138,9 @@ Binärgröße (Release, KB):
 | nexus-shot.exe | 2 732.5 | 3 982.0 |
 
 „Vor M4“ aus einem `git archive ae8335d` in einem eigenen Verzeichnis mit eigenem `CARGO_TARGET_DIR`
-(`cargo build --release --offline`). Der Zuwachs von `nexus.exe` kommt vom Fenster (M4 Task 10/11), beide
-tragen tiny-skia und swash.
+(`cargo build --release --offline`). Vor M4 band `nexus.exe` nur nexus-dom, winit und softbuffer; der Zuwachs
+kommt daher, dass die Anwendung jetzt die ganze Engine (css, layout, text, tiny-skia, swash) linkt. Beide
+Programme tragen tiny-skia und swash.
 
 Augenvergleich (`powershell -File corpus/compare/shoot.ps1` → `corpus/shots/index.html`, Nexus links,
 Chrome 158 headless rechts, 1280×800, offline, helles Schema, Skripte entfernt). Beschreibung aus dem
@@ -161,7 +163,8 @@ Vergleich der Bilder; Chrome malt Text mit ClearType, Nexus in Graustufen (gewol
   breit; es sind ca. 9 statt 22 Einträge sichtbar.
 - **mdn**: Schrift, Überschrift mit grau hinterlegtem `display`, grüne Baseline-Plakette, Hinweisbox und
   Links stimmen; Kopfleiste, Seitenleisten und Navigation (Flex/Grid) fehlen oder stehen untereinander,
-  SVG-Symbole werden als schwarze Quadrate gemalt, Text überlappt in der Kopfzone.
+  Symbole (`background-color` plus ein nicht unterstütztes `mask-image`, das Chrome offline
+  ausblendet) werden als volle schwarze Flächen gemalt, Text überlappt in der Kopfzone.
 - **news**: Container (grauer Rand, weiße Spalte), Kicker-Plakette, blaue Überschrift und Teaser stimmen,
   auch die Schrift; Kopfzeile mit Logo und Menü fehlt (Bilder/Flex), die Bildfläche (Chrome: grauer Platzhalter) ist
   in Nexus leer, daher beginnt der Text 80 px tiefer.
@@ -171,6 +174,7 @@ Urteil des Nutzers: ausstehend
 Bekannte Lücken (M4):
 - Flex-Navigation steht untereinander, Tabellen und Grid sind Block-Container (wie M3).
 - Bilder, Web-Fonts (Fira Sans → Arial) und SVG werden nicht geladen/gemalt.
+- mask-image wird nicht unterstützt (Symbole als volle Flächen).
 - Text in einem Block, der in einem dekorierten Inline sitzt, bekommt keine Dekoration (Entscheidung R11,
   bekannte Lücke).
 - Die Sichtprüfung des Fensters (Scrollen, Größenänderung, HiDPI) steht beim Nutzer aus (R12).
