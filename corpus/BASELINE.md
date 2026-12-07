@@ -176,5 +176,8 @@ Bekannte Lücken (M4):
 - Flex-Navigation steht untereinander, Tabellen und Grid sind Block-Container (wie M3).
 - Bilder, Web-Fonts (Fira Sans → Arial) und SVG werden nicht geladen/gemalt.
 - mask-image wird nicht unterstützt (Symbole als volle Flächen).
+- `position: relative` an Inline-Boxen verschiebt nichts, auch nicht die Blöcke darin (Chrome verschiebt bei
+  `<span style="position:relative;left:200px">A<p>B</p>C</span>` alle drei Zeilen um 200 px). `relative_offset`
+  wirkt nur auf Block-, atomare und Float-Boxen; vorgemerkt für M7 (`position`).
 - Die Sichtprüfung des Fensters (Scrollen, Größenänderung, HiDPI) steht beim Nutzer aus (R12).
 - Chrome malt Text mit ClearType, Nexus in Graustufen (gewollt); `t-*`-Proben werden deshalb nur gemeldet.
