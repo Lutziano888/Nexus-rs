@@ -181,3 +181,66 @@ fn session_shows_redirect_target() {
     s.loaded(g, url("http://x/other"), url("http://x/other")).unwrap();
     assert!(matches!(&s.back(0.0)[..], [Action::Load { target, .. }] if *target == self::target("http://x/new")));
 }
+
+fn show(s: &mut Session, actions: Vec<Action>, u: &str) {
+    let g = gen_of(&actions);
+    s.loaded(g, url(u), url(u)).unwrap();
+}
+
+#[test]
+fn superseded_load_leaves_no_history_entry() {
+    let mut s = Session::new();
+    let a = s.open(target("https://x/a"), None, 0.0);
+    show(&mut s, a, "https://x/a");
+    s.open(target("https://x/b"), None, 500.0);
+    // The user scrolled A to 900 while B was loading, then opened C.
+    let c = s.open(target("https://x/c"), None, 900.0);
+    show(&mut s, c, "https://x/c");
+    assert!(s.can_back());
+    let back = s.back(0.0);
+    assert!(matches!(&back[..], [Action::Load { target, .. }] if *target == self::target("https://x/a")));
+    assert_eq!(s.loaded(gen_of(&back), url("https://x/a"), url("https://x/a")), Some(vec![Action::ScrollTo(900.0)]));
+    assert!(!s.can_back());
+}
+
+#[test]
+fn back_during_load_keeps_real_scroll() {
+    let mut s = Session::new();
+    let g = gen_of(&s.open(target("https://x/a"), None, 0.0));
+    s.loaded(g, url("https://x/a"), url("https://x/a")).unwrap();
+    s.link(&url("https://x/a#k"), 100.0);
+    // A#k is shown at 900 while B loads; back goes to A on the same page.
+    let b = gen_of(&s.open(target("https://x/b"), None, 900.0));
+    assert_eq!(s.back(900.0), vec![Action::ScrollTo(100.0)]);
+    assert!(!s.loading());
+    assert_eq!(s.loaded(b, url("https://x/b"), url("https://x/b")), None);
+    assert_eq!(s.forward(100.0), vec![Action::ScrollTo(900.0)]);
+
+    // Back to an earlier page during a load stores the shown page's scroll.
+    let mut s = Session::new();
+    let z = s.open(target("https://x/z"), None, 0.0);
+    show(&mut s, z, "https://x/z");
+    let a = s.open(target("https://x/a"), None, 10.0);
+    show(&mut s, a, "https://x/a");
+    s.open(target("https://x/b"), None, 500.0);
+    let back = s.back(900.0);
+    assert!(matches!(&back[..], [Action::Load { target, .. }] if *target == self::target("https://x/z")));
+    assert!(s.loaded(gen_of(&back), url("https://x/z"), url("https://x/z")).is_some());
+    let fwd = s.forward(0.0);
+    assert_eq!(s.loaded(gen_of(&fwd), url("https://x/a"), url("https://x/a")), Some(vec![Action::ScrollTo(900.0)]));
+}
+
+#[test]
+fn anchor_during_load_cancels_it_without_ghost_entry() {
+    let mut s = Session::new();
+    let g = gen_of(&s.open(target("https://x/a"), None, 0.0));
+    s.loaded(g, url("https://x/a"), url("https://x/a")).unwrap();
+    let b = gen_of(&s.open(target("https://x/b"), None, 0.0));
+    assert_eq!(s.link(&url("https://x/a#k"), 700.0), vec![Action::ScrollToAnchor("k".to_string())]);
+    assert!(!s.loading());
+    assert_eq!(s.loaded(b, url("https://x/b"), url("https://x/b")), None);
+    assert_eq!(s.bar_text(), "https://x/a#k");
+    assert!(s.can_back() && !s.can_forward());
+    assert_eq!(s.back(800.0), vec![Action::ScrollTo(700.0)]);
+    assert!(!s.can_back());
+}

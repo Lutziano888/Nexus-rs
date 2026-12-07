@@ -157,6 +157,18 @@ impl History {
         self.index > 0
     }
 
+    /// The entry at `i` without moving.
+    fn at(&self, i: usize) -> Option<&Entry> {
+        self.entries.get(i)
+    }
+
+    /// Makes entry `i` the current one (ignored when out of range).
+    fn go(&mut self, i: usize) {
+        if i < self.entries.len() {
+            self.index = i;
+        }
+    }
+
     pub fn can_forward(&self) -> bool {
         self.index + 1 < self.entries.len()
     }
@@ -201,16 +213,31 @@ struct Shown {
     doc_url: Url,
 }
 
-/// The whole navigation logic of a window: history, load numbering and what is displayed.
+/// Where a finished load goes in the history.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Slot {
+    /// A new entry after the shown one.
+    New,
+    /// The existing entry with this index (back/forward).
+    Index(usize),
+}
+
+/// A navigation whose load is running; it is not part of the history until the page is displayed.
+#[derive(Debug)]
+struct Pending {
+    target: Target,
+    fragment: Option<String>,
+    slot: Slot,
+}
+
+/// The whole navigation logic of a window: history, load numbering and what is displayed. The history index
+/// always points at the entry of the displayed page.
 #[derive(Debug, Default)]
 pub struct Session {
     history: History,
     navigator: Navigator,
     shown: Option<Shown>,
-    /// The target being loaded, while a load runs.
-    pending: Option<Target>,
-    /// The running load comes from back/forward (restores the scroll position).
-    from_history: bool,
+    pending: Option<Pending>,
 }
 
 /// The URL text of a target.
@@ -231,9 +258,8 @@ impl Session {
 
     /// Navigates to a new `target`. `scroll_y` is the scroll position of the page being left.
     pub fn open(&mut self, target: Target, fragment: Option<String>, scroll_y: f32) -> Vec<Action> {
-        self.remember_scroll(scroll_y);
-        self.history.push(target.clone(), fragment);
-        self.start_load(target, false)
+        self.history.set_scroll(scroll_y);
+        self.start_load(Pending { target, fragment, slot: Slot::New })
     }
 
     /// Follows a link clicked on the displayed page; nothing for a link that is not allowed.
@@ -245,9 +271,9 @@ impl Session {
         if fragment_only(&shown.doc_url, url) {
             let target = shown.target.clone();
             let fragment = url.fragment().unwrap_or_default().to_owned();
-            self.remember_scroll(scroll_y);
-            self.history.push(target, Some(fragment.clone()));
+            self.history.set_scroll(scroll_y);
             self.cancel_load();
+            self.history.push(target, Some(fragment.clone()));
             return vec![Action::ScrollToAnchor(fragment)];
         }
         let (bare, fragment) = split_fragment(url);
@@ -258,21 +284,17 @@ impl Session {
     }
 
     pub fn back(&mut self, scroll_y: f32) -> Vec<Action> {
-        if !self.history.can_back() {
-            return Vec::new();
+        match self.history.can_back() {
+            true => self.go_to(self.history.index - 1, scroll_y),
+            false => Vec::new(),
         }
-        self.remember_scroll(scroll_y);
-        let entry = self.history.back().cloned();
-        self.go_to(entry)
     }
 
     pub fn forward(&mut self, scroll_y: f32) -> Vec<Action> {
-        if !self.history.can_forward() {
-            return Vec::new();
+        match self.history.can_forward() {
+            true => self.go_to(self.history.index + 1, scroll_y),
+            false => Vec::new(),
         }
-        self.remember_scroll(scroll_y);
-        let entry = self.history.forward().cloned();
-        self.go_to(entry)
     }
 
     /// A load finished: `load_url` is where the page came from, `doc_url` what its links resolve against.
@@ -284,14 +306,23 @@ impl Session {
         let pending = self.pending.take()?;
         let (load_url, _) = split_fragment(&load_url);
         // After a redirect the entry holds the final URL.
-        let target = match pending {
+        let target = match pending.target {
             Target::Url(_) => Target::Url(load_url.clone()),
             file => file,
         };
         self.shown = Some(Shown { target: target.clone(), load_url, doc_url });
-        let from_history = std::mem::take(&mut self.from_history);
-        let entry = self.history.entries.get_mut(self.history.index)?;
-        entry.target = target;
+        let from_history = match pending.slot {
+            Slot::New => {
+                self.history.push(target, pending.fragment);
+                false
+            }
+            Slot::Index(i) => {
+                self.history.go(i);
+                self.history.entries.get_mut(i)?.target = target;
+                true
+            }
+        };
+        let entry = self.history.current()?;
         Some(vec![match (&entry.fragment, from_history) {
             (_, true) => Action::ScrollTo(entry.scroll),
             (Some(fragment), false) => Action::ScrollToAnchor(fragment.clone()),
@@ -302,12 +333,14 @@ impl Session {
     /// The text for the address bar: the loaded URL of the displayed page plus the fragment of the current entry;
     /// while loading, the requested target.
     pub fn bar_text(&self) -> String {
-        let mut text = match (&self.pending, &self.shown) {
-            (Some(target), _) => target_text(target),
-            (None, Some(shown)) => shown.load_url.as_str().to_owned(),
+        let (mut text, fragment) = match (&self.pending, &self.shown) {
+            (Some(p), _) => (target_text(&p.target), p.fragment.as_deref()),
+            (None, Some(shown)) => {
+                (shown.load_url.as_str().to_owned(), self.history.current().and_then(|e| e.fragment.as_deref()))
+            }
             (None, None) => return String::new(),
         };
-        if let Some(fragment) = self.history.current().and_then(|e| e.fragment.as_deref()) {
+        if let Some(fragment) = fragment {
             text.push('#');
             text.push_str(fragment);
         }
@@ -326,17 +359,10 @@ impl Session {
         self.history.can_forward()
     }
 
-    /// While a load runs, `scroll_y` belongs to the page still on display, not to the current entry.
-    fn remember_scroll(&mut self, scroll_y: f32) {
-        if self.pending.is_none() {
-            self.history.set_scroll(scroll_y);
-        }
-    }
-
-    fn start_load(&mut self, target: Target, from_history: bool) -> Vec<Action> {
+    fn start_load(&mut self, pending: Pending) -> Vec<Action> {
         let generation = self.navigator.start();
-        self.pending = Some(target.clone());
-        self.from_history = from_history;
+        let target = pending.target.clone();
+        self.pending = Some(pending);
         vec![Action::Load { generation, target }]
     }
 
@@ -345,15 +371,17 @@ impl Session {
         if self.pending.take().is_some() {
             self.navigator.start();
         }
-        self.from_history = false;
     }
 
-    fn go_to(&mut self, entry: Option<Entry>) -> Vec<Action> {
-        let Some(entry) = entry else { return Vec::new() };
+    /// Back/forward to entry `i`; `scroll_y` belongs to the displayed page, i.e. the current entry.
+    fn go_to(&mut self, i: usize, scroll_y: f32) -> Vec<Action> {
+        self.history.set_scroll(scroll_y);
+        let Some(entry) = self.history.at(i).cloned() else { return Vec::new() };
         if self.shown.as_ref().is_some_and(|s| s.target == entry.target) {
             self.cancel_load();
+            self.history.go(i);
             return vec![Action::ScrollTo(entry.scroll)];
         }
-        self.start_load(entry.target, true)
+        self.start_load(Pending { target: entry.target, fragment: entry.fragment, slot: Slot::Index(i) })
     }
 }
