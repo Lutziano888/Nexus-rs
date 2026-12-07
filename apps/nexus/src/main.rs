@@ -110,6 +110,24 @@ fn page_device(width: u32, height: u32, scale: f32) -> Device {
     Device { width: width as f32 / scale, height: height.saturating_sub(bar_px(scale)) as f32 / scale }
 }
 
+/// The page viewport for a window of `width` × `height` device px at `scale` if it differs from `current`; `None`
+/// for a 0×0 (minimised) window, which keeps viewport, layout and scroll as they are.
+fn new_viewport(current: Device, width: u32, height: u32, scale: f32) -> Option<Device> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let device = page_device(width, height, scale);
+    (device != current).then_some(device)
+}
+
+/// A finished load shows its address in the field, unless the field has the focus: then the text the user is
+/// typing, the caret, the selection and the focus stay as they are.
+fn show_address(field: &mut TextField, focused: bool, address: &str) {
+    if !focused {
+        field.set(address);
+    }
+}
+
 /// The address text for the command-line argument: a path that exists becomes absolute (so a relative path opens
 /// the file instead of being searched for), anything else stays as given.
 fn command_line_input(arg: &str) -> String {
@@ -262,8 +280,7 @@ impl App {
         let frame = self.shown.take().and_then(|s| s.frame);
         self.shown = Some(Box::new(Shown { name, error, net_ms, page, scroll, frame }));
         self.run(actions);
-        self.field.set(&self.session.bar_text());
-        self.focused = false;
+        show_address(&mut self.field, self.focused, &self.session.bar_text());
         self.refresh_title();
     }
 
@@ -290,15 +307,16 @@ impl App {
         }
     }
 
-    /// The window changed size or scale: lay out again if the CSS width changed, keep the scroll in range.
-    fn resized(&mut self) {
+    /// Brings the page viewport in line with the window's current size and scale: lays out again only if the CSS
+    /// width changed, keeps the scroll in range. Runs on `Resized` and before every frame, never inside
+    /// `ScaleFactorChanged`: there winit (Windows) already reports the new scale with the old physical size, which
+    /// would give a wrong width and two needless layouts.
+    fn sync_size(&mut self) {
         let Some(gfx) = &self.gfx else { return };
         let size = gfx.window.inner_size();
-        // Minimizing reports 0×0: keep the viewport, layout and scroll as they are.
-        if size.width == 0 || size.height == 0 {
-            return;
-        }
-        self.device = page_device(size.width, size.height, sane_scale(gfx.window.scale_factor()));
+        let scale = sane_scale(gfx.window.scale_factor());
+        let Some(device) = new_viewport(self.device, size.width, size.height, scale) else { return };
+        self.device = device;
         if let Some(s) = &mut self.shown {
             if s.page.resize(&self.device, &mut self.fonts)
                 && let Some(frame) = &mut s.frame
@@ -307,12 +325,12 @@ impl App {
             }
             s.scroll.set_extent(s.page.content_height(), self.device.height);
         }
-        gfx.window.request_redraw();
     }
 
     /// Draws the bar into the top rows and the page below it. The bar is rastered again only when its display list
     /// changes.
     fn redraw(&mut self) {
+        self.sync_size();
         let Some(gfx) = &mut self.gfx else { return };
         let size = gfx.window.inner_size();
         // Minimized windows report 0×0; softbuffer needs non-zero sizes.
@@ -498,7 +516,7 @@ impl ApplicationHandler<UserEvent> for App {
         match surface {
             Ok(surface) => {
                 self.gfx = Some(Gfx { window, surface });
-                self.resized();
+                self.sync_size();
                 self.start_session();
                 self.refresh_title();
                 self.request_redraw();
@@ -526,7 +544,12 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
+            WindowEvent::Resized(_) => {
+                self.sync_size();
+                self.request_redraw();
+            }
+            // The size that goes with the new scale arrives later (`Resized`, or unchanged): the frame syncs then.
+            WindowEvent::ScaleFactorChanged { .. } => self.request_redraw(),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => self.cursor = (position.x, position.y),
@@ -585,6 +608,33 @@ mod tests {
         assert_eq!(page_device(1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 756.0 / 1.1 });
         // A window lower than the bar leaves no page.
         assert_eq!(page_device(800, 30, 1.0), Device { width: 800.0, height: 0.0 });
+    }
+
+    #[test]
+    fn viewport_follows_only_real_changes() {
+        let current = page_device(1280, 800, 1.0);
+        assert_eq!(new_viewport(current, 1280, 800, 1.0), None);
+        assert_eq!(new_viewport(current, 0, 0, 1.0), None);
+        assert_eq!(new_viewport(current, 1280, 0, 1.0), None);
+        assert_eq!(new_viewport(current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 860.0 }));
+        // Moving to a 125% monitor: winit keeps the logical size, so once the new physical size is there the CSS
+        // viewport is the same and nothing is laid out again.
+        assert_eq!(new_viewport(current, 1600, 1000, 1.25), None);
+        // Inside `ScaleFactorChanged` the size is still the old one: that would be a different (wrong) width.
+        assert_eq!(new_viewport(current, 1280, 800, 1.25).map(|d| d.width), Some(1024.0));
+        // A scale change without a new physical size (no `Resized` follows) is a real change, synced by the frame.
+        assert_eq!(new_viewport(current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 360.0 }));
+    }
+
+    #[test]
+    fn finished_load_leaves_a_focused_field_alone() {
+        let mut field = TextField::new();
+        field.set("half typ");
+        field.left(true);
+        show_address(&mut field, true, "https://example.com/");
+        assert_eq!((field.text(), field.caret(), field.selection()), ("half typ", 7, Some(7..8)));
+        show_address(&mut field, false, "https://example.com/");
+        assert_eq!((field.text(), field.selection()), ("https://example.com/", None));
     }
 
     #[test]
