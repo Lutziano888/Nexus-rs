@@ -63,7 +63,14 @@ struct Entry {
 }
 
 /// Glyph masks by (face, glyph, size, subpixel offset) under a byte budget.
+///
+/// A [`FaceId`] indexes the [`Fonts`] that gave it out, so the entries (and the parsed fonts) belong to one `Fonts`.
+/// The cache remembers [`Fonts::id`]; asked with another `Fonts` it drops everything and starts over, so a stale
+/// glyph of the wrong font is never returned. Use one cache per `Fonts` anyway: alternating between two evicts
+/// everything each time.
 pub struct GlyphCache {
+    /// [`Fonts::id`] of the fonts the entries are for; 0 before the first request.
+    fonts_id: u64,
     budget: usize,
     entries: HashMap<Key, Entry>,
     bytes: usize,
@@ -80,6 +87,7 @@ pub struct GlyphCache {
 impl GlyphCache {
     pub fn new(budget_bytes: usize) -> GlyphCache {
         GlyphCache {
+            fonts_id: 0,
             budget: budget_bytes,
             entries: HashMap::new(),
             bytes: 0,
@@ -88,6 +96,17 @@ impl GlyphCache {
             context: ScaleContext::new(),
             refs: HashMap::new(),
             spare: GlyphImage::empty(),
+        }
+    }
+
+    /// Starts over if `fonts` is not the instance the entries are for.
+    fn bind(&mut self, fonts: &Fonts) {
+        if self.fonts_id != fonts.id() {
+            self.entries.clear();
+            self.refs.clear();
+            self.bytes = 0;
+            self.spare = GlyphImage::empty();
+            self.fonts_id = fonts.id();
         }
     }
 
@@ -123,6 +142,7 @@ impl GlyphCache {
         if q == 0 {
             return None;
         }
+        self.bind(fonts);
         let key = (face, glyph, q, subpx.min(3));
         self.clock += 1;
         let stamp = self.clock;
@@ -162,7 +182,7 @@ impl GlyphCache {
 
     fn font(&mut self, fonts: &Fonts, face: FaceId) -> Option<FontRef<'static>> {
         *self.refs.entry(face).or_insert_with(|| {
-            let (data, index) = fonts.face_data(face);
+            let (data, index) = fonts.face_data(face)?;
             FontRef::from_index(data, index as usize)
         })
     }
@@ -213,6 +233,7 @@ impl GlyphCache {
         if size <= 0.0 {
             return false;
         }
+        self.bind(fonts);
         let Some(font) = self.font(fonts, face) else { return true };
         let mut scaler = self.context.builder(font).size(size).hint(false).build();
         let Some(outline) = scaler.scale_outline(glyph) else { return true };

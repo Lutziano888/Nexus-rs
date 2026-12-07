@@ -1,6 +1,7 @@
 //! Font database, family resolution and font metrics.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -134,8 +135,15 @@ enum Key {
     Generic(u8),
 }
 
+/// The last [`Fonts::id`] handed out.
+static FONTS_ID: AtomicU64 = AtomicU64::new(0);
+
 /// Fonts of the system (or a fixed set for tests), with cached family groups and faces.
+///
+/// A [`FaceId`] (and a [`GroupId`]) is an index into the `Fonts` that gave it out: use it only with that
+/// instance. `GlyphCache` notices another instance by [`Fonts::id`] and starts empty.
 pub struct Fonts {
+    id: u64,
     pending: Option<JoinHandle<Database>>,
     db: Database,
     /// Family names for serif, sans-serif, monospace, cursive, fantasy, system-ui.
@@ -157,6 +165,7 @@ pub struct Fonts {
 impl Fonts {
     fn empty(generics: [String; 6], fallback_names: Vec<String>) -> Fonts {
         Fonts {
+            id: FONTS_ID.fetch_add(1, Ordering::Relaxed) + 1,
             pending: None,
             db: Database::new(),
             generics,
@@ -401,15 +410,20 @@ impl Fonts {
         FontMetrics { ascent: px(f.ascent), descent: px(f.descent), line_gap: px(f.line_gap), x_height: px(f.x_height) }
     }
 
-    /// PostScript name of `face`.
-    pub fn face_name(&self, face: FaceId) -> &str {
-        &self.faces[face.0 as usize].name
+    /// Identifies this instance: different for every `Fonts` of the process, never 0.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
-    /// The font file of `face` and the face's index in it (as loaded), for other font parsers.
-    pub fn face_data(&self, face: FaceId) -> (&'static [u8], u32) {
-        let f = &self.faces[face.0 as usize];
-        (f.data, f.index)
+    /// PostScript name of `face`; empty for a face this instance has not loaded.
+    pub fn face_name(&self, face: FaceId) -> &str {
+        self.faces.get(face.0 as usize).map_or("", |f| &f.name)
+    }
+
+    /// The font file of `face` and the face's index in it (as loaded), for other font parsers; `None` for a face
+    /// this instance has not loaded.
+    pub fn face_data(&self, face: FaceId) -> Option<(&'static [u8], u32)> {
+        self.faces.get(face.0 as usize).map(|f| (f.data, f.index))
     }
 
     /// Number of faces loaded so far.

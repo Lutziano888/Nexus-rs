@@ -146,7 +146,7 @@ fn swash_rasterizes_test_glyph() {
 fn face_data_round_trips() {
     let mut f = statics();
     let g = f.group(&[Family::Name("Test")], 400, false);
-    let (data, index) = f.face_data(f.primary(g));
+    let (data, index) = f.face_data(f.primary(g)).expect("loaded");
     assert_eq!(index, 0);
     assert!(std::ptr::eq(data, testfont::test()));
 }
