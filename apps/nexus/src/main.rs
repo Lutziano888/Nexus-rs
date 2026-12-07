@@ -19,13 +19,15 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon, Window, WindowId};
 
 mod bar;
 mod field;
+mod input;
 
 use bar::{bar_hit, Bar, BarPart, BarView, BAR_HEIGHT};
 use field::{classify_key, FieldKey, TextField};
+use input::{bar_cursor, button_step, history_key, page_cursor, page_point, Step};
 
 const BACKGROUND: u32 = 0x00FF_FFFF;
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
@@ -78,6 +80,8 @@ struct App {
     modifiers: ModifiersState,
     /// The mouse position in device px.
     cursor: (f64, f64),
+    /// The mouse cursor icon as last set on the window.
+    icon: CursorIcon,
     /// Time from process start to the first presented page.
     first_frame_ms: Option<f64>,
     /// Render time of the last frame (bar and page).
@@ -190,6 +194,7 @@ impl App {
             gfx: None,
             modifiers: ModifiersState::empty(),
             cursor: (0.0, 0.0),
+            icon: CursorIcon::Default,
             first_frame_ms: None,
             frame_ms: 0.0,
         }
@@ -282,6 +287,7 @@ impl App {
         self.run(actions);
         show_address(&mut self.field, self.focused, &self.session.bar_text());
         self.refresh_title();
+        self.update_cursor();
     }
 
     fn title(&self) -> String {
@@ -396,11 +402,71 @@ impl App {
             && f(&mut s.scroll)
         {
             self.request_redraw();
+            // The page moved under the mouse.
+            self.update_cursor();
         }
     }
 
-    /// A key press: Ctrl+L selects the address; otherwise it edits the field when that has the focus, else scrolls.
+    /// The link of the shown page under the mouse, if the mouse is over the page.
+    fn link_under_mouse(&self) -> Option<Url> {
+        let gfx = self.gfx.as_ref()?;
+        let scale = sane_scale(gfx.window.scale_factor());
+        if in_bar(self.cursor.1, scale) {
+            return None;
+        }
+        let shown = self.shown.as_ref()?;
+        let (x, y) = page_point(self.cursor.0, self.cursor.1, scale, bar_px(scale), shown.scroll.y());
+        shown.page.link_at(x, y)
+    }
+
+    /// Sets the mouse cursor icon for the mouse position; the window is only touched when the icon changes. While a
+    /// load is pending the page still shown answers.
+    fn update_cursor(&mut self) {
+        let Some(gfx) = &self.gfx else { return };
+        let scale = sane_scale(gfx.window.scale_factor());
+        let icon = if in_bar(self.cursor.1, scale) {
+            let width = css_px(gfx.window.inner_size().width as f64, scale);
+            let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width);
+            bar_cursor(part, self.session.can_back(), self.session.can_forward())
+        } else {
+            page_cursor(self.link_under_mouse().is_some())
+        };
+        if icon != self.icon {
+            self.icon = icon;
+            if let Some(gfx) = &self.gfx {
+                gfx.window.set_cursor(icon);
+            }
+        }
+    }
+
+    /// Goes one step through the history; the session decides what that means (scroll restore, reload).
+    fn step(&mut self, step: Step) {
+        let scroll = self.scroll_y();
+        let actions = match step {
+            Step::Back => self.session.back(scroll),
+            Step::Forward => self.session.forward(scroll),
+        };
+        self.run(actions);
+        show_address(&mut self.field, self.focused, &self.session.bar_text());
+        self.request_redraw();
+        self.update_cursor();
+    }
+
+    /// Follows `url`, a link of the shown page; the session decides whether and how.
+    fn follow(&mut self, url: &Url) {
+        let actions = self.session.link(url, self.scroll_y());
+        self.run(actions);
+        show_address(&mut self.field, self.focused, &self.session.bar_text());
+        self.request_redraw();
+    }
+
+    /// A key press: Alt+←/→ step through the history; Ctrl+L selects the address; otherwise the key edits the field
+    /// when that has the focus, else scrolls.
     fn key(&mut self, event: &KeyEvent) {
+        if let Some(step) = history_key(&event.logical_key, self.modifiers.alt_key(), self.modifiers.control_key()) {
+            self.step(step);
+            return;
+        }
         let logical = match &event.logical_key {
             Key::Character(c) => Some(c.as_str()),
             _ => None,
@@ -478,8 +544,8 @@ impl App {
         }
     }
 
-    /// A left click at the mouse position: into the field focuses it and places the caret; into the page takes the
-    /// focus away.
+    /// A left click (on press) at the mouse position: into the field focuses it and places the caret; on an active
+    /// button steps through the history; into the page takes the focus away and follows a link under the mouse.
     fn click(&mut self) {
         let Some(gfx) = &self.gfx else { return };
         let scale = sane_scale(gfx.window.scale_factor());
@@ -487,10 +553,18 @@ impl App {
         let (x, y) = (css_px(self.cursor.0, scale), css_px(self.cursor.1, scale));
         if !in_bar(self.cursor.1, scale) {
             self.focused = false;
-        } else if bar_hit(x, y, width) == BarPart::Field {
-            self.focused = true;
-            let at = self.bar.caret_at(x, &self.field, &mut self.fonts);
-            self.field.set_caret(at);
+            if let Some(url) = self.link_under_mouse() {
+                self.follow(&url);
+            }
+        } else {
+            let part = bar_hit(x, y, width);
+            if part == BarPart::Field {
+                self.focused = true;
+                let at = self.bar.caret_at(x, &self.field, &mut self.fonts);
+                self.field.set_caret(at);
+            } else if let Some(step) = button_step(part, self.session.can_back(), self.session.can_forward()) {
+                self.step(step);
+            }
         }
         self.request_redraw();
     }
@@ -552,8 +626,17 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ScaleFactorChanged { .. } => self.request_redraw(),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
-            WindowEvent::CursorMoved { position, .. } => self.cursor = (position.x, position.y),
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => self.click(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x, position.y);
+                self.update_cursor();
+            }
+            // Middle and right buttons do nothing (there are no tabs to open a link in).
+            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => match button {
+                MouseButton::Left => self.click(),
+                MouseButton::Back => self.step(Step::Back),
+                MouseButton::Forward => self.step(Step::Forward),
+                _ => {}
+            },
             // The wheel scrolls the page even with the focus in the field.
             WindowEvent::MouseWheel { delta, .. } => {
                 let scale = self.gfx.as_ref().map_or(1.0, |g| sane_scale(g.window.scale_factor()));
