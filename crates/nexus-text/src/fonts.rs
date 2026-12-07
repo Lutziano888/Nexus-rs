@@ -41,9 +41,18 @@ pub struct FontMetrics {
 /// Font sizes are clamped to this, like Blink's `kMaximumAllowedFontSize`.
 pub const MAX_FONT_SIZE: f32 = 10_000.0;
 
+/// The largest size in device px that the rasterizer's outlines take: [`MAX_FONT_SIZE`] times a scale of 8 (Windows
+/// stops at 5, `nexus-shot` at 4).
+pub const MAX_DEVICE_FONT_SIZE: f32 = MAX_FONT_SIZE * 8.0;
+
 /// A usable font size: not finite or not positive → 0, at most [`MAX_FONT_SIZE`].
 pub(crate) fn sanitize_size(size: f32) -> f32 {
     if size.is_finite() && size > 0.0 { size.min(MAX_FONT_SIZE) } else { 0.0 }
+}
+
+/// Like [`sanitize_size`] for a size in device px: at most [`MAX_DEVICE_FONT_SIZE`].
+pub(crate) fn sanitize_device_size(size: f32) -> f32 {
+    if size.is_finite() && size > 0.0 { size.min(MAX_DEVICE_FONT_SIZE) } else { 0.0 }
 }
 
 /// Chrome's default fonts on Windows: serif, sans-serif, monospace, cursive, fantasy, system-ui.

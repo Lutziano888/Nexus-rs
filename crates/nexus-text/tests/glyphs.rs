@@ -1,4 +1,4 @@
-use nexus_text::{testfont, Family, FaceId, Fonts, GlyphCache, PathCmd, ShapeStyle, MAX_MASK_SIZE};
+use nexus_text::{testfont, Family, FaceId, Fonts, GlyphCache, PathCmd, ShapeStyle, MAX_DEVICE_FONT_SIZE, MAX_MASK_SIZE};
 
 fn statics() -> Fonts {
     Fonts::from_static(&[testfont::test(), testfont::test_bold(), testfont::fallback()], "Test")
@@ -150,4 +150,33 @@ fn system_glyphs() {
     assert!(e.width > 0);
     assert_eq!(e.data.len(), (e.width * e.height * 4) as usize);
     assert!(e.data.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "premultiplied");
+}
+
+/// The top of the outline of glyph `A` at `size` px: its distance above the baseline.
+fn outline_height(c: &mut GlyphCache, f: &Fonts, face: FaceId, size: f32) -> f32 {
+    let mut v = Vec::new();
+    assert!(c.outline(f, face, A, size, &mut v));
+    v.iter()
+        .map(|cmd| match *cmd {
+            PathCmd::Move(_, y) | PathCmd::Line(_, y) => -y,
+            PathCmd::Quad(_, b, _, y) => (-b).max(-y),
+            PathCmd::Cubic(_, b, _, e, _, y) => (-b).max(-e).max(-y),
+            PathCmd::Close => 0.0,
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Outlines are for device sizes: CSS size times the scale, up to `MAX_FONT_SIZE` times the largest scale.
+#[test]
+fn outlines_of_device_sizes_above_the_css_cap() {
+    let mut f = statics();
+    let face = face(&mut f);
+    let mut c = GlyphCache::new(1 << 20);
+    // 4000 CSS px at 2x and 6000 CSS px at 2x.
+    let (a, b) = (outline_height(&mut c, &f, face, 8000.0), outline_height(&mut c, &f, face, 12000.0));
+    assert_eq!((a, b), (5600.0, 8400.0));
+    assert_eq!(outline_height(&mut c, &f, face, 40000.0), 28000.0);
+    // Beyond the cap the size stays at it.
+    let cap = MAX_DEVICE_FONT_SIZE;
+    assert_eq!(outline_height(&mut c, &f, face, 1e9), cap * 0.7);
 }

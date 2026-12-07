@@ -7,7 +7,7 @@ mod shape;
 mod store;
 pub mod testfont;
 
-pub use fonts::{FaceId, Family, FontMetrics, Fonts, GroupId, MAX_FONT_SIZE};
+pub use fonts::{FaceId, Family, FontMetrics, Fonts, GroupId, MAX_DEVICE_FONT_SIZE, MAX_FONT_SIZE};
 pub use glyphs::{GlyphCache, GlyphImage, PathCmd, DEFAULT_GLYPH_BUDGET, MAX_MASK_SIZE};
 pub use shape::{Glyph, ShapeStyle, ShapedRun};
 

@@ -9,7 +9,7 @@ use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Command, Format, PathData, Vector};
 use swash::FontRef;
 
-use crate::fonts::{sanitize_size, FaceId, Fonts};
+use crate::fonts::{sanitize_device_size, FaceId, Fonts};
 
 /// Default byte budget of a [`GlyphCache`].
 pub const DEFAULT_GLYPH_BUDGET: usize = 4 << 20;
@@ -204,12 +204,12 @@ impl GlyphCache {
 
     /// The outline of `glyph` at `size` px, for glyphs too large for a mask: `out` is cleared and
     /// filled with path segments (origin on the baseline, y down). Returns false, leaving `out`
-    /// empty, if `size` is not finite or not positive (sizes are capped at `MAX_FONT_SIZE`) or the
+    /// empty, if `size` is not finite or not positive (`size` is in device px, capped at `MAX_DEVICE_FONT_SIZE`) or the
     /// outline has non-finite coordinates. A glyph without outline (space) gives true and an
     /// empty `out`. Outlines are not cached.
     pub fn outline(&mut self, fonts: &Fonts, face: FaceId, glyph: u16, size: f32, out: &mut Vec<PathCmd>) -> bool {
         out.clear();
-        let size = sanitize_size(size);
+        let size = sanitize_device_size(size);
         if size <= 0.0 {
             return false;
         }
