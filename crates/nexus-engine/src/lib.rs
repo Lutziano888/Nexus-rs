@@ -15,8 +15,12 @@ use nexus_text::Fonts;
 pub use url::Url;
 
 mod load;
+mod nav;
 mod scroll;
 pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
+pub use nav::{
+    fragment_only, interpret_input, link_allowed, search_url, split_fragment, Action, Entry, History, Navigator, Session,
+};
 pub use nexus_net::Client;
 pub use scroll::Scroll;
 
