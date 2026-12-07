@@ -169,7 +169,8 @@ Vergleich der Bilder; Chrome malt Text mit ClearType, Nexus in Graustufen (gewol
   auch die Schrift; Kopfzeile mit Logo und Menü fehlt (Bilder/Flex), die Bildfläche (Chrome: grauer Platzhalter) ist
   in Nexus leer, daher beginnt der Text 80 px tiefer.
 
-Urteil des Nutzers: ausstehend
+Urteil des Nutzers (2026-12-07): sieht fürs Erste ganz okay aus. Die Abweichungen oben sind bekannt und gehören
+zu späteren Meilensteinen (Flex/Grid, Tabellen, Bilder).
 
 Bekannte Lücken (M4):
 - Flex-Navigation steht untereinander, Tabellen und Grid sind Block-Container (wie M3).
