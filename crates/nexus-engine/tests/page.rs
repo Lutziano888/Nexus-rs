@@ -376,15 +376,17 @@ fn imports_are_prefetched_per_sheet() {
     let files = [
         ("https://x.test/a.css", "@import 'c.css'; @import 'd.css'; p{color:red}"),
         ("https://x.test/c.css", "p{color:blue}"),
-        ("https://x.test/d.css", "b{}"),
+        ("https://x.test/d.css", "b{} u{}"),
     ];
     let (page, calls) = record(html, &files);
     let at = |c: &Call| calls.iter().position(|x| x == c).unwrap();
     let pre = at(&Call::Prefetch(urls(&["https://x.test/c.css", "https://x.test/d.css"])));
     assert!(pre < at(&Call::Load("https://x.test/c.css".into())));
     assert!(at(&Call::Load("https://x.test/a.css".into())) < pre);
-    // Cascade order stays imports first: c, d, a (plus the UA sheet is not in `stylesheets`).
-    assert_eq!(page.stylesheets.len(), 3);
+    // Cascade order stays imports first: c, d, a. The sheets differ in rule count: c has 1 rule,
+    // d has 2, a has 3 (two @imports and one style rule).
+    let sizes: Vec<usize> = page.stylesheets.iter().map(|s| s.rules.len()).collect();
+    assert_eq!(sizes, [1, 2, 3]);
 }
 
 #[test]

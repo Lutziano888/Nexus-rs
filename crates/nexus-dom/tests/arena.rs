@@ -95,6 +95,8 @@ fn text_content_concatenates_descendants() {
 
 #[test]
 fn node_is_compact() {
+    // 56, not 48: text/comment/doctype are owned `String`s (24 B) instead of `StrTendril` (16 B), which is
+    // what makes `Document` and so `Page` `Send`.
     assert!(std::mem::size_of::<Node>() <= 56, "Node is {} bytes", std::mem::size_of::<Node>());
     assert_eq!(std::mem::size_of::<Option<NodeId>>(), 4);
 }
