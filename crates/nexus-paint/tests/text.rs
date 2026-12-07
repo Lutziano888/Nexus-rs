@@ -254,6 +254,41 @@ fn hidden_and_transparent_text() {
 }
 
 #[test]
+fn opacity_of_an_inline_box_reaches_blocks_inside_it() {
+    // Chrome fades all three lines of a split inline box. The block is painted as a group with the inline box's
+    // opacity, at the end of its stacking context like other translucent blocks (in Chrome the inline box is a
+    // stacking context painted after the flow content too; only the order against a and c may differ where they
+    // overlap). a and c keep the alpha in their color.
+    let d = lines("<span style=\"opacity:.5\">a<p style=\"margin:0\">b</p>c</span>");
+    let (push, b, pop) = (at(&d, "push 0.5"), at(&d, "text 0,18 Test-Regular 10 #000000ff [67@0]"), at(&d, "pop"));
+    assert!(push < b && b < pop, "{d:#?}");
+    assert!(has_line(&d, "text 0,8 Test-Regular 10 #00000080 [66@0]"), "{d:#?}");
+    assert!(has_line(&d, "text 0,28 Test-Regular 10 #00000080 [68@0]"), "{d:#?}");
+}
+
+#[test]
+fn opacity_of_nested_inline_boxes_and_the_block_multiply() {
+    let d = lines("<span style=\"opacity:.5\"><span style=\"opacity:.5\">a<p style=\"margin:0\">b</p></span></span>");
+    assert!(at(&d, "push 0.25") < at(&d, "text 0,18 Test-Regular 10 #000000ff [67@0]"), "{d:#?}");
+    let d = lines("<span style=\"opacity:.5\">a<p style=\"margin:0;opacity:.5\">b</p></span>");
+    assert!(at(&d, "push 0.25") < at(&d, "text 0,18 Test-Regular 10 #000000ff [67@0]"), "{d:#?}");
+    assert_eq!(starting(&d, "push").len(), 1, "{d:#?}");
+}
+
+#[test]
+fn zero_opacity_of_an_inline_box_hides_blocks_inside_it() {
+    let d = lines("<span style=\"opacity:0\">a<p style=\"margin:0\">b</p></span>");
+    assert!(!d.iter().any(|l| l.ends_with(" [67@0]")), "{d:#?}");
+}
+
+#[test]
+fn opacity_of_an_inline_box_ends_with_it() {
+    let d = lines("<span style=\"opacity:.5\">a</span><p style=\"margin:0\">b</p>");
+    assert!(starting(&d, "push").is_empty(), "{d:#?}");
+    assert!(has_line(&d, "text 0,18 Test-Regular 10 #000000ff [67@0]"), "{d:#?}");
+}
+
+#[test]
 fn deep_decorations_on_small_stack() {
     std::thread::Builder::new()
         .stack_size(1 << 20)

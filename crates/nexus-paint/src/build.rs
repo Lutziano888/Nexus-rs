@@ -12,9 +12,10 @@ use crate::text::{block_inlines, item_boxes, Chain, TextPainter};
 /// The display list of `tree` (laid out) for `doc`. Paint order: the canvas; the backgrounds and borders of the
 /// block boxes in tree order; the inline content in tree order, line by line, each fragment in turn (inline box
 /// backgrounds and borders; underlines and overlines, text, line-throughs; atomic inlines and floats painted
-/// whole); last the positioned boxes and those with `opacity` < 1 in tree order, each whole. The root, boxes with
-/// `opacity` < 1 and positioned boxes with a `z-index` other than `auto` are stacking contexts: their positioned
-/// descendants are painted in them. `fonts` are the ones `tree` was built with (the faces of the text items).
+/// whole); last the positioned boxes and those with `opacity` < 1 (also blocks in a translucent inline box) in tree
+/// order, each whole. The root, boxes with `opacity` < 1 and positioned boxes with a `z-index` other than `auto` are
+/// stacking contexts: their positioned descendants are painted in them. `fonts` are the ones `tree` was built with
+/// (the faces of the text items).
 pub fn build_display_list(doc: &Document, tree: &BoxTree, _fonts: &Fonts) -> DisplayList {
     let mut list = DisplayList::new();
     let Some(root) = tree.root else { return list };
@@ -22,14 +23,17 @@ pub fn build_display_list(doc: &Document, tree: &BoxTree, _fonts: &Fonts) -> Dis
     let mut text = TextPainter::default();
     let inline_decos = text.decos.of_inline_boxes(tree);
     let chain = text.decos.of_box(None, tree.get(root), tree, None);
+    let inline_alpha = inline_alpha(tree);
+    let block_inlines = block_inlines(tree);
     let mut b = Builder {
         tree,
         list,
         donor,
-        inline_alpha: inline_alpha(tree),
+        alpha: box_alpha(tree, &inline_alpha, &block_inlines),
+        inline_alpha,
         inline_decos,
         item_boxes: item_boxes(tree),
-        block_inlines: block_inlines(tree),
+        block_inlines,
         text,
         text_bottom: 0.0,
         work: Vec::new(),
@@ -72,6 +76,9 @@ struct Builder<'a> {
     list: DisplayList,
     /// The box whose background became the canvas: it does not paint it again.
     donor: Option<BoxId>,
+    /// Per box: its `opacity` times that of the inline boxes a block inside inline content is in. A block in a
+    /// translucent inline box is painted as an opacity group like a block with its own `opacity` < 1.
+    alpha: Vec<f32>,
     /// Per inline box: the product of its `opacity` and that of the inline boxes it is in. Inline boxes get no
     /// group: the alpha is multiplied into the colors of their fragments (and text).
     inline_alpha: Vec<f32>,
@@ -103,7 +110,7 @@ impl Builder<'_> {
 
     /// Starts stacking context `id`; with `opacity: 0` it paints nothing, its positioned descendants included.
     fn context(&mut self, id: BoxId, chain: Chain) {
-        let alpha = opacity(&self.tree.get(id).style);
+        let alpha = self.alpha(id);
         if alpha <= 0.0 {
             return;
         }
@@ -125,7 +132,7 @@ impl Builder<'_> {
         self.work.push(Task::Deferred);
         let style = &self.tree.get(next).style;
         let positioned = style.reset.position != Position::Static;
-        if opacity(style) < 1.0 || (positioned && style.reset.z_index != ZIndex::Auto) {
+        if self.alpha(next) < 1.0 || (positioned && style.reset.z_index != ZIndex::Auto) {
             self.work.push(Task::Context(next, chain));
             return;
         }
@@ -145,7 +152,7 @@ impl Builder<'_> {
         children(self.tree, id, chain, &mut stack);
         while let Some((c, outer)) = stack.pop() {
             let chain = self.chain(outer, c);
-            if deferred(self.tree.get(c)) {
+            if deferred(self.tree.get(c), self.alpha(c)) {
                 found.push((c, chain));
             } else {
                 children(self.tree, c, chain, &mut stack);
@@ -158,8 +165,9 @@ impl Builder<'_> {
         let b = self.tree.get(id);
         self.block_box(id, b);
         if let Children::Blocks(list) = &b.children {
-            let tree = self.tree;
-            self.work.extend(list.iter().rev().filter(|&&c| !deferred(tree.get(c))).map(|&c| Task::Backgrounds(c)));
+            let (tree, alpha) = (self.tree, &self.alpha);
+            let late = |c: BoxId| deferred(tree.get(c), alpha.get(c.0 as usize).copied().unwrap_or(1.0));
+            self.work.extend(list.iter().rev().filter(|&&c| !late(c)).map(|&c| Task::Backgrounds(c)));
         }
     }
 
@@ -171,7 +179,7 @@ impl Builder<'_> {
             Children::Blocks(list) => {
                 for &c in list.iter().rev() {
                     let cb = tree.get(c);
-                    if !deferred(cb) {
+                    if !deferred(cb, self.alpha(c)) {
                         let chain = self.chain(chain, c);
                         self.work.push(Task::Content(c, chain));
                     }
@@ -211,7 +219,7 @@ impl Builder<'_> {
                 }
                 FragKind::Atomic(id) => {
                     let b = tree.get(id);
-                    if deferred(b) {
+                    if deferred(b, self.alpha(id)) {
                         continue;
                     }
                     let next = u32::try_from(k + 1).unwrap_or(u32::MAX);
@@ -222,6 +230,11 @@ impl Builder<'_> {
                 }
             }
         }
+    }
+
+    /// See [`Builder::alpha`].
+    fn alpha(&self, id: BoxId) -> f32 {
+        self.alpha.get(id.0 as usize).copied().unwrap_or(1.0)
     }
 
     /// The decorations of box `id` in a box with decorations `outer`.
@@ -269,9 +282,9 @@ impl Builder<'_> {
     }
 }
 
-/// Painted at the end of its stacking context, whole: positioned or with `opacity` < 1.
-fn deferred(b: &LayoutBox) -> bool {
-    b.level == Level::OutOfFlow || b.style.reset.position != Position::Static || opacity(&b.style) < 1.0
+/// Painted at the end of its stacking context, whole: positioned or with `alpha` (see [`Builder::alpha`]) < 1.
+fn deferred(b: &LayoutBox, alpha: f32) -> bool {
+    b.level == Level::OutOfFlow || b.style.reset.position != Position::Static || alpha < 1.0
 }
 
 /// Pushes the child boxes of `id` onto `stack` with `chain` (the decorations of `id`), the first one last: block
@@ -307,6 +320,12 @@ fn inline_alpha(tree: &BoxTree) -> Vec<f32> {
         out.push(opacity(&b.style) * outer);
     }
     out
+}
+
+/// See [`Builder::alpha`].
+fn box_alpha(tree: &BoxTree, inline_alpha: &[f32], block_inlines: &[Option<u32>]) -> Vec<f32> {
+    let around = |i: usize| block_inlines.get(i).copied().flatten().and_then(|ib| inline_alpha.get(ib as usize));
+    tree.boxes.iter().enumerate().map(|(i, b)| opacity(&b.style) * around(i).copied().unwrap_or(1.0)).collect()
 }
 
 /// `c` with its alpha times `alpha`.
