@@ -1,6 +1,6 @@
 # Nexus M6b – Bilder · Design
 
-Stand: 2026-12-08 · Status: Entwurf
+Stand: 2026-12-08 · Status: Entwurf, vom Assistenten als Builder gelesen, wartet auf Freigabe
 Grundlage: `docs/superpowers/specs/2026-12-04-nexus-engine-design.md` („Spec“), §5.3 (Bilder in Anzeigegröße,
 Bild-Cache mit Byte-Budget und LRU), §5.1 (`nexus-paint` mit `image`, nur png/jpeg/gif/webp), §7 (M6: Bilder,
 `srcset`, `loading=lazy`, Cache mit Budget).
@@ -61,8 +61,11 @@ Bilder bleibt in einem festen Budget, egal wie viele Bilder eine Seite hat.
 - Rust 1.95, Edition 2024, kein tokio (Spec §5.3: Arbeits-Threads mit Kanälen), Handstil ohne rustfmt (~120
   Spalten), TDD, Commits direkt auf `main` mit expliziten Pfaden, Zeilenenden je Datei.
 - Neue Abhängigkeit: `image` 0.25 ohne Standard-Features, nur `png`, `jpeg`, `gif`, `webp`. png/jpeg-Crates liegen im
-  Cargo-Cache; `gif`, `image-webp` und ihre kleinen Abhängigkeiten müssen geladen werden – **vor dem ersten Build
-  mit genauer Liste den Nutzer fragen**.
+  Cargo-Cache; neu geladen werden `gif` 0.14, `image-webp` 0.2 und `quick-error`. In der Cloud lädt cargo sie beim
+  ersten Build selbst (dem Nutzer bekannt); auf dem Windows-PC einmal mit Netz bauen.
+- Arbeitsort: Die Umsetzung läuft auf dem Linux-Cloud-Rechner ohne Bildschirm. Dort laufen `cargo test` (ohne die
+  Windows-gebundenen Tests in `nexus-sys`/`nexus-text`) und `nexus-shot`. Fenster, Abnahme, `paint.ps1`,
+  `compare.ps1` und `shoot.ps1` laufen nur auf dem Windows-PC und folgen dort am Ende.
 - Kein Netz in Tests: Netztests gegen den lokalen Testserver aus M5; Testbilder werden im Test erzeugt (Encoder von
   `image`/`png`) oder als winzige Byte-Konstanten eingebettet.
 - Heute: `natural_size` (`nexus-layout/src/atomic.rs`) nimmt für `<img>` nur `width`/`height`-Attribute;
@@ -122,8 +125,11 @@ Bilder bleibt in einem festen Budget, egal wie viele Bilder eine Seite hat.
   - `w`-Angaben: Dichte = Breite ÷ Quellgröße; Quellgröße aus `sizes` (Liste aus `(Media-Bedingung) Länge`, letzte
     ohne Bedingung; Längen in `px`, `em`, `vw`, `calc()` soweit vorhanden), ohne `sizes` oder bei `sizes="auto"`
     `100vw`.
-- **Wahl:** der Kandidat mit der kleinsten Dichte ≥ Gerätefaktor (HiDPI-Skalierung des Fensters; `nexus-shot` 1 bzw.
-  `--scale`), sonst der mit der größten Dichte. Die gewählte Dichte bestimmt die natürliche Größe
+- **Gerätefaktor:** `nexus-css::Device` bekommt ein Feld `scale: f32` (Standard 1; Entscheidung des Assistenten).
+  Das Fenster setzt es aus `sane_scale(scale_factor())`, `nexus-shot` aus `--scale`. `srcset`-Wahl, `sizes` und
+  `<source media>` lesen es von dort. Die Media-Features `resolution` und `-webkit-device-pixel-ratio`, heute fest 1,
+  nehmen ebenfalls `scale` (so wie Chrome; bei Faktor 1 ändert sich nichts, `paint.ps1`/`compare.ps1` laufen mit 1).
+- **Wahl:** der Kandidat mit der kleinsten Dichte ≥ Gerätefaktor, sonst der mit der größten Dichte. Die gewählte Dichte bestimmt die natürliche Größe
   (Pixelbreite ÷ Dichte).
 - Gewählt wird einmal beim ersten Layout mit Bildern und neu bei Breitenänderung des Fensters (wie `@media`).
 
@@ -136,7 +142,7 @@ Bilder bleibt in einem festen Budget, egal wie viele Bilder eine Seite hat.
   keins.
 - `ausstehend` ohne Attribute: 0 × 0 wie heute. Wird ein Bild `bereit` oder `kaputt` und ändert das die Größe eines
   `<img>` (also nicht alle Maße fest), wird die Seite neu gesetzt; sonst nur neu gemalt. Mehrere Ankünfte kurz
-  hintereinander werden zu einem Neusetzen gebündelt (höchstens eins pro Bild des Fensters).
+  hintereinander werden zu einem Neusetzen gebündelt (höchstens eins pro gezeichnetem Fensterbild, also pro Frame).
 - Beim Neusetzen bleibt der Scroll-Stand (wie bei Größenänderung seit M4); ein Anker-Sprung bleibt nicht am Anker
   kleben (bekannte Lücke, wie in einfachen Browsern).
 - `object-fit` und `object-position` werden mitgenommen (Entscheidung des Assistenten; billig, weil die Rechnung
@@ -171,6 +177,7 @@ Bilder bleibt in einem festen Budget, egal wie viele Bilder eine Seite hat.
   Scrollbereich über ihr Rechteck hinaus (das Rechteck ist die Box, die schon zählt).
 - **Hintergrund:** Ursprung ist die Padding-Box, Malfläche die Rahmen-Box (Standardwerte von `background-origin`
   und `-clip`).
+  - Natürliche Größe eines Hintergrundbildes: Pixel = CSS-Pixel (Dichte 1, kein `srcset`).
   - `background-size`: `auto` (natürliche Größe; mit nur einer Längenangabe das Seitenverhältnis halten), `cover`,
     `contain`, eine oder zwei Längen/Prozente (Prozent der Padding-Box).
   - `background-position`: Schlüsselwörter (`left`, `center`, `right`, `top`, `bottom`), Längen, Prozente (Prozent
@@ -181,8 +188,11 @@ Bilder bleibt in einem festen Budget, egal wie viele Bilder eine Seite hat.
   - Mehrere Ebenen: Listen von `-image`, `-position`, `-size`, `-repeat` werden wie in CSS gepaart (kürzere Listen
     wiederholt).
 - `<img>`: das Bild in der Inhaltsbox nach `object-fit`/`object-position`, geclippt auf die Inhaltsbox.
-- Rundungen (`border-radius`) clippen Bilder wie Hintergrundfarben seit M4 (Entscheidung des Assistenten; der
-  Rasterer kann das schon für Rechtecke).
+- Rundungen (`border-radius`) clippen Bilder wie Hintergrundfarben seit M4 (Entscheidung des Assistenten). Der
+  Rasterer kann heute nur eine Farbe in eine Form füllen (`Scratch::fill_shape`, Abdeckung je Pixel); für Bilder
+  braucht er eine **Maske**: die Abdeckung der gerundeten Form je Pixel (dieselbe Flächenrechnung) wird mit dem
+  Alpha der Bildpixel multipliziert. Ohne Rundung reicht ein Rechteck-Clip ohne Maske. Kanten des Bildes selbst
+  werden auf Gerätepixel gerundet (keine halbtransparenten Bildränder).
 - Der Fenster-Rahmen (Teilneuzeichnen beim Scrollen seit M4) muss ein neu angekommenes Bild im sichtbaren Bereich
   zeigen: Ankunft markiert den sichtbaren Bereich als ungültig (Wie: dem Builder überlassen).
 
