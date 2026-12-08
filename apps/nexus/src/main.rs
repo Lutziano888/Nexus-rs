@@ -60,6 +60,7 @@ struct Gfx {
 }
 
 struct App {
+    /// Start of the latest load; for the page given on the command line, the process start.
     start: Instant,
     fonts: Fonts,
     glyphs: GlyphCache,
@@ -84,7 +85,7 @@ struct App {
     cursor: (f64, f64),
     /// The mouse cursor icon as last set on the window.
     icon: CursorIcon,
-    /// Time from process start to the first presented page.
+    /// Time from [`App::start`] to the first presented frame of the page shown.
     first_frame_ms: Option<f64>,
     /// Render time of the last frame (bar and page).
     frame_ms: f64,
@@ -211,7 +212,10 @@ impl App {
 
     /// Opens the command-line argument; without one the window starts empty with the focus in the field.
     fn start_session(&mut self) {
+        // The first page counts from the process start, as in the baselines before M5.
+        let process_start = self.start;
         let opened = std::env::args().nth(1).is_some_and(|arg| self.open(&command_line_input(&arg)));
+        self.start = process_start;
         if !opened {
             self.focused = true;
         }
@@ -245,6 +249,7 @@ impl App {
 
     /// Loads `target` in a thread of its own for the current viewport; the result comes back as a [`UserEvent`].
     fn spawn_load(&mut self, generation: u64, target: Target) {
+        self.start = Instant::now();
         self.last_load = Some((generation, target.clone()));
         let (device, client, proxy) = (self.device, self.client.clone(), self.proxy.clone());
         let spawned = std::thread::Builder::new().name("load".into()).spawn(move || {
@@ -292,6 +297,7 @@ impl App {
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), self.device.height);
         let frame = self.shown.take().and_then(|s| s.frame);
+        self.first_frame_ms = None;
         self.shown = Some(Box::new(Shown { name, error, net_ms, page, scroll, frame }));
         self.run(actions);
         show_address(&mut self.field, self.focused, &self.session.bar_text());
