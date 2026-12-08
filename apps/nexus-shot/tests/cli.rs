@@ -30,6 +30,7 @@ fn prints_stats_line() {
     let s = stdout(&out);
     assert!(s.starts_with("nodes="), "{s}");
     assert!(s.contains(" parse_ms=") && s.contains(" ram_mb=") && s.contains(" encoding=UTF-8"), "{s}");
+    assert!(!s.contains("net_ms="), "a file has no network time: {s}");
     assert_eq!(s.trim_end().lines().count(), 1);
 }
 
@@ -215,6 +216,8 @@ fn takes_a_url() {
     let s = stdout(&out);
     assert!(s.starts_with("#document\n"), "{s}");
     assert!(s.contains("\"hi\""), "{s}");
+    let stats = s.lines().find(|l| l.starts_with("nodes=")).unwrap_or_else(|| panic!("{s}"));
+    assert!(stats.contains(" net_ms="), "{stats}");
 }
 
 #[test]

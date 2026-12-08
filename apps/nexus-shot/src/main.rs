@@ -152,9 +152,14 @@ fn bench_scroll(page: &Page, frame: &mut Frame, fonts: &Fonts, glyphs: &mut Glyp
     println!("bench frames={frames} median_ms={median_ms:.2} max_ms={max:.2} full_ms={:.2}", median(&mut full));
 }
 
+/// Whether `arg` is loaded over the network.
+fn is_url(arg: &str) -> bool {
+    arg.starts_with("http://") || arg.starts_with("https://")
+}
+
 /// Loads `arg`: an `http(s)` URL over the network, anything else as a file.
 fn open(arg: &str) -> Result<(Page, &'static str), String> {
-    if arg.starts_with("http://") || arg.starts_with("https://") {
+    if is_url(arg) {
         let mut url = Url::parse(arg).map_err(|e| format!("invalid URL {arg}: {e}"))?;
         url.set_fragment(None);
         let loaded = load_target(&Target::Url(url), &Device::DESKTOP, &Client::new())
@@ -211,8 +216,10 @@ fn run(start: Instant) -> Result<(), String> {
     let rules = ua_stylesheet().style_rule_count() + page.stylesheets.iter().map(|s| s.style_rule_count()).sum::<usize>();
     let (inherited, reset) = page.styles.distinct();
     let (boxes, lines) = page.boxes.as_ref().map_or((0, 0), |b| (b.boxes.len(), b.line_count()));
+    // Fetching the HTML (stylesheet fetches count to css_ms); only for pages from the network.
+    let net = if is_url(&args.path) { format!(" net_ms={:.1}", t.net_ms) } else { String::new() };
     println!(
-        "nodes={} parse_ms={:.1} css_ms={:.1} style_ms={:.1} sheets={} rules={rules} styles={inherited}/{reset} boxes={boxes} lines={lines} fonts_ms={fonts_ms:.1} box_ms={:.1} layout_ms={:.1} items={items} glyphs={placed} paint_ms={:.1} raster_ms={raster_ms:.1} first_paint_ms={first_paint_ms:.1} glyph_kb={glyph_kb} faces={} ram_mb={ram_mb:.1} encoding={encoding}",
+        "nodes={}{net} parse_ms={:.1} css_ms={:.1} style_ms={:.1} sheets={} rules={rules} styles={inherited}/{reset} boxes={boxes} lines={lines} fonts_ms={fonts_ms:.1} box_ms={:.1} layout_ms={:.1} items={items} glyphs={placed} paint_ms={:.1} raster_ms={raster_ms:.1} first_paint_ms={first_paint_ms:.1} glyph_kb={glyph_kb} faces={} ram_mb={ram_mb:.1} encoding={encoding}",
         page.doc.len(),
         t.parse_ms,
         t.css_ms,
