@@ -109,3 +109,10 @@ fn element_top_of_an_inline_on_a_later_line() {
     let (doc, tree, _) = lay(html, 800.0, 600.0);
     assert_eq!(element_top(&tree, by_id(&doc, "s")), Some(10.0));
 }
+
+#[test]
+fn screen_reader_text_is_not_hit() {
+    let html = "<div id=p style=\"height:50px\"><a id=l href=#x style=\"position:absolute;left:0;top:0;\
+                width:1px;height:1px;overflow:hidden\">Skip</a></div>";
+    assert_eq!(hit(html, 0.5, 0.5).as_deref(), Some("p"));
+}

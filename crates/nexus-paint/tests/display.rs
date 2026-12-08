@@ -195,3 +195,36 @@ fn end_to_end_pixels() {
     let p = paint("<div style=\"background:#00f;height:20px\"></div>", 80, 40, 2.0);
     assert_eq!(px(&p, 79, 39), BLUE_PX);
 }
+
+#[test]
+fn screen_reader_text_is_not_painted() {
+    let html = "<div style=\"position:relative;height:50px\">\
+                <a style=\"position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;\
+                background:#f00\">Zum Inhalt springen\
+                <span style=\"position:absolute;width:5px;height:5px;background:#0f0\"></span></a></div>";
+    let (l, _) = build(html, 800.0, 600.0);
+    assert!(!l.items.iter().any(|i| matches!(i, Item::Text { .. })), "{:#?}", l.items);
+    let d = lines(html);
+    assert!(d.iter().all(|l| !l.contains("#ff0000ff") && !l.contains("#00ff00ff")), "{d:#?}");
+}
+
+#[test]
+fn small_boxes_still_paint() {
+    for style in ["width:2px;height:2px;overflow:hidden", "width:1px;height:1px;overflow:visible",
+                  "position:relative;width:1px;height:1px;overflow:hidden"] {
+        let html = format!("<div style=\"position:absolute;{style};background:#f00\"></div>");
+        let (l, _) = build(&html, 800.0, 600.0);
+        assert!(l.items.iter().any(|i| matches!(i, Item::Rect { .. })), "{style}");
+    }
+}
+
+#[test]
+fn extent_ignores_boxes_left_and_above() {
+    let (l, _) = build("<div style=\"height:100px\"></div>\
+                        <div style=\"position:absolute;left:-9999px;top:-500px;width:10px;height:10px;background:#000\">\
+                        </div>", 800.0, 600.0);
+    assert_eq!((l.extent.x, l.extent.y, l.extent.width, l.extent.height), (0.0, 0.0, 800.0, 100.0));
+    let (l, _) = build("<div style=\"position:absolute;top:1000px;height:10px;width:10px;background:#000\"></div>",
+                       800.0, 600.0);
+    assert_eq!(l.extent.height, 1010.0);
+}

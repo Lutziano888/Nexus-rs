@@ -8,7 +8,7 @@ use nexus_css::Visibility;
 use nexus_dom::NodeId;
 use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
 
-use crate::build::{box_alpha, children, deferred, inline_alpha, own_context};
+use crate::build::{box_alpha, children, deferred, inline_alpha, own_context, screen_reader_only};
 use crate::text::{block_inlines, ifc_item_boxes};
 
 /// The nearest element at or above a box.
@@ -114,7 +114,11 @@ impl Hit<'_> {
         children(self.tree, id, elem, &mut stack);
         while let Some((c, outer)) = stack.pop() {
             let elem = self.elem(outer, c);
-            if deferred(self.tree.get(c), self.alpha(c)) {
+            let b = self.tree.get(c);
+            if screen_reader_only(b) {
+                continue;
+            }
+            if deferred(b, self.alpha(c)) {
                 found.push((c, elem));
             } else {
                 children(self.tree, c, elem, &mut stack);

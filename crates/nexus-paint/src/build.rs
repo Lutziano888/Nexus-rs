@@ -1,7 +1,7 @@
 //! The display list of a laid-out box tree: the canvas, block boxes, inline boxes, text and the paint order, a
 //! simplified CSS 2.1 Appendix E (see the M4 plan). Without recursion: a work stack of [`Task`]s.
 
-use nexus_css::{ComputedStyle, Position, Rgba, Visibility, ZIndex};
+use nexus_css::{ComputedStyle, Overflow, Position, Rgba, Visibility, ZIndex};
 use nexus_dom::Document;
 use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
 use nexus_text::Fonts;
@@ -150,7 +150,11 @@ impl Builder<'_> {
         children(self.tree, id, chain, &mut stack);
         while let Some((c, outer)) = stack.pop() {
             let chain = self.chain(outer, c);
-            if deferred(self.tree.get(c), self.alpha(c)) {
+            let b = self.tree.get(c);
+            if screen_reader_only(b) {
+                continue;
+            }
+            if deferred(b, self.alpha(c)) {
                 found.push((c, chain));
             } else {
                 children(self.tree, c, chain, &mut stack);
@@ -283,6 +287,17 @@ impl Builder<'_> {
 /// Painted at the end of its stacking context, whole: positioned or with `alpha` (see [`Builder::alpha`]) < 1.
 pub(crate) fn deferred(b: &LayoutBox, alpha: f32) -> bool {
     b.level == Level::OutOfFlow || b.style.reset.position != Position::Static || alpha < 1.0
+}
+
+/// A box for screen readers only, neither painted nor hit, with its subtree: `absolute` or `fixed`, clipping
+/// (`overflow` other than `visible` on either axis) and at most 1 × 1 px in size.
+pub(crate) fn screen_reader_only(b: &LayoutBox) -> bool {
+    let reset = &b.style.reset;
+    let rect = b.geo.border_box();
+    matches!(reset.position, Position::Absolute | Position::Fixed)
+        && (reset.overflow_x != Overflow::Visible || reset.overflow_y != Overflow::Visible)
+        && rect.width <= 1.0
+        && rect.height <= 1.0
 }
 
 /// A deferred box (see [`deferred`]) that is a stacking context of its own: `alpha` < 1 or positioned with a
