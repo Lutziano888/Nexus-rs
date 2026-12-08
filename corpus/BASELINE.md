@@ -184,7 +184,7 @@ Bekannte Lücken (M4):
 
 ## M5 – Netz, Adressleiste, Navigation
 
-Messung: Release-Build, M5 · 2026-12-08 · Commits `92d8f81..99d3896` (13 Commits). Der Nutzer hat am 2026-12-08
+Messung: Release-Build, M5 · 2026-12-08 · Commits `92d8f81^..99d3896` (13 Commits, erster `92d8f81`). Der Nutzer hat am 2026-12-08
 Abrufe von de.wikipedia.org und html.duckduckgo.com freigegeben; gemessen wurde nur die Wikipedia-Seite.
 
 Lokale Referenz (`target\release\nexus-shot.exe corpus\wikipedia\index.html --png corpus\shots\wikipedia-local.png`,
@@ -195,15 +195,15 @@ ein einzelner Lauf, Exit 0): `ram_mb` 28.3 (M4: 28.0), `items` 4 413, `glyphs` 4
 (wie die Bilder in M4), es wird nicht committet.
 
 Live-Messung (Wikipedia `Rust_(Programmiersprache)`, `nexus-shot` mit URL):
-Gemessen am 2026-12-08 mit Freigabe des Nutzers (nur diese Seite und ihre Ressourcen), ein Lauf, Exit 0:
-- RAM nach dem Laden: `ram_mb` **32.2**, unter der Marke von 80 MB (Obergrenze 120 MB), lokal 28.3.
-- `net_ms`: `nexus-shot` gibt kein `net_ms` aus. Die Statistik zeigt `first_paint_ms` 294.7 (Start bis erstes
-  Bild, mit Netz) gegen 130.6 lokal warm; daraus ergibt sich etwa 165 ms für Abruf von Seite und Stylesheets
-  (`css_ms` 59.6 statt 108.3 beim kalten lokalen Lauf, `sheets=6`). Ein eigener `net_ms`-Wert steht erst in der
-  Titelleiste des Fensters.
-- Übrige Werte: `nodes` 10 481, `parse_ms` 10.9, `style_ms` 61.7, `box_ms` 28.8, `layout_ms` 2.7, `items` 4 413,
-  `glyphs` 48 496, `paint_ms` 2.0, `raster_ms` 7.2; identisch zur lokalen Kopie (gleiche Zahlen für Knoten,
-  Regeln, Boxen, Zeilen, Einträge und Glyphen).
+Gemessen am 2026-12-08 mit Freigabe des Nutzers (nur diese Seite und ihre Ressourcen), Exit 0:
+- RAM nach dem Laden: `ram_mb` **32.2**, unter der Marke von 80 MB (Obergrenze 120 MB); lokal 28.3.
+- `first_paint_ms` live (5 Läufe): 262.3 / 264.5 / 267.6 / 271.9 / 278.4, Median **267.6**; `ram_mb` 32.2 bis
+  32.3, Median 32.2. Lokal warm: Median 130.6 (5 Läufe) bzw. 131.8 (ein weiterer Lauf, `css_ms` 7.8).
+- `net_ms`: im Fenstertitel sichtbar; `nexus-shot` gibt es nicht aus. Differenz der Mediane live minus lokal warm:
+  137.0 ms (267.6 minus 130.6), keine Netzzeit-Messung (sie enthält auch das Stylesheet-Laden und das TLS).
+- Zählwerte live wie lokal in allen 5 Live-Läufen und im lokalen Lauf gleich: `nodes` 10 481, `rules` 1 480,
+  `boxes` 1 091, `lines` 993, `items` 4 413, `glyphs` 48 496. Erster Live-Lauf sonst: `parse_ms` 10.9,
+  `style_ms` 61.7, `box_ms` 28.8, `layout_ms` 2.7, `paint_ms` 2.0, `raster_ms` 7.2, `sheets=6`.
 - Sichtvergleich `wikipedia-live.png` gegen `wikipedia-local.png` (nach Augenmaß): Aufbau und Text stimmen im
   ersten Bildschirm überein (Menü, Suchfeld, Links, Inhaltsverzeichnis); ein Unterschied war nicht zu sehen.
   Die Liste der Rückfälle gegenüber Chrome bleibt wie in M4 (kein Mehrspalten-Gerüst, keine Bilder).
@@ -226,7 +226,7 @@ Binärgröße (Release, KB):
 
 „Vor M5“ aus einem `git archive 92d8f81^` in einem eigenen Verzeichnis mit eigenem `CARGO_TARGET_DIR`
 (`cargo build --release --offline -p nexus`); nur `nexus.exe` wurde dort gebaut, daher fehlt `nexus-shot.exe`
-„vor M5“. Der Zuwachs von rund 2,2 MB kommt aus ureq mit rustls/ring, webpki-roots, gzip, brotli und Cookies.
+„vor M5“. Der Zuwachs von rund 2,2 MB kommt vermutlich aus (nicht einzeln gemessen) ureq mit rustls/ring, webpki-roots, gzip, brotli und Cookies.
 
 Bekannte Lücken (M5):
 - Keine Bilder, keine Formulare (auch das Suchfeld einer Seite sendet nichts), kein Seiten-Cache (Zurück/Vor

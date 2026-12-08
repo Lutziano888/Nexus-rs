@@ -10,15 +10,20 @@
 
 ## Stand am 2026-12-08
 
-- M0–M4 sind fertig. M5 (Netz, Adressleiste, Links, Zurück/Vor) ist umgesetzt: Commits `92d8f81..99d3896` auf
-  `main`, nichts ist gepusht. **Die Abnahme von M5 ist offen** (Schritt 1).
+- M0–M4 sind fertig. M5 (Netz, Adressleiste, Links, Zurück/Vor) ist umgesetzt: Commits `92d8f81^..99d3896`
+  (erster `92d8f81`) auf `main`, nichts ist gepusht. **Die Abnahme von M5 ist offen** (Schritt 1).
 - `cargo test --workspace`: 472 Tests grün, `cargo build --workspace --release` 0 Warnungen,
   `cargo tree -i aws-lc-sys` und `-i aws-lc-rs` finden nichts (kein CMake, kein NASM nötig).
 - `corpus/probe/paint.ps1`: 29 von 29. `corpus/probe/compare.ps1`: `within 1px: 52 of 53` (`cb-line`, seit M3).
 - Gemessen ohne Netz (`corpus/BASELINE.md`, Abschnitt M5): `nexus.exe` 4 173.5 → 6 452.0 KB. Die Live-Messung
   ist erledigt (Abruf freigegeben am 2026-12-08): Wikipedia live `ram_mb` 32.2 (unter 80 MB), `first_paint_ms`
-  294.7 mit Netz, lokal warm im Median 130.6 ms (M4: 176.0); Sichtvergleich live gegen lokal ohne Unterschied.
+  Median 267.6 ms mit Netz (5 Läufe), lokal warm im Median 130.6 ms (M4: 176.0); `net_ms` zeigt nur der
+  Fenstertitel. Sichtvergleich live gegen lokal im ersten Bildschirm ohne Unterschied.
   Die Abnahme durch den Nutzer steht aus.
+
+**Erledigt seit der letzten Übergabe:** Deckkraft eines aufgespaltenen Inlines erreicht den Block darin
+(`d8f2b57`); Sichturteil R14 vom Nutzer gegeben und in `BASELINE.md` eingetragen (`11d753a`); `position: relative`
+an Inline-Boxen als bekannte Lücke notiert (`1bad24c`); M5 geplant und umgesetzt.
 
 ## Arbeitsregeln (gelten für jeden Schritt)
 
@@ -77,7 +82,8 @@ ob DuckDuckGo eine Prüfseite zeigt (die Suche wurde noch nicht aufgerufen). Die
 6. Mauszeiger: Hand über Links und aktiven Zurück-/Vor-Knöpfen, Textcursor über dem Feld, sonst Pfeil. Die Knöpfe
    sind grau ohne Eintrag, ein Klick darauf tut nichts. Ein Linkklick bei fokussiertem Feld lässt den getippten
    Text unberührt.
-7. Mit Netz (erst nach Freigabe): `example.com` lädt, die Titelleiste zeigt `Netz … ms`, der Ladestreifen ist
+7. Klick auf einen http-Link (braucht Netz): lädt die Zielseite.
+8. Mit Netz (Freigabe liegt vor): `example.com` lädt, die Titelleiste zeigt `Netz … ms`, der Ladestreifen ist
    sichtbar, die alte Seite lässt sich währenddessen scrollen. Strg+L und Tippen während eines langsamen Ladens:
    Beim Eintreffen der Seite bleiben Text, Cursor und Fokus; die Leiste wird nur bei unfokussiertem Feld
    aktualisiert.
@@ -102,7 +108,8 @@ M6 Bilder · M7 Floats, `position` absolute/fixed/sticky, `z-index`, `overflow`,
 M9 Grid · M10 JavaScript (Boa).
 
 **Für M7 vormerken:**
-- `position: relative` an Inline-Boxen, auch über Blöcke darin hinweg (Schritt 3).
+- `position: relative` an Inline-Boxen, auch über Blöcke darin hinweg (steht als bekannte Lücke
+  in `corpus/BASELINE.md`, Abschnitt M4).
 - Floats werden seit M3 wie Inline-Blöcke oben in der Zeile gesetzt (`inline.rs`), auch `float:right`
   landet dadurch links im Fluss.
 
