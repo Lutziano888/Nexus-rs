@@ -79,6 +79,20 @@ c</pre></div>
 <div class=case><div id=line-calibri style="font: 16px Calibri">x<span id=span-calibri>y</span></div></div>
 <div class=case><div id=line-yugothic style="font: 16px 'Yu Gothic'">x<span id=span-yugothic>y</span></div></div>
 
+<!-- Absolute positioning: the case is the containing block -->
+<div class=case style="position: relative"><div id=abs-right style="position: absolute; right: 0; top: 10px; width: 50px; height: 20px"></div></div>
+<div class=case style="position: relative"><div id=abs-pct style="position: absolute; left: 25%; top: 10%; width: 10%; height: 20px"></div></div>
+<div class=case style="position: relative"><div id=abs-fill style="position: absolute; left: 10px; right: 30px; top: 0; height: 20px"></div></div>
+<div class=case style="position: relative"><div id=abs-stretch style="position: absolute; top: 20px; bottom: 30px; left: 0; width: 40px"></div></div>
+<div class=case style="position: relative"><div id=abs-outer style="position: absolute; left: 100px; top: 20px; width: 300px; height: 100px; padding: 10px"><div id=abs-inner style="position: absolute; right: 10%; bottom: 0; width: 20px; height: 20px"></div></div></div>
+<div class=case><div id=rel-cb style="position: relative; left: 40px; top: 10px; width: 200px; height: 100px"><div id=abs-in-rel style="position: absolute; left: 5px; bottom: 5px; width: 10px; height: 10px"></div></div></div>
+<div class=case><div id=sticky-cb style="position: sticky; margin-top: 30px; height: 100px"><div id=abs-in-sticky style="position: absolute; top: 0; right: 0; width: 10px; height: 10px"></div></div></div>
+<div class=case style="position: relative"><div id=abs-center style="position: absolute; left: 0; right: 0; width: 100px; margin: 0 auto; top: 0; height: 10px"></div></div>
+<div class=case style="position: relative"><div id=abs-shrink style="position: absolute; left: 20px; top: 0">Shrink me</div></div>
+<div class=case style="position: relative"><p style="margin: 0">ab<span id=abs-inline style="position: absolute; right: 0; top: 0; width: 30px; height: 10px"></span></p></div>
+<div class=case style="position: relative"><div id=abs-translate style="position: absolute; left: 50%; top: 10px; width: 200px; height: 20px; transform: translate(-50%)"></div></div>
+<div class=case><div id=translate-static style="width: 100px; height: 20px; margin-top: 40px; transform: translateY(-50%)"></div></div>
+
 <!-- Chrome writes "id x y width height" of every element with an id here; Nexus runs no
      scripts, so it stays empty there. -->
 <pre id=out></pre>
