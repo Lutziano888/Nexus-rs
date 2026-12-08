@@ -247,3 +247,39 @@ fn line_metrics_are_clamped() {
         assert!(strut.line_height.is_finite() && strut.line_height <= 33_554_428.0, "{strut:?}");
     }
 }
+
+#[test]
+fn closed_details_shows_only_its_summary() {
+    let l = common::lay(
+        "<style>.x{display:flex}</style><details id=d><summary id=s>Sum</summary><div id=c class=x>hidden</div>text</details>",
+    );
+    let rects = l.tree.element_rects();
+    assert!(rects.contains_key(&common::el(&l, "s")));
+    assert!(!rects.contains_key(&common::el(&l, "c")));
+    let lines = common::line_texts(&l, "s").join("|") + &common::line_texts(&l, "d").join("|");
+    assert!(lines.contains("Sum") && !lines.contains("hidden") && !lines.contains("text"), "{lines}");
+}
+
+#[test]
+fn closed_details_hides_positioned_children() {
+    let l = common::lay(
+        "<details><summary>a</summary><div id=p style=\"position:absolute;display:block;right:0\">m</div></details>",
+    );
+    assert!(!l.tree.element_rects().contains_key(&common::el(&l, "p")));
+}
+
+#[test]
+fn closed_details_shows_only_the_first_summary() {
+    let l = common::lay("<details><summary id=s1>a</summary><summary id=s2>b</summary></details>");
+    let rects = l.tree.element_rects();
+    assert!(rects.contains_key(&common::el(&l, "s1")));
+    assert!(!rects.contains_key(&common::el(&l, "s2")));
+}
+
+#[test]
+fn open_details_shows_everything() {
+    let l = common::lay("<details open><summary id=s>a</summary><div id=c>b</div></details>");
+    let rects = l.tree.element_rects();
+    assert!(rects.contains_key(&common::el(&l, "s")));
+    assert!(rects.contains_key(&common::el(&l, "c")));
+}

@@ -459,17 +459,40 @@ fn decorated(style: &ComputedStyle) -> bool {
 }
 
 /// The next thing `frame` visits.
+/// A `details` element without `open`.
+fn closed_details(doc: &Document, n: NodeId) -> bool {
+    doc.local_name(n) == Some("details") && doc.attr(n, "open").is_none()
+}
+
+/// The first child node that is built: for a closed `details` its first `summary` child, if any.
+fn first_child(doc: &Document, n: NodeId) -> Option<NodeId> {
+    let first = doc.node(n).first_child;
+    if !closed_details(doc, n) {
+        return first;
+    }
+    let mut c = first;
+    while let Some(id) = c {
+        if doc.local_name(id) == Some("summary") {
+            return Some(id);
+        }
+        c = doc.node(id).next_sibling;
+    }
+    None
+}
+
 fn advance<'a>(frame: &mut Frame<'a>, doc: &Document, styles: &'a StyleMap) -> Step<'a> {
     loop {
         match std::mem::replace(&mut frame.next, Next::Done) {
             Next::Before => {
-                frame.next = Next::Child(doc.node(frame.node).first_child);
+                frame.next = Next::Child(first_child(doc, frame.node));
                 if let Some(style) = styles.before(frame.node) {
                     return Step::Pseudo(Source::Before(frame.node), style);
                 }
             }
             Next::Child(Some(child)) => {
-                frame.next = Next::Child(doc.node(child).next_sibling);
+                // A closed `details` builds only its first `summary`.
+                let more = if closed_details(doc, frame.node) { None } else { doc.node(child).next_sibling };
+                frame.next = Next::Child(more);
                 return Step::Node(child);
             }
             Next::Child(None) => {
