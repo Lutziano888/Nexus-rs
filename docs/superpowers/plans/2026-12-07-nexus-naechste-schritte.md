@@ -29,7 +29,7 @@
   zeigt nur sein `summary` (`4e53744`). Nach der Gesamtprüfung (`29bd649`) sind transformierte Elemente CB für
   absolute und fixe Nachkommen. `cargo test --workspace`: 532 Tests grün, `paint.ps1` 29 von 29,
   `compare.ps1` `within 1px: 67 of 68` (15 neue Positionierungs-Proben, nur `cb-line` daneben).
-  **Die Abnahme von M6a ist offen** (Schritt 1 d).
+  **M6a ist vom Nutzer abgenommen (2026-12-08: „passt“).**
 
 **Erledigt seit der letzten Übergabe:** Deckkraft eines aufgespaltenen Inlines erreicht den Block darin
 (`d8f2b57`); Sichturteil R14 vom Nutzer gegeben und in `BASELINE.md` eingetragen (`11d753a`); `position: relative`
@@ -102,7 +102,7 @@ gehen aber über `//duckduckgo.com/l/?uddg=…` (Weiterleiter auf einem anderen 
 Danach darf der git-ignorierte Arbeitsordner `.superpowers/sdd/2026-12-07-nexus-m5-net/` gelöscht werden. Was
 daraus gebraucht wird, steht in dieser Datei und in `BASELINE.md`.
 
-**d) Abnahme für M6a** (Design `docs/superpowers/specs/2026-12-08-nexus-m6a-position-design.md` §7), im Fenster
+**d) Abnahme für M6a – erledigt (2026-12-08, „passt“)** (Design `docs/superpowers/specs/2026-12-08-nexus-m6a-position-design.md` §7), im Fenster
 (Release-Build):
 1. `www.wikipedia.org` eintippen → die zehn Sprachen stehen im Kreis um die leere Globus-Fläche, nicht
    übereinander.
@@ -110,8 +110,7 @@ daraus gebraucht wird, steht in dieser Datei und in `BASELINE.md`.
    („Zum Inhalt springen“) oder Screenreader-Texte sichtbar, die vorher versteckt waren.
 3. Die Korpus-Seiten Blog, News, MDN im Fenster durchblättern: nichts liegt schlimmer übereinander als vorher
    (automatisch verglichen ist nur der erste Bildschirm, siehe `BASELINE.md`, Abschnitt M6a).
-- Das Urteil ersetzt in `BASELINE.md` die Zeile „Abnahme durch den Nutzer: ausstehend“ (Abschnitt M6a). Danach
-  darf der Arbeitsordner `.superpowers/sdd/2026-12-08-nexus-m6a-position/` gelöscht werden.
+- Urteil in `BASELINE.md`, Abschnitt M6a, eingetragen; der Arbeitsordner ist gelöscht.
 
 ## Schritt 2: M6b (Bilder) planen
 

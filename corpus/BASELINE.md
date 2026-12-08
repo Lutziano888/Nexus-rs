@@ -326,5 +326,5 @@ Bekannte Lücken (M6a):
 - Riesige Werte: `left:-1e39px` und Prozent-`translate` jenseits von f32 fallen über `clamp_len` auf 0 statt auf
   den Rand zu sättigen (nur `translate` in px sättigt).
 
-Abnahme durch den Nutzer: ausstehend (Design `docs/superpowers/specs/2026-12-08-nexus-m6a-position-design.md`
-§7, Liste auch in `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`).
+Abnahme durch den Nutzer (2026-12-08): passt (Design `docs/superpowers/specs/2026-12-08-nexus-m6a-position-design.md`
+§7, Liste in `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`, Schritt 1 d).
