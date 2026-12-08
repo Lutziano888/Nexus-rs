@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use nexus_css::{Position, SizeC};
+use nexus_css::{Position, SizeC, LP};
 
 use crate::block::size;
 use crate::text::clamp_len;
@@ -73,6 +73,16 @@ impl Layouter<'_> {
                 let r = &b.style.reset;
                 definite |= r.height != SizeC::Auto || (r.inset[0] != SizeC::Auto && r.inset[2] != SizeC::Auto);
                 self.place_out_of_flow(id, if fixed { initial } else { cb });
+            }
+            let b = self.tree.get_mut(id);
+            if matches!(b.level, Level::Block | Level::Atomic | Level::Float | Level::OutOfFlow) {
+                // `transform: translate(…)`: moves the box and its subtree, not its siblings.
+                let [tx, ty] = b.style.reset.translate;
+                if tx != LP::ZERO || ty != LP::ZERO {
+                    let bx = b.geo.border_box();
+                    b.geo.x = clamp_len(b.geo.x + clamp_len(tx.resolve(bx.width)));
+                    b.geo.y = clamp_len(b.geo.y + clamp_len(ty.resolve(bx.height)));
+                }
             }
             let b = self.tree.get(id);
             let content = b.geo.content_box();

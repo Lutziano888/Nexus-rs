@@ -319,6 +319,7 @@ longhands! {
     VerticalAlign: "vertical-align", VerticalAlign, inherited = false, parse_vertical_align;
     TextDecorationLine: "text-decoration-line", u8, inherited = false, parse_text_decoration_line;
     Content: "content", Content, inherited = false, parse_content;
+    Transform: "transform", Vec<[LengthPercentage; 2]>, inherited = false, parse_transform;
 }
 
 use LonghandId as L;
@@ -678,6 +679,60 @@ fn parse_z_index<'i>(input: &mut Parser<'i>) -> Result<ZIndex, PErr> {
         return Ok(ZIndex::Auto);
     }
     input.expect_integer().map(ZIndex::Value).map_err(Into::into)
+}
+
+/// `transform`: only translations are kept, as a list of (x, y) pairs (z is ignored). A list with any other
+/// function is valid but has no effect (empty list), like `none`.
+fn parse_transform<'i>(input: &mut Parser<'i>) -> Result<Vec<[LengthPercentage; 2]>, PErr> {
+    if try_ident(input, "none") {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut only_translate = true;
+    loop {
+        let name = input.expect_function()?.to_ascii_lowercase();
+        let t = input.parse_nested_block(|i| {
+            let zero = || LengthPercentage::ZERO;
+            let t = match name.as_str() {
+                "translate" => {
+                    let x = parse_lp_any(i)?;
+                    let y = if i.try_parse(|i| i.expect_comma()).is_ok() { parse_lp_any(i)? } else { zero() };
+                    Some([x, y])
+                }
+                "translatex" => Some([parse_lp_any(i)?, zero()]),
+                "translatey" => Some([zero(), parse_lp_any(i)?]),
+                "translatez" => {
+                    parse_length(i)?;
+                    Some([zero(), zero()])
+                }
+                "translate3d" => {
+                    let x = parse_lp_any(i)?;
+                    i.expect_comma()?;
+                    let y = parse_lp_any(i)?;
+                    i.expect_comma()?;
+                    parse_length(i)?;
+                    Some([x, y])
+                }
+                _ => {
+                    // Not supported: skip the arguments.
+                    while i.next_including_whitespace_and_comments().is_ok() {}
+                    None
+                }
+            };
+            if t.is_some() {
+                i.expect_exhausted()?;
+            }
+            Ok::<_, PErr>(t)
+        })?;
+        match t {
+            Some(t) => out.push(t),
+            None => only_translate = false,
+        }
+        if input.is_exhausted() {
+            break;
+        }
+    }
+    Ok(if only_translate { out } else { Vec::new() })
 }
 
 fn parse_opacity<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {

@@ -204,3 +204,26 @@ fn portal_languages_stand_in_a_circle() {
         assert!(approx(w, 249.6) && approx(x, wx) && approx(y, cy + ch * top), "l{i}: {x},{y} want {wx},{}", cy + ch * top);
     }
 }
+
+#[test]
+fn translate_centers_a_fixed_header() {
+    let l = lay("<div id=h style=\"position:fixed;left:50%;width:200px;height:10px;transform:translate(-50%)\">\
+                 <span id=s>ab</span></div>");
+    assert_eq!(rect(&l, "h"), (300.0, 0.0, 200.0, 10.0));
+    assert_eq!(rect(&l, "s").0, 300.0, "content moves along");
+}
+
+#[test]
+fn translate_moves_a_block_but_not_the_flow() {
+    let l = lay("<div style=\"height:10px\"></div>\
+                 <div id=b style=\"width:100px;height:20px;transform:translateY(-50%)\"></div>\
+                 <div id=n style=\"height:1px\"></div>");
+    assert_eq!(rect(&l, "b").1, 0.0);
+    assert_eq!(rect(&l, "n").1, 30.0);
+}
+
+#[test]
+fn other_transforms_are_ignored() {
+    let l = lay("<div id=r style=\"width:10px;height:10px;transform:translate(10px) rotate(45deg)\"></div>");
+    assert_eq!(rect(&l, "r").0, 0.0);
+}

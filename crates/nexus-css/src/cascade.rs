@@ -1067,6 +1067,15 @@ fn set_value(
         }
         P::TextDecorationLine(v) => reset.text_decoration_line = *v,
         P::Content(c) => reset.content = compute_content(c, doc, el),
+        P::Transform(v) => {
+            let (mut x, mut y) = (LP::ZERO, LP::ZERO);
+            for [tx, ty] in v {
+                let (tx, ty) = (lp(tx), lp(ty));
+                x = LP { px: F32(x.px.0 + tx.px.0), pct: F32(x.pct.0 + tx.pct.0) };
+                y = LP { px: F32(y.px.0 + ty.px.0), pct: F32(y.pct.0 + ty.pct.0) };
+            }
+            reset.translate = [x, y];
+        }
         P::CssWide(..) | P::Unparsed(..) | P::Custom(..) => {}
     }
 }
@@ -1140,5 +1149,6 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::VerticalAlign => dr.vertical_align = sr.vertical_align,
         L::TextDecorationLine => dr.text_decoration_line = sr.text_decoration_line,
         L::Content => dr.content = sr.content.clone(),
+        L::Transform => dr.translate = sr.translate,
     }
 }

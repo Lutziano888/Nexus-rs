@@ -103,6 +103,8 @@ pub struct ResetStyle {
     pub vertical_align: VerticalAlignC,
     pub text_decoration_line: u8,
     pub content: ContentC,
+    /// `transform: translate…` as (x, y); other transforms are not applied.
+    pub translate: [LP; 2],
 }
 
 /// Font sizes for the keywords xx-small … xxx-large.
@@ -167,6 +169,7 @@ impl ResetStyle {
             vertical_align: VerticalAlignC::Baseline,
             text_decoration_line: 0,
             content: ContentC::Normal,
+            translate: [LP::ZERO; 2],
         }
     }
 }

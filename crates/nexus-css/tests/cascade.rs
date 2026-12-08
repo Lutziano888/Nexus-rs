@@ -398,3 +398,22 @@ fn garbage_shorthand_values_keep_the_earlier_declaration() {
     assert_eq!(s(&d, &m, "t").reset.background_color, BLUE);
     assert_eq!(s(&d, &m, "t").reset.text_decoration_line, text_decoration::UNDERLINE);
 }
+
+fn translate_of(css: &str) -> [LP; 2] {
+    let (d, m) = style("<p id=t></p>", &format!("p{{{css}}}"));
+    s(&d, &m, "t").reset.translate
+}
+
+#[test]
+fn transform_translate_computes_to_x_and_y() {
+    let pct = |p: f32| LP { px: F32(0.0), pct: F32(p) };
+    assert_eq!(translate_of("transform: translate(-50%)"), [pct(-50.0), LP::ZERO]);
+    assert_eq!(translate_of("transform: translate(10px, 20%)"), [LP::px(10.0), pct(20.0)]);
+    assert_eq!(translate_of("transform: translateX(5px) translateY(-50%)"), [LP::px(5.0), pct(-50.0)]);
+    assert_eq!(translate_of("transform: translate3d(1px, 2px, 3px) translateZ(4px)"), [LP::px(1.0), LP::px(2.0)]);
+    assert_eq!(translate_of("transform: translateZ(0)"), [LP::ZERO; 2]);
+    assert_eq!(translate_of("transform: none"), [LP::ZERO; 2]);
+    assert_eq!(translate_of("transform: translate(-50%,-50%) rotate(45deg)"), [LP::ZERO; 2]);
+    assert_eq!(translate_of("transform: scale(2)"), [LP::ZERO; 2]);
+    assert_eq!(translate_of("transform: translate(1px,2px,3px)"), [LP::ZERO; 2], "invalid is dropped");
+}
