@@ -106,7 +106,8 @@ nexus-engine, nexus-net, Apps `nexus` und `nexus-shot`.
 - [ ] `cargo test --workspace 2>&1 | tee <scratchpad>/tests-before.txt`; die fehlschlagenden Tests (erwartet nur
   Windows-gebundene in `nexus-sys`/`nexus-text`) notieren. Sie sind das Maß „keine neuen Fehlschläge“.
 - [ ] `cargo build --release -p nexus-shot` und für jede Korpus-Seite `target/release/nexus-shot corpus/<seite>/index.html`
-  fünfmal; Median von `first_paint_ms` je Seite notieren (Vergleich in Task 12).
+  fünfmal; Median von `first_paint_ms` je Seite notieren (Vergleich in Task 12). Dazu dreimal
+  `nexus-shot corpus/news/index.html --bench-scroll`, `median_ms` notieren (Vergleich in Task 9).
 
 ---
 
@@ -382,8 +383,9 @@ nexus-engine, nexus-net, Apps `nexus` und `nexus-shot`.
 - [ ] **Step 1: Failing tests** (`tests/atomic.rs`, Hilfsfunktion `lay_images(html, &[(id, ImageState)])`):
   - `ready_image_has_its_natural_size`: `<img id=i>` Ready 200 × 100, Dichte 2 → Inhaltsbox 100 × 50.
   - `width_attribute_keeps_the_ratio`: `<img id=i width=50>` Ready 200 × 100 → 50 × 25.
-  - `pending_image_takes_the_ratio_from_attributes`: `<img id=i width=400 height=200 style="width:100px">` Pending →
-    100 × 50; nur `width=400` → 100 × 0.
+  - `pending_image_takes_the_ratio_from_attributes`: `<img id=i width=400 height=200 style="width:100px;height:auto">`
+    Pending → 100 × 50 (ohne `height:auto` gilt die Attribut-Höhe 200, wie in Chrome); nur `width=400` mit
+    `style="width:100px"` → 100 × 0.
   - `css_size_wins`: `style="width:10px;height:10px"` Ready 200 × 100 → 10 × 10.
   - `broken_with_alt_flows_as_text`: `<p id=p>a<img alt="Bild">b` Broken → Zeilentext `"aBildb"`.
   - `broken_with_alt_and_size_is_a_box`: `<img id=i alt="Bild" width=80 height=40>` Broken → Box 80 × 40 mit
@@ -492,8 +494,9 @@ nexus-engine, nexus-net, Apps `nexus` und `nexus-shot`.
     `invalidate` sichtbar).
 - [ ] **Step 2:** `cargo test -p nexus-paint` → FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4:** `cargo test --workspace` → keine neuen Fehlschläge; `nexus-shot --bench-scroll` auf
-  `corpus/news/index.html` (noch ohne Bilder) nicht langsamer als im Vorlauf (Median ± 10 %).
+- [ ] **Step 4:** `cargo test --workspace` → keine neuen Fehlschläge; `cargo build --release -p nexus-shot` und
+  `target/release/nexus-shot corpus/news/index.html --bench-scroll` dreimal; `median_ms` in den Bericht (der
+  Controller vergleicht mit dem Vorlauf, Grenze + 10 %).
 - [ ] **Step 5: Commit** `feat(paint): raster images with bilinear sampling and a rounded-corner mask`.
 
 ---
