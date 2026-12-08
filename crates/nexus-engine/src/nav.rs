@@ -283,17 +283,28 @@ impl Session {
         }
     }
 
+    /// One step back from the entry being loaded, else from the shown one.
     pub fn back(&mut self, scroll_y: f32) -> Vec<Action> {
-        match self.history.can_back() {
-            true => self.go_to(self.history.index - 1, scroll_y),
+        match self.can_back() {
+            true => self.go_to(self.position() - 1, scroll_y),
             false => Vec::new(),
         }
     }
 
+    /// One step forward from the entry being loaded, else from the shown one.
     pub fn forward(&mut self, scroll_y: f32) -> Vec<Action> {
-        match self.history.can_forward() {
-            true => self.go_to(self.history.index + 1, scroll_y),
+        match self.can_forward() {
+            true => self.go_to(self.position() + 1, scroll_y),
             false => Vec::new(),
+        }
+    }
+
+    /// Where back and forward step from: the history entry being loaded, else the shown entry. Quick steps thus
+    /// add up before the pages arrive.
+    fn position(&self) -> usize {
+        match &self.pending {
+            Some(Pending { slot: Slot::Index(i), .. }) => *i,
+            _ => self.history.index,
         }
     }
 
@@ -352,11 +363,11 @@ impl Session {
     }
 
     pub fn can_back(&self) -> bool {
-        self.history.can_back()
+        self.position() > 0
     }
 
     pub fn can_forward(&self) -> bool {
-        self.history.can_forward()
+        self.position() + 1 < self.history.entries.len()
     }
 
     fn start_load(&mut self, pending: Pending) -> Vec<Action> {

@@ -244,3 +244,81 @@ fn anchor_during_load_cancels_it_without_ghost_entry() {
     assert_eq!(s.back(800.0), vec![Action::ScrollTo(700.0)]);
     assert!(!s.can_back());
 }
+
+/// A session showing `pages` one after another, the last one shown.
+fn visited(pages: &[&str]) -> Session {
+    let mut s = Session::new();
+    for p in pages {
+        let actions = s.open(target(p), None, 0.0);
+        show(&mut s, actions, p);
+    }
+    s
+}
+
+fn load_target(actions: &[Action]) -> &Target {
+    match actions {
+        [Action::Load { target, .. }] => target,
+        other => panic!("expected one Load, got {other:?}"),
+    }
+}
+
+#[test]
+fn quick_backs_step_from_the_pending_entry() {
+    let mut s = visited(&["https://x/a", "https://x/b", "https://x/c", "https://x/d"]);
+    // d stays shown at 400 while the loads run.
+    let first = s.back(400.0);
+    assert_eq!(*load_target(&first), target("https://x/c"));
+    assert_eq!(*load_target(&s.back(400.0)), target("https://x/b"));
+    let last = s.back(400.0);
+    assert_eq!(*load_target(&last), target("https://x/a"));
+    assert!(!s.can_back() && s.can_forward());
+    assert_eq!(s.back(400.0), vec![]);
+    assert_eq!(s.loaded(gen_of(&first), url("https://x/c"), url("https://x/c")), None);
+    assert_eq!(s.loaded(gen_of(&last), url("https://x/a"), url("https://x/a")), Some(vec![Action::ScrollTo(0.0)]));
+    assert_eq!(s.bar_text(), "https://x/a");
+    // The scroll position went to d, the page shown at the time.
+    for step in ["https://x/b", "https://x/c", "https://x/d"] {
+        let fwd = s.forward(0.0);
+        assert_eq!(*load_target(&fwd), target(step));
+        let scroll = if step == "https://x/d" { 400.0 } else { 0.0 };
+        assert_eq!(s.loaded(gen_of(&fwd), url(step), url(step)), Some(vec![Action::ScrollTo(scroll)]));
+    }
+}
+
+#[test]
+fn quick_back_back_forward_lands_one_back() {
+    let mut s = visited(&["https://x/a", "https://x/b", "https://x/c", "https://x/d"]);
+    s.back(0.0);
+    s.back(0.0);
+    let fwd = s.forward(0.0);
+    assert_eq!(*load_target(&fwd), target("https://x/c"));
+    s.loaded(gen_of(&fwd), url("https://x/c"), url("https://x/c")).unwrap();
+    assert_eq!(s.bar_text(), "https://x/c");
+    assert!(s.can_back() && s.can_forward());
+    assert_eq!(*load_target(&s.forward(0.0)), target("https://x/d"));
+
+    // Stepping back onto the shown page cancels the pending load and scrolls.
+    let mut s = visited(&["https://x/a", "https://x/b"]);
+    let back = s.back(250.0);
+    assert_eq!(s.forward(260.0), vec![Action::ScrollTo(260.0)]);
+    assert!(!s.loading());
+    assert_eq!(s.loaded(gen_of(&back), url("https://x/a"), url("https://x/a")), None);
+    assert!(s.can_back() && !s.can_forward());
+}
+
+#[test]
+fn anchor_link_during_a_history_load_pushes_after_the_shown_entry() {
+    let mut s = visited(&["https://x/a", "https://x/b", "https://x/c", "https://x/d"]);
+    let back = s.back(0.0);
+    show(&mut s, back, "https://x/c");
+    assert!(s.can_forward());
+    // c is shown, d lies ahead; back to b starts a load, then an anchor link on c.
+    let pending = s.back(300.0);
+    assert_eq!(s.link(&url("https://x/c#k"), 300.0), vec![Action::ScrollToAnchor("k".to_string())]);
+    assert!(!s.loading());
+    assert_eq!(s.loaded(gen_of(&pending), url("https://x/b"), url("https://x/b")), None);
+    assert_eq!(s.bar_text(), "https://x/c#k");
+    assert!(s.can_back() && !s.can_forward(), "d was dropped like for any new entry");
+    assert_eq!(s.back(0.0), vec![Action::ScrollTo(300.0)]);
+    assert_eq!(*load_target(&s.back(0.0)), target("https://x/b"));
+}
