@@ -30,6 +30,8 @@ nexus-text = { path = "crates/nexus-text" }
 nexus-layout = { path = "crates/nexus-layout" }
 nexus-paint = { path = "crates/nexus-paint" }
 nexus-net = { path = "crates/nexus-net" }
+nexus-image = { path = "crates/nexus-image" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [profile.release]
 lto = "fat"
