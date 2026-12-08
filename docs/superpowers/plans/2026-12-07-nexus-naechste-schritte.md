@@ -26,7 +26,8 @@
   Plan `64deb2c`) und die Doku dieses Schritts. `absolute`/`fixed` stehen nach `top`/`right`/`bottom`/`left`
   gegen ihren CB, Screenreader-Texte (≤ 1×1 px mit `overflow`) bleiben unsichtbar. Nachgezogen, weil `news` sonst
   schlechter geworden wäre: `transform` nur mit Verschiebungen (`3e07466`) und ein geschlossenes `<details>`
-  zeigt nur sein `summary` (`4e53744`). `cargo test --workspace`: 516 Tests grün, `paint.ps1` 29 von 29,
+  zeigt nur sein `summary` (`4e53744`). Nach der Gesamtprüfung (`29bd649`) sind transformierte Elemente CB für
+  absolute und fixe Nachkommen. `cargo test --workspace`: 532 Tests grün, `paint.ps1` 29 von 29,
   `compare.ps1` `within 1px: 67 of 68` (15 neue Positionierungs-Proben, nur `cb-line` daneben).
   **Die Abnahme von M6a ist offen** (Schritt 1 d).
 
@@ -136,7 +137,8 @@ M10 JavaScript (Boa). `position: absolute/fixed` ist mit M6a vorgezogen, `z-inde
   landet dadurch links im Fluss.
 - Lücken aus M6a (`corpus/BASELINE.md`, Abschnitt M6a): `fixed` scrollt mit, Inline-Elemente sind kein CB,
   gestreckte absolute Boxen setzen ihre Kinder nicht neu, kein senkrechtes Zentrieren mit `margin: auto`,
-  `clip`/`clip-path` nicht geparst, `overflow` schneidet nicht ab, `transform` nur mit Verschiebungen.
+  `clip`/`clip-path` nicht geparst, `overflow` schneidet nicht ab, `transform` nur mit Verschiebungen und ohne
+  eigenen Stapelkontext, unbekannte `transform`-Funktionen gelten als gültig, `left:-1e39px` fällt auf 0.
 
 ## Liegengebliebenes aus M4 (klein, bei Gelegenheit)
 

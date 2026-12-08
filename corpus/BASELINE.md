@@ -274,10 +274,14 @@ darf schlechter werden):
   (`.burger-navi{display:flex}`) die UA-Regel `display:none`; mit `translate(100%)` stand das zugeklappte
   Burger-Menü von `news` dann im Streifen x = 1192–1280 sichtbar. Die Lücke bestand schon vor M6a (im Vorher-Bild
   stand „Suchbegriff“ aus demselben Menü oben links).
+- Nach der Gesamtprüfung (`29bd649`): Ein Element mit `transform` ≠ `none` (auch `translateZ(0)` oder eine Liste
+  mit `rotate`) ist wie in Chrome CB für absolute und fixe Nachkommen; `fixed` nimmt das nächste transformierte
+  Vorfahr-Element, sonst den Viewport. Ohne das wären absolute Kinder von `translateZ(0)`-Hüllen an den Seitenanfang
+  gesprungen (vor M6a standen sie zufällig richtig). Riesige `translate`-Summen sättigen statt auf 0 zu fallen.
 
 Abnahme (automatisch):
-- `cargo test --workspace`: 516 Tests, 0 fehlgeschlagen, 2 ignoriert. `cargo build --workspace --release`:
-  0 Warnungen.
+- `cargo test --workspace`: 532 Tests, 0 fehlgeschlagen, 2 ignoriert (nach `29bd649`; vorher 516).
+  `cargo build --workspace`: 0 Warnungen.
 - `powershell -File corpus/probe/paint.ps1`: **regions within tolerance: 29 of 29**.
 - `powershell -File corpus/probe/compare.ps1`: vorher **52 of 53**, nachher **within 1px: 67 of 68**. Neu in
   `flow.html` (15 Ids, alle innerhalb 1 px): `abs-right`, `abs-pct`, `abs-fill`, `abs-stretch`, `abs-outer`,
@@ -317,7 +321,10 @@ Bekannte Lücken (M6a):
 - `clip`/`clip-path` werden nicht geparst; versteckt wird nur nach der 1×1-Regel. `overflow` schneidet nicht ab
   (M7).
 - `transform` kennt nur Verschiebungen; enthält die Liste eine andere Funktion (`rotate`, `scale`, …), wird das
-  ganze `transform` ignoriert.
+  ganze `transform` ignoriert. Unbekannte Funktionen (`foo(1px)`) gelten als gültig (Chrome verwirft sie) und
+  machen das Element zum CB. `transform` bildet beim Malen keinen eigenen Stapelkontext (Chrome schon).
+- Riesige Werte: `left:-1e39px` und Prozent-`translate` jenseits von f32 fallen über `clamp_len` auf 0 statt auf
+  den Rand zu sättigen (nur `translate` in px sättigt).
 
 Abnahme durch den Nutzer: ausstehend (Design `docs/superpowers/specs/2026-12-08-nexus-m6a-position-design.md`
 §7, Liste auch in `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`).
