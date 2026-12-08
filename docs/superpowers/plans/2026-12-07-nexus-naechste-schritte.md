@@ -16,8 +16,9 @@
   `cargo tree -i aws-lc-sys` und `-i aws-lc-rs` finden nichts (kein CMake, kein NASM nötig).
 - `corpus/probe/paint.ps1`: 29 von 29. `corpus/probe/compare.ps1`: `within 1px: 52 of 53` (`cb-line`, seit M3).
 - Gemessen ohne Netz (`corpus/BASELINE.md`, Abschnitt M5): `nexus.exe` 4 173.5 → 6 452.0 KB. Die Live-Messung
-  (RAM und `net_ms` der echten Wikipedia-Seite, Sichtvergleich live gegen lokal) steht aus, weil der Abruf echter
-  Seiten noch nicht freigegeben ist.
+  ist erledigt (Abruf freigegeben am 2026-12-08): Wikipedia live `ram_mb` 32.2 (unter 80 MB), `first_paint_ms`
+  294.7 mit Netz, lokal warm im Median 130.6 ms (M4: 176.0); Sichtvergleich live gegen lokal ohne Unterschied.
+  Die Abnahme durch den Nutzer steht aus.
 
 ## Arbeitsregeln (gelten für jeden Schritt)
 
@@ -46,12 +47,9 @@ Prüfen: Scrollen mit Mausrad und Tasten flüssig, Größenänderung zeichnet ri
 HiDPI-Bildschirm (125 %/150 %) scharf. Das Ergebnis ersetzt in `corpus/BASELINE.md` (Abschnitt M4, „Bekannte
 Lücken“) die Zeile „Die Sichtprüfung des Fensters … steht beim Nutzer aus (R12)“.
 
-**b) Abrufe echter Seiten freigeben, dann die Live-Messung (Schritt 2 aus Task 11) und die Abnahme.** Der Nutzer
-erlaubt Abrufe von `de.wikipedia.org` und `html.duckduckgo.com`. Danach:
-- `target\release\nexus-shot.exe "https://de.wikipedia.org/wiki/Rust_(Programmiersprache)" --png
-  corpus\shots\wikipedia-live.png` (Exit 0, RAM laut Statistik unter 80 MB; `wikipedia-live.png` und
-  `wikipedia-local.png` zeigen nach Augenmaß denselben Aufbau). RAM, `net_ms` und den Sichtvergleich in
-  `corpus/BASELINE.md` (Abschnitt M5) statt „ausstehend“ eintragen, ebenso, ob DuckDuckGo eine Prüfseite zeigt.
+**b) Abnahme für M5.** Die Abrufe von `de.wikipedia.org` und `html.duckduckgo.com` sind freigegeben
+(2026-12-08), die Live-Messung ist erledigt und in `corpus/BASELINE.md` (Abschnitt M5) eingetragen. Offen ist,
+ob DuckDuckGo eine Prüfseite zeigt (die Suche wurde noch nicht aufgerufen). Die Abnahme selbst:
 - Abnahme für M5, im Fenster (Release-Build), nach Design §7:
   1. `de.wikipedia.org/wiki/Rust_(Programmiersprache)` eintippen → lädt, sieht aus wie die Korpus-Kopie.
   2. Drei Links nacheinander, dann dreimal Zurück und dreimal Vor; Scrollpositionen stimmen.

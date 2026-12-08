@@ -184,20 +184,29 @@ Bekannte Lücken (M4):
 
 ## M5 – Netz, Adressleiste, Navigation
 
-Messung: Release-Build, M5 · 2026-12-08 · Commits `92d8f81..99d3896` (13 Commits). Nur Messungen ohne Netz: Der
-Abruf echter Seiten ist vom Nutzer noch nicht freigegeben, deshalb fehlen die Live-Werte (siehe unten).
+Messung: Release-Build, M5 · 2026-12-08 · Commits `92d8f81..99d3896` (13 Commits). Der Nutzer hat am 2026-12-08
+Abrufe von de.wikipedia.org und html.duckduckgo.com freigegeben; gemessen wurde nur die Wikipedia-Seite.
 
 Lokale Referenz (`target\release\nexus-shot.exe corpus\wikipedia\index.html --png corpus\shots\wikipedia-local.png`,
 ein einzelner Lauf, Exit 0): `ram_mb` 28.3 (M4: 28.0), `items` 4 413, `glyphs` 48 496, `paint_ms` 1.9,
-`raster_ms` 7.5, `first_paint_ms` 322.5 (M4: 176.0 im Median aus 3 Läufen; hier ein kalter Einzellauf mit
-PNG-Ausgabe, nicht vergleichbar, nicht nachgemessen). Das PNG liegt in `corpus/shots/` und ist git-ignoriert
+`raster_ms` 7.5, `first_paint_ms` 322.5 (kalter erster Lauf mit PNG-Ausgabe). Fünf warme Läufe ohne PNG:
+`first_paint_ms` 126.4 / 126.9 / 130.6 / 131.5 / 136.4, Median **130.6** (M4: 176.0, also keine Verschlechterung),
+`ram_mb` Median 28.8 (28.2 bis 28.8). Das PNG liegt in `corpus/shots/` und ist git-ignoriert
 (wie die Bilder in M4), es wird nicht committet.
 
 Live-Messung (Wikipedia `Rust_(Programmiersprache)`, `nexus-shot` mit URL):
-- RAM nach dem Laden: ausstehend (Abruf echter Seiten noch nicht freigegeben)
-- `net_ms`: ausstehend (Abruf echter Seiten noch nicht freigegeben)
-- Sichtvergleich live gegen lokal (`wikipedia-live.png` gegen `wikipedia-local.png`): ausstehend (Abruf echter
-  Seiten noch nicht freigegeben)
+Gemessen am 2026-12-08 mit Freigabe des Nutzers (nur diese Seite und ihre Ressourcen), ein Lauf, Exit 0:
+- RAM nach dem Laden: `ram_mb` **32.2**, unter der Marke von 80 MB (Obergrenze 120 MB), lokal 28.3.
+- `net_ms`: `nexus-shot` gibt kein `net_ms` aus. Die Statistik zeigt `first_paint_ms` 294.7 (Start bis erstes
+  Bild, mit Netz) gegen 130.6 lokal warm; daraus ergibt sich etwa 165 ms für Abruf von Seite und Stylesheets
+  (`css_ms` 59.6 statt 108.3 beim kalten lokalen Lauf, `sheets=6`). Ein eigener `net_ms`-Wert steht erst in der
+  Titelleiste des Fensters.
+- Übrige Werte: `nodes` 10 481, `parse_ms` 10.9, `style_ms` 61.7, `box_ms` 28.8, `layout_ms` 2.7, `items` 4 413,
+  `glyphs` 48 496, `paint_ms` 2.0, `raster_ms` 7.2; identisch zur lokalen Kopie (gleiche Zahlen für Knoten,
+  Regeln, Boxen, Zeilen, Einträge und Glyphen).
+- Sichtvergleich `wikipedia-live.png` gegen `wikipedia-local.png` (nach Augenmaß): Aufbau und Text stimmen im
+  ersten Bildschirm überein (Menü, Suchfeld, Links, Inhaltsverzeichnis); ein Unterschied war nicht zu sehen.
+  Die Liste der Rückfälle gegenüber Chrome bleibt wie in M4 (kein Mehrspalten-Gerüst, keine Bilder).
 
 Prüfungen ohne Netz:
 - `cargo test --workspace`: 472 Tests, 0 fehlgeschlagen (alle ohne Internet, Netztests gegen den lokalen
