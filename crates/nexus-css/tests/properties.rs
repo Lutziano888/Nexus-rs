@@ -151,8 +151,10 @@ fn border_radius_shorthand_takes_one_value_per_corner() {
 }
 
 fn background_color(css: &str) -> Color {
-    match &decls(css)[..] {
-        [Declaration { decl: PropertyDeclaration::BackgroundColor(c), .. }] => *c,
+    let d = decls(css);
+    assert_eq!(d.len(), 5, "{css}: {d:?}");
+    match &d[0] {
+        Declaration { decl: PropertyDeclaration::BackgroundColor(c), .. } => *c,
         other => panic!("{css}: {other:?}"),
     }
 }
@@ -278,4 +280,52 @@ fn object_fit_and_position_parse() {
     assert_eq!(only("object-fit: scale-down"), PropertyDeclaration::ObjectFit(ObjectFit::ScaleDown));
     assert_eq!(only("object-position: left top"), PropertyDeclaration::ObjectPosition([pct(0.0), pct(0.0)]));
     assert!(decls("object-position: 1px, 2px").is_empty());
+}
+
+fn bg_list(css: &str) -> (Color, Vec<Option<Arc<str>>>, Vec<[BgPos; 2]>, Vec<BgSize>, Vec<[bool; 2]>) {
+    use PropertyDeclaration as P;
+    match decls(css).into_iter().map(|d| d.decl).collect::<Vec<_>>().as_slice() {
+        [P::BackgroundColor(c), P::BackgroundImage(i), P::BackgroundPosition(p), P::BackgroundSize(s), P::BackgroundRepeat(r)] => {
+            (*c, i.to_vec(), p.clone(), s.clone(), r.clone())
+        }
+        other => panic!("{css}: {other:?}"),
+    }
+}
+
+#[test]
+fn background_shorthand_layers() {
+    // The brief called this one invalid, but the color sits in the last layer, so it is valid.
+    let (c, _, pos, size, _) = bg_list("background: url(a.png) no-repeat right 4px top / 10px 20px, #fff url(b.png)");
+    assert_eq!(c, Color::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }));
+    assert_eq!(pos[0], [BgPos { offset: px(4.0), far: true }, pct(0.0)]);
+    assert_eq!(size[0], BgSize::Explicit(Some(px(10.0)), Some(px(20.0))));
+    assert!(decls("background: #fff url(a.png), url(b.png)").is_empty(), "color only in the last layer");
+    let (c, img, pos, size, rep) = bg_list("background: url(a.png) no-repeat center / cover, url(b.png) red");
+    assert_eq!(c, Color::Rgba(Rgba { r: 255, g: 0, b: 0, a: 255 }));
+    assert_eq!(img, vec![Some(Arc::from("a.png")), Some(Arc::from("b.png"))]);
+    assert_eq!(rep, vec![[false, false], [true, true]]);
+    assert_eq!(size, vec![BgSize::Cover, BgSize::Explicit(None, None)]);
+    assert_eq!(pos, vec![[pct(50.0), pct(50.0)], [pct(0.0), pct(0.0)]]);
+}
+
+#[test]
+fn background_shorthand_resets() {
+    let (c, img, pos, size, rep) = bg_list("background: red");
+    assert_eq!(c, Color::Rgba(Rgba { r: 255, g: 0, b: 0, a: 255 }));
+    assert_eq!(img, vec![None]);
+    assert_eq!(pos, vec![[pct(0.0), pct(0.0)]]);
+    assert_eq!(size, vec![BgSize::Explicit(None, None)]);
+    assert_eq!(rep, vec![[true, true]]);
+    let (_, img, pos, size, _) = bg_list("background: url(a.png) 10px 20% / 5px, scroll border-box");
+    assert_eq!(img, vec![Some(Arc::from("a.png")), None]);
+    assert_eq!(pos[0], [BgPos { offset: px(10.0), far: false }, pct(20.0)]);
+    assert_eq!(size[0], BgSize::Explicit(Some(px(5.0)), None));
+}
+
+#[test]
+fn background_keeps_rejecting_hacks() {
+    assert!(decls("background: red\\9").is_empty());
+    assert!(decls("background: url(a.png) url(b.png)").is_empty());
+    assert!(decls("background: / 10px").is_empty());
+    assert!(decls("background: url(a.png),").is_empty());
 }

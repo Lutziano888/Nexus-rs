@@ -5,6 +5,7 @@ use std::sync::Arc;
 use cssparser::{AtRuleParser, CowRcStr, Parser, ParserState, QualifiedRuleParser, StyleSheetParser, Token};
 
 use crate::declarations::{parse_declarations_from, DeclarationBlock};
+use crate::properties::PropertyDeclaration;
 use crate::media::{eval_supports, parse_media_query_list_from, MediaQueryList};
 use crate::selectors::{parse_selector_list_from, SelectorList};
 use crate::values::{err, PErr};
@@ -52,6 +53,32 @@ impl Stylesheet {
                 .sum()
         }
         count(&self.rules)
+    }
+
+    /// Replaces every `url` of the `background-image` declarations (also inside `@media`) with `resolve(url)`;
+    /// `None` empties that layer.
+    pub fn resolve_urls(&mut self, resolve: &dyn Fn(&str) -> Option<Arc<str>>) {
+        fn walk(rules: &mut [CssRule], resolve: &dyn Fn(&str) -> Option<Arc<str>>) {
+            for rule in rules {
+                match rule {
+                    CssRule::Style(r) => {
+                        let has_image =
+                            r.block.decls.iter().any(|d| matches!(d.decl, PropertyDeclaration::BackgroundImage(_)));
+                        if !has_image {
+                            continue;
+                        }
+                        for d in &mut Arc::make_mut(&mut r.block).decls {
+                            if let PropertyDeclaration::BackgroundImage(list) = &mut d.decl {
+                                *list = list.iter().map(|u| u.as_deref().and_then(resolve)).collect();
+                            }
+                        }
+                    }
+                    CssRule::Media(_, inner) => walk(inner, resolve),
+                    CssRule::Import(..) => {}
+                }
+            }
+        }
+        walk(&mut self.rules, resolve);
     }
 }
 

@@ -395,13 +395,13 @@ fn collect_stylesheets(
                 let is_css =
                     doc.attr(el, "type").is_none_or(|t| t.is_empty() || t.trim().eq_ignore_ascii_case("text/css"));
                 if is_css && media_matches(doc, el, device) {
-                    add_sheet(&doc.text_content(el), base, loader, device, 0, &mut imports, &mut out);
+                    add_sheet(&doc.text_content(el), base, false, loader, device, 0, &mut imports, &mut out);
                 }
             }
             Some("link") => {
                 let Some(url) = link_url(doc, el, base, device) else { continue };
                 if let Some(bytes) = imports.load(&url, loader) {
-                    add_sheet(&decode_css(&bytes), Some(&url), loader, device, 0, &mut imports, &mut out);
+                    add_sheet(&decode_css(&bytes), Some(&url), true, loader, device, 0, &mut imports, &mut out);
                 }
             }
             _ => {}
@@ -428,6 +428,8 @@ fn link_url(doc: &Document, el: NodeId, base: Option<&Url>, device: &Device) -> 
 fn add_sheet(
     css: &str,
     sheet_url: Option<&Url>,
+    // Whether `sheet_url` is the sheet's own URL (not the document's, as for `<style>`); `url()`s resolve against it.
+    external: bool,
     loader: &dyn ResourceLoader,
     device: &Device,
     depth: usize,
@@ -435,7 +437,10 @@ fn add_sheet(
     out: &mut Vec<Stylesheet>,
 ) {
     imports.sheets += 1;
-    let sheet = parse_stylesheet(css, Origin::Author);
+    let mut sheet = parse_stylesheet(css, Origin::Author);
+    if let (true, Some(u)) = (external, sheet_url) {
+        sheet.resolve_urls(&|s| u.join(s).ok().map(|j| std::sync::Arc::from(j.as_str())));
+    }
     if depth < MAX_IMPORT_DEPTH {
         imports.chain.extend(sheet_url.cloned());
         // Only as many imports as the budget can still load are wanted, and only new URLs are announced.
@@ -468,7 +473,7 @@ fn add_sheet(
         }
         for url in wanted {
             if let Some(bytes) = imports.load(&url, loader) {
-                add_sheet(&decode_css(&bytes), Some(&url), loader, device, depth + 1, imports, out);
+                add_sheet(&decode_css(&bytes), Some(&url), true, loader, device, depth + 1, imports, out);
             }
         }
         if sheet_url.is_some() {

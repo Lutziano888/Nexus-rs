@@ -98,3 +98,28 @@ fn deeply_nested_media_is_bounded() {
     let s = parse_stylesheet(&css, Origin::Author);
     assert_eq!(s.style_rule_count(), 0);
 }
+
+#[test]
+fn resolve_urls_rewrites_nested_rules() {
+    use std::sync::Arc;
+    let mut s = parse_stylesheet("@media all{a{background:url(i.png), none}} b{background-image:url(j.png)}", Origin::Author);
+    s.resolve_urls(&|u| Some(Arc::from(format!("https://x/{u}"))));
+    let imgs = |r: &CssRule| match r {
+        CssRule::Style(r) => r
+            .block
+            .decls
+            .iter()
+            .filter_map(|d| match &d.decl {
+                PropertyDeclaration::BackgroundImage(v) => Some(v.to_vec()),
+                _ => None,
+            })
+            .next()
+            .unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let CssRule::Media(_, inner) = &s.rules[0] else { panic!() };
+    assert_eq!(imgs(&inner[0]), vec![Some(Arc::from("https://x/i.png")), None]);
+    assert_eq!(imgs(&s.rules[1]), vec![Some(Arc::from("https://x/j.png"))]);
+    s.resolve_urls(&|_| None);
+    assert_eq!(imgs(&s.rules[1]), vec![None]);
+}

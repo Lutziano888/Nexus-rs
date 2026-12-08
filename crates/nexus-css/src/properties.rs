@@ -448,7 +448,13 @@ impl ShorthandId {
                 L::BorderBottomRightRadius,
                 L::BorderBottomLeftRadius,
             ],
-            ShorthandId::Background => &[L::BackgroundColor],
+            ShorthandId::Background => &[
+                L::BackgroundColor,
+                L::BackgroundImage,
+                L::BackgroundPosition,
+                L::BackgroundSize,
+                L::BackgroundRepeat,
+            ],
             ShorthandId::Font => &[L::FontStyle, L::FontWeight, L::FontSize, L::LineHeight, L::FontFamily],
             ShorthandId::ListStyle => &[L::ListStyleType, L::ListStylePosition],
             ShorthandId::Overflow => &[L::OverflowX, L::OverflowY],
@@ -809,52 +815,113 @@ fn is_math_function(name: &str) -> bool {
     ["calc", "-webkit-calc", "-moz-calc", "min", "max", "clamp"].iter().any(|f| name.eq_ignore_ascii_case(f))
 }
 
-/// `background`: only the color is kept, but the whole value is checked against the
-/// grammar, so garbage (or a hack like `red\9`) leaves the earlier declaration in place.
-fn parse_background(input: &mut Parser<'_>) -> Result<Color, PErr> {
-    const KEYWORDS: &[&str] = &[
-        "none", "left", "right", "top", "bottom", "center", "auto", "cover", "contain", "repeat", "no-repeat",
-        "repeat-x", "repeat-y", "space", "round", "scroll", "fixed", "local", "border-box", "padding-box",
-        "content-box", "text",
-    ];
-    const IMAGES: &[&str] =
-        &["url", "image-set", "-webkit-image-set", "cross-fade", "-webkit-cross-fade", "image", "element", "-moz-element", "paint", "src"];
-    let mut color = None;
-    let mut layer_empty = true;
-    while !input.is_exhausted() {
-        if input.try_parse(|i| i.expect_comma()).is_ok() {
-            // Only the last layer may have a color.
-            if layer_empty || color.is_some() {
-                return Err(err(input));
+/// The parts of a `background` shorthand: color, then one entry per layer for the lists.
+struct BackgroundParts {
+    color: Color,
+    images: Vec<Option<Arc<str>>>,
+    positions: Vec<[BgPos; 2]>,
+    sizes: Vec<BgSize>,
+    repeats: Vec<[bool; 2]>,
+}
+
+/// `background`: color, image, position / size and repeat are kept per layer; attachment, origin and clip
+/// keywords are checked and dropped. Garbage (or a hack like `red\9`) is an error, so the earlier
+/// declaration stays in place.
+fn parse_background(input: &mut Parser<'_>) -> Result<BackgroundParts, PErr> {
+    const DROPPED: &[&str] = &["scroll", "fixed", "local", "border-box", "padding-box", "content-box", "text"];
+    const OTHER_IMAGES: &[&str] = &["-webkit-cross-fade", "-moz-element", "src"];
+    let mut parts = BackgroundParts {
+        color: Color::Rgba(Rgba::TRANSPARENT),
+        images: Vec::new(),
+        positions: Vec::new(),
+        sizes: Vec::new(),
+        repeats: Vec::new(),
+    };
+    loop {
+        // One layer: its parts in any order, each at most once.
+        let (mut image, mut pos, mut size, mut repeat) = (None, None, None, None);
+        let mut color = None;
+        let mut any = false;
+        while !input.is_exhausted() {
+            // `/ <size>` directly after the position.
+            if pos.is_some() && size.is_none() && input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                size = Some(parse_bg_size_layer(input)?);
+                any = true;
+                continue;
             }
-            layer_empty = true;
-            continue;
-        }
-        layer_empty = false;
-        if let Ok(c) = input.try_parse(parse_color) {
-            if color.replace(c).is_some() {
-                return Err(err(input));
+            if image.is_none() {
+                if let Ok(i) = input.try_parse(parse_image_layer) {
+                    image = Some(i);
+                    any = true;
+                    continue;
+                }
+                let skipped = input.try_parse(|i| match i.next()?.clone() {
+                    Token::Function(ref f) if OTHER_IMAGES.iter().any(|k| f.eq_ignore_ascii_case(k)) => {
+                        skip_block(i)
+                    }
+                    _ => Err(err(i)),
+                });
+                if skipped.is_ok() {
+                    image = Some(None);
+                    any = true;
+                    continue;
+                }
             }
-            continue;
-        }
-        match input.next()?.clone() {
-            Token::Ident(ref id) if KEYWORDS.iter().any(|k| id.eq_ignore_ascii_case(k)) => {}
-            Token::UnquotedUrl(_) | Token::Dimension { .. } | Token::Percentage { .. } | Token::Delim('/') => {}
-            Token::Number { value, .. } if value == 0.0 => {}
-            Token::Function(ref f)
-                if IMAGES.iter().any(|k| f.eq_ignore_ascii_case(k))
-                    || f.to_ascii_lowercase().ends_with("gradient")
-                    || is_math_function(f) =>
+            if color.is_none() {
+                if let Ok(c) = input.try_parse(parse_color) {
+                    color = Some(c);
+                    any = true;
+                    continue;
+                }
+            }
+            if pos.is_none() {
+                if let Ok(p) = input.try_parse(parse_position_pair) {
+                    pos = Some(p);
+                    any = true;
+                    continue;
+                }
+            }
+            if repeat.is_none() {
+                if let Ok(r) = input.try_parse(parse_repeat_layer) {
+                    repeat = Some(r);
+                    any = true;
+                    continue;
+                }
+            }
+            if input.try_parse(|i| {
+                let id = i.expect_ident()?.clone();
+                if DROPPED.iter().any(|k| id.eq_ignore_ascii_case(k)) { Ok(()) } else { Err(err(i)) }
+            })
+            .is_ok()
             {
-                skip_block(input)?
+                any = true;
+                continue;
             }
-            _ => return Err(err(input)),
+            break;
         }
+        let at_comma = input.try_parse(|i| i.expect_comma()).is_ok();
+        if !any || (!at_comma && !input.is_exhausted()) {
+            return Err(err(input));
+        }
+        parts.images.push(image.flatten());
+        parts.positions.push(pos.unwrap_or([
+            BgPos { offset: LengthPercentage::Percent(0.0), far: false },
+            BgPos { offset: LengthPercentage::Percent(0.0), far: false },
+        ]));
+        parts.sizes.push(size.unwrap_or(BgSize::Explicit(None, None)));
+        parts.repeats.push(repeat.unwrap_or([true, true]));
+        if at_comma {
+            // Only the last layer may have a color.
+            if color.is_some() {
+                return Err(err(input));
+            }
+            continue;
+        }
+        if let Some(c) = color {
+            parts.color = c;
+        }
+        return Ok(parts);
     }
-    if layer_empty {
-        return Err(err(input));
-    }
-    Ok(color.unwrap_or(Color::Rgba(Rgba::TRANSPARENT)))
 }
 
 /// `text-decoration`: only the line is kept, but style, color and thickness are checked.
@@ -1087,7 +1154,12 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             Ok(())
         }
         ShorthandId::Background => {
-            out.push(P::BackgroundColor(parse_background(input)?));
+            let b = parse_background(input)?;
+            out.push(P::BackgroundColor(b.color));
+            out.push(P::BackgroundImage(b.images.into()));
+            out.push(P::BackgroundPosition(b.positions));
+            out.push(P::BackgroundSize(b.sizes));
+            out.push(P::BackgroundRepeat(b.repeats));
             Ok(())
         }
         ShorthandId::Font => parse_font_shorthand(input, out),

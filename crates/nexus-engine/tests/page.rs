@@ -479,3 +479,18 @@ fn resize_with_another_scale_restyles() {
     assert!(page.resize(&Device { scale: 2.0, ..Device::DESKTOP }, &mut fonts));
     assert_eq!(color(&page, "t"), RED);
 }
+
+#[test]
+fn stylesheet_urls_resolve_against_the_sheet() {
+    let map: HashMap<String, Vec<u8>> =
+        [("https://h/css/s.css".to_string(), b"div{background-image:url(../img/a.png)}".to_vec())].into();
+    let base = Url::parse("https://h/p/index.html").unwrap();
+    let html = b"<link rel=stylesheet href=../css/s.css><div id=a></div><style>span{background-image:url(b.png)}</style><span id=b></span>";
+    let p = Page::load(html, None, Some(&base), &MapLoader(map), &Device::DESKTOP);
+    let img = |tag: &str| {
+        let n = p.doc.find_first(tag).unwrap();
+        p.styles.get(n).unwrap().reset.background_image.to_vec()
+    };
+    assert_eq!(img("div"), vec![Some("https://h/img/a.png".into())]);
+    assert_eq!(img("span"), vec![Some("b.png".into())]);
+}
