@@ -11,8 +11,8 @@
 ## Stand am 2026-12-08
 
 - M0–M4 sind fertig. M5 (Netz, Adressleiste, Links, Zurück/Vor) ist umgesetzt: Commits `92d8f81^..99d3896`
-  (erster `92d8f81`) auf `main`, Doku `12d0061..61d04ae`, Fixes der Schlussprüfung `c26d441..ae2d493` und der
-  Doku-Commit danach; nichts ist gepusht. **Die Abnahme von M5 ist offen** (Schritt 1).
+  (erster `92d8f81`) auf `main`, Doku `99d3896..61d04ae`, Fixes der Schlussprüfung `61d04ae..ae2d493` und Doku
+  `82c08f8` (danach eine Korrektur der Bereiche); nichts ist gepusht. **Die Abnahme von M5 ist offen** (Schritt 1).
 - `cargo test --workspace`: 480 Tests grün, `cargo build --workspace --release` 0 Warnungen,
   `cargo tree -i aws-lc-sys` und `-i aws-lc-rs` finden nichts (kein CMake, kein NASM nötig).
 - `corpus/probe/paint.ps1`: 29 von 29. `corpus/probe/compare.ps1`: `within 1px: 52 of 53` (`cb-line`, seit M3).
@@ -180,4 +180,4 @@ Aus dem M5-Arbeitsordner und der Schlussprüfung übernommen, damit er gelöscht
 - Fenster: Die Display-Liste der Leiste wird jedes Bild neu gebaut; `requested_url` doppelt `Session::target_text`;
   `App::loaded` und die Klick-/Maustasten-Verdrahtung sind ohne Test; Start mit 0×0 lässt `Device::DESKTOP`.
 - Fenster: Endet ein Laden zwischen Skalenwechsel und nächstem Bild, wird einmal mit alter Größe gesetzt.
-- Fenster: `follow()` ruft nach Anker-Scrollen kein `update_cursor` auf; `CursorLeft` ohne Behandlung.
+- Fenster: nach Anker-Scrollen (`follow()`) und Skalenwechsel kein `update_cursor`; `CursorLeft` ohne Behandlung.

@@ -248,7 +248,7 @@ Bekannte Lücken (M5):
   (Esc stellt die URL wieder her).
 - `CursorLeft` (Maus verlässt das Fenster) wird nicht behandelt.
 
-Nach der Schlussprüfung von M5 (Fixes `c26d441..ae2d493`: ein Stylesheet-Budget für Links und Importe,
+Nach der Schlussprüfung von M5 (Fixes `61d04ae..ae2d493`: ein Stylesheet-Budget für Links und Importe,
 schnelles mehrfaches Zurück/Vor, Tastenwiederholung, Panic im Ladefaden, `net_ms` in `nexus-shot`):
 `cargo test --workspace` 480 Tests grün, `cargo build --workspace` 0 Warnungen, `paint.ps1` 29 von 29,
 `compare.ps1` `within 1px: 52 of 53`. Weitere kleine Reste stehen in der Übergabe
