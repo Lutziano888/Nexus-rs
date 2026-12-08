@@ -256,3 +256,68 @@ schnelles mehrfaches Zurück/Vor, Tastenwiederholung, Panic im Ladefaden, `net_m
 
 Abnahme durch den Nutzer: ausstehend (Liste im Plan `2026-12-07-nexus-m5-net.md`, „Abnahme für M5“, und in
 `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`).
+
+## M6a – Absolute Positionierung
+
+Messung: Release-Build, M6a · 2026-12-08 · Commits `daf65a2..4e53744` (erster `daf65a2`; Design `dd4a832`,
+Plan `64deb2c`). `absolute`/`fixed` stehen nach `top`/`right`/`bottom`/`left` gegen ihren Containing Block,
+Screenreader-Texte (absolut/fix, `overflow` ≠ `visible`, Rahmen-Box ≤ 1×1 px) werden weder gemalt noch
+getroffen. Dazu zwei Nachträge, die erst der Augenvergleich auf `news` gezeigt hat (Design §7.3: keine Seite
+darf schlechter werden):
+- `transform` mit nur Verschiebungen (`translate`, `translateX/Y/Z`, `translate3d`, `3e07466`). Die
+  Kopfleiste von `news` steht mit `position:fixed;left:50%;transform:translate(-50%)`; ohne `translate` rückte
+  sie nach Task 1–3 von x = 88 (zufällig richtig, statische Lage) auf x = 640 und ragte rechts aus dem Bild.
+  Prozente gelten gegen die eigene Rahmen-Box, die Verschiebung wirkt im Nachlauf auf Block-, atomare, Float- und
+  Out-of-flow-Boxen samt Teilbaum; der Fluss bleibt unverändert.
+- Ein geschlossenes `<details>` erzeugt nur noch Boxen für sein erstes `<summary>` (`4e53744`), egal welches
+  `display` der Autor setzt (wie der Shadow-Slot in Chrome). Vorher schlug Autor-CSS
+  (`.burger-navi{display:flex}`) die UA-Regel `display:none`; mit `translate(100%)` stand das zugeklappte
+  Burger-Menü von `news` dann im Streifen x = 1192–1280 sichtbar. Die Lücke bestand schon vor M6a (im Vorher-Bild
+  stand „Suchbegriff“ aus demselben Menü oben links).
+
+Abnahme (automatisch):
+- `cargo test --workspace`: 516 Tests, 0 fehlgeschlagen, 2 ignoriert. `cargo build --workspace --release`:
+  0 Warnungen.
+- `powershell -File corpus/probe/paint.ps1`: **regions within tolerance: 29 of 29**.
+- `powershell -File corpus/probe/compare.ps1`: vorher **52 of 53**, nachher **within 1px: 67 of 68**. Neu in
+  `flow.html` (15 Ids, alle innerhalb 1 px): `abs-right`, `abs-pct`, `abs-fill`, `abs-stretch`, `abs-outer`,
+  `abs-inner`, `rel-cb`, `abs-in-rel`, `sticky-cb`, `abs-in-sticky`, `abs-center`, `abs-shrink`, `abs-inline`,
+  `abs-translate`, `translate-static`. Daneben bleibt nur `cb-line` (Nexus 8 7008 1264 23, Chrome
+  8 7008 1264 20, seit M3). Kein `fixed` mit `bottom` in der Probe (Viewport-Höhen von Chrome und Nexus
+  unterscheiden sich).
+
+Augenvergleich (`shoot.ps1`, erster Bildschirm 1280×800, Nexus vor Task 1 = Commit `64deb2c` gegen nach
+`4e53744`, Bilder angesehen und byteweise verglichen):
+- **blog-post, blog, hackernews:** Nexus-Bild byteweise gleich. Neutral.
+- **wikipedia:** Der Screenreader-Text „Hauptmenü“ unter dem Menü-Symbol ist weg, wie in Chrome. Besser.
+- **mdn:** Die Sprungmarken „Zum Hauptinhalt springen“/„Zur Suche springen“, die oben links übereinander
+  lagen, stehen per `top` bei y = −320 außerhalb des Bildes. Das blaue Symbol des Übersetzungs-Hinweises
+  (`::before`) rückt von (0, 206) nach (16, 228) und verdeckt den Textanfang nicht mehr. Besser. Das schwarze
+  20×20-Feld im Baseline-`summary` (Aufklapp-Pfeil, `mask-image` fehlt) wandert von x = 16 an den rechten Rand
+  seines CB (x = 1244), weil der Kasten in Nexus ohne Grid 1280 breit ist. Neutral.
+- **news:** Die Zeile „tagesschau.de - die erste Adresse …“ und das Label „Suchbegriff“ sind weg, die graue
+  Bildfläche des Aufmachers (128–1152 × 118–566) steht wie in Chrome, die Kopfleiste bei x = 88 mit „Startseite“
+  bei x = 140, das Burger-Menü ist zu. Besser. Logo, Menüpunkte (Flex) und Bilder fehlen weiter (M6b, M8).
+- Nichts liegt schlimmer übereinander als vorher, keine vorher versteckten Texte wurden sichtbar.
+- Nur der erste Bildschirm ist verglichen; das Durchblättern von Blog, News und MDN im Fenster ist Teil der
+  Abnahme durch den Nutzer.
+
+`shoot.ps1` aufrufen mit
+`powershell -NoProfile -Command "& './corpus/compare/shoot.ps1' -Pages blog-post,news,mdn,wikipedia,blog,hackernews; exit $LASTEXITCODE"`:
+Mit `powershell -File … -Pages a,b` kommt die Liste als ein einziger String an, ohne `-Pages` hält das Skript
+`corpus/shots` für eine Seite und bricht ab (nicht behoben).
+
+Bekannte Lücken (M6a):
+- `fixed` scrollt mit (steht nur im ersten Bildschirm richtig; Entscheidung des Nutzers 2026-12-08).
+- Reine Höhenänderung des Fensters layoutet nicht neu (R16), `fixed` mit `bottom` oder Prozent-Höhe bleibt
+  bis zum nächsten Layout stehen.
+- Inline-Elemente sind kein CB; ein absolutes Kind nimmt den nächsten positionierten Block-/atomaren Vorfahren.
+- Durch `top`+`bottom` gestreckte Boxen setzen ihre Kinder nicht neu (Ansatz A).
+- Kein senkrechtes Zentrieren mit `margin: auto`.
+- `clip`/`clip-path` werden nicht geparst; versteckt wird nur nach der 1×1-Regel. `overflow` schneidet nicht ab
+  (M7).
+- `transform` kennt nur Verschiebungen; enthält die Liste eine andere Funktion (`rotate`, `scale`, …), wird das
+  ganze `transform` ignoriert.
+
+Abnahme durch den Nutzer: ausstehend (Design `docs/superpowers/specs/2026-12-08-nexus-m6a-position-design.md`
+§7, Liste auch in `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`).

@@ -5,8 +5,8 @@
 > Schritt N weiter.“ Antworte dem Nutzer auf Deutsch.
 
 **Spec:** `docs/superpowers/specs/2026-12-04-nexus-engine-design.md` (Meilensteine in §7)
-**Letzter Plan:** `docs/superpowers/plans/2026-12-07-nexus-m5-net.md`
-**Baseline:** `corpus/BASELINE.md` (Abschnitte M4 und M5)
+**Letzter Plan:** `docs/superpowers/plans/2026-12-08-nexus-m6a-position.md` (davor `2026-12-07-nexus-m5-net.md`)
+**Baseline:** `corpus/BASELINE.md` (Abschnitte M4, M5 und M6a)
 
 ## Stand am 2026-12-08
 
@@ -22,6 +22,13 @@
   84.8 ms (5 Läufe, `nexus-shot` gibt es seit `ae2d493` aus). Sichtvergleich live gegen lokal im ersten
   Bildschirm ohne Unterschied.
   Die Abnahme durch den Nutzer steht aus.
+- M6a (absolute Positionierung) ist umgesetzt: Commits `daf65a2..4e53744` (erster `daf65a2`; Design `dd4a832`,
+  Plan `64deb2c`) und die Doku dieses Schritts. `absolute`/`fixed` stehen nach `top`/`right`/`bottom`/`left`
+  gegen ihren CB, Screenreader-Texte (≤ 1×1 px mit `overflow`) bleiben unsichtbar. Nachgezogen, weil `news` sonst
+  schlechter geworden wäre: `transform` nur mit Verschiebungen (`3e07466`) und ein geschlossenes `<details>`
+  zeigt nur sein `summary` (`4e53744`). `cargo test --workspace`: 516 Tests grün, `paint.ps1` 29 von 29,
+  `compare.ps1` `within 1px: 67 of 68` (15 neue Positionierungs-Proben, nur `cb-line` daneben).
+  **Die Abnahme von M6a ist offen** (Schritt 1 d).
 
 **Erledigt seit der letzten Übergabe:** Deckkraft eines aufgespaltenen Inlines erreicht den Block darin
 (`d8f2b57`); Sichturteil R14 vom Nutzer gegeben und in `BASELINE.md` eingetragen (`11d753a`); `position: relative`
@@ -40,11 +47,11 @@ an Inline-Boxen als bekannte Lücke notiert (`1bad24c`); M5 geplant und umgesetz
   `corpus/fetch.ps1` die Crates bzw. Seiten nennen und fragen.
 - TDD: erst der fehlschlagende Test, dann der Code (superpowers:test-driven-development).
 - Fertig heißt: `cargo test --workspace` grün, `cargo build --workspace` ohne Warnungen, `paint.ps1` weiter
-  29 von 29 (oder mehr, wenn Regionen dazukommen), und bei Layout-Änderungen `compare.ps1` weiter 52 von 53.
+  29 von 29 (oder mehr, wenn Regionen dazukommen), und bei Layout-Änderungen `compare.ps1` weiter 67 von 68.
 - Keine Rekursion über Box-Baum oder Display-Liste in `nexus-paint` (Arbeitsstapel), kaputte Seiten führen
   nie zu Panic, NaN oder unbegrenztem Speicher.
 
-## Schritt 1: M5 und die offene M4-Fensterprüfung abnehmen (macht der Nutzer)
+## Schritt 1: M5, M6a und die offene M4-Fensterprüfung abnehmen (macht der Nutzer)
 
 **a) M4-Fensterprüfung (R12):** erledigt, vom Nutzer am 2026-12-08 abgenommen (in `corpus/BASELINE.md`,
 Abschnitt M4, eingetragen).
@@ -94,27 +101,42 @@ gehen aber über `//duckduckgo.com/l/?uddg=…` (Weiterleiter auf einem anderen 
 Danach darf der git-ignorierte Arbeitsordner `.superpowers/sdd/2026-12-07-nexus-m5-net/` gelöscht werden. Was
 daraus gebraucht wird, steht in dieser Datei und in `BASELINE.md`.
 
-## Schritt 2: M6 (Bilder) planen
+**d) Abnahme für M6a** (Design `docs/superpowers/specs/2026-12-08-nexus-m6a-position-design.md` §7), im Fenster
+(Release-Build):
+1. `www.wikipedia.org` eintippen → die zehn Sprachen stehen im Kreis um die leere Globus-Fläche, nicht
+   übereinander.
+2. `de.wikipedia.org/wiki/Rust_(Programmiersprache)` → sieht mindestens so gut aus wie vorher; keine Sprungmarken
+   („Zum Inhalt springen“) oder Screenreader-Texte sichtbar, die vorher versteckt waren.
+3. Die Korpus-Seiten Blog, News, MDN im Fenster durchblättern: nichts liegt schlimmer übereinander als vorher
+   (automatisch verglichen ist nur der erste Bildschirm, siehe `BASELINE.md`, Abschnitt M6a).
+- Das Urteil ersetzt in `BASELINE.md` die Zeile „Abnahme durch den Nutzer: ausstehend“ (Abschnitt M6a). Danach
+  darf der Arbeitsordner `.superpowers/sdd/2026-12-08-nexus-m6a-position/` gelöscht werden.
 
-Spec §7: Bilder. Ablauf wie bei M2–M5: superpowers:brainstorming mit dem Nutzer, Entscheidungen in Spec bzw.
-Plan-Kopf, superpowers:writing-plans → `docs/superpowers/plans/<datum>-nexus-m6-images.md`, ausführen mit
-superpowers:subagent-driven-development. Zu klären: Decoder-Crates (Downloads vorher abstimmen), Abruf über den
-Netz-Lader aus M5, Seitengrößen-Grenzen, SVG ja/nein.
+## Schritt 2: M6b (Bilder) planen
 
-**Bekannte Lücken aus M5 (im Blick behalten, nicht M6):** keine Formulare, kein Seiten-Cache, der Link-Treffertest
+Spec §7: Bilder (zweiter Teil von M6, M6a war die absolute Positionierung). Ablauf wie bei M2–M5:
+superpowers:brainstorming mit dem Nutzer, Entscheidungen in Spec bzw. Plan-Kopf, superpowers:writing-plans →
+`docs/superpowers/plans/<datum>-nexus-m6b-images.md`, ausführen mit superpowers:subagent-driven-development. Zu
+klären: Decoder-Crates (Downloads vorher abstimmen), Abruf über den Netz-Lader aus M5, Seitengrößen-Grenzen, SVG
+ja/nein.
+
+**Bekannte Lücken aus M5 (im Blick behalten, nicht M6b):** keine Formulare, kein Seiten-Cache, der Link-Treffertest
 läuft pro Mausbewegung über alle Boxen, die Leiste behält getippten Text, wenn ein Ladevorgang bei Fokus endet,
 `CursorLeft` ohne Behandlung. Die kleinen Reste stehen unten unter „Liegengebliebenes aus M5“.
 
 ## Danach (Spec §7)
 
-M6 Bilder · M7 Floats, `position` absolute/fixed/sticky, `z-index`, `overflow`, Tabellen · M8 Flexbox ·
-M9 Grid · M10 JavaScript (Boa).
+M6b Bilder · M7 Floats, `position: sticky` und klebendes `fixed`, `overflow`, Tabellen · M8 Flexbox · M9 Grid ·
+M10 JavaScript (Boa). `position: absolute/fixed` ist mit M6a vorgezogen, `z-index` gibt es seit M4.
 
 **Für M7 vormerken:**
 - `position: relative` an Inline-Boxen, auch über Blöcke darin hinweg (steht als bekannte Lücke
   in `corpus/BASELINE.md`, Abschnitt M4).
 - Floats werden seit M3 wie Inline-Blöcke oben in der Zeile gesetzt (`inline.rs`), auch `float:right`
   landet dadurch links im Fluss.
+- Lücken aus M6a (`corpus/BASELINE.md`, Abschnitt M6a): `fixed` scrollt mit, Inline-Elemente sind kein CB,
+  gestreckte absolute Boxen setzen ihre Kinder nicht neu, kein senkrechtes Zentrieren mit `margin: auto`,
+  `clip`/`clip-path` nicht geparst, `overflow` schneidet nicht ab, `transform` nur mit Verschiebungen.
 
 ## Liegengebliebenes aus M4 (klein, bei Gelegenheit)
 
