@@ -63,3 +63,144 @@ fn percent_height_against_definite_cb() {
                  <div id=a style=\"position:absolute;height:50%\"></div></div>");
     assert_eq!(rect(&l, "a").3, 110.0, "50 % of the padding box height 220");
 }
+
+fn approx(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
+}
+
+#[test]
+fn offsets_against_cb_padding_box() {
+    let l = lay("<div style=\"height:20px\"></div>\
+                 <div style=\"position:relative;margin-left:50px;width:300px;height:200px;padding:10px;border:5px solid\">\
+                 <div id=a style=\"position:absolute;left:10px;top:20px;width:40px;height:30px;margin:3px\"></div>\
+                 <div id=b style=\"position:absolute;right:0;bottom:0;width:40px;height:30px\"></div></div>");
+    assert_eq!(rect(&l, "a"), (68.0, 48.0, 40.0, 30.0));
+    assert_eq!(rect(&l, "b"), (335.0, 215.0, 40.0, 30.0));
+}
+
+#[test]
+fn percent_offsets() {
+    let l = lay("<div style=\"position:relative;width:400px;height:200px\">\
+                 <div id=a style=\"position:absolute;left:25%;top:10%;width:10px;height:10px\"></div>\
+                 <div id=b style=\"position:absolute;right:50%;bottom:50%;width:10px;height:10px\"></div></div>");
+    assert_eq!((rect(&l, "a").0, rect(&l, "a").1), (100.0, 20.0));
+    assert_eq!((rect(&l, "b").0, rect(&l, "b").1), (190.0, 90.0));
+}
+
+#[test]
+fn left_and_right_fill() {
+    let l = lay("<div style=\"position:relative;width:400px;height:100px\">\
+                 <div id=a style=\"position:absolute;left:10px;right:30px;padding:0 5px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "a"), (10.0, 0.0, 360.0, 10.0));
+}
+
+#[test]
+fn top_and_bottom_stretch() {
+    let l = lay("<div style=\"position:relative;height:200px\">\
+                 <div id=a style=\"position:absolute;top:20px;bottom:30px;padding:5px;width:10px\">\
+                 <div id=c style=\"height:1px\"></div></div></div>");
+    assert_eq!(rect(&l, "a"), (0.0, 20.0, 20.0, 150.0));
+    assert_eq!(rect(&l, "c").1, 25.0, "children keep their place in the box");
+}
+
+#[test]
+fn percent_height_resolves_after_layout() {
+    let l = lay("<div style=\"position:relative\"><div style=\"height:120px\"></div>\
+                 <div id=a style=\"position:absolute;top:0;left:0;width:100%;height:100%\"></div></div>");
+    assert_eq!(rect(&l, "a"), (0.0, 0.0, 800.0, 120.0));
+}
+
+#[test]
+fn fixed_and_no_ancestor_use_initial_cb() {
+    let l = lay("<div style=\"position:relative;margin-top:100px;height:50px\">\
+                 <div id=f style=\"position:fixed;bottom:0;right:0;width:10px;height:10px\"></div></div>\
+                 <div id=a style=\"position:absolute;bottom:10px;left:0;width:10px;height:10px\"></div>");
+    assert_eq!((rect(&l, "f").0, rect(&l, "f").1), (790.0, 590.0));
+    assert_eq!((rect(&l, "a").0, rect(&l, "a").1), (0.0, 580.0));
+}
+
+#[test]
+fn nested_absolute_uses_moved_cb() {
+    let l = lay("<div style=\"position:absolute;left:100px;top:50px;width:200px;height:100px\">\
+                 <div id=i style=\"position:absolute;right:10px;bottom:10px;width:20px;height:20px\"></div></div>");
+    assert_eq!((rect(&l, "i").0, rect(&l, "i").1), (270.0, 120.0));
+}
+
+#[test]
+fn relative_cb_moves_its_absolute_children() {
+    let l = lay("<div style=\"position:relative;left:40px;top:10px;width:200px;height:100px\">\
+                 <div id=a style=\"position:absolute;left:5px;bottom:5px;width:10px;height:10px\"></div></div>");
+    assert_eq!((rect(&l, "a").0, rect(&l, "a").1), (45.0, 95.0));
+}
+
+#[test]
+fn content_moves_along() {
+    let l = lay("<div style=\"position:relative;width:300px;height:100px\">\
+                 <div id=a style=\"position:absolute;left:50px;top:20px\"><span id=s>ab</span><div id=c>c</div></div></div>");
+    assert_eq!((rect(&l, "s").0, rect(&l, "s").1), (50.0, 20.0));
+    assert_eq!((rect(&l, "c").0, rect(&l, "c").1), (50.0, 30.0));
+}
+
+#[test]
+fn static_axis_is_kept() {
+    let l = lay("<div style=\"position:relative;width:300px;height:100px\"><div style=\"height:30px\"></div>\
+                 <div id=a style=\"position:absolute;left:50px;width:10px;height:10px\"></div></div>");
+    assert_eq!((rect(&l, "a").0, rect(&l, "a").1), (50.0, 30.0));
+}
+
+#[test]
+fn inline_static_position_with_right() {
+    let l = lay("<div style=\"position:relative;width:300px;height:100px\"><p style=\"margin:0\">ab\
+                 <span id=a style=\"position:absolute;right:0;width:30px;height:10px\"></span></p></div>");
+    assert_eq!(rect(&l, "a"), (270.0, 0.0, 30.0, 10.0));
+}
+
+#[test]
+fn centered_with_auto_margins() {
+    let l = lay("<div style=\"position:relative;width:400px;height:100px\">\
+                 <div id=a style=\"position:absolute;left:0;right:0;width:100px;margin:0 auto;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "a").0, 150.0);
+}
+
+#[test]
+fn over_constrained_ignores_right_and_bottom() {
+    let l = lay("<div style=\"position:relative;width:400px;height:100px\">\
+                 <div id=a style=\"position:absolute;left:10px;right:10px;width:50px;top:10px;bottom:10px;height:20px\">\
+                 </div></div>");
+    assert_eq!(rect(&l, "a"), (10.0, 10.0, 50.0, 20.0));
+}
+
+#[test]
+fn extreme_offsets_stay_finite() {
+    let l = lay("<div id=a style=\"position:absolute;left:-9999px;top:-1e30px;width:10px;height:10px\"></div>\
+                 <div id=b style=\"position:absolute;left:calc(1e38px + 1e38px);top:calc(100% * 1e30);\
+                 bottom:-1e38px;width:1e30px\"></div>");
+    assert_eq!(rect(&l, "a").0, -9999.0);
+    for id in ["a", "b"] {
+        let (x, y, w, h) = rect(&l, id);
+        assert!(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite(), "{id}: {:?}", rect(&l, id));
+    }
+}
+
+#[test]
+fn portal_languages_stand_in_a_circle() {
+    // The centre of www.wikipedia.org (CSS from 2026-12-08); rem = 16 px.
+    let css = "<style>.cf{position:relative;height:32.5rem;width:54.6rem;max-width:100%;margin:0 auto}\
+               .lang{position:absolute;width:15.6rem}\
+               #l1{top:0;right:60%}#l2{top:0;left:60%}#l3{top:20%;right:70%}#l4{top:20%;left:70%}\
+               #l5{top:40%;right:72%}#l6{top:40%;left:72%}#l7{top:60%;right:70%}#l8{top:60%;left:70%}\
+               #l9{top:80%;right:60%}#l10{top:80%;left:60%}</style>";
+    let langs: String = (1..=10).map(|i| format!("<div id=l{i} class=lang>Sprache</div>")).collect();
+    let l = lay_w(&format!("{css}<div id=cf class=cf>{langs}</div>"), 1000.0);
+    let (cx, cy, cw, ch) = rect(&l, "cf");
+    assert!(approx(cw, 873.6) && approx(ch, 520.0), "rem is 16 px: {cw} × {ch}");
+    // (id, top %, Some(left %) or None for right %, right % else)
+    let want = [(1, 0.0, None, 0.60), (2, 0.0, Some(0.60), 0.0), (3, 0.2, None, 0.70), (4, 0.2, Some(0.70), 0.0),
+                (5, 0.4, None, 0.72), (6, 0.4, Some(0.72), 0.0), (7, 0.6, None, 0.70), (8, 0.6, Some(0.70), 0.0),
+                (9, 0.8, None, 0.60), (10, 0.8, Some(0.60), 0.0)];
+    for (i, top, left, right) in want {
+        let (x, y, w, _) = rect(&l, &format!("l{i}"));
+        let wx = match left { Some(p) => cx + cw * p, None => cx + cw * (1.0 - right) - 249.6 };
+        assert!(approx(w, 249.6) && approx(x, wx) && approx(y, cy + ch * top), "l{i}: {x},{y} want {wx},{}", cy + ch * top);
+    }
+}

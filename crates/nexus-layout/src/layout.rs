@@ -5,11 +5,11 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use nexus_css::Position;
+use nexus_css::{Position, SizeC};
 
 use crate::block::size;
 use crate::text::clamp_len;
-use crate::tree::{BoxId, BoxTree, Children, ItemKind, LayoutBox, Level};
+use crate::tree::{BoxId, BoxTree, Children, ItemKind, LayoutBox, Level, Rect};
 
 /// Stack of the layout thread. Boxes nest at most 512 deep.
 const LAYOUT_STACK: usize = 64 << 20;
@@ -56,18 +56,40 @@ impl Layouter<'_> {
         self.absolutize(root);
     }
 
-    /// Adds each parent's content box origin and relative offsets, parents first.
+    /// Adds each parent's content box origin and relative offsets, parents first, and places out-of-flow
+    /// boxes against their containing block `cb` (absolute padding box), which the stack carries along.
     fn absolutize(&mut self, root: BoxId) {
-        let mut stack = vec![(root, 0.0f32, 0.0f32, self.vw, Some(self.vh))];
-        while let Some((id, ox, oy, cb_w, cb_h)) = stack.pop() {
+        let initial = Rect { x: 0.0, y: 0.0, width: self.vw, height: self.vh };
+        let mut stack = vec![(root, 0.0f32, 0.0f32, self.vw, Some(self.vh), initial)];
+        while let Some((id, ox, oy, cb_w, cb_h, cb)) = stack.pop() {
             let b = self.tree.get_mut(id);
             let (dx, dy) = relative_offset(b, cb_w, cb_h);
             b.geo.x = clamp_len(b.geo.x + ox + dx);
             b.geo.y = clamp_len(b.geo.y + oy + dy);
-            let content = b.geo.content_box();
-            let definite = size(b.style.reset.height, cb_h).map(|_| content.height);
-            let child = |k: BoxId| (k, content.x, content.y, content.width, definite);
+            let out_of_flow = b.level == Level::OutOfFlow;
+            let fixed = b.style.reset.position == Position::Fixed;
+            let mut definite = size(b.style.reset.height, cb_h).is_some();
+            if out_of_flow {
+                let r = &b.style.reset;
+                definite |= r.height != SizeC::Auto || (r.inset[0] != SizeC::Auto && r.inset[2] != SizeC::Auto);
+                self.place_out_of_flow(id, if fixed { initial } else { cb });
+            }
             let b = self.tree.get(id);
+            let content = b.geo.content_box();
+            let definite = definite.then_some(content.height);
+            let cb = if b.style.reset.position == Position::Static {
+                cb
+            } else {
+                let [bt, br, bb, bl] = b.geo.border;
+                let bx = b.geo.border_box();
+                Rect {
+                    x: bx.x + bl,
+                    y: bx.y + bt,
+                    width: clamp_len(bx.width - bl - br),
+                    height: clamp_len(bx.height - bt - bb),
+                }
+            };
+            let child = |k: BoxId| (k, content.x, content.y, content.width, definite, cb);
             match &b.children {
                 Children::Empty => {}
                 Children::Blocks(list) => stack.extend(list.iter().map(|&k| child(k))),
