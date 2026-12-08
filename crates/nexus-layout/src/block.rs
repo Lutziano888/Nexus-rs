@@ -1,11 +1,23 @@
 //! Block layout: widths and heights of block-level boxes (CSS 2.1 §10.3.3, §10.6.3) and
 //! margin collapsing (§8.3.1).
 
-use nexus_css::{BoxSizing, ComputedStyle, Display, MaxSizeC, Overflow, SizeC, LP};
+use nexus_css::{BoxSizing, ComputedStyle, Display, MaxSizeC, Overflow, Position, SizeC, LP};
 
 use crate::layout::Layouter;
 use crate::text::clamp_len;
 use crate::tree::{BoxId, BoxKind, Children, Geometry, Level, Source};
+
+/// How a box sizes an `auto` width (CSS 2.1 §10.3.3, §10.3.7).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Fit {
+    /// Block in normal flow: fills the containing block; auto margins center.
+    Block,
+    /// Shrinks to fit a margin box `avail` px wide; auto margins are 0.
+    Shrink(f32),
+    /// Like `Block`, but in a space `avail` px wide instead of the containing block (absolute box with
+    /// `left` and `right`): `auto` width fills it, auto margins center a given width.
+    Fill(f32),
+}
 
 /// Adjoining margins: the largest positive and the most negative one.
 #[derive(Clone, Copy, Debug, Default)]
@@ -153,13 +165,14 @@ impl Layouter<'_> {
     /// Lays out block-level box `id` in a containing block `cb_w` wide whose height is
     /// `cb_h` when definite. Sets its size and edges; the caller places it.
     pub(crate) fn layout_block(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>) -> Flow {
-        self.layout_box(id, cb_w, cb_h, false)
+        self.layout_box(id, cb_w, cb_h, Fit::Block)
     }
 
-    /// Lays out box `id` like [`Layouter::layout_block`]. With `shrink` (atomic inlines,
-    /// floats, out-of-flow boxes and markers) an `auto` width shrinks to fit and `auto`
-    /// margins are 0; tables in normal flow shrink to fit too (M3 has no table layout).
-    pub(crate) fn layout_box(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, shrink: bool) -> Flow {
+    /// Lays out box `id` like [`Layouter::layout_block`], sizing an `auto` width as `fit` says
+    /// (atomic inlines, floats, out-of-flow boxes and markers shrink; tables in normal flow
+    /// shrink to fit too, M3 has no table layout). A positioned box is the containing block of
+    /// its out-of-flow descendants while its children are laid out.
+    pub(crate) fn layout_box(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
         let b = self.tree.get(id);
         let style = b.style.clone();
         let replaced = matches!(b.kind, BoxKind::Replaced { .. }).then(|| self.replaced_size(id, Some(cb_w), cb_h));
@@ -177,16 +190,23 @@ impl Layouter<'_> {
         };
         let min_w = size(r.min_width, Some(cb_w)).map_or(0.0, |w| content(w, h_edges));
         let max_w = max_size(r.max_width, Some(cb_w)).map(|w| content(w, h_edges));
-        if width.is_none() && (shrink || r.display == Display::Table) {
+        let shrink = match fit {
+            Fit::Shrink(avail) => Some(avail),
+            _ if r.display == Display::Table => Some(cb_w),
+            _ => None,
+        };
+        if let (None, Some(avail)) = (width, shrink) {
             let margins = e.margin[1].unwrap_or(0.0) + e.margin[3].unwrap_or(0.0);
-            width = Some(self.shrink_to_fit(id, cb_w - margins - h_edges));
+            width = Some(self.shrink_to_fit(id, avail - margins - h_edges));
         }
-        let (ml, mr, w) = if shrink {
-            let w = width.unwrap_or(0.0);
-            let w = clamp_len(max_w.map_or(w, |m| w.min(m)).max(min_w));
-            (e.margin[3].unwrap_or(0.0), e.margin[1].unwrap_or(0.0), w)
-        } else {
-            block_width(cb_w, e.margin[3], e.margin[1], width, h_edges, min_w, max_w)
+        let (ml, mr, w) = match fit {
+            Fit::Shrink(_) => {
+                let w = width.unwrap_or(0.0);
+                let w = clamp_len(max_w.map_or(w, |m| w.min(m)).max(min_w));
+                (e.margin[3].unwrap_or(0.0), e.margin[1].unwrap_or(0.0), w)
+            }
+            Fit::Block => block_width(cb_w, e.margin[3], e.margin[1], width, h_edges, min_w, max_w),
+            Fit::Fill(avail) => block_width(avail, e.margin[3], e.margin[1], width, h_edges, min_w, max_w),
         };
 
         let height = match replaced {
@@ -206,6 +226,12 @@ impl Layouter<'_> {
 
         let collapse_top = !bfc_root && e.border[0] == 0.0 && e.padding[0] == 0.0;
         let collapse_bottom = !bfc_root && height.is_none() && e.border[2] == 0.0 && e.padding[2] == 0.0;
+        let positioned = r.position != Position::Static;
+        if positioned {
+            let pw = clamp_len(w + e.padding[1] + e.padding[3]);
+            let ph = definite.map(|h| clamp_len(h + e.padding[0] + e.padding[2]));
+            self.cbs.push((pw, ph));
+        }
         let children = std::mem::replace(&mut self.tree.get_mut(id).children, Children::Empty);
         let placed = match &children {
             Children::Empty => Placed::default(),
@@ -219,6 +245,9 @@ impl Layouter<'_> {
             Children::Blocks(list) => self.layout_children(list, w, definite, collapse_top),
         };
         self.tree.get_mut(id).children = children;
+        if positioned {
+            self.cbs.pop();
+        }
 
         let through = !placed.content
             && collapse_top
@@ -248,8 +277,8 @@ impl Layouter<'_> {
         let mut p = Placed::default();
         for &c in list {
             if self.tree.get(c).level == Level::OutOfFlow {
-                // Shrinks to fit at its static position; takes no space.
-                self.layout_box(c, w, cb_h, true);
+                // Sized against its containing block; at its static position, takes no space.
+                self.layout_out_of_flow(c, w);
                 let g = &mut self.tree.get_mut(c).geo;
                 g.x = g.margin[3];
                 g.y = clamp_len(p.cursor + p.strut.sum() + g.margin[0]);

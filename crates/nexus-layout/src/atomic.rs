@@ -7,7 +7,7 @@ use nexus_css::{BoxSizing, ComputedStyle, Display, MaxSizeC, Overflow, SizeC};
 use nexus_dom::{Document, NodeId};
 use nexus_text::Fonts;
 
-use crate::block::{border_box_height, edges, len, max_size, size};
+use crate::block::{border_box_height, edges, len, max_size, size, Fit};
 use crate::inline::break_lines;
 use crate::layout::Layouter;
 use crate::marker::parse_integer;
@@ -110,7 +110,11 @@ impl Layouter<'_> {
     /// of the margin box: that of its last line (first line for inline tables, flex and
     /// grid boxes), else the bottom margin edge.
     pub(crate) fn layout_atomic(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>) -> (f32, f32, f32) {
-        self.layout_box(id, cb_w, cb_h, true);
+        if self.tree.get(id).level == Level::OutOfFlow {
+            self.layout_out_of_flow(id, cb_w);
+        } else {
+            self.layout_box(id, cb_w, cb_h, Fit::Shrink(cb_w));
+        }
         let b = self.tree.get(id);
         let (g, r) = (b.geo, &b.style.reset);
         let w = clamp_len(g.margin[3] + g.border_box().width + g.margin[1]);
@@ -294,7 +298,7 @@ impl Layouter<'_> {
     /// right margin edge at the start of the item's content box, its baseline on the first
     /// line of the item (also in a block descendant), else at the top of the content box.
     pub(crate) fn place_marker(&mut self, li: BoxId, m: BoxId, cb_w: f32) {
-        self.layout_box(m, cb_w, None, true);
+        self.layout_box(m, cb_w, None, Fit::Shrink(cb_w));
         let g = self.tree.get(m).geo;
         let own = self.line_baseline(m, false).map(|b| g.border[0] + g.padding[0] + b);
         let y = match (self.line_baseline(li, false), own) {

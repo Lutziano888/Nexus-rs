@@ -22,7 +22,7 @@ pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
     let cell = Mutex::new(tree);
     let run = |cell: &Mutex<&mut BoxTree>| {
         let mut tree = cell.lock().unwrap_or_else(PoisonError::into_inner);
-        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new() }.run();
+        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new() }.run();
     };
     std::thread::scope(|s| {
         let spawned = std::thread::Builder::new()
@@ -42,6 +42,8 @@ pub(crate) struct Layouter<'t> {
     pub(crate) vh: f32,
     /// Min- and max-content widths of content boxes, filled during this run.
     pub(crate) memo: HashMap<BoxId, (f32, f32)>,
+    /// Padding box width and definite height of the positioned boxes being laid out, innermost last.
+    pub(crate) cbs: Vec<(f32, Option<f32>)>,
 }
 
 impl Layouter<'_> {

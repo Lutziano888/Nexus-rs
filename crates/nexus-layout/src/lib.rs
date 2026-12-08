@@ -7,6 +7,7 @@ mod dump;
 mod inline;
 mod layout;
 mod marker;
+mod position;
 mod text;
 mod tree;
 
