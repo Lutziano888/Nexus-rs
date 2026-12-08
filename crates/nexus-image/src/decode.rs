@@ -126,12 +126,12 @@ fn decode_inner(bytes: &[u8], width: u32, height: u32) -> Option<Bitmap> {
         return None;
     }
     let (format, nw, nh) = probe_inner(bytes)?;
-    let img = reader(bytes, format).decode().ok()?.into_rgba8();
+    let mut img = reader(bytes, format).decode().ok()?.into_rgba8();
     if img.width() != nw || img.height() != nh {
         return None;
     }
     let (tw, th) = cap_bitmap(width.min(nw), height.min(nh));
-    let mut img = if (tw, th) != (nw, nh) { resize(&img, tw, th, FilterType::Triangle) } else { img };
+    // premultiply before resizing, so transparent pixels do not bleed their colour into the average
     for px in img.pixels_mut() {
         let a = px.0[3] as u32;
         if a != 255 {
@@ -140,12 +140,13 @@ fn decode_inner(bytes: &[u8], width: u32, height: u32) -> Option<Bitmap> {
             }
         }
     }
+    let img = if (tw, th) != (nw, nh) { resize(&img, tw, th, FilterType::Triangle) } else { img };
     let (w, h) = (img.width(), img.height());
     Bitmap::new(w, h, Arc::from(img.into_raw()))
 }
 
-/// Decodes the first image, shrinks it to at most `width` x `height` (never grows) and to at most
-/// `MAX_BITMAP` bytes, and premultiplies. Any failure, limit or panic gives `None`.
+/// Decodes the first image, premultiplies, then shrinks it to at most `width` x `height` (never grows) and to
+/// at most `MAX_BITMAP` bytes. Any failure, limit or panic gives `None`.
 pub fn decode(bytes: &[u8], width: u32, height: u32) -> Option<Bitmap> {
     catch_unwind(AssertUnwindSafe(|| decode_inner(bytes, width, height))).ok().flatten()
 }

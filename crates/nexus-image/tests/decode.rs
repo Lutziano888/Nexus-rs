@@ -111,7 +111,7 @@ fn decode_caps_the_bitmap() {
     let b = decode(&solid(4000, 2000), 4000, 2000).unwrap();
     assert!(b.bytes() <= MAX_BITMAP);
     let ratio = b.width() as i64 - 2 * b.height() as i64;
-    assert!(ratio.abs() <= 2, "{}x{}", b.width(), b.height());
+    assert!(ratio.abs() <= 1, "{}x{}", b.width(), b.height());
     assert!(b.width() >= 1 && b.height() >= 1);
 }
 
@@ -144,4 +144,15 @@ fn gif_and_webp_take_the_first_frame() {
     assert_eq!(&b.data()[..4], &[255, 0, 0, 255]);
     let b = decode(&webp(4, 4), 4, 4).unwrap();
     assert_eq!(&b.data()[..4], &[1, 2, 3, 255]);
+}
+
+#[test]
+fn downscaling_does_not_leave_dark_halos() {
+    // transparent black next to opaque red, squeezed into one pixel
+    let png = png_rgba(2, 1, &[0, 0, 0, 0, 255, 0, 0, 255]);
+    let b = decode(&png, 1, 1).unwrap();
+    assert_eq!((b.width(), b.height()), (1, 1));
+    let d = b.data();
+    assert!(d[3] > 0);
+    assert!((d[0] as i32 - d[3] as i32).abs() <= 1, "premultiplied red {} vs alpha {}", d[0], d[3]);
 }
