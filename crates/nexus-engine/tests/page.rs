@@ -394,3 +394,77 @@ fn page_is_send() {
     fn send<T: Send>() {}
     send::<nexus_engine::Page>();
 }
+
+/// The engine's sheet budget (`MAX_SHEETS` in lib.rs, private): stylesheets fetched or started per page.
+const BUDGET: usize = 256;
+
+/// Distinct URLs announced by `prefetch` and the number of `load` calls.
+fn fetch_counts(calls: &[Call]) -> (usize, usize) {
+    let mut announced = std::collections::HashSet::new();
+    let mut loads = 0;
+    for call in calls {
+        match call {
+            Call::Prefetch(list) => announced.extend(list.iter().cloned()),
+            Call::Load(_) => loads += 1,
+        }
+    }
+    (announced.len(), loads)
+}
+
+#[test]
+fn many_links_stay_within_the_sheet_budget() {
+    let names: Vec<String> = (0..3000).map(|i| format!("https://x.test/s{i}.css")).collect();
+    let html: String = names.iter().map(|u| format!("<link rel=stylesheet href={u}>")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|u| (u.as_str(), "p{}")).collect();
+    let (page, calls) = record(&html, &files);
+    assert_eq!(fetch_counts(&calls), (BUDGET, BUDGET));
+    assert_eq!(page.stylesheets.len(), BUDGET);
+    // Failing fetches use up the budget too: no fresh fetch after the first BUDGET.
+    let (page, calls) = record(&html, &[]);
+    assert_eq!(fetch_counts(&calls), (BUDGET, BUDGET));
+    assert!(page.stylesheets.is_empty());
+    // One URL linked 3000 times: one fetch, at most BUDGET sheets.
+    let html = "<link rel=stylesheet href=a.css>".repeat(3000);
+    let (page, calls) = record(&html, &[("https://x.test/a.css", "p{}")]);
+    assert_eq!(fetch_counts(&calls), (1, BUDGET));
+    assert_eq!(page.stylesheets.len(), BUDGET);
+}
+
+#[test]
+fn many_imports_stay_within_the_sheet_budget() {
+    let names: Vec<String> = (0..3000).map(|i| format!("https://x.test/i{i}.css")).collect();
+    let css: String = names.iter().map(|u| format!("@import '{u}';")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|u| (u.as_str(), "p{}")).collect();
+    files.push(("https://x.test/a.css", &css));
+    let html = "<link rel=stylesheet href=a.css>";
+    let (page, calls) = record(html, &files);
+    // a.css plus BUDGET - 1 imports.
+    assert_eq!(fetch_counts(&calls), (BUDGET, BUDGET));
+    assert_eq!(page.stylesheets.len(), BUDGET);
+    // Imports that fail use up the budget too.
+    let (page, calls) = record(html, &[("https://x.test/a.css", &css)]);
+    assert_eq!(fetch_counts(&calls), (BUDGET, BUDGET));
+    assert_eq!(page.stylesheets.len(), 1);
+}
+
+#[test]
+fn media_failing_and_cyclic_imports_are_not_prefetched() {
+    let html = "<link rel=stylesheet href=a.css>";
+    let files = [
+        ("https://x.test/a.css", "@import 'p.css' print; @import 'a.css'; @import 'b.css'; p{}"),
+        ("https://x.test/b.css", "@import 'a.css'; @import 'b.css'; @import 'q.css' print; b{}"),
+        ("https://x.test/p.css", "p{}"),
+        ("https://x.test/q.css", "q{}"),
+    ];
+    let (page, calls) = record(html, &files);
+    assert_eq!(
+        calls,
+        [
+            Call::Prefetch(urls(&["https://x.test/a.css"])),
+            Call::Load("https://x.test/a.css".into()),
+            Call::Prefetch(urls(&["https://x.test/b.css"])),
+            Call::Load("https://x.test/b.css".into()),
+        ]
+    );
+    assert_eq!(page.stylesheets.len(), 2);
+}

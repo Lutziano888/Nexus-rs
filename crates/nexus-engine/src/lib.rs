@@ -1,6 +1,6 @@
 //! Nexus engine: loads a page (HTML and its stylesheets), computes styles and lays it out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
@@ -26,8 +26,8 @@ pub use scroll::Scroll;
 
 /// `@import` nesting deeper than this is ignored.
 const MAX_IMPORT_DEPTH: usize = 4;
-/// Imports are not followed once a page has this many stylesheets (bounds the fan-out of
-/// sheets that import others several times).
+/// Budget of one page for linked and imported stylesheets: at most this many sheets, this many loads (failed
+/// ones included) and this many distinct URLs announced or loaded (bounds the fan-out of hostile pages).
 const MAX_SHEETS: usize = 256;
 
 /// Fetches subresources (stylesheets, later images and fonts).
@@ -376,12 +376,14 @@ fn collect_stylesheets(
     device: &Device,
 ) -> Vec<Stylesheet> {
     let mut out = Vec::new();
-    let mut imports = Imports { chain: Vec::new(), sheets: 0 };
-    let linked: Vec<Url> = doc.descendants(doc.root()).filter_map(|el| link_url(doc, el, base, device)).collect();
+    let mut imports = Imports { chain: Vec::new(), sheets: 0, loads: 0, urls: HashSet::new() };
     let mut first = Vec::new();
-    for url in &linked {
-        if !first.contains(url) {
-            first.push(url.clone());
+    for url in doc.descendants(doc.root()).filter_map(|el| link_url(doc, el, base, device)) {
+        if imports.urls.len() >= MAX_SHEETS {
+            break;
+        }
+        if imports.urls.insert(url.clone()) {
+            first.push(url);
         }
     }
     if !first.is_empty() {
@@ -398,7 +400,7 @@ fn collect_stylesheets(
             }
             Some("link") => {
                 let Some(url) = link_url(doc, el, base, device) else { continue };
-                if let Some(bytes) = loader.load(&url) {
+                if let Some(bytes) = imports.load(&url, loader) {
                     add_sheet(&decode_css(&bytes), Some(&url), loader, device, 0, &mut imports, &mut out);
                 }
             }
@@ -436,10 +438,15 @@ fn add_sheet(
     let sheet = parse_stylesheet(css, Origin::Author);
     if depth < MAX_IMPORT_DEPTH {
         imports.chain.extend(sheet_url.cloned());
-        let mut wanted = Vec::new();
+        // Only as many imports as the budget can still load are wanted, and only new URLs are announced.
+        let room = MAX_SHEETS.saturating_sub(imports.sheets.max(imports.loads));
+        let (mut wanted, mut fresh) = (Vec::new(), Vec::new());
         for rule in &sheet.rules {
+            if wanted.len() >= room {
+                break;
+            }
             let CssRule::Import(href, media) = rule else { continue };
-            if imports.sheets >= MAX_SHEETS || !media.evaluate(device) {
+            if !media.evaluate(device) {
                 continue;
             }
             let Some(url) = resolve(sheet_url, href) else { continue };
@@ -447,22 +454,20 @@ fn add_sheet(
             if imports.chain.contains(&url) {
                 continue;
             }
+            if !imports.urls.contains(&url) {
+                if imports.urls.len() >= MAX_SHEETS {
+                    continue;
+                }
+                imports.urls.insert(url.clone());
+                fresh.push(url.clone());
+            }
             wanted.push(url);
         }
-        let mut unique: Vec<Url> = Vec::new();
-        for url in &wanted {
-            if !unique.contains(url) {
-                unique.push(url.clone());
-            }
-        }
-        if !unique.is_empty() {
-            loader.prefetch(&unique);
+        if !fresh.is_empty() {
+            loader.prefetch(&fresh);
         }
         for url in wanted {
-            if imports.sheets >= MAX_SHEETS {
-                break;
-            }
-            if let Some(bytes) = loader.load(&url) {
+            if let Some(bytes) = imports.load(&url, loader) {
                 add_sheet(&decode_css(&bytes), Some(&url), loader, device, depth + 1, imports, out);
             }
         }
@@ -477,6 +482,28 @@ fn add_sheet(
 struct Imports {
     /// URLs of the sheets whose imports are being followed, outermost first.
     chain: Vec<Url>,
-    /// Stylesheets started so far.
+    /// Stylesheets started so far (inline, linked and imported).
     sheets: usize,
+    /// Stylesheet loads asked of the loader so far, failed ones included.
+    loads: usize,
+    /// Distinct stylesheet URLs announced or loaded so far; at most `MAX_SHEETS`.
+    urls: HashSet<Url>,
+}
+
+impl Imports {
+    /// Loads the stylesheet at `url` if the budget allows: sheets and loads below `MAX_SHEETS`, and `url` known
+    /// already or a new URL still fits.
+    fn load(&mut self, url: &Url, loader: &dyn ResourceLoader) -> Option<Vec<u8>> {
+        if self.sheets >= MAX_SHEETS || self.loads >= MAX_SHEETS {
+            return None;
+        }
+        if !self.urls.contains(url) {
+            if self.urls.len() >= MAX_SHEETS {
+                return None;
+            }
+            self.urls.insert(url.clone());
+        }
+        self.loads += 1;
+        loader.load(url)
+    }
 }
