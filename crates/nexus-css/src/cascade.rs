@@ -10,7 +10,7 @@ use cssparser::{Parser, Token};
 use nexus_dom::{Document, NodeId};
 
 use crate::computed::{
-    ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
+    BgSizeC, ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
     FONT_SIZE_TABLE, MEDIUM,
 };
 use crate::declarations::{parse_declaration_block, DeclarationBlock};
@@ -18,7 +18,7 @@ use crate::hints::presentational_hints;
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
-    parse_property, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
+    parse_property, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Size, UnparsedValue, VerticalAlign,
 };
 use crate::selectors::{matches_in, MatchContext, PseudoElement, RuleKey, Selector};
@@ -979,6 +979,13 @@ fn set_value(
     let spacing = |v: &Option<Length>| F32(v.as_ref().map_or(0.0, |l| l.to_px(ctx)));
     let border = |l: &Length| snap_border(l.to_px(ctx));
     let color = inh.color;
+    // `right 10px` computes to `100% - 10px`.
+    let bg_pos = |p: &[BgPos; 2]| {
+        p.clone().map(|c| {
+            let l = c.offset.compute(ctx).unwrap_or(LP::ZERO);
+            if c.far { LP { px: F32(-l.px.0), pct: F32(100.0 - l.pct.0) } } else { l }
+        })
+    };
     match d {
         P::Color(_) | P::FontSize(_) => {}
         P::FontFamily(f) => inh.font_family = f.clone(),
@@ -1044,6 +1051,24 @@ fn set_value(
         P::BorderBottomRightRadius(v) => reset.border_radius[2] = lp(v),
         P::BorderBottomLeftRadius(v) => reset.border_radius[3] = lp(v),
         P::BackgroundColor(c) => reset.background_color = c.resolve(color),
+        P::BackgroundImage(v) => reset.background_image = v.clone(),
+        P::BackgroundPosition(v) => reset.background_position = v.iter().map(|p| bg_pos(p)).collect(),
+        P::BackgroundSize(v) => {
+            reset.background_size = v
+                .iter()
+                .map(|b| match b {
+                    BgSize::Cover => BgSizeC::Cover,
+                    BgSize::Contain => BgSizeC::Contain,
+                    BgSize::Explicit(w, h) => BgSizeC::Explicit(
+                        w.as_ref().and_then(|l| l.compute(ctx)),
+                        h.as_ref().and_then(|l| l.compute(ctx)),
+                    ),
+                })
+                .collect()
+        }
+        P::BackgroundRepeat(v) => reset.background_repeat = v.iter().copied().collect(),
+        P::ObjectFit(v) => reset.object_fit = *v,
+        P::ObjectPosition(v) => reset.object_position = bg_pos(v),
         P::OverflowX(v) => reset.overflow_x = *v,
         P::OverflowY(v) => reset.overflow_y = *v,
         P::Top(v) => reset.inset[0] = margin(v),
@@ -1144,6 +1169,12 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::BorderBottomRightRadius => dr.border_radius[2] = sr.border_radius[2],
         L::BorderBottomLeftRadius => dr.border_radius[3] = sr.border_radius[3],
         L::BackgroundColor => dr.background_color = sr.background_color,
+        L::BackgroundImage => dr.background_image = sr.background_image.clone(),
+        L::BackgroundPosition => dr.background_position = sr.background_position.clone(),
+        L::BackgroundSize => dr.background_size = sr.background_size.clone(),
+        L::BackgroundRepeat => dr.background_repeat = sr.background_repeat.clone(),
+        L::ObjectFit => dr.object_fit = sr.object_fit,
+        L::ObjectPosition => dr.object_position = sr.object_position,
         L::OverflowX => dr.overflow_x = sr.overflow_x,
         L::OverflowY => dr.overflow_y = sr.overflow_y,
         L::Top => dr.inset[0] = sr.inset[0],

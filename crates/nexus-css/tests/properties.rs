@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use nexus_css::*;
 
 fn decls(css: &str) -> Vec<Declaration> {
@@ -190,4 +192,90 @@ fn text_decoration_shorthand_rejects_garbage() {
     assert_eq!(decoration("text-decoration: none"), 0);
     assert_eq!(decoration("text-decoration: 2px wavy underline overline"), UNDERLINE | OVERLINE);
     assert_eq!(decoration("text-decoration: line-through #f00 from-font"), LINE_THROUGH);
+}
+
+fn only(css: &str) -> PropertyDeclaration {
+    let d = decls(css);
+    assert_eq!(d.len(), 1, "{css}");
+    d[0].decl.clone()
+}
+
+fn pct(v: f32) -> BgPos {
+    BgPos { offset: LengthPercentage::Percent(v), far: false }
+}
+
+fn pos(x: BgPos, y: BgPos) -> PropertyDeclaration {
+    PropertyDeclaration::BackgroundPosition(vec![[x, y]])
+}
+
+#[test]
+fn background_image_layers() {
+    let want: Arc<[Option<Arc<str>>]> = vec![Some("a.png".into()), None, None, Some("b c.png".into())].into();
+    assert_eq!(
+        only("background-image: url(a.png), linear-gradient(red,blue), none, url(\"b c.png\")"),
+        PropertyDeclaration::BackgroundImage(want)
+    );
+    assert!(decls("background-image: url(a.png) red").is_empty());
+    assert!(decls("background-image: foo(1)").is_empty());
+}
+
+#[test]
+fn background_position_forms() {
+    assert_eq!(only("background-position: center"), pos(pct(50.0), pct(50.0)));
+    assert_eq!(only("background-position: right bottom"), pos(pct(100.0), pct(100.0)));
+    assert_eq!(only("background-position: top"), pos(pct(50.0), pct(0.0)));
+    assert_eq!(only("background-position: top left"), pos(pct(0.0), pct(0.0)));
+    assert_eq!(
+        only("background-position: 10px 20%"),
+        pos(BgPos { offset: px(10.0), far: false }, pct(20.0))
+    );
+    assert_eq!(
+        only("background-position: right 10px top 5px"),
+        pos(BgPos { offset: px(10.0), far: true }, BgPos { offset: px(5.0), far: false })
+    );
+    assert_eq!(
+        only("background-position: left 10px top"),
+        pos(BgPos { offset: px(10.0), far: false }, pct(0.0))
+    );
+    assert!(decls("background-position: left right").is_empty());
+    assert!(decls("background-position: top 10px").is_empty());
+    assert!(decls("background-position: 10px left").is_empty());
+}
+
+#[test]
+fn background_size_forms() {
+    let size = |css: &str| only(css);
+    assert_eq!(size("background-size: cover"), PropertyDeclaration::BackgroundSize(vec![BgSize::Cover]));
+    assert_eq!(size("background-size: contain"), PropertyDeclaration::BackgroundSize(vec![BgSize::Contain]));
+    assert_eq!(size("background-size: auto"), PropertyDeclaration::BackgroundSize(vec![BgSize::Explicit(None, None)]));
+    assert_eq!(
+        size("background-size: 50%"),
+        PropertyDeclaration::BackgroundSize(vec![BgSize::Explicit(Some(LengthPercentage::Percent(50.0)), None)])
+    );
+    assert_eq!(
+        size("background-size: 10px auto, cover"),
+        PropertyDeclaration::BackgroundSize(vec![BgSize::Explicit(Some(px(10.0)), None), BgSize::Cover])
+    );
+    assert!(decls("background-size: -1px").is_empty());
+}
+
+#[test]
+fn background_repeat_forms() {
+    let rep = |css: &str| match only(css) {
+        PropertyDeclaration::BackgroundRepeat(v) => v,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(rep("background-repeat: repeat-x"), vec![[true, false]]);
+    assert_eq!(rep("background-repeat: repeat-y"), vec![[false, true]]);
+    assert_eq!(rep("background-repeat: no-repeat"), vec![[false, false]]);
+    assert_eq!(rep("background-repeat: space round"), vec![[true, true]]);
+    assert_eq!(rep("background-repeat: repeat no-repeat, repeat"), vec![[true, false], [true, true]]);
+    assert!(decls("background-repeat: repeat-x repeat").is_empty());
+}
+
+#[test]
+fn object_fit_and_position_parse() {
+    assert_eq!(only("object-fit: scale-down"), PropertyDeclaration::ObjectFit(ObjectFit::ScaleDown));
+    assert_eq!(only("object-position: left top"), PropertyDeclaration::ObjectPosition([pct(0.0), pct(0.0)]));
+    assert!(decls("object-position: 1px, 2px").is_empty());
 }

@@ -117,6 +117,7 @@ keywords!(GenericFamily {
     Fantasy = "fantasy",
     SystemUi = "system-ui" | "-apple-system" | "ui-sans-serif"
 });
+keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" });
 keywords!(CssWideKeyword { Initial = "initial", Inherit = "inherit", Unset = "unset", Revert = "revert" | "revert-layer" });
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -192,6 +193,22 @@ pub enum Content {
     Normal,
     None,
     Items(Arc<[ContentItem]>),
+}
+
+/// One axis of a `background-position` / `object-position` value: `offset` from the near edge, or
+/// (`far`) from the far edge, as in `right 10px`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BgPos {
+    pub offset: LengthPercentage,
+    pub far: bool,
+}
+
+/// One `background-size` layer; `None` sides are `auto`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BgSize {
+    Cover,
+    Contain,
+    Explicit(Option<LengthPercentage>, Option<LengthPercentage>),
 }
 
 /// `text-decoration-line` bits.
@@ -308,6 +325,12 @@ longhands! {
     BorderBottomRightRadius: "border-bottom-right-radius", LengthPercentage, inherited = false, parse_radius;
     BorderBottomLeftRadius: "border-bottom-left-radius", LengthPercentage, inherited = false, parse_radius;
     BackgroundColor: "background-color", Color, inherited = false, parse_color;
+    BackgroundImage: "background-image", Arc<[Option<Arc<str>>]>, inherited = false, parse_background_image;
+    BackgroundPosition: "background-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
+    BackgroundSize: "background-size", Vec<BgSize>, inherited = false, parse_background_size;
+    BackgroundRepeat: "background-repeat", Vec<[bool; 2]>, inherited = false, parse_background_repeat;
+    ObjectFit: "object-fit", ObjectFit, inherited = false, ObjectFit::parse;
+    ObjectPosition: "object-position", [BgPos; 2], inherited = false, parse_position_pair;
     OverflowX: "overflow-x", Overflow, inherited = false, Overflow::parse;
     OverflowY: "overflow-y", Overflow, inherited = false, Overflow::parse;
     Top: "top", Size, inherited = false, parse_margin;
@@ -1124,6 +1147,217 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             Ok(())
         }
     }
+}
+
+// ---------- background image / position / size / repeat ----------
+
+/// `url(...)` (quoted or not) as its string, or any other image function (gradients, `image-set()`, …) as `None`.
+fn parse_image_layer<'i>(input: &mut Parser<'i>) -> Result<Option<Arc<str>>, PErr> {
+    if try_ident(input, "none") {
+        return Ok(None);
+    }
+    let tok = input.next()?.clone();
+    match tok {
+        Token::UnquotedUrl(u) => Ok(Some(Arc::from(&*u))),
+        Token::Function(ref f) if f.eq_ignore_ascii_case("url") => {
+            let u = input.parse_nested_block(|i| {
+                let u = i.expect_string()?.to_string();
+                // URL modifiers are ignored.
+                while i.next().is_ok() {}
+                Ok::<_, PErr>(u)
+            })?;
+            Ok(Some(Arc::from(u)))
+        }
+        Token::Function(ref f) => {
+            let f = f.to_ascii_lowercase();
+            let image_fn = f.ends_with("gradient")
+                || matches!(f.as_str(), "image-set" | "-webkit-image-set" | "cross-fade" | "element" | "image" | "paint");
+            if !image_fn {
+                return Err(err(input));
+            }
+            input.parse_nested_block(|i| {
+                while i.next().is_ok() {}
+                Ok::<_, PErr>(())
+            })?;
+            Ok(None)
+        }
+        _ => Err(err(input)),
+    }
+}
+
+fn parse_background_image<'i>(input: &mut Parser<'i>) -> Result<Arc<[Option<Arc<str>>]>, PErr> {
+    Ok(input.parse_comma_separated(parse_image_layer)?.into())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PosKw {
+    Center,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+enum PosItem {
+    Kw(PosKw),
+    Lp(LengthPercentage),
+}
+
+fn parse_pos_item<'i>(input: &mut Parser<'i>) -> Result<PosItem, PErr> {
+    if let Ok(kw) = input.try_parse(|i| {
+        let id = i.expect_ident()?.clone();
+        match id.to_ascii_lowercase().as_str() {
+            "center" => Ok(PosKw::Center),
+            "left" => Ok(PosKw::Left),
+            "right" => Ok(PosKw::Right),
+            "top" => Ok(PosKw::Top),
+            "bottom" => Ok(PosKw::Bottom),
+            _ => Err(err(i)),
+        }
+    }) {
+        return Ok(PosItem::Kw(kw));
+    }
+    parse_lp_any(input).map(PosItem::Lp)
+}
+
+fn kw_pos(kw: PosKw) -> BgPos {
+    let pct = match kw {
+        PosKw::Left | PosKw::Top => 0.0,
+        PosKw::Center => 50.0,
+        PosKw::Right | PosKw::Bottom => 100.0,
+    };
+    BgPos { offset: LengthPercentage::Percent(pct), far: false }
+}
+
+fn item_pos(item: PosItem) -> BgPos {
+    match item {
+        PosItem::Kw(kw) => kw_pos(kw),
+        PosItem::Lp(l) => BgPos { offset: l, far: false },
+    }
+}
+
+/// One `<position>`: 1 to 4 components, `[x, y]`.
+fn parse_position_pair<'i>(input: &mut Parser<'i>) -> Result<[BgPos; 2], PErr> {
+    use PosItem::{Kw, Lp};
+    let mut items = Vec::new();
+    while items.len() < 4 {
+        match input.try_parse(parse_pos_item) {
+            Ok(it) => items.push(it),
+            Err(_) => break,
+        }
+    }
+    let center = kw_pos(PosKw::Center);
+    match items.len() {
+        1 => {
+            let it = items.pop().unwrap();
+            if let Kw(PosKw::Top | PosKw::Bottom) = it {
+                Ok([center, item_pos(it)])
+            } else {
+                Ok([item_pos(it), center])
+            }
+        }
+        2 => {
+            let b = items.pop().unwrap();
+            let a = items.pop().unwrap();
+            match (&a, &b) {
+                (Kw(PosKw::Top | PosKw::Bottom), Kw(PosKw::Left | PosKw::Right | PosKw::Center)) => Ok([item_pos(b), item_pos(a)]),
+                (Kw(PosKw::Top | PosKw::Bottom), _) => Err(err(input)),
+                (Kw(PosKw::Center), Kw(PosKw::Left | PosKw::Right)) => Ok([item_pos(b), item_pos(a)]),
+                (_, Kw(PosKw::Left | PosKw::Right)) => Err(err(input)),
+                _ => Ok([item_pos(a), item_pos(b)]),
+            }
+        }
+        3 | 4 => {
+            // `<edge> <offset>? <edge> <offset>?`
+            let n = items.len();
+            let mut it = items.into_iter().peekable();
+            let mut pairs: Vec<(PosKw, Option<LengthPercentage>)> = Vec::new();
+            while let Some(first) = it.next() {
+                let Kw(kw) = first else { return Err(err(input)) };
+                let off = if let Some(Lp(_)) = it.peek() {
+                    if kw == PosKw::Center {
+                        return Err(err(input));
+                    }
+                    match it.next() {
+                        Some(Lp(l)) => Some(l),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                pairs.push((kw, off));
+            }
+            if pairs.len() != 2 || n != 2 + pairs.iter().filter(|p| p.1.is_some()).count() {
+                return Err(err(input));
+            }
+            let axis = |kw: PosKw| match kw {
+                PosKw::Left | PosKw::Right => Some(true),
+                PosKw::Top | PosKw::Bottom => Some(false),
+                PosKw::Center => None,
+            };
+            let swap = match (axis(pairs[0].0), axis(pairs[1].0)) {
+                (Some(a), Some(b)) if a == b => return Err(err(input)),
+                (Some(true), _) | (_, Some(false)) => false,
+                _ => true,
+            };
+            let conv = |(kw, off): (PosKw, Option<LengthPercentage>)| match off {
+                Some(offset) => BgPos { offset, far: matches!(kw, PosKw::Right | PosKw::Bottom) },
+                None => kw_pos(kw),
+            };
+            let mut it = pairs.into_iter().map(conv);
+            let (p, q) = (it.next().unwrap(), it.next().unwrap());
+            Ok(if swap { [q, p] } else { [p, q] })
+        }
+        _ => Err(err(input)),
+    }
+}
+
+fn parse_background_position<'i>(input: &mut Parser<'i>) -> Result<Vec<[BgPos; 2]>, PErr> {
+    input.parse_comma_separated(parse_position_pair)
+}
+
+fn parse_bg_size_layer<'i>(input: &mut Parser<'i>) -> Result<BgSize, PErr> {
+    if try_ident(input, "cover") {
+        return Ok(BgSize::Cover);
+    }
+    if try_ident(input, "contain") {
+        return Ok(BgSize::Contain);
+    }
+    let side = |i: &mut Parser<'i>| -> Result<Option<LengthPercentage>, PErr> {
+        if try_ident(i, "auto") { Ok(None) } else { parse_lp_nonneg(i).map(Some) }
+    };
+    let w = side(input)?;
+    let h = input.try_parse(side).unwrap_or(None);
+    Ok(BgSize::Explicit(w, h))
+}
+
+fn parse_background_size<'i>(input: &mut Parser<'i>) -> Result<Vec<BgSize>, PErr> {
+    input.parse_comma_separated(parse_bg_size_layer)
+}
+
+fn parse_repeat_layer<'i>(input: &mut Parser<'i>) -> Result<[bool; 2], PErr> {
+    if try_ident(input, "repeat-x") {
+        return Ok([true, false]);
+    }
+    if try_ident(input, "repeat-y") {
+        return Ok([false, true]);
+    }
+    // `repeat`, `space` and `round` repeat (spacing and rounding are not applied); `no-repeat` does not.
+    let one = |i: &mut Parser<'i>| -> Result<bool, PErr> {
+        let id = i.expect_ident()?.clone();
+        match id.to_ascii_lowercase().as_str() {
+            "repeat" | "space" | "round" => Ok(true),
+            "no-repeat" => Ok(false),
+            _ => Err(err(i)),
+        }
+    };
+    let x = one(input)?;
+    let y = input.try_parse(one).unwrap_or(x);
+    Ok([x, y])
+}
+
+fn parse_background_repeat<'i>(input: &mut Parser<'i>) -> Result<Vec<[bool; 2]>, PErr> {
+    input.parse_comma_separated(parse_repeat_layer)
 }
 
 fn parse_font_shorthand(input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {

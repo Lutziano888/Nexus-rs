@@ -445,3 +445,102 @@ fn huge_translate_sums_saturate() {
     let t = translate_of("transform: translateX(-3e38px) translateX(-3e38px)");
     assert_eq!(t[0].px.0, f32::MIN);
 }
+
+fn lp(px: f32, pct: f32) -> LP {
+    LP { px: F32(px), pct: F32(pct) }
+}
+
+#[test]
+fn background_image_layers() {
+    let (d, m) = style("<p id=t>", "#t{background-image:url(a.png),linear-gradient(red,blue),none,url('b c.png')}");
+    let r = &s(&d, &m, "t").reset;
+    assert_eq!(&*r.background_image, &[Some("a.png".into()), None, None, Some("b c.png".into())]);
+}
+
+#[test]
+fn background_position_forms() {
+    let (d, m) = style(
+        "<p id=a><p id=b><p id=c><p id=e><p id=f>",
+        "#a{background-position:center}#b{background-position:right bottom}#c{background-position:top}\
+         #e{background-position:10px 20%;font-size:20px}\
+         #f{background-position:right 10px top 5px, 1em 0;font-size:20px}",
+    );
+    assert_eq!(&*s(&d, &m, "a").reset.background_position, &[[lp(0.0, 50.0); 2]]);
+    assert_eq!(&*s(&d, &m, "b").reset.background_position, &[[lp(0.0, 100.0); 2]]);
+    assert_eq!(&*s(&d, &m, "c").reset.background_position, &[[lp(0.0, 50.0), lp(0.0, 0.0)]]);
+    assert_eq!(&*s(&d, &m, "e").reset.background_position, &[[lp(10.0, 0.0), lp(0.0, 20.0)]]);
+    assert_eq!(
+        &*s(&d, &m, "f").reset.background_position,
+        &[[lp(-10.0, 100.0), lp(5.0, 0.0)], [lp(20.0, 0.0), lp(0.0, 0.0)]]
+    );
+}
+
+#[test]
+fn background_size_forms() {
+    let (d, m) = style(
+        "<p id=a><p id=b><p id=c><p id=e><p id=f>",
+        "#a{background-size:cover}#b{background-size:contain}#c{background-size:auto}\
+         #e{background-size:50%}#f{background-size:10px auto,-1px}",
+    );
+    assert_eq!(&*s(&d, &m, "a").reset.background_size, &[BgSizeC::Cover]);
+    assert_eq!(&*s(&d, &m, "b").reset.background_size, &[BgSizeC::Contain]);
+    assert_eq!(&*s(&d, &m, "c").reset.background_size, &[BgSizeC::Explicit(None, None)]);
+    assert_eq!(&*s(&d, &m, "e").reset.background_size, &[BgSizeC::Explicit(Some(lp(0.0, 50.0)), None)]);
+    assert!(s(&d, &m, "f").reset.background_size.is_empty());
+}
+
+#[test]
+fn background_repeat_forms() {
+    let (d, m) = style(
+        "<p id=a><p id=b><p id=c><p id=e>",
+        "#a{background-repeat:repeat-x}#b{background-repeat:no-repeat}#c{background-repeat:space round}\
+         #e{background-repeat:repeat no-repeat}",
+    );
+    assert_eq!(&*s(&d, &m, "a").reset.background_repeat, &[[true, false]]);
+    assert_eq!(&*s(&d, &m, "b").reset.background_repeat, &[[false, false]]);
+    assert_eq!(&*s(&d, &m, "c").reset.background_repeat, &[[true, true]]);
+    assert_eq!(&*s(&d, &m, "e").reset.background_repeat, &[[true, false]]);
+}
+
+#[test]
+fn object_fit_and_position() {
+    let (d, m) = style("<img id=a><img id=b>", "#a{object-fit:cover;object-position:left top}");
+    let a = &s(&d, &m, "a").reset;
+    assert_eq!(a.object_fit, ObjectFit::Cover);
+    assert_eq!(a.object_position, [lp(0.0, 0.0); 2]);
+    let b = &s(&d, &m, "b").reset;
+    assert_eq!(b.object_fit, ObjectFit::Fill);
+    assert_eq!(b.object_position, [lp(0.0, 50.0); 2]);
+    assert!(b.background_image.is_empty() && b.background_position.is_empty());
+}
+
+#[test]
+fn background_lists_are_not_inherited() {
+    let (d, m) = style(
+        "<div id=p><p id=c></div>",
+        "#p{background-image:url(a.png),none;background-repeat:no-repeat;object-fit:cover}",
+    );
+    let c = &s(&d, &m, "c").reset;
+    assert!(c.background_image.is_empty() && c.background_repeat.is_empty());
+    assert_eq!(c.object_fit, ObjectFit::Fill);
+}
+
+#[test]
+fn background_image_inherit_takes_the_parent_list() {
+    let (d, m) = style(
+        "<div id=p><p id=c></div>",
+        "#p{background-image:url(a.png),none}#c{background-image:inherit;background-repeat:inherit}",
+    );
+    assert_eq!(&*s(&d, &m, "c").reset.background_image, &[Some("a.png".into()), None]);
+    assert!(s(&d, &m, "c").reset.background_repeat.is_empty());
+    let (d, m) = style("<p id=c>", "#c{background-image:url(a.png);background-image:initial}");
+    assert!(s(&d, &m, "c").reset.background_image.is_empty());
+}
+
+#[test]
+fn bg_layer_pairs_cyclically() {
+    assert_eq!(bg_layer(&[1, 2], 0, 9), 1);
+    assert_eq!(bg_layer(&[1, 2], 3, 9), 2);
+    assert_eq!(bg_layer(&[1, 2, 3], 4, 9), 2);
+    assert_eq!(bg_layer::<i32>(&[], 5, 9), 9);
+}

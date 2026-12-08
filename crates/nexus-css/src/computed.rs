@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::properties::{
     BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
-    ListStyleType, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex,
+    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex,
 };
 use crate::values::{Color, Rgba, F32, LP};
 
@@ -72,6 +72,31 @@ pub struct InheritedStyle {
     pub visibility: Visibility,
 }
 
+/// One `background-size` value; `None` sides are `auto`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BgSizeC {
+    Cover,
+    Contain,
+    Explicit(Option<LP>, Option<LP>),
+}
+
+/// Value of layer `i` of a background list: layers pair up cyclically (`list[i % len]`),
+/// an empty list gives `initial`.
+pub fn bg_layer<T: Copy>(list: &[T], i: usize, initial: T) -> T {
+    if list.is_empty() { initial } else { list[i % list.len()] }
+}
+
+/// A shared empty list, so that `ResetStyle::initial()` allocates nothing.
+fn empty_list<T: Send + Sync + 'static>() -> Arc<[T]> {
+    use std::any::{Any, TypeId};
+    use std::sync::{Mutex, OnceLock};
+    static LISTS: OnceLock<Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>> = OnceLock::new();
+    let mut map = LISTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let any = map.entry(TypeId::of::<T>()).or_insert_with(|| Arc::new(Arc::<[T]>::from(Vec::new())));
+    // The entry for `TypeId::of::<T>()` is always an `Arc<[T]>`.
+    any.downcast_ref::<Arc<[T]>>().cloned().unwrap_or_else(|| Vec::new().into())
+}
+
 /// Non-inherited properties. Box arrays are top, right, bottom, left
 /// (radii: top-left, top-right, bottom-right, bottom-left).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -95,6 +120,17 @@ pub struct ResetStyle {
     pub border_color: [Color; 4],
     pub border_radius: [LP; 4],
     pub background_color: Rgba,
+    /// Background layer lists; an empty list is the initial value (see [`bg_layer`]).
+    /// The image URL is kept as written; layers without an image (`none`, gradients) are `None`.
+    pub background_image: Arc<[Option<Arc<str>>]>,
+    pub background_position: Arc<[[LP; 2]]>,
+    pub background_size: Arc<[BgSizeC]>,
+    /// (x, y) repeats.
+    pub background_repeat: Arc<[[bool; 2]]>,
+    /// Initial `fill`.
+    pub object_fit: ObjectFit,
+    /// Initial `50% 50%`.
+    pub object_position: [LP; 2],
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
     pub inset: [SizeC; 4],
@@ -164,6 +200,12 @@ impl ResetStyle {
             border_color: [Color::CurrentColor; 4],
             border_radius: [LP::ZERO; 4],
             background_color: Rgba::TRANSPARENT,
+            background_image: empty_list(),
+            background_position: empty_list(),
+            background_size: empty_list(),
+            background_repeat: empty_list(),
+            object_fit: ObjectFit::Fill,
+            object_position: [LP { px: F32(0.0), pct: F32(50.0) }; 2],
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             inset: [SizeC::Auto; 4],
