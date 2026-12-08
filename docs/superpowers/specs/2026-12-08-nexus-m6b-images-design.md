@@ -1,6 +1,6 @@
 # Nexus M6b – Bilder · Design
 
-Stand: 2026-12-08 · Status: Entwurf, vom Assistenten als Builder gelesen, wartet auf Freigabe
+Stand: 2026-12-08 · Status: freigegeben vom Nutzer (2026-12-08)
 Grundlage: `docs/superpowers/specs/2026-12-04-nexus-engine-design.md` („Spec“), §5.3 (Bilder in Anzeigegröße,
 Bild-Cache mit Byte-Budget und LRU), §5.1 (`nexus-paint` mit `image`, nur png/jpeg/gif/webp), §7 (M6: Bilder,
 `srcset`, `loading=lazy`, Cache mit Budget).
