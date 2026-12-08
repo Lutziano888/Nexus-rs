@@ -184,8 +184,9 @@ Bekannte Lücken (M4):
 
 ## M5 – Netz, Adressleiste, Navigation
 
-Messung: Release-Build, M5 · 2026-12-08 · Commits `92d8f81^..99d3896` (13 Commits, erster `92d8f81`). Der Nutzer hat am 2026-12-08
-Abrufe von de.wikipedia.org und html.duckduckgo.com freigegeben; gemessen wurde nur die Wikipedia-Seite.
+Messung: Release-Build, M5 · 2026-12-08 · Commits `92d8f81^..99d3896` (13 Commits, erster `92d8f81`). Der
+Nutzer hat am 2026-12-08 Abrufe von de.wikipedia.org und html.duckduckgo.com freigegeben; gemessen wurde die
+Wikipedia-Seite, die DuckDuckGo-Suche wurde einmal aufgerufen (siehe „Bekannte Lücken“).
 
 Lokale Referenz (`target\release\nexus-shot.exe corpus\wikipedia\index.html --png corpus\shots\wikipedia-local.png`,
 ein einzelner Lauf, Exit 0): `ram_mb` 28.3 (M4: 28.0), `items` 4 413, `glyphs` 48 496, `paint_ms` 1.9,
@@ -199,8 +200,12 @@ Gemessen am 2026-12-08 mit Freigabe des Nutzers (nur diese Seite und ihre Ressou
 - RAM nach dem Laden: `ram_mb` **32.2**, unter der Marke von 80 MB (Obergrenze 120 MB); lokal 28.3.
 - `first_paint_ms` live (5 Läufe): 262.3 / 264.5 / 267.6 / 271.9 / 278.4, Median **267.6**; `ram_mb` 32.2 bis
   32.3, Median 32.2. Lokal warm: Median 130.6 (5 Läufe) bzw. 131.8 (ein weiterer Lauf, `css_ms` 7.8).
-- `net_ms`: im Fenstertitel sichtbar; `nexus-shot` gibt es nicht aus. Differenz der Mediane live minus lokal warm:
-  137.0 ms (267.6 minus 130.6), keine Netzzeit-Messung (sie enthält auch das Stylesheet-Laden und das TLS).
+- `net_ms` (nur der Abruf des HTML, `nexus-shot` gibt es seit `ae2d493` aus), 5 weitere Live-Läufe am
+  2026-12-08: 76.1 / 83.0 / 84.8 / 88.5 / 101.8, Median **84.8** ms. `css_ms` derselben Läufe enthält das Laden
+  der Stylesheets über das Netz: 49.3 / 50.9 / 58.8 / 62.6 / 77.6, Median 58.8 (lokal warm 7.8).
+  `first_paint_ms` dieser Läufe im Median 267.9, `ram_mb` 32.1 bis 32.5. Zum Vergleich die frühere Schätzung
+  ohne `net_ms`: Differenz der Mediane live minus lokal warm 137.0 ms (267.6 minus 130.6); sie enthält HTML-Abruf,
+  Stylesheet-Abruf und TLS und passt zu 84.8 + (58.8 − 7.8) ≈ 136 ms.
 - Zählwerte live wie lokal in allen 5 Live-Läufen und im lokalen Lauf gleich: `nodes` 10 481, `rules` 1 480,
   `boxes` 1 091, `lines` 993, `items` 4 413, `glyphs` 48 496. Erster Live-Lauf sonst: `parse_ms` 10.9,
   `style_ms` 61.7, `box_ms` 28.8, `layout_ms` 2.7, `paint_ms` 2.0, `raster_ms` 7.2, `sheets=6`.
@@ -226,17 +231,28 @@ Binärgröße (Release, KB):
 
 „Vor M5“ aus einem `git archive 92d8f81^` in einem eigenen Verzeichnis mit eigenem `CARGO_TARGET_DIR`
 (`cargo build --release --offline -p nexus`); nur `nexus.exe` wurde dort gebaut, daher fehlt `nexus-shot.exe`
-„vor M5“. Der Zuwachs von rund 2,2 MB kommt vermutlich aus (nicht einzeln gemessen) ureq mit rustls/ring, webpki-roots, gzip, brotli und Cookies.
+„vor M5“. Der Zuwachs von rund 2,2 MB kommt vermutlich aus (nicht einzeln gemessen) ureq mit rustls/ring,
+webpki-roots, gzip, brotli und Cookies.
 
 Bekannte Lücken (M5):
 - Keine Bilder, keine Formulare (auch das Suchfeld einer Seite sendet nichts), kein Seiten-Cache (Zurück/Vor
   lädt die Seite neu, nur die Scrollposition wird wiederhergestellt).
-- DuckDuckGo-Prüfseite („Bist du ein Mensch?“): nicht geprüft (kein Live-Abruf).
+- DuckDuckGo (ein Aufruf am 2026-12-08, `nexus-shot "https://html.duckduckgo.com/html/?q=Borrow+Checker"`,
+  Exit 0): Trefferliste mit 10 Treffern, keine Prüfseite. Die Treffer-Links lauten
+  `//duckduckgo.com/l/?uddg=<Ziel-URL kodiert>&rut=…`, führen also über den Weiterleiter auf `duckduckgo.com`.
+  Ob dieser per HTTP weiterleitet (folgt Nexus) oder eine Zwischenseite zeigt, ist nicht geprüft (kein Abruf
+  außer der Suchseite selbst und ihrem Stylesheet `//duckduckgo.com/dist/h.….css`).
 - Der Treffertest für Links läuft bei jeder Mausbewegung und jeder Scrollposition über alle Boxen (O(Boxen));
   auf sehr großen Seiten kann das spürbar werden.
 - Beendet sich ein Ladevorgang, während das Adressfeld den Fokus hat, behält die Leiste den getippten Text
   (Esc stellt die URL wieder her).
 - `CursorLeft` (Maus verlässt das Fenster) wird nicht behandelt.
+
+Nach der Schlussprüfung von M5 (Fixes `c26d441..ae2d493`: ein Stylesheet-Budget für Links und Importe,
+schnelles mehrfaches Zurück/Vor, Tastenwiederholung, Panic im Ladefaden, `net_ms` in `nexus-shot`):
+`cargo test --workspace` 480 Tests grün, `cargo build --workspace` 0 Warnungen, `paint.ps1` 29 von 29,
+`compare.ps1` `within 1px: 52 of 53`. Weitere kleine Reste stehen in der Übergabe
+`docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`, „Liegengebliebenes aus M5“.
 
 Abnahme durch den Nutzer: ausstehend (Liste im Plan `2026-12-07-nexus-m5-net.md`, „Abnahme für M5“, und in
 `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`).

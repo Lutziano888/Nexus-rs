@@ -11,14 +11,16 @@
 ## Stand am 2026-12-08
 
 - M0–M4 sind fertig. M5 (Netz, Adressleiste, Links, Zurück/Vor) ist umgesetzt: Commits `92d8f81^..99d3896`
-  (erster `92d8f81`) auf `main`, nichts ist gepusht. **Die Abnahme von M5 ist offen** (Schritt 1).
-- `cargo test --workspace`: 472 Tests grün, `cargo build --workspace --release` 0 Warnungen,
+  (erster `92d8f81`) auf `main`, Doku `12d0061..61d04ae`, Fixes der Schlussprüfung `c26d441..ae2d493` und der
+  Doku-Commit danach; nichts ist gepusht. **Die Abnahme von M5 ist offen** (Schritt 1).
+- `cargo test --workspace`: 480 Tests grün, `cargo build --workspace --release` 0 Warnungen,
   `cargo tree -i aws-lc-sys` und `-i aws-lc-rs` finden nichts (kein CMake, kein NASM nötig).
 - `corpus/probe/paint.ps1`: 29 von 29. `corpus/probe/compare.ps1`: `within 1px: 52 of 53` (`cb-line`, seit M3).
 - Gemessen ohne Netz (`corpus/BASELINE.md`, Abschnitt M5): `nexus.exe` 4 173.5 → 6 452.0 KB. Die Live-Messung
   ist erledigt (Abruf freigegeben am 2026-12-08): Wikipedia live `ram_mb` 32.2 (unter 80 MB), `first_paint_ms`
-  Median 267.6 ms mit Netz (5 Läufe), lokal warm im Median 130.6 ms (M4: 176.0); `net_ms` zeigt nur der
-  Fenstertitel. Sichtvergleich live gegen lokal im ersten Bildschirm ohne Unterschied.
+  Median 267.6 ms mit Netz (5 Läufe), lokal warm im Median 130.6 ms (M4: 176.0); `net_ms` (nur HTML) im Median
+  84.8 ms (5 Läufe, `nexus-shot` gibt es seit `ae2d493` aus). Sichtvergleich live gegen lokal im ersten
+  Bildschirm ohne Unterschied.
   Die Abnahme durch den Nutzer steht aus.
 
 **Erledigt seit der letzten Übergabe:** Deckkraft eines aufgespaltenen Inlines erreicht den Block darin
@@ -53,8 +55,10 @@ HiDPI-Bildschirm (125 %/150 %) scharf. Das Ergebnis ersetzt in `corpus/BASELINE.
 Lücken“) die Zeile „Die Sichtprüfung des Fensters … steht beim Nutzer aus (R12)“.
 
 **b) Abnahme für M5.** Die Abrufe von `de.wikipedia.org` und `html.duckduckgo.com` sind freigegeben
-(2026-12-08), die Live-Messung ist erledigt und in `corpus/BASELINE.md` (Abschnitt M5) eingetragen. Offen ist,
-ob DuckDuckGo eine Prüfseite zeigt (die Suche wurde noch nicht aufgerufen). Die Abnahme selbst:
+(2026-12-08), die Live-Messung ist erledigt und in `corpus/BASELINE.md` (Abschnitt M5) eingetragen. Die Suche
+`Borrow Checker` wurde einmal mit `nexus-shot` aufgerufen: Trefferliste, keine Prüfseite. Die Treffer-Links
+gehen aber über `//duckduckgo.com/l/?uddg=…` (Weiterleiter auf einem anderen Host); ob „ein Treffer lässt sich
+öffnen“ (Punkt 4) klappt, hängt davon ab, ob er per HTTP weiterleitet, und ist ungeprüft. Die Abnahme selbst:
 - Abnahme für M5, im Fenster (Release-Build), nach Design §7:
   1. `de.wikipedia.org/wiki/Rust_(Programmiersprache)` eintippen → lädt, sieht aus wie die Korpus-Kopie.
   2. Drei Links nacheinander, dann dreimal Zurück und dreimal Vor; Scrollpositionen stimmen.
@@ -78,10 +82,12 @@ ob DuckDuckGo eine Prüfseite zeigt (die Suche wurde noch nicht aufgerufen). Die
    Relayout), minimieren und wiederherstellen.
 5. Klick auf einen Inhaltsverzeichnis-Eintrag und eine Fußnote: Seite scrollt ohne Laden, die Leiste zeigt die
    URL mit Fragment. Zurück scrollt an die frühere Stelle, Vor kehrt zurück; Alt+←/→ und die Maus-Seitentasten
-   tun dasselbe.
+   tun dasselbe. Dreimal schnell Zurück (vor dem Eintreffen der Seiten) geht drei Einträge zurück; gehaltenes
+   Alt+← oder Enter löst nur einen Schritt bzw. ein Laden aus.
 6. Mauszeiger: Hand über Links und aktiven Zurück-/Vor-Knöpfen, Textcursor über dem Feld, sonst Pfeil. Die Knöpfe
-   sind grau ohne Eintrag, ein Klick darauf tut nichts. Ein Linkklick bei fokussiertem Feld lässt den getippten
-   Text unberührt.
+   sind grau ohne Eintrag, ein Klick darauf tut nichts. Ein Linkklick bei fokussiertem Feld nimmt dem Feld den
+   Fokus; die Leiste zeigt danach das Linkziel (der getippte Text ist weg, wie in Chrome). Ein Klick neben einen
+   Link nimmt nur den Fokus, der getippte Text bleibt stehen.
 7. Klick auf einen http-Link (braucht Netz): lädt die Zielseite.
 8. Mit Netz (Freigabe liegt vor): `example.com` lädt, die Titelleiste zeigt `Netz … ms`, der Ladestreifen ist
    sichtbar, die alte Seite lässt sich währenddessen scrollen. Strg+L und Tippen während eines langsamen Ladens:
@@ -100,7 +106,7 @@ Netz-Lader aus M5, Seitengrößen-Grenzen, SVG ja/nein.
 
 **Bekannte Lücken aus M5 (im Blick behalten, nicht M6):** keine Formulare, kein Seiten-Cache, der Link-Treffertest
 läuft pro Mausbewegung über alle Boxen, die Leiste behält getippten Text, wenn ein Ladevorgang bei Fokus endet,
-`CursorLeft` ohne Behandlung.
+`CursorLeft` ohne Behandlung. Die kleinen Reste stehen unten unter „Liegengebliebenes aus M5“.
 
 ## Danach (Spec §7)
 
@@ -130,3 +136,48 @@ Aus dem M4-Arbeitsordner übernommen, damit er gelöscht werden kann:
   Display-Liste sieht direkte Schreibzugriffe auf öffentliche Felder nicht (dokumentiert).
 - Testlücken in `nexus-paint`: NBSP mit `justify`, RTL mit `justify`, ein Fragment über zwei Runs mit
   `spacing`, Sichtbarkeit von Markern.
+
+## Liegengebliebenes aus M5 (klein, bei Gelegenheit)
+
+Aus dem M5-Arbeitsordner und der Schlussprüfung übernommen, damit er gelöscht werden kann:
+- Plan gegen Spec: §6.9 verlangt im Fenstertitel „Netz (HTML), Netz (CSS)“, der Plan nur HTML; der Titel zeigt
+  nur `Netz … ms` für das HTML (die CSS-Netzzeit steckt in `css_ms`).
+- Navigation: Ein getippter Fragment-Wechsel der gezeigten Seite lädt neu statt zu scrollen (Widerspruch zu §6.5).
+- Navigation: `mailto:a@b.de` und `user@host.com` gelten wegen Userinfo als Adresse (sollten Suche sein).
+- Navigation: `rust.` (Punkt am Ende) gilt als Adresse; IPv6 und großgeschriebenes Schema sind ungetestet.
+- Navigation: Lädt Zurück/Vor einen nie gezeigten Eintrag, wird dessen Fragment ignoriert (`ScrollTo(0)`).
+- Navigation: Dasselbe Ziel noch einmal öffnen legt einen doppelten Verlaufseintrag an.
+- Navigation: Ein Link ohne gezeigte Seite gibt still nichts zurück; `tests/nav.rs` hat ein leeres `map` in
+  `input_is_interpreted`.
+- Fehlerseite: zeigt bei Dateien den rohen Pfad, die Leiste die `file:`-URL.
+- Fehlerseite: Test `error_page_escapes` prüft Anführungszeichen und Gestaltung nicht; XHTML-Test nur `is_ok`.
+- Netz: ureq liest in der Standard-Einstellung die Proxy-Umgebungsvariablen (keine Entscheidung dazu getroffen).
+- Netz: Lesefehler im Antwortrumpf erscheinen als Verbindungsfehler; die End-URL hat kein Fragment.
+- Netz-Tests: `fetch_many` prüft die Grenze von 6 parallelen Abrufen nicht; `TestServer::url` verdeckt falsche
+  Pfade; freigegebene Ports können in Tests wieder vergeben sein; `flate2` steht als Dev-Abhängigkeit außerhalb
+  der Workspace-Tabelle.
+- DuckDuckGo: Treffer-Links gehen über `duckduckgo.com/l/?uddg=…`; ob das per HTTP weiterleitet, ist ungeprüft.
+- Stylesheets: `NetLoader` hält und klont die Rümpfe bis zum Seitenaufbau (`take` hieße Neuabruf bei doppelt
+  verlinkten Blättern); doppelte Importe werden zweimal geparst; das HTML wird zweimal dekodiert.
+- Stylesheets: Der Reihenfolge-Test `imports_are_prefetched_per_sheet` stützt sich auf Regelzahlen statt Inhalt.
+- Engine: Die `file:`-URL wird in `open_file` (lib.rs) und `load_file` (load.rs) doppelt berechnet;
+  `open_file` liefert still `None`.
+- DOM: `Node` wuchs von 48 auf 56 Byte (Grenze in `node_is_compact` ohne Kommentar gelockert); Textknoten liegen
+  immer auf dem Heap.
+- Treffertest: `hit_test` rechnet pro Aufruf alles neu (O(Boxen)); Kosten pro Mausbewegung und das Formen der
+  Leiste pro Bild auf der 10k-Knoten-Seite sind nicht gegen 16 ms gemessen.
+- Treffertest: keine Tests für Malreihenfolge-Sonderfälle (verschachtelt aufgeschoben, `z-index`, atomar über
+  Text, Listenmarker, Block in durchscheinendem Inline); `anchor_top` ohne Ersatz, wenn das Ziel keine Box hat.
+- Treffertest: Trefferfläche eines ausgesonderten Inline-Fragments (`hit.rs`) unkommentiert; in `tests/hit.rs`
+  steht eine schließende Klammer auf der Assert-Zeile.
+- Zwischenablage: `EmptyClipboard` vor `GlobalAlloc` leert sie bei Allokationsfehler; Doku „None wenn leer“ vs.
+  `Some("")`; NUL im Text verlustbehaftet; nur ein ignorierter Test, `OpenClipboard(null)` einmal von Hand geprüft.
+- Adressfeld: wenige Mehrbyte-Tests (Entf/→/Pos1/Ende, Auswahl, umgekehrter Anker, Ersetzen an der Grenze);
+  `TextField` ohne `Default`/`Debug`; Strg+Alt+Buchstabe fügt den Buchstaben ein (AltGr-Regel).
+- Leiste: kein Test für das Zurückscrollen des Feldtexts; `caret_at` O(n²) (bis 8192 Zeichen); `x_offset` in
+  `build_text` ignoriert; leeres Textelement und Auswahlrechteck der Breite 0 werden angelegt; Zeilen über
+  120 Spalten in `bar.rs`, Tupel-Parameter, kein `Default`, `.filter().next()`.
+- Fenster: Die Display-Liste der Leiste wird jedes Bild neu gebaut; `requested_url` doppelt `Session::target_text`;
+  `App::loaded` und die Klick-/Maustasten-Verdrahtung sind ohne Test; Start mit 0×0 lässt `Device::DESKTOP`.
+- Fenster: Endet ein Laden zwischen Skalenwechsel und nächstem Bild, wird einmal mit alter Größe gesetzt.
+- Fenster: `follow()` ruft nach Anker-Scrollen kein `update_cursor` auf; `CursorLeft` ohne Behandlung.
