@@ -46,13 +46,8 @@ an Inline-Boxen als bekannte Lücke notiert (`1bad24c`); M5 geplant und umgesetz
 
 ## Schritt 1: M5 und die offene M4-Fensterprüfung abnehmen (macht der Nutzer)
 
-**a) M4-Fensterprüfung (R12), falls noch offen.** Fenster mit einer Korpus-Seite starten:
-```powershell
-cargo run --release -p nexus -- corpus\blog-post\index.html
-```
-Prüfen: Scrollen mit Mausrad und Tasten flüssig, Größenänderung zeichnet richtig neu, auf einem
-HiDPI-Bildschirm (125 %/150 %) scharf. Das Ergebnis ersetzt in `corpus/BASELINE.md` (Abschnitt M4, „Bekannte
-Lücken“) die Zeile „Die Sichtprüfung des Fensters … steht beim Nutzer aus (R12)“.
+**a) M4-Fensterprüfung (R12):** erledigt, vom Nutzer am 2026-12-08 abgenommen (in `corpus/BASELINE.md`,
+Abschnitt M4, eingetragen).
 
 **b) Abnahme für M5.** Die Abrufe von `de.wikipedia.org` und `html.duckduckgo.com` sind freigegeben
 (2026-12-08), die Live-Messung ist erledigt und in `corpus/BASELINE.md` (Abschnitt M5) eingetragen. Die Suche

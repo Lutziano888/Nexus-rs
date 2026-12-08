@@ -179,7 +179,7 @@ Bekannte Lücken (M4):
 - `position: relative` an Inline-Boxen verschiebt nichts, auch nicht die Blöcke darin (Chrome verschiebt bei
   `<span style="position:relative;left:200px">A<p>B</p>C</span>` alle drei Zeilen um 200 px). `relative_offset`
   wirkt nur auf Block-, atomare und Float-Boxen; vorgemerkt für M7 (`position`).
-- Die Sichtprüfung des Fensters (Scrollen, Größenänderung, HiDPI) steht beim Nutzer aus (R12).
+- Sichtprüfung des Fensters (Scrollen, Größenänderung, HiDPI) durch den Nutzer (2026-12-08): passt (R12).
 - Chrome malt Text mit ClearType, Nexus in Graustufen (gewollt); `t-*`-Proben werden deshalb nur gemeldet.
 
 ## M5 – Netz, Adressleiste, Navigation
