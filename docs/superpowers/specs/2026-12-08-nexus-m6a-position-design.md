@@ -1,6 +1,6 @@
 # Nexus M6a – Absolute Positionierung · Design
 
-Stand: 2026-12-08 · Status: Entwurf nach Builder-Prüfung, Freigabe durch den Nutzer ausstehend
+Stand: 2026-12-08 · Status: vom Nutzer freigegeben (2026-12-08)
 Grundlage: `docs/superpowers/specs/2026-12-04-nexus-engine-design.md` (im Folgenden „Spec“), §7 (Meilensteine).
 Übergabe nach M5: `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`.
 
