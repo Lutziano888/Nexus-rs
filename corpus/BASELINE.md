@@ -181,3 +181,53 @@ Bekannte Lücken (M4):
   wirkt nur auf Block-, atomare und Float-Boxen; vorgemerkt für M7 (`position`).
 - Die Sichtprüfung des Fensters (Scrollen, Größenänderung, HiDPI) steht beim Nutzer aus (R12).
 - Chrome malt Text mit ClearType, Nexus in Graustufen (gewollt); `t-*`-Proben werden deshalb nur gemeldet.
+
+## M5 – Netz, Adressleiste, Navigation
+
+Messung: Release-Build, M5 · 2026-12-08 · Commits `92d8f81..99d3896` (13 Commits). Nur Messungen ohne Netz: Der
+Abruf echter Seiten ist vom Nutzer noch nicht freigegeben, deshalb fehlen die Live-Werte (siehe unten).
+
+Lokale Referenz (`target\release\nexus-shot.exe corpus\wikipedia\index.html --png corpus\shots\wikipedia-local.png`,
+ein einzelner Lauf, Exit 0): `ram_mb` 28.3 (M4: 28.0), `items` 4 413, `glyphs` 48 496, `paint_ms` 1.9,
+`raster_ms` 7.5, `first_paint_ms` 322.5 (M4: 176.0 im Median aus 3 Läufen; hier ein kalter Einzellauf mit
+PNG-Ausgabe, nicht vergleichbar, nicht nachgemessen). Das PNG liegt in `corpus/shots/` und ist git-ignoriert
+(wie die Bilder in M4), es wird nicht committet.
+
+Live-Messung (Wikipedia `Rust_(Programmiersprache)`, `nexus-shot` mit URL):
+- RAM nach dem Laden: ausstehend (Abruf echter Seiten noch nicht freigegeben)
+- `net_ms`: ausstehend (Abruf echter Seiten noch nicht freigegeben)
+- Sichtvergleich live gegen lokal (`wikipedia-live.png` gegen `wikipedia-local.png`): ausstehend (Abruf echter
+  Seiten noch nicht freigegeben)
+
+Prüfungen ohne Netz:
+- `cargo test --workspace`: 472 Tests, 0 fehlgeschlagen (alle ohne Internet, Netztests gegen den lokalen
+  Testserver). `cargo build --workspace --release`: 0 Warnungen.
+- `cargo tree -i aws-lc-sys`: geprüft abwesend, `error: package ID specification `aws-lc-sys` did not match any
+  packages`. `cargo tree -i aws-lc-rs`: geprüft abwesend, `error: package ID specification `aws-lc-rs` did not
+  match any packages`. Der Build braucht weder CMake noch NASM (rustls mit `ring`, ureq 3.5.2).
+- `powershell -File corpus/probe/paint.ps1`: **regions within tolerance: 29 of 29**.
+- `powershell -File corpus/probe/compare.ps1`: **within 1px: 52 of 53**, unverändert (`cb-line`, siehe M3).
+
+Binärgröße (Release, KB):
+
+| Programm | vor M5 (Commit 92d8f81^, Stand Ende M4) | nach M5 |
+|---|---:|---:|
+| nexus.exe | 4 173.5 | 6 452.0 |
+| nexus-shot.exe | nicht gemessen | 6 125.0 |
+
+„Vor M5“ aus einem `git archive 92d8f81^` in einem eigenen Verzeichnis mit eigenem `CARGO_TARGET_DIR`
+(`cargo build --release --offline -p nexus`); nur `nexus.exe` wurde dort gebaut, daher fehlt `nexus-shot.exe`
+„vor M5“. Der Zuwachs von rund 2,2 MB kommt aus ureq mit rustls/ring, webpki-roots, gzip, brotli und Cookies.
+
+Bekannte Lücken (M5):
+- Keine Bilder, keine Formulare (auch das Suchfeld einer Seite sendet nichts), kein Seiten-Cache (Zurück/Vor
+  lädt die Seite neu, nur die Scrollposition wird wiederhergestellt).
+- DuckDuckGo-Prüfseite („Bist du ein Mensch?“): nicht geprüft (kein Live-Abruf).
+- Der Treffertest für Links läuft bei jeder Mausbewegung und jeder Scrollposition über alle Boxen (O(Boxen));
+  auf sehr großen Seiten kann das spürbar werden.
+- Beendet sich ein Ladevorgang, während das Adressfeld den Fokus hat, behält die Leiste den getippten Text
+  (Esc stellt die URL wieder her).
+- `CursorLeft` (Maus verlässt das Fenster) wird nicht behandelt.
+
+Abnahme durch den Nutzer: ausstehend (Liste im Plan `2026-12-07-nexus-m5-net.md`, „Abnahme für M5“, und in
+`docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`).

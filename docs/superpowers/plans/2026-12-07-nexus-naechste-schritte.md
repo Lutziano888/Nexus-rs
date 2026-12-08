@@ -1,22 +1,23 @@
-# Nexus: nächste Schritte nach M4 – Übergabe
+# Nexus: nächste Schritte nach M5 – Übergabe
 
 > **Für einen neuen Chat:** Diese Datei zuerst ganz lesen, dann mit dem ersten offenen Schritt weitermachen.
 > Startsatz zum Kopieren: „Lies `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md` und mach mit
 > Schritt N weiter.“ Antworte dem Nutzer auf Deutsch.
 
 **Spec:** `docs/superpowers/specs/2026-12-04-nexus-engine-design.md` (Meilensteine in §7)
-**Letzter Plan:** `docs/superpowers/plans/2026-12-06-nexus-m4-paint.md`
-**Baseline:** `corpus/BASELINE.md`
+**Letzter Plan:** `docs/superpowers/plans/2026-12-07-nexus-m5-net.md`
+**Baseline:** `corpus/BASELINE.md` (Abschnitte M4 und M5)
 
-## Stand am 2026-12-07
+## Stand am 2026-12-08
 
-- M0–M4 sind fertig und liegen auf `main`, nichts ist gepusht. Der letzte Commit ist `3cc2ad7` (Lücke R11
-  geschlossen: Textdekoration eines Inlines erreicht jetzt Blöcke darin, z. B. `<a href><h3>Titel</h3></a>`).
-- `cargo test --workspace` ist grün, `cargo build --workspace` hat 0 Warnungen.
-- `powershell -File corpus/probe/paint.ps1` steht bei 29 von 29.
-- `powershell -File corpus/probe/compare.ps1` steht bei `within 1px: 52 of 53` (die Abweichung `cb-line` ist
-  seit M3 bekannt).
-- Offen für die formale Abnahme von M4 sind nur noch die zwei Prüfungen durch den Nutzer (Schritt 1).
+- M0–M4 sind fertig. M5 (Netz, Adressleiste, Links, Zurück/Vor) ist umgesetzt: Commits `92d8f81..99d3896` auf
+  `main`, nichts ist gepusht. **Die Abnahme von M5 ist offen** (Schritt 1).
+- `cargo test --workspace`: 472 Tests grün, `cargo build --workspace --release` 0 Warnungen,
+  `cargo tree -i aws-lc-sys` und `-i aws-lc-rs` finden nichts (kein CMake, kein NASM nötig).
+- `corpus/probe/paint.ps1`: 29 von 29. `corpus/probe/compare.ps1`: `within 1px: 52 of 53` (`cb-line`, seit M3).
+- Gemessen ohne Netz (`corpus/BASELINE.md`, Abschnitt M5): `nexus.exe` 4 173.5 → 6 452.0 KB. Die Live-Messung
+  (RAM und `net_ms` der echten Wikipedia-Seite, Sichtvergleich live gegen lokal) steht aus, weil der Abruf echter
+  Seiten noch nicht freigegeben ist.
 
 ## Arbeitsregeln (gelten für jeden Schritt)
 
@@ -35,100 +36,67 @@
 - Keine Rekursion über Box-Baum oder Display-Liste in `nexus-paint` (Arbeitsstapel), kaputte Seiten führen
   nie zu Panic, NaN oder unbegrenztem Speicher.
 
-## Schritt 1: M4 abnehmen (macht der Nutzer, ca. 15 Minuten)
+## Schritt 1: M5 und die offene M4-Fensterprüfung abnehmen (macht der Nutzer)
 
-1. **Sichturteil über die Vergleichsbilder (Entscheidung R14):** `corpus/shots/index.html` im Browser öffnen
-   (Nexus links, Chrome rechts, je Korpus-Seite) und beurteilen. Das Urteil ersetzt in `corpus/BASELINE.md`
-   die Zeile „Urteil des Nutzers: ausstehend“ im Abschnitt M4.
-2. **Fensterprüfung (Entscheidung R12):** Das Fenster mit einer Korpus-Seite starten:
-   ```powershell
-   cargo run --release -p nexus -- corpus\blog-post\index.html
-   ```
-   Prüfen: Scrollen mit Mausrad und Tasten flüssig, Größenänderung zeichnet richtig neu, auf einem
-   HiDPI-Bildschirm (125 %/150 %) scharf. Die Titelleiste zeigt RAM, Bildzeit und Zeit bis zum ersten Bild.
-   Das Ergebnis ersetzt in `BASELINE.md` die Zeile „Die Sichtprüfung des Fensters … steht beim Nutzer aus
-   (R12)“.
-3. Danach darf der git-ignorierte Arbeitsordner `.superpowers/sdd/2026-12-06-nexus-m4-paint/` gelöscht
-   werden (Entscheidung R17). Was daraus später noch gebraucht wird, steht in dieser Datei unter
-   „Liegengebliebenes aus M4“.
-4. Die BASELINE-Änderung mit explizitem Pfad committen.
+**a) M4-Fensterprüfung (R12), falls noch offen.** Fenster mit einer Korpus-Seite starten:
+```powershell
+cargo run --release -p nexus -- corpus\blog-post\index.html
+```
+Prüfen: Scrollen mit Mausrad und Tasten flüssig, Größenänderung zeichnet richtig neu, auf einem
+HiDPI-Bildschirm (125 %/150 %) scharf. Das Ergebnis ersetzt in `corpus/BASELINE.md` (Abschnitt M4, „Bekannte
+Lücken“) die Zeile „Die Sichtprüfung des Fensters … steht beim Nutzer aus (R12)“.
 
-## Schritt 2: Deckkraft eines aufgespaltenen Inlines erreicht den Block darin (klein, TDD)
+**b) Abrufe echter Seiten freigeben, dann die Live-Messung (Schritt 2 aus Task 11) und die Abnahme.** Der Nutzer
+erlaubt Abrufe von `de.wikipedia.org` und `html.duckduckgo.com`. Danach:
+- `target\release\nexus-shot.exe "https://de.wikipedia.org/wiki/Rust_(Programmiersprache)" --png
+  corpus\shots\wikipedia-live.png` (Exit 0, RAM laut Statistik unter 80 MB; `wikipedia-live.png` und
+  `wikipedia-local.png` zeigen nach Augenmaß denselben Aufbau). RAM, `net_ms` und den Sichtvergleich in
+  `corpus/BASELINE.md` (Abschnitt M5) statt „ausstehend“ eintragen, ebenso, ob DuckDuckGo eine Prüfseite zeigt.
+- Abnahme für M5, im Fenster (Release-Build), nach Design §7:
+  1. `de.wikipedia.org/wiki/Rust_(Programmiersprache)` eintippen → lädt, sieht aus wie die Korpus-Kopie.
+  2. Drei Links nacheinander, dann dreimal Zurück und dreimal Vor; Scrollpositionen stimmen.
+  3. Inhaltsverzeichnis-Eintrag und Fußnote → die Seite scrollt dorthin.
+  4. `Borrow Checker` → DuckDuckGo-Treffer, ein Treffer lässt sich öffnen.
+  5. Nicht existierende Domain → Nexus-Fehlerseite; nicht existierender Artikel → 404-Seite von Wikipedia.
+  6. Während des Ladens lässt sich die alte Seite scrollen.
+  7. RAM nach dem Laden des Artikels unter 80 MB (Obergrenze 120 MB).
+- Das Urteil ersetzt in `BASELINE.md` die Zeile „Abnahme durch den Nutzer: ausstehend“ (Abschnitt M5).
 
-**Befund (in Chrome 158 headless geprüft am 2026-12-07):** Bei
-`<span style="opacity:.3">A<p>B</p>C</span>` blendet Chrome alle drei Zeilen ab. Nexus blendet nur A und C
-ab, B im Block bleibt voll deckend. Hintergrund (`background` am Span) und `visibility` verhalten sich in
-Nexus schon wie in Chrome: Chrome malt den Inline-Hintergrund nicht hinter den Block, und `visibility` erbt.
+**c) Fensterprüfungen aus Task 9 und 10 (ohne Netz, mit Korpus-Seiten oder Dateipfaden):**
+1. Strg+L, `D:\ZMC\Nexus-rs\corpus\news\index.html` tippen (`\` mit AltGr+ß), Enter → Seite lädt, die Leiste
+   zeigt die Datei-URL, der Fokus verlässt das Feld. Esc nach dem Tippen stellt die URL wieder her und nimmt den
+   Fokus.
+2. Im Feld: Strg+A/C/X/V (auch mit Zwischenablage einer anderen Anwendung), Umschalt+Pos1/Ende,
+   Umschalt+←/→, Rücktaste, Entf. Klick ins Feld setzt den Cursor an die Klickstelle, Klick in die Seite nimmt
+   den Fokus.
+3. Mit Fokus im Feld scrollen Pfeile, Leertaste und Bild-ab nicht; das Mausrad scrollt.
+4. Breite ändern → Seite wird neu gesetzt; nur die Höhe ändern → kein neuer Satz (R16). Fenster auf einen
+   Monitor mit anderer Skalierung ziehen (Leiste bleibt 40 CSS-px hoch, die Seite darunter, höchstens ein
+   Relayout), minimieren und wiederherstellen.
+5. Klick auf einen Inhaltsverzeichnis-Eintrag und eine Fußnote: Seite scrollt ohne Laden, die Leiste zeigt die
+   URL mit Fragment. Zurück scrollt an die frühere Stelle, Vor kehrt zurück; Alt+←/→ und die Maus-Seitentasten
+   tun dasselbe.
+6. Mauszeiger: Hand über Links und aktiven Zurück-/Vor-Knöpfen, Textcursor über dem Feld, sonst Pfeil. Die Knöpfe
+   sind grau ohne Eintrag, ein Klick darauf tut nichts. Ein Linkklick bei fokussiertem Feld lässt den getippten
+   Text unberührt.
+7. Mit Netz (erst nach Freigabe): `example.com` lädt, die Titelleiste zeigt `Netz … ms`, der Ladestreifen ist
+   sichtbar, die alte Seite lässt sich währenddessen scrollen. Strg+L und Tippen während eines langsamen Ladens:
+   Beim Eintreffen der Seite bleiben Text, Cursor und Fokus; die Leiste wird nur bei unfokussiertem Feld
+   aktualisiert.
 
-**Ursache:** `inline_alpha` in `crates/nexus-paint/src/build.rs` wirkt nur auf Fragmente der Inline-Inhalte
-(über `item_boxes`). Ein Block im aufgespaltenen Inline gehört zu keinem davon, genau wie bei Lücke R11.
+Danach darf der git-ignorierte Arbeitsordner `.superpowers/sdd/2026-12-07-nexus-m5-net/` gelöscht werden. Was
+daraus gebraucht wird, steht in dieser Datei und in `BASELINE.md`.
 
-**Ansatz:** `block_inlines` in `crates/nexus-paint/src/text.rs` (aus dem R11-Fix) liefert schon pro Box das
-innerste Inline, in dem ein Block sitzt. Dessen Deckkraft ist `inline_alpha[ib]`, das Produkt mit allen
-Inlines außen herum.
-- Empfohlen: Einen solchen Block wie einen Block mit `opacity` < 1 behandeln, mit Deckkraft
-  `opacity(style) × inline_alpha[ib]`. Er wird dann in `deferred` erkannt und in `context` als ganze
-  Deckkraft-Gruppe gemalt. Verschachtelte Gruppen über denselben Inhalt dürfen zu einer Gruppe mit dem
-  Produkt zusammengefasst werden.
-- Folge: Der Block wird wie andere durchscheinende Blöcke am Ende seines Stapelkontexts gemalt. In Chrome ist
-  das Inline mit `opacity` selbst ein Stapelkontext, der ebenfalls nach dem Fluss-Inhalt kommt. Abweichen kann
-  nur die Reihenfolge gegenüber A und C bei Überlappung; das im Test-Kommentar festhalten.
-- `opacity:0` am Inline: der Block malt nichts (wie `context` bei Deckkraft 0).
+## Schritt 2: M6 (Bilder) planen
 
-**Tests zuerst** (`crates/nexus-paint/tests/display.rs` oder `text.rs`, Dump-Zeilen wie `push 0.5` / `pop`):
-- `<span style="opacity:.5">a<p>b</p>c</span>`: der Text von b steht zwischen `push 0.5` und `pop`; a und c
-  haben die Farbe `#00000080` wie bisher.
-- Verschachtelt `.5` in `.5` ergibt 0.25 für den Block; ein Block mit eigener `opacity:.5` im Span `.5`
-  ergibt 0.25.
-- `opacity:0` am Span: kein Text von b im Dump.
-- Ein Block nach dem schließenden Span: keine Gruppe.
-- Optional eine neue Region in `corpus/probe/paint.html` (dann zählt `paint.ps1` 30 Regionen).
+Spec §7: Bilder. Ablauf wie bei M2–M5: superpowers:brainstorming mit dem Nutzer, Entscheidungen in Spec bzw.
+Plan-Kopf, superpowers:writing-plans → `docs/superpowers/plans/<datum>-nexus-m6-images.md`, ausführen mit
+superpowers:subagent-driven-development. Zu klären: Decoder-Crates (Downloads vorher abstimmen), Abruf über den
+Netz-Lader aus M5, Seitengrößen-Grenzen, SVG ja/nein.
 
-**Fertig:** Die Arbeitsregeln oben sind erfüllt. In `BASELINE.md` gibt es dazu keinen Eintrag zu entfernen,
-die Lücke war noch nicht notiert.
-
-## Schritt 3: `position: relative` an Inline-Boxen als bekannte Lücke notieren (5 Minuten)
-
-**Befund (Chrome 2026-12-07):** `<span style="position:relative;left:200px">A<p>B</p>C</span>`: Chrome
-verschiebt alle drei Zeilen um 200 px. Nexus verschiebt keine, auch ohne Block darin nicht.
-`relative_offset` in `crates/nexus-layout/src/layout.rs` wirkt nur auf Block-, atomare und Float-Boxen.
-`position` gehört laut Spec zu M7. Jetzt nur als bekannte Lücke in `corpus/BASELINE.md` (Abschnitt M4,
-„Bekannte Lücken“) eintragen und für M7 vormerken (siehe unten).
-
-## Schritt 4: M5 Netzwerk planen
-
-Spec §7: „Netzwerk: ureq, Weiterleitungen, Kompression, Cookies (einfach), externes CSS, Adressleiste, Links,
-Zurück“; danach sichtbar: „echte URLs ladbar“.
-
-**Ablauf wie bei M2–M4:**
-1. superpowers:brainstorming mit dem Nutzer: die offenen Fragen unten klären.
-2. Entscheidungen in die Spec bzw. in den Plan-Kopf übernehmen.
-3. superpowers:writing-plans → `docs/superpowers/plans/<datum>-nexus-m5-net.md`, im Stil des M4-Plans
-   (Global Constraints, Review Focus, Tasks mit Tests zuerst, Abnahme).
-4. Ausführen mit superpowers:subagent-driven-development.
-
-**Offene Fragen für das Brainstorming:**
-- ureq-Version und Features. Build ohne CMake und NASM ist Pflicht, deshalb prüfen, dass der TLS-Stack das
-  erfüllt (z. B. rustls mit `ring` statt `aws-lc-rs`). Den Download der Crates vorher mit dem Nutzer
-  abstimmen.
-- Welche Kompression: gzip/deflate sicher; brotli kostet Binärgröße, das gegen den Nutzen abwägen.
-- Cookies: nur im Speicher pro Sitzung?
-- Wo das Laden hinkommt: `nexus-engine` hat heute `open_file` und `CorpusLoader` (Korpus-Seiten mit
-  `url.txt`/`resources.txt`). Gesucht ist eine gemeinsame Schnittstelle für Datei, Korpus und URL. Die
-  Korpus-Seiten müssen offline weiter laufen (die Probes hängen davon ab).
-- Adressleiste und Zurück-Knopf: im Fenster selbst zeichnen (mit `nexus-paint` und der Systemschrift) oder
-  minimal per Titelleiste und Tastatur? Spec §9: „minimal, mit Adressleiste, Zurück-Knopf und RAM-Anzeige“.
-- Links: Klick → Treffertest Punkt → Box → Element → `href`, URL auflösen, navigieren, Verlauf für Zurück.
-  Ein Treffertest existiert noch nicht.
-- `nexus-shot` mit URL statt Datei? Netzwerktests ohne Internet: lokaler Test-Server im Test oder nur
-  Einheitentests der Bausteine.
-- Budgets für Netzwerkseiten (Spec §6 nennt sie für lokale Seiten).
-
-**Aus M4 an M5 übergeben (Entscheidung R16):**
-- Das Fenster behandelt `ScaleFactorChanged` mit dem `Resized`-Handler, dadurch ist ein Relayout pro Bild
-  möglich. Das gehört in den Umbau der App in M5.
-- Die Größe der Deckkraft-Ebenen bei HiDPI ist nicht optimiert.
-- `mask-image` wird nicht unterstützt (MDN-Symbole als volle Flächen); später, nicht M5.
+**Bekannte Lücken aus M5 (im Blick behalten, nicht M6):** keine Formulare, kein Seiten-Cache, der Link-Treffertest
+läuft pro Mausbewegung über alle Boxen, die Leiste behält getippten Text, wenn ein Ladevorgang bei Fokus endet,
+`CursorLeft` ohne Behandlung.
 
 ## Danach (Spec §7)
 
