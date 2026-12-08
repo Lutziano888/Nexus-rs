@@ -27,12 +27,14 @@ mod input;
 
 use bar::{bar_hit, Bar, BarPart, BarView, BAR_HEIGHT};
 use field::{classify_key, FieldKey, TextField};
-use input::{bar_cursor, button_step, history_key, page_cursor, page_point, Step};
+use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, Step};
 
 const BACKGROUND: u32 = 0x00FF_FFFF;
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
 /// Shown when no thread can be started for a load.
 const NO_THREAD: &str = "Der Ladevorgang kann nicht gestartet werden.";
+/// Shown when a load thread panics.
+const LOAD_PANIC: &str = "Beim Laden ist ein interner Fehler aufgetreten.";
 
 /// Sent to the event loop by a load thread.
 enum UserEvent {
@@ -151,6 +153,13 @@ fn requested_url(target: &Target) -> Url {
     url.unwrap_or_else(|| Url::parse("about:blank").expect("constant URL"))
 }
 
+/// Runs `load` for `target`; a panic becomes a [`LoadError`], so that the session still gets a result and ends
+/// the pending load.
+fn guarded(target: &Target, load: impl FnOnce() -> Result<Loaded, LoadError>) -> Result<Loaded, LoadError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(load))
+        .unwrap_or_else(|_| Err(LoadError { url: requested_url(target).to_string(), message: LOAD_PANIC.to_owned() }))
+}
+
 /// The page's name in the title: a file's name, else the URL.
 fn page_name(url: &Url) -> String {
     let file = url.to_file_path().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
@@ -239,7 +248,7 @@ impl App {
         self.last_load = Some((generation, target.clone()));
         let (device, client, proxy) = (self.device, self.client.clone(), self.proxy.clone());
         let spawned = std::thread::Builder::new().name("load".into()).spawn(move || {
-            let result = load_target(&target, &device, &client);
+            let result = guarded(&target, || load_target(&target, &device, &client));
             // A closed event loop wants no page any more.
             let _ = proxy.send_event(UserEvent::Loaded { generation, result });
         });
@@ -461,9 +470,13 @@ impl App {
     }
 
     /// A key press: Alt+←/→ step through the history; Ctrl+L selects the address; otherwise the key edits the field
-    /// when that has the focus, else scrolls.
+    /// when that has the focus, else scrolls. Holding Enter or Alt+←/→ acts once.
     fn key(&mut self, event: &KeyEvent) {
-        if let Some(step) = history_key(&event.logical_key, self.modifiers.alt_key(), self.modifiers.control_key()) {
+        let (alt, ctrl) = (self.modifiers.alt_key(), self.modifiers.control_key());
+        if event.repeat && ignores_repeat(&event.logical_key, alt, ctrl) {
+            return;
+        }
+        if let Some(step) = history_key(&event.logical_key, alt, ctrl) {
             self.step(step);
             return;
         }
@@ -472,7 +485,7 @@ impl App {
             _ => None,
         };
         let text = event.text.as_ref().map(|t| t.as_str());
-        let typed = classify_key(self.modifiers.control_key(), self.modifiers.alt_key(), logical, text);
+        let typed = classify_key(ctrl, alt, logical, text);
         if typed == FieldKey::Shortcut('l') {
             self.focused = true;
             self.field.select_all();
@@ -776,5 +789,14 @@ mod tests {
         view.focused = false;
         view.loading = true;
         assert!(!same_list(&a, &bar.build(&view, 800.0, &mut fonts)));
+    }
+
+    #[test]
+    fn a_panicking_load_becomes_an_error() {
+        let target = Target::Url(Url::parse("https://x.test/a").unwrap());
+        let err = guarded(&target, || panic!("broken page")).err().unwrap();
+        assert_eq!(err, LoadError { url: "https://x.test/a".to_owned(), message: LOAD_PANIC.to_owned() });
+        let failed = LoadError { url: "u".to_owned(), message: "m".to_owned() };
+        assert_eq!(guarded(&target, || Err(failed.clone())).err(), Some(failed));
     }
 }

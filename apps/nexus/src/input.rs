@@ -25,6 +25,11 @@ pub fn history_key(key: &Key, alt: bool, ctrl: bool) -> Option<Step> {
     }
 }
 
+/// Whether the repeats of a held key are ignored: Enter and Alt+←/→ start one load, not one per repeat.
+pub fn ignores_repeat(key: &Key, alt: bool, ctrl: bool) -> bool {
+    matches!(key, Key::Named(NamedKey::Enter)) || history_key(key, alt, ctrl).is_some()
+}
+
 /// The step a click on `part` of the bar stands for: only an active button steps.
 pub fn button_step(part: BarPart, can_back: bool, can_forward: bool) -> Option<Step> {
     match part {
@@ -69,6 +74,20 @@ mod tests {
         assert_eq!(history_key(&right, false, true), None);
         assert_eq!(history_key(&Key::Named(NamedKey::ArrowUp), true, false), None);
         assert_eq!(history_key(&Key::Character("a".into()), true, false), None);
+    }
+
+    #[test]
+    fn held_enter_and_history_keys_act_once() {
+        let left = Key::Named(NamedKey::ArrowLeft);
+        assert!(ignores_repeat(&Key::Named(NamedKey::Enter), false, false));
+        assert!(ignores_repeat(&left, true, false));
+        assert!(ignores_repeat(&Key::Named(NamedKey::ArrowRight), true, false));
+        // Held arrows move the caret or scroll, held letters type, AltGr+arrow is no history key.
+        assert!(!ignores_repeat(&left, false, false));
+        assert!(!ignores_repeat(&left, true, true));
+        assert!(!ignores_repeat(&Key::Named(NamedKey::ArrowDown), true, false));
+        assert!(!ignores_repeat(&Key::Named(NamedKey::Backspace), false, false));
+        assert!(!ignores_repeat(&Key::Character("a".into()), false, false));
     }
 
     #[test]
