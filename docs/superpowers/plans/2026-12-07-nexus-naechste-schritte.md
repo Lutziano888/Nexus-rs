@@ -86,8 +86,10 @@ gehen aber über `//duckduckgo.com/l/?uddg=…` (Weiterleiter auf einem anderen 
    Alt+← oder Enter löst nur einen Schritt bzw. ein Laden aus.
 6. Mauszeiger: Hand über Links und aktiven Zurück-/Vor-Knöpfen, Textcursor über dem Feld, sonst Pfeil. Die Knöpfe
    sind grau ohne Eintrag, ein Klick darauf tut nichts. Ein Linkklick bei fokussiertem Feld nimmt dem Feld den
-   Fokus; die Leiste zeigt danach das Linkziel (der getippte Text ist weg, wie in Chrome). Ein Klick neben einen
-   Link nimmt nur den Fokus, der getippte Text bleibt stehen.
+   Fokus; die Leiste zeigt danach das Linkziel, sofern die Sitzung den Link annimmt (der getippte Text ist weg,
+   wie in Chrome); bei einem abgelehnten Link (`javascript:`, `mailto:`) verliert das Feld den Fokus trotzdem und
+   zeigt wieder die aktuelle Adresse. Ein Klick neben einen Link nimmt nur den Fokus, der getippte Text bleibt
+   stehen.
 7. Klick auf einen http-Link (braucht Netz): lädt die Zielseite.
 8. Mit Netz (Freigabe liegt vor): `example.com` lädt, die Titelleiste zeigt `Netz … ms`, der Ladestreifen ist
    sichtbar, die alte Seite lässt sich währenddessen scrollen. Strg+L und Tippen während eines langsamen Ladens:
@@ -181,3 +183,11 @@ Aus dem M5-Arbeitsordner und der Schlussprüfung übernommen, damit er gelöscht
   `App::loaded` und die Klick-/Maustasten-Verdrahtung sind ohne Test; Start mit 0×0 lässt `Device::DESKTOP`.
 - Fenster: Endet ein Laden zwischen Skalenwechsel und nächstem Bild, wird einmal mit alter Größe gesetzt.
 - Fenster: nach Anker-Scrollen (`follow()`) und Skalenwechsel kein `update_cursor`; `CursorLeft` ohne Behandlung.
+- Stylesheets: Inline-`<style>`-Blätter zählen zum Budget von 256; eine Seite mit ≥ 256 `<style>` vor ihren
+  `<link>`s verliert die späteren verlinkten Blätter (nur pathologische Seiten).
+- Stylesheets: Kein Test belegt, dass der Zähler `loads` im Budget nötig ist (dieselbe fehlende URL vielfach
+  verlinkt/importiert).
+- Prüfpunkt c.6: „die Leiste zeigt danach das Linkziel“ gilt nur für angenommene Links; bei einem abgelehnten Link
+  (z. B. `javascript:`, `mailto:`) verliert das Feld trotzdem den Fokus und zeigt wieder die aktuelle Adresse.
+- Laden: Veraltete Lade-Threads werden nie abgebrochen, ihr Ergebnis wird erst beim Eintreffen verworfen; schnelle
+  Zurück/Vor-Klicks starten daher mehrere überlappende Ladevorgänge.
