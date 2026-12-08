@@ -226,11 +226,12 @@ impl Layouter<'_> {
 
         let collapse_top = !bfc_root && e.border[0] == 0.0 && e.padding[0] == 0.0;
         let collapse_bottom = !bfc_root && height.is_none() && e.border[2] == 0.0 && e.padding[2] == 0.0;
-        let positioned = r.position != Position::Static;
+        let transformed = r.transformed;
+        let positioned = r.position != Position::Static || transformed;
         if positioned {
             let pw = clamp_len(w + e.padding[1] + e.padding[3]);
             let ph = definite.map(|h| clamp_len(h + e.padding[0] + e.padding[2]));
-            self.cbs.push((pw, ph));
+            self.cbs.push((pw, ph, transformed));
         }
         let children = std::mem::replace(&mut self.tree.get_mut(id).children, Children::Empty);
         let placed = match &children {

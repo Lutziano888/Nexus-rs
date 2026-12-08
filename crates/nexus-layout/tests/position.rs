@@ -227,3 +227,98 @@ fn other_transforms_are_ignored() {
     let l = lay("<div id=r style=\"width:10px;height:10px;transform:translate(10px) rotate(45deg)\"></div>");
     assert_eq!(rect(&l, "r").0, 0.0);
 }
+
+#[test]
+fn transformed_ancestor_is_a_cb() {
+    let l = lay("<div style=\"height:100px\"></div><div style=\"margin-left:50px;width:200px;height:100px;\
+                 transform:translateZ(0)\"><div id=a style=\"position:absolute;top:0;left:0;width:10px;height:10px\">\
+                 </div><div id=f style=\"position:fixed;right:0;bottom:0;width:10px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "a"), (50.0, 100.0, 10.0, 10.0));
+    assert_eq!(rect(&l, "f"), (240.0, 190.0, 10.0, 10.0));
+}
+
+#[test]
+fn ignored_transform_still_makes_a_cb() {
+    let l = lay("<div style=\"height:100px\"></div><div style=\"margin-left:50px;width:200px;height:100px;\
+                 transform:rotate(45deg)\"><div id=a style=\"position:absolute;top:0;left:0;width:10px;height:10px\">\
+                 </div></div>");
+    assert_eq!(rect(&l, "a"), (50.0, 100.0, 10.0, 10.0));
+}
+
+#[test]
+fn transformed_cb_is_the_moved_padding_box() {
+    let l = lay("<div style=\"margin-left:50px;width:200px;height:100px;transform:translate(10px,20px)\">\
+                 <div id=a style=\"position:absolute;top:0;left:0;width:10px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "a"), (60.0, 20.0, 10.0, 10.0));
+}
+
+#[test]
+fn fixed_without_transformed_ancestor_uses_viewport() {
+    let l = lay("<div style=\"position:relative;margin:30px;width:100px;height:100px\">\
+                 <div id=f style=\"position:fixed;left:0;top:0;width:10px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "f"), (0.0, 0.0, 10.0, 10.0));
+}
+
+#[test]
+fn untransformed_box_is_no_cb() {
+    let l = lay("<div style=\"margin:30px;transform:none\"><div id=a style=\"position:absolute;left:0;top:0\"></div></div>");
+    assert_eq!(rect(&l, "a").0, 0.0);
+    assert_eq!(rect(&l, "a").1, 0.0);
+}
+
+#[test]
+fn huge_translate_saturates_instead_of_vanishing() {
+    let l = lay("<div id=a style=\"width:10px;height:10px;transform:translateX(-3e38px) translateX(-3e38px)\"></div>");
+    let x = rect(&l, "a").0;
+    assert!(x.is_finite() && x < -1e6, "x = {x}");
+}
+
+fn cb200(inner: &str) -> String {
+    format!("<div style=\"position:relative;width:400px;height:200px\">{inner}</div>")
+}
+
+#[test]
+fn trailing_border_box_height() {
+    let l = lay(&cb200("<div id=a style=\"position:absolute;top:0;height:100px;padding:10px;border:5px solid;\
+                        box-sizing:border-box\"></div>"));
+    assert_eq!(rect(&l, "a").3, 100.0, "border box 100: content 100 - 30 of padding and border");
+}
+
+#[test]
+fn trailing_percent_min_height() {
+    let l = lay(&cb200("<div id=a style=\"position:absolute;top:0;height:10px;min-height:50%\"></div>"));
+    assert_eq!(rect(&l, "a").3, 100.0);
+}
+
+#[test]
+fn trailing_max_height() {
+    let l = lay(&cb200("<div id=a style=\"position:absolute;top:0;bottom:0;max-height:60px\"></div>"));
+    assert_eq!(rect(&l, "a").3, 60.0);
+}
+
+#[test]
+fn trailing_vertical_margins_with_top_and_bottom() {
+    let l = lay(&cb200("<div id=a style=\"position:absolute;top:10px;bottom:20px;margin:5px 0\"></div>"));
+    assert_eq!(rect(&l, "a").1, 15.0);
+    assert_eq!(rect(&l, "a").3, 160.0, "200 - 10 - 20 - 10 of margins");
+}
+
+#[test]
+fn trailing_bottom_alone_with_margin() {
+    let l = lay(&cb200("<div id=a style=\"position:absolute;bottom:10px;margin-bottom:5px;height:20px\"></div>"));
+    assert_eq!(rect(&l, "a").1, 165.0);
+}
+
+#[test]
+fn relative_child_percent_top_in_stretched_absolute() {
+    let l = lay(&cb200("<div style=\"position:absolute;top:0;bottom:0\">\
+                        <div id=c style=\"position:relative;top:50%;height:1px\"></div></div>"));
+    assert_eq!(rect(&l, "c").1, 100.0);
+}
+
+#[test]
+fn absolute_child_of_translated_relative_box() {
+    let l = lay("<div style=\"position:relative;width:100px;height:50px;transform:translateX(100%)\">\
+                 <div id=c style=\"position:absolute;right:0;width:10px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "c").0, 190.0);
+}

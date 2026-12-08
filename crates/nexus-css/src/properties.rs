@@ -681,8 +681,8 @@ fn parse_z_index<'i>(input: &mut Parser<'i>) -> Result<ZIndex, PErr> {
     input.expect_integer().map(ZIndex::Value).map_err(Into::into)
 }
 
-/// `transform`: only translations are kept, as a list of (x, y) pairs (z is ignored). A list with any other
-/// function is valid but has no effect (empty list), like `none`.
+/// `transform`: only translations are kept, as a list of (x, y) pairs (z is ignored). `none` is the empty list;
+/// a list with any other function is valid but has no effect (one zero translation: still not `none`).
 fn parse_transform<'i>(input: &mut Parser<'i>) -> Result<Vec<[LengthPercentage; 2]>, PErr> {
     if try_ident(input, "none") {
         return Ok(Vec::new());
@@ -732,7 +732,7 @@ fn parse_transform<'i>(input: &mut Parser<'i>) -> Result<Vec<[LengthPercentage; 
             break;
         }
     }
-    Ok(if only_translate { out } else { Vec::new() })
+    Ok(if only_translate { out } else { vec![[LengthPercentage::ZERO; 2]] })
 }
 
 fn parse_opacity<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {

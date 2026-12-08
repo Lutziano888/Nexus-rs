@@ -417,3 +417,31 @@ fn transform_translate_computes_to_x_and_y() {
     assert_eq!(translate_of("transform: scale(2)"), [LP::ZERO; 2]);
     assert_eq!(translate_of("transform: translate(1px,2px,3px)"), [LP::ZERO; 2], "invalid is dropped");
 }
+
+fn transformed_of(css: &str) -> bool {
+    let (d, m) = style("<p id=t></p>", &format!("p{{{css}}}"));
+    s(&d, &m, "t").reset.transformed
+}
+
+#[test]
+fn any_transform_but_none_is_transformed() {
+    assert!(transformed_of("transform: translateZ(0)"));
+    assert!(transformed_of("transform: rotate(1deg)"));
+    assert!(transformed_of("transform: translate(1px) scale(2)"));
+    assert!(!transformed_of("transform: none"));
+    assert!(!transformed_of("color: red"));
+    assert!(!transformed_of("transform: translate(1px,2px,3px)"), "invalid is dropped");
+}
+
+#[test]
+fn transformed_is_not_inherited_but_follows_inherit() {
+    let (d, m) = style("<div style=\"transform:rotate(1deg)\"><p id=t></p><p id=u style=\"transform:inherit\"></p></div>", "");
+    assert!(!s(&d, &m, "t").reset.transformed);
+    assert!(s(&d, &m, "u").reset.transformed);
+}
+
+#[test]
+fn huge_translate_sums_saturate() {
+    let t = translate_of("transform: translateX(-3e38px) translateX(-3e38px)");
+    assert_eq!(t[0].px.0, f32::MIN);
+}

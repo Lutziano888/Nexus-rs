@@ -9,14 +9,16 @@ use crate::tree::{BoxId, BoxKind, Rect};
 
 impl Layouter<'_> {
     /// Lays out out-of-flow box `id` against its containing block: the padding box of the nearest
-    /// positioned ancestor (the viewport for `fixed` or without one). `avail_w` is the width of its
+    /// positioned or transformed ancestor (for `fixed`: the nearest transformed one); else the viewport. `avail_w` is the width of its
     /// parent, the space it shrinks into without `left` and `right`.
     pub(crate) fn layout_out_of_flow(&mut self, id: BoxId, avail_w: f32) {
         let r = &self.tree.get(id).style.reset;
-        let (cb_w, cb_h) = match self.cbs.last() {
-            Some(&cb) if r.position != Position::Fixed => cb,
-            _ => (self.vw, Some(self.vh)),
+        let cb = if r.position == Position::Fixed {
+            self.cbs.iter().rev().find(|c| c.2)
+        } else {
+            self.cbs.last()
         };
+        let (cb_w, cb_h) = cb.map_or((self.vw, Some(self.vh)), |&(w, h, _)| (w, h));
         let left = size(r.inset[3], Some(cb_w));
         let right = size(r.inset[1], Some(cb_w));
         let fit = match (left, right) {

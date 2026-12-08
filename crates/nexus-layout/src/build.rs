@@ -458,7 +458,6 @@ fn decorated(style: &ComputedStyle) -> bool {
         || r.margin.iter().any(|m| matches!(m, SizeC::Lp(lp) if nonzero(lp)))
 }
 
-/// The next thing `frame` visits.
 /// A `details` element without `open`.
 fn closed_details(doc: &Document, n: NodeId) -> bool {
     doc.local_name(n) == Some("details") && doc.attr(n, "open").is_none()
@@ -480,6 +479,7 @@ fn first_child(doc: &Document, n: NodeId) -> Option<NodeId> {
     None
 }
 
+/// The next thing `frame` visits.
 fn advance<'a>(frame: &mut Frame<'a>, doc: &Document, styles: &'a StyleMap) -> Step<'a> {
     loop {
         match std::mem::replace(&mut frame.next, Next::Done) {

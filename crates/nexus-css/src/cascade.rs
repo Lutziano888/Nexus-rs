@@ -1071,13 +1071,19 @@ fn set_value(
             let (mut x, mut y) = (LP::ZERO, LP::ZERO);
             for [tx, ty] in v {
                 let (tx, ty) = (lp(tx), lp(ty));
-                x = LP { px: F32(x.px.0 + tx.px.0), pct: F32(x.pct.0 + tx.pct.0) };
-                y = LP { px: F32(y.px.0 + ty.px.0), pct: F32(y.pct.0 + ty.pct.0) };
+                x = LP { px: F32(saturate(x.px.0 + tx.px.0)), pct: F32(saturate(x.pct.0 + tx.pct.0)) };
+                y = LP { px: F32(saturate(y.px.0 + ty.px.0)), pct: F32(saturate(y.pct.0 + ty.pct.0)) };
             }
             reset.translate = [x, y];
+            reset.transformed = !v.is_empty();
         }
         P::CssWide(..) | P::Unparsed(..) | P::Custom(..) => {}
     }
+}
+
+/// Infinity becomes the largest finite value of its sign, NaN becomes 0 (a sum of huge lengths must not vanish).
+fn saturate(v: f32) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(f32::MIN, f32::MAX) }
 }
 
 /// Copies one longhand's computed value from `(si, sr)` to `(di, dr)` (for `inherit`/`initial`).
@@ -1149,6 +1155,9 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::VerticalAlign => dr.vertical_align = sr.vertical_align,
         L::TextDecorationLine => dr.text_decoration_line = sr.text_decoration_line,
         L::Content => dr.content = sr.content.clone(),
-        L::Transform => dr.translate = sr.translate,
+        L::Transform => {
+            dr.translate = sr.translate;
+            dr.transformed = sr.transformed;
+        }
     }
 }

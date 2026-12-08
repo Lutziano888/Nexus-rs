@@ -105,6 +105,9 @@ pub struct ResetStyle {
     pub content: ContentC,
     /// `transform: translate…` as (x, y); other transforms are not applied.
     pub translate: [LP; 2],
+    /// `transform` is not `none` (even if it has no visible effect here): a containing block for
+    /// absolute and fixed descendants.
+    pub transformed: bool,
 }
 
 /// Font sizes for the keywords xx-small … xxx-large.
@@ -170,6 +173,7 @@ impl ResetStyle {
             text_decoration_line: 0,
             content: ContentC::Normal,
             translate: [LP::ZERO; 2],
+            transformed: false,
         }
     }
 }

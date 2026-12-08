@@ -42,8 +42,9 @@ pub(crate) struct Layouter<'t> {
     pub(crate) vh: f32,
     /// Min- and max-content widths of content boxes, filled during this run.
     pub(crate) memo: HashMap<BoxId, (f32, f32)>,
-    /// Padding box width and definite height of the positioned boxes being laid out, innermost last.
-    pub(crate) cbs: Vec<(f32, Option<f32>)>,
+    /// Padding box width, definite height and whether the box is transformed, of the positioned or transformed
+    /// boxes being laid out, innermost last. Transformed boxes are containing blocks for `fixed` too.
+    pub(crate) cbs: Vec<(f32, Option<f32>, bool)>,
 }
 
 impl Layouter<'_> {
@@ -57,11 +58,12 @@ impl Layouter<'_> {
     }
 
     /// Adds each parent's content box origin and relative offsets, parents first, and places out-of-flow
-    /// boxes against their containing block `cb` (absolute padding box), which the stack carries along.
+    /// boxes against their containing block `cb` (absolute padding box; `fixed_cb` for `fixed` boxes: the viewport
+    /// or a transformed ancestor's padding box), which the stack carries along.
     fn absolutize(&mut self, root: BoxId) {
         let initial = Rect { x: 0.0, y: 0.0, width: self.vw, height: self.vh };
-        let mut stack = vec![(root, 0.0f32, 0.0f32, self.vw, Some(self.vh), initial)];
-        while let Some((id, ox, oy, cb_w, cb_h, cb)) = stack.pop() {
+        let mut stack = vec![(root, 0.0f32, 0.0f32, self.vw, Some(self.vh), initial, initial)];
+        while let Some((id, ox, oy, cb_w, cb_h, cb, fixed_cb)) = stack.pop() {
             let b = self.tree.get_mut(id);
             let (dx, dy) = relative_offset(b, cb_w, cb_h);
             b.geo.x = clamp_len(b.geo.x + ox + dx);
@@ -72,7 +74,7 @@ impl Layouter<'_> {
             if out_of_flow {
                 let r = &b.style.reset;
                 definite |= r.height != SizeC::Auto || (r.inset[0] != SizeC::Auto && r.inset[2] != SizeC::Auto);
-                self.place_out_of_flow(id, if fixed { initial } else { cb });
+                self.place_out_of_flow(id, if fixed { fixed_cb } else { cb });
             }
             let b = self.tree.get_mut(id);
             if matches!(b.level, Level::Block | Level::Atomic | Level::Float | Level::OutOfFlow) {
@@ -87,19 +89,21 @@ impl Layouter<'_> {
             let b = self.tree.get(id);
             let content = b.geo.content_box();
             let definite = definite.then_some(content.height);
-            let cb = if b.style.reset.position == Position::Static {
-                cb
+            let transformed = b.style.reset.transformed;
+            let (cb, fixed_cb) = if b.style.reset.position == Position::Static && !transformed {
+                (cb, fixed_cb)
             } else {
                 let [bt, br, bb, bl] = b.geo.border;
                 let bx = b.geo.border_box();
-                Rect {
+                let padding_box = Rect {
                     x: bx.x + bl,
                     y: bx.y + bt,
                     width: clamp_len(bx.width - bl - br),
                     height: clamp_len(bx.height - bt - bb),
-                }
+                };
+                (padding_box, if transformed { padding_box } else { fixed_cb })
             };
-            let child = |k: BoxId| (k, content.x, content.y, content.width, definite, cb);
+            let child = |k: BoxId| (k, content.x, content.y, content.width, definite, cb, fixed_cb);
             match &b.children {
                 Children::Empty => {}
                 Children::Blocks(list) => stack.extend(list.iter().map(|&k| child(k))),
