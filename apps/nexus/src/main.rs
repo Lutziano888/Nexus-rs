@@ -114,7 +114,7 @@ fn in_bar(y: f64, scale: f32) -> bool {
 
 /// The page viewport in CSS px for a window of `width` × `height` device px: everything below the bar.
 fn page_device(width: u32, height: u32, scale: f32) -> Device {
-    Device { width: width as f32 / scale, height: height.saturating_sub(bar_px(scale)) as f32 / scale }
+    Device { width: width as f32 / scale, height: height.saturating_sub(bar_px(scale)) as f32 / scale, scale }
 }
 
 /// The page viewport for a window of `width` × `height` device px at `scale` if it differs from `current`; `None`
@@ -704,12 +704,13 @@ mod tests {
 
     #[test]
     fn page_viewport_lies_below_the_bar() {
-        assert_eq!(page_device(1280, 800, 1.0), Device { width: 1280.0, height: 760.0 });
-        assert_eq!(page_device(1600, 1000, 1.25), Device { width: 1280.0, height: 760.0 });
+        assert_eq!(page_device(1280, 800, 1.0), Device { width: 1280.0, height: 760.0, scale: 1.0 });
+        assert_eq!(page_device(1600, 1000, 1.25), Device { width: 1280.0, height: 760.0, scale: 1.25 });
+        assert_eq!(page_device(1600, 1000, 1.25).scale, 1.25);
         // At 1.1 the bar is 44 device px: (800 − 44) / 1.1 CSS px.
-        assert_eq!(page_device(1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 756.0 / 1.1 });
+        assert_eq!(page_device(1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 756.0 / 1.1, scale: 1.1 });
         // A window lower than the bar leaves no page.
-        assert_eq!(page_device(800, 30, 1.0), Device { width: 800.0, height: 0.0 });
+        assert_eq!(page_device(800, 30, 1.0), Device { width: 800.0, height: 0.0, scale: 1.0 });
     }
 
     #[test]
@@ -718,14 +719,16 @@ mod tests {
         assert_eq!(new_viewport(current, 1280, 800, 1.0), None);
         assert_eq!(new_viewport(current, 0, 0, 1.0), None);
         assert_eq!(new_viewport(current, 1280, 0, 1.0), None);
-        assert_eq!(new_viewport(current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 860.0 }));
-        // Moving to a 125% monitor: winit keeps the logical size, so once the new physical size is there the CSS
-        // viewport is the same and nothing is laid out again.
-        assert_eq!(new_viewport(current, 1600, 1000, 1.25), None);
+        assert_eq!(new_viewport(current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 860.0, scale: 1.0 }));
+        // Moving to a 125% monitor: winit keeps the logical size, so the CSS viewport stays the same, but the scale
+        // is new (`resolution` queries): a real change. Once it is known, the same size is no change any more.
+        let moved = new_viewport(current, 1600, 1000, 1.25).expect("scale changed");
+        assert_eq!((moved.width, moved.height, moved.scale), (1280.0, 760.0, 1.25));
+        assert_eq!(new_viewport(moved, 1600, 1000, 1.25), None);
         // Inside `ScaleFactorChanged` the size is still the old one: that would be a different (wrong) width.
         assert_eq!(new_viewport(current, 1280, 800, 1.25).map(|d| d.width), Some(1024.0));
         // A scale change without a new physical size (no `Resized` follows) is a real change, synced by the frame.
-        assert_eq!(new_viewport(current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 360.0 }));
+        assert_eq!(new_viewport(current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 360.0, scale: 2.0 }));
     }
 
     #[test]

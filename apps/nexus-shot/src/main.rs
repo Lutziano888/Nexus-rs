@@ -158,15 +158,15 @@ fn is_url(arg: &str) -> bool {
 }
 
 /// Loads `arg`: an `http(s)` URL over the network, anything else as a file.
-fn open(arg: &str) -> Result<(Page, &'static str), String> {
+fn open(arg: &str, device: &Device) -> Result<(Page, &'static str), String> {
     if is_url(arg) {
         let mut url = Url::parse(arg).map_err(|e| format!("invalid URL {arg}: {e}"))?;
         url.set_fragment(None);
-        let loaded = load_target(&Target::Url(url), &Device::DESKTOP, &Client::new())
+        let loaded = load_target(&Target::Url(url), device, &Client::new())
             .map_err(|e| format!("{} ({})", e.message, e.url))?;
         return Ok((loaded.page, loaded.encoding));
     }
-    let opened = open_file(Path::new(arg), &Device::DESKTOP)?;
+    let opened = open_file(Path::new(arg), device)?;
     Ok((opened.page, opened.encoding))
 }
 
@@ -174,7 +174,7 @@ fn run(start: Instant) -> Result<(), String> {
     // The font scan runs in the background while the page loads.
     let mut fonts = Fonts::system();
     let args = parse_args()?;
-    let (mut page, encoding) = open(&args.path)?;
+    let (mut page, encoding) = open(&args.path, &Device { scale: args.scale, ..Device::DESKTOP })?;
 
     let t = Instant::now();
     fonts.ready();

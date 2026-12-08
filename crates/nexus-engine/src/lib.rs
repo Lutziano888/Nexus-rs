@@ -189,13 +189,13 @@ impl Page {
         self.timings.paint_ms = ms_since(t);
     }
 
-    /// Adapts the page to a new window size. A different width recomputes the styles (`@media`,
+    /// Adapts the page to a new window size. A different width or scale factor recomputes the styles (`@media`,
     /// `vw`) from the stored sheets, lays out and paints again and returns true. A different
     /// height only updates the stored height: no new layout, the result is false.
     pub fn resize(&mut self, device: &Device, fonts: &mut Fonts) -> bool {
-        let width_changed = device.width != self.device.width;
+        let restyle = device.width != self.device.width || device.scale != self.device.scale;
         self.viewport = (device.width, device.height);
-        if !width_changed {
+        if !restyle {
             self.device.height = device.height;
             return false;
         }

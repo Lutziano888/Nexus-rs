@@ -77,7 +77,7 @@ pub fn lay(html: &str, w: f32, h: f32) -> (Document, BoxTree, Fonts) {
         .map(|n| doc.text_content(n))
         .collect();
     let author = parse_stylesheet(&css, Origin::Author);
-    let styles = compute_styles(&doc, &[ua_stylesheet(), &author], &Device { width: w, height: h });
+    let styles = compute_styles(&doc, &[ua_stylesheet(), &author], &Device { width: w, height: h, scale: 1.0 });
     let mut fonts = fonts();
     let mut tree = build_box_tree(&doc, &styles, &mut fonts);
     layout(&mut tree, w, h);

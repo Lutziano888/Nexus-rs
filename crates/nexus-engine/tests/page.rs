@@ -266,11 +266,11 @@ fn resize_relayouts_on_width_change_only() {
     let mut page = Page::load(html.as_bytes(), None, None, &NoLoader, &Device::DESKTOP);
     page.layout(&mut fonts);
     assert_eq!(page.layout_count, 1);
-    assert!(!page.resize(&Device { width: 1280.0, height: 600.0 }, &mut fonts));
+    assert!(!page.resize(&Device { width: 1280.0, height: 600.0, scale: 1.0 }, &mut fonts));
     assert_eq!(page.layout_count, 1);
     assert_eq!(page.viewport, (1280.0, 600.0));
     assert_eq!(page.device.height, 600.0);
-    assert!(page.resize(&Device { width: 400.0, height: 600.0 }, &mut fonts));
+    assert!(page.resize(&Device { width: 400.0, height: 600.0, scale: 1.0 }, &mut fonts));
     assert_eq!(page.layout_count, 2);
     assert!(page.display.is_some());
     let d = &page.doc;
@@ -467,4 +467,15 @@ fn media_failing_and_cyclic_imports_are_not_prefetched() {
         ]
     );
     assert_eq!(page.stylesheets.len(), 2);
+}
+
+#[test]
+fn resize_with_another_scale_restyles() {
+    let mut fonts = test_fonts();
+    let html = "<style>@media (min-resolution:2dppx){p{color:red}}</style><p id=t>x";
+    let mut page = Page::load(html.as_bytes(), None, None, &NoLoader, &Device::DESKTOP);
+    page.layout(&mut fonts);
+    assert_eq!(color(&page, "t"), Rgba::BLACK);
+    assert!(page.resize(&Device { scale: 2.0, ..Device::DESKTOP }, &mut fonts));
+    assert_eq!(color(&page, "t"), RED);
 }

@@ -11,10 +11,12 @@ use crate::values::{err, PErr};
 pub struct Device {
     pub width: f32,
     pub height: f32,
+    /// Device pixels per CSS pixel (`resolution`, `-webkit-device-pixel-ratio`).
+    pub scale: f32,
 }
 
 impl Device {
-    pub const DESKTOP: Device = Device { width: 1280.0, height: 800.0 };
+    pub const DESKTOP: Device = Device { width: 1280.0, height: 800.0, scale: 1.0 };
 }
 
 /// Default font size used for `em` in media queries.
@@ -166,8 +168,8 @@ fn device_number(name: &str, d: &Device) -> Option<(f32, fn(&MValue) -> Option<f
         "width" | "device-width" => (d.width, len),
         "height" | "device-height" => (d.height, len),
         "aspect-ratio" | "device-aspect-ratio" => (d.width / d.height, ratio),
-        "resolution" => (1.0, res),
-        "-webkit-device-pixel-ratio" | "device-pixel-ratio" => (1.0, num),
+        "resolution" => (d.scale, res),
+        "-webkit-device-pixel-ratio" | "device-pixel-ratio" => (d.scale, num),
         "color" => (8.0, num),
         "monochrome" | "grid" | "color-index" => (0.0, num),
         _ => return None,
@@ -509,5 +511,22 @@ fn supports_in_parens<'i>(input: &mut Parser<'i>) -> Result<bool, PErr> {
             Ok(false)
         }
         _ => Err(err(input)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matches(query: &str, scale: f32) -> bool {
+        parse_media_query_list(query).evaluate(&Device { scale, ..Device::DESKTOP })
+    }
+
+    #[test]
+    fn resolution_follows_the_scale() {
+        assert!(!matches("(min-resolution: 2dppx)", 1.0));
+        assert!(matches("(min-resolution: 2dppx)", 2.0));
+        assert!(matches("(-webkit-min-device-pixel-ratio: 1.5)", 2.0));
+        assert!(!matches("(-webkit-min-device-pixel-ratio: 1.5)", 1.0));
     }
 }
