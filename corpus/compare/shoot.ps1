@@ -20,7 +20,7 @@ if (-not (Test-Path $ChromeExe)) { Write-Error "Chrome not found: $ChromeExe"; e
 if (-not (Test-Path $nexus)) { Write-Error "missing $nexus (cargo build --release -p nexus-shot)"; exit 2 }
 if (-not $Pages) {
     $Pages = @(Get-ChildItem $corpus -Directory | Where-Object {
-        $_.Name -ne 'probe' -and (Test-Path (Join-Path $_.FullName 'index.html')) } | ForEach-Object { $_.Name })
+        $_.Name -notin 'probe', 'shots', 'compare' -and (Test-Path (Join-Path $_.FullName 'index.html')) } | ForEach-Object { $_.Name })
 }
 New-Item -ItemType Directory -Force $shots | Out-Null
 Add-Type -AssemblyName System.Drawing
