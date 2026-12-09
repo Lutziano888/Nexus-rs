@@ -198,15 +198,6 @@ fn fit(frame: &mut Option<Frame>, width: u32, height: u32, scale: f32) -> bool {
     }
 }
 
-/// The stronger of two page updates: `Relayout` beats `Repaint` beats `None`.
-fn stronger(a: Update, b: Update) -> Update {
-    match (a, b) {
-        (Update::Relayout, _) | (_, Update::Relayout) => Update::Relayout,
-        (Update::Repaint, _) | (_, Update::Repaint) => Update::Repaint,
-        _ => Update::None,
-    }
-}
-
 /// An event of the image service for the page `generation` shown in `shown`: a header goes to the page and raises
 /// `pending` (applied once before the next frame), a bitmap goes into `bitmaps` and makes the frame paint in full.
 /// Events of other generations change nothing. True if the window must draw again.
@@ -220,7 +211,7 @@ fn apply_image_event(
     match event {
         ImageEvent::Probed { generation: g, key, probe } if g == generation => {
             let update = shown.page.image_probed(&key, probe);
-            *pending = stronger(*pending, update);
+            *pending = pending.max(update);
             update != Update::None
         }
         ImageEvent::Decoded { generation: g, key, bitmap } if g == generation => {

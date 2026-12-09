@@ -5,7 +5,8 @@
 //! stylesheets and images are loaded from there and `content-type.txt` is honored.
 //!
 //! After the first frame (`first_paint_ms`) it waits for the images of the first screen and the ones not
-//! `loading=lazy`, lays out again and renders the frame that `--png` writes with them.
+//! `loading=lazy`, lays out again and renders the frame that `--png` writes with them. It reads the headers of all
+//! of them but decodes only those painted in the frame, so on image-heavy pages the decoded cache keeps them all.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -234,13 +235,7 @@ impl Waiter {
     fn wait(&mut self, page: &mut Page, decoded: &mut DecodedCache, mut pending: HashSet<Arc<str>>) -> Update {
         let t = Instant::now();
         let mut update = Update::None;
-        let mut note = |page: &mut Page, key: &str, probe: Probe| {
-            update = match (update, page.image_probed(key, probe)) {
-                (Update::Relayout, _) | (_, Update::Relayout) => Update::Relayout,
-                (Update::Repaint, _) | (_, Update::Repaint) => Update::Repaint,
-                _ => Update::None,
-            };
-        };
+        let mut note = |page: &mut Page, key: &str, probe: Probe| update = update.max(page.image_probed(key, probe));
         while !pending.is_empty() {
             let Ok(event) = self.rx.recv_timeout(IMAGE_WAIT) else {
                 for key in pending.drain() {
@@ -271,8 +266,10 @@ impl Waiter {
 
 /// Waits for the images of the first screen at `scroll` (and those not `lazy`) from `source`: in up to
 /// [`IMAGE_ROUNDS`] rounds it requests what the page wants, waits for the headers, lays out or paints again,
-/// decodes at the painted size for `scale` and waits for the bitmaps.
-fn load_images(page: &mut Page, fonts: &mut Fonts, source: ImageSource, scroll: f32, scale: f32) -> LoadedImages {
+/// decodes the images painted in the frame (`view` CSS px from `scroll` down) at their size for `scale` and waits
+/// for the bitmaps.
+fn load_images(page: &mut Page, fonts: &mut Fonts, source: ImageSource, scroll: f32, view: f32, scale: f32)
+    -> LoadedImages {
     let (tx, rx) = channel();
     // `notify` runs under the service lock: it only sends.
     let service = ImageService::new(Box::new(move |e| {
@@ -292,7 +289,7 @@ fn load_images(page: &mut Page, fonts: &mut Fonts, source: ImageSource, scroll: 
         apply(page, fonts, update);
 
         let mut wanted = HashSet::new();
-        for (key, w, h) in page.wanted_sizes(scale) {
+        for (key, w, h) in page.wanted_sizes_in(scale, scroll, scroll + view) {
             if decoded.size_of(&key) != Some((w, h)) && !waiter.given_up.contains(&key) {
                 service.decode(GENERATION, key.clone(), w, h);
                 wanted.insert(key);
@@ -322,7 +319,8 @@ fn run(start: Instant) -> Result<(), String> {
     page.layout(&mut fonts);
     page.paint(&fonts);
 
-    let (w, h) = ((1280.0 * args.scale).round() as u32, (800.0 * args.scale).round() as u32);
+    let view = Device::DESKTOP;
+    let (w, h) = ((view.width * args.scale).round() as u32, (view.height * args.scale).round() as u32);
     let mut frame = Frame::new(w, h, args.scale).ok_or_else(|| format!("cannot allocate a {w}x{h} frame"))?;
     let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
     let (mut items, mut placed, mut raster_ms) = (0, 0, 0.0);
@@ -338,7 +336,7 @@ fn run(start: Instant) -> Result<(), String> {
     let t = page.timings;
 
     let source = source.unwrap_or_else(|| file_images(Path::new(&args.path)));
-    let images = load_images(&mut page, &mut fonts, source, args.scroll, args.scale);
+    let images = load_images(&mut page, &mut fonts, source, args.scroll, view.height, args.scale);
     if let Some(png) = &args.png {
         // The frame with the images (and the layout they gave).
         if let Some(list) = &page.display {
@@ -363,7 +361,8 @@ fn run(start: Instant) -> Result<(), String> {
         print_rects(&page);
     }
     if args.images {
-        for url in &images.urls {
+        // A `data:` URL needs no download (and can be very long).
+        for url in images.urls.iter().filter(|u| !u.starts_with("data:")) {
             println!("image {url}");
         }
     }

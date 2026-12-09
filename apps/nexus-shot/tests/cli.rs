@@ -313,3 +313,51 @@ fn file_without_images_has_zero_image_stats() {
     let s = stdout(&run(&[f.to_str().unwrap()]));
     assert!(s.contains(" images=0/0/0 image_ms="), "{s}");
 }
+
+/// A server with `html` at `/` and the 40 x 30 PNG at `/a.png` and `/b.png`.
+fn two_image_server(html: &'static str) -> nexus_net::TestServer {
+    use nexus_net::{Reply, TestServer};
+    let png = png_bytes([200, 30, 30, 255]);
+    TestServer::start(move |req| match req.path.as_str() {
+        "/a.png" | "/b.png" => Reply::Normal {
+            status: 200,
+            headers: vec![("content-type".to_string(), "image/png".to_string())],
+            body: png.clone(),
+        },
+        _ => Reply::Normal {
+            status: 200,
+            headers: vec![("content-type".to_string(), "text/html".to_string())],
+            body: html.as_bytes().to_vec(),
+        },
+    })
+}
+
+#[test]
+fn only_images_the_png_can_show_are_decoded() {
+    // `b` is not lazy, so it is fetched and its header read, but it lies 5000 px below the first screen.
+    let server = two_image_server("<img src=/a.png><div style=\"height:5000px\"></div><img src=/b.png>");
+    let out = run(&[server.url("/").as_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    let stats = stats_line(&s);
+    assert!(stats.contains(" images=2/2/0 "), "{stats}");
+    // Only `a` is decoded: 40 x 30 RGBA are 4800 bytes, 4 KiB (both would be 9 KiB).
+    assert!(stats.ends_with(" image_kb=4"), "{stats}");
+    // Scrolled down to `b`, only `b` is decoded.
+    let out = run(&[server.url("/").as_str(), "--scroll", "4900"]);
+    let s = stdout(&out);
+    assert!(stats_line(&s).ends_with(" image_kb=4"), "{s}");
+}
+
+#[test]
+fn images_option_skips_data_urls() {
+    let png: String = png_bytes([0, 0, 255, 255]).iter().map(|b| format!("%{b:02X}")).collect();
+    let html = format!("<img src=\"data:image/png,{png}\"><img src=/a.png>");
+    let server = image_server(Box::leak(html.into_boxed_str()), 200);
+    let out = run(&[server.url("/").as_str(), "--images"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    assert!(stats_line(&s).contains(" images=2/2/0 "), "{s}");
+    let listed: Vec<&str> = s.lines().filter(|l| l.starts_with("image ")).collect();
+    assert_eq!(listed, [format!("image {}", server.url("/a.png"))], "{s}");
+}

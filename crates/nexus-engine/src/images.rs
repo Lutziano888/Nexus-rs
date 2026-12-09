@@ -39,7 +39,8 @@ pub enum Update {
 }
 
 impl Update {
-    fn max(self, other: Update) -> Update {
+    /// The stronger of the two: `Relayout` beats `Repaint` beats `None`.
+    pub fn max(self, other: Update) -> Update {
         let rank = |u: Update| match u {
             Update::None => 0,
             Update::Repaint => 1,

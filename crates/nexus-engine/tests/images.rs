@@ -197,3 +197,13 @@ fn srcset_follows_the_scale() {
     assert!(p.resize(&Device { scale: 2.0, ..Device::DESKTOP }, &mut fonts));
     assert_eq!(keys(&p.image_requests(0.0)), ["https://h/b.png"]);
 }
+
+#[test]
+fn update_max_is_the_stronger() {
+    use Update::*;
+    for (a, b, want) in [(None, None, None), (None, Repaint, Repaint), (Repaint, None, Repaint),
+        (Repaint, Relayout, Relayout), (Relayout, None, Relayout), (Relayout, Repaint, Relayout)]
+    {
+        assert_eq!(a.max(b), want, "{a:?} {b:?}");
+    }
+}
