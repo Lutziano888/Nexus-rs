@@ -328,3 +328,41 @@ Bekannte Lücken (M6a):
 
 Abnahme durch den Nutzer (2026-12-08): passt (Design `docs/superpowers/specs/2026-12-08-nexus-m6a-position-design.md`
 §7, Liste in `docs/superpowers/plans/2026-12-07-nexus-naechste-schritte.md`, Schritt 1 d).
+
+## M7a – Floats, `fixed`/`sticky`
+
+Messung: Windows (Release), 2026-12-09 · Commits `b1cdafd..6646dc4` (Design
+`docs/superpowers/specs/2026-12-09-nexus-m7a-floats-position-design.md`, Plan
+`docs/superpowers/plans/2026-12-09-nexus-m7a-floats-position.md`). `float` und `clear`, Block-Formatierungskontexte
+(umschließen Floats, weichen Floats aus), Text fließt um Floats, `fixed` und `sticky` bleiben beim Scrollen stehen
+bzw. kleben (Deckebene), `position: relative` an Inline-Elementen.
+
+Abnahme (automatisch):
+- `cargo test --workspace --no-fail-fast`: alle Tests grün (unter Windows läuft auch
+  `existing_relative_path_on_the_command_line_opens_the_file`).
+- `powershell -File corpus/probe/paint.ps1`: **regions within tolerance: 29 of 29**.
+- `powershell -File corpus/probe/compare.ps1`: vorher **67 of 68**, nachher **within 1px: 74 of 75**. Die sieben
+  neuen Ids aus `flow.html` (`float-left`, `float-right`, `float-text`, `float-clear`, `float-bfc`,
+  `float-contain`, `rel-inline`) liegen alle innerhalb 1 px. Daneben bleibt nur `cb-line` (Nexus 8 7008 1264 23,
+  Chrome 8 7008 1264 20, seit M3).
+- Cloud (Linux, Release): `nexus-shot --bench-scroll` auf `news` (fixe und klebende Boxen): `median_ms` 0,6–0,7,
+  `max_ms` ≈ 1,1. `first_paint_ms` (Windows, `shoot.ps1`): blog 91, blog-post 92, hackernews 82, mdn 192, news 149.
+- `shoot.ps1` hielt seinen eigenen Ordner `corpus/shots` für eine Seite und brach nach den sechs Seiten ab; behoben
+  in `6646dc4` (überspringt `probe`, `shots`, `compare`).
+
+Abnahme im Fenster (Nutzer, 2026-12-09): passt.
+- `de.wikipedia.org/wiki/Rust_(Programmiersprache)`: Infobox rechts, Text daneben und darunter über die volle Breite.
+- `www.wikipedia.org`: die zehn Sprachen im Kreis um den Globus.
+- `www.tagesschau.de`: sieht gut aus; das Menü der klebenden Kopfzeile liegt über den Bildern (siehe Lücken).
+
+Bekannte Lücken (M7a):
+- Die Deckebene liegt immer über der Seite (kein `z-index` zwischen Seite und `fixed`/`sticky`, M7b). Auf `news`
+  zeigt die klebende Kopfzeile ihr überlaufendes Menü über dem Aufmacher; Ursache ist das fehlende
+  `overflow: hidden` (M7b).
+- `sticky` bezieht sich nur auf das Fenster (kein eigener Scroll-Container, M7b).
+- Ein Float mitten im Absatz steht erst ab der nächsten Zeile (Browser: oben in der aktuellen, wenn es passt).
+- `<br clear>` fehlt (kommt im Korpus nicht vor). Mehr als 1 000 Floats pro Formatierungskontext werden nicht mehr
+  getrackt (stehen oben an ihrer Seite).
+- Die Lage eines Blocks im Float-Kontext wird vor dem Layout geschätzt; bei zusammenfallenden Rändern, die erst
+  spätere Geschwister bestimmen, stimmt der Bezug zu Floats außerhalb des Elternelements nur auf einen Rand genau.
+- Seitenkopf und Tabs von Wikipedia stehen untereinander (Flexbox, M8); Infobox-Tabelle ohne Tabellenlayout (M7b).
