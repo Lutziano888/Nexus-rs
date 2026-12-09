@@ -6,6 +6,7 @@ mod build;
 mod dump;
 mod float;
 mod inline;
+mod layer;
 mod layout;
 mod marker;
 mod position;
@@ -13,6 +14,7 @@ mod text;
 mod tree;
 
 pub use build::{build_box_tree, build_box_tree_with};
+pub use layer::Anchor;
 pub use layout::layout;
 pub use tree::{
     BoxId, BoxKind, BoxTree, Children, FragKind, Fragment, Geometry, InlineBox, ImageState, ImageStates, InlineContent, InlineItem, ItemKind, LayoutBox,

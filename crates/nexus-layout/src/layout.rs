@@ -9,6 +9,7 @@ use nexus_css::{Position, SizeC, LP};
 
 use crate::block::size;
 use crate::float::Exclusions;
+use crate::layer::Anchor;
 use crate::text::clamp_len;
 use crate::tree::{BoxId, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect};
 
@@ -65,6 +66,7 @@ impl Layouter<'_> {
         g.x = g.margin[3];
         g.y = g.margin[0];
         self.absolutize(root);
+        self.set_anchors(root);
     }
 
     /// Adds each parent's content box origin and relative offsets, parents first, and places out-of-flow
@@ -143,6 +145,52 @@ impl Layouter<'_> {
 }
 
 impl Layouter<'_> {
+    /// Gives the `fixed` boxes and the `sticky` boxes with `top` or `bottom` their [`Anchor`], once the page is laid
+    /// out (absolute coordinates). Boxes inside an anchored box belong to it; a `fixed` box inside a transformed box
+    /// is positioned against that one and scrolls with the page.
+    fn set_anchors(&mut self, root: BoxId) {
+        let vh = self.vh;
+        // (box, its parent, inside an anchored box, inside a transformed box)
+        let mut stack = vec![(root, None::<BoxId>, false, false)];
+        while let Some((id, parent, anchored, transformed)) = stack.pop() {
+            let b = self.tree.get(id);
+            let r = &b.style.reset;
+            let mut anchor = None;
+            if !anchored && matches!(b.level, Level::Block | Level::Atomic | Level::Float | Level::OutOfFlow) {
+                anchor = match r.position {
+                    Position::Fixed if !transformed => Some(Anchor::Fixed),
+                    Position::Sticky => {
+                        let top = size(r.inset[0], Some(vh)).map(clamp_len);
+                        let bottom = size(r.inset[2], Some(vh)).map(clamp_len);
+                        parent.filter(|_| top.is_some() || bottom.is_some()).map(|p| Anchor::Sticky {
+                            top,
+                            bottom,
+                            flow: b.geo.border_box(),
+                            limit: self.tree.get(p).geo.content_box(),
+                        })
+                    }
+                    _ => None,
+                };
+            }
+            let (anchored, transformed) = (anchored || anchor.is_some(), transformed || r.transformed);
+            let kids: Vec<BoxId> = match &b.children {
+                Children::Empty => Vec::new(),
+                Children::Blocks(list) => list.clone(),
+                Children::Inline(i) => self.tree.inlines[*i as usize]
+                    .items
+                    .iter()
+                    .filter_map(|item| match item.kind {
+                        ItemKind::Atomic(k) | ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(k),
+                        _ => None,
+                    })
+                    .collect(),
+            };
+            let marker = b.marker;
+            self.tree.get_mut(id).anchor = anchor;
+            stack.extend(kids.into_iter().chain(marker).map(|k| (k, Some(id), anchored, transformed)));
+        }
+    }
+
     /// Moves the fragments of the relatively positioned inline boxes of inline content `i` (and of the inline boxes
     /// in them) by their offsets; `cb_w` and `cb_h` are the width and the definite height of the container's
     /// content box. Returns the offsets of the atomic inlines in them.

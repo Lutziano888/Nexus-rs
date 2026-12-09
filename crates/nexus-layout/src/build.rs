@@ -459,7 +459,7 @@ impl<'a> Builder<'a, '_> {
     fn new_box(&mut self, source: Source, kind: BoxKind, level: Level, style: ComputedStyle) -> BoxId {
         let id = BoxId(self.tree.boxes.len() as u32);
         let children = Children::Empty;
-        self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default() });
+        self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default(), anchor: None });
         if let Source::Element(n) = source {
             self.tree.by_node.insert(n, id);
         }

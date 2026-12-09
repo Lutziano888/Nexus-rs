@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use nexus_css::ComputedStyle;
+use crate::layer::Anchor;
 use nexus_dom::NodeId;
 use nexus_text::{Glyph, ShapedRun};
 
@@ -94,6 +95,8 @@ pub struct LayoutBox {
     /// The `::marker` box of a list item with `list-style-position: outside`.
     pub marker: Option<BoxId>,
     pub geo: Geometry,
+    /// Set for a `fixed` or `sticky` box that is held against the window while the page scrolls (see [`Anchor`]).
+    pub anchor: Option<Anchor>,
 }
 
 /// What generated a box (or an inline box).

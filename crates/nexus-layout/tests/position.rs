@@ -360,3 +360,39 @@ fn relative_inline_moves_atomic_child() {
     let (m, p) = (rect(&moved, "i"), rect(&plain, "i"));
     assert_eq!((m.0 - p.0, m.1 - p.1), (7.0, 2.0));
 }
+
+fn anchor_of(l: &Laid, id: &str) -> Option<nexus_layout::Anchor> {
+    l.tree.box_of(el(l, id)).and_then(|b| l.tree.get(b).anchor)
+}
+
+#[test]
+fn fixed_gets_an_anchor() {
+    let l = lay("<div style=\"height:100px\"></div><div id=f style=\"position:fixed;top:0;left:0;height:10px\"></div><div id=s></div>");
+    assert_eq!(anchor_of(&l, "f"), Some(nexus_layout::Anchor::Fixed));
+    assert_eq!(anchor_of(&l, "s"), None);
+}
+
+#[test]
+fn fixed_in_transformed_has_none() {
+    let l = lay("<div style=\"transform:translateZ(0);height:50px\"><div id=f style=\"position:fixed;top:0;height:10px\"></div></div>");
+    assert_eq!(anchor_of(&l, "f"), None);
+}
+
+#[test]
+fn sticky_anchor_has_flow_and_limit() {
+    let l = lay("<div style=\"height:20px\"></div><div id=p style=\"height:200px;padding:5px\"><div id=s style=\"position:sticky;top:10px;height:30px\"></div></div>");
+    let Some(nexus_layout::Anchor::Sticky { top, bottom, flow, limit }) = anchor_of(&l, "s") else { panic!("no sticky anchor") };
+    assert_eq!((top, bottom), (Some(10.0), None));
+    assert_eq!((flow.y, flow.height), (25.0, 30.0));
+    assert_eq!((limit.y, limit.height), (25.0, 200.0));
+    // Without `top` or `bottom` it sticks nowhere.
+    let l = lay("<div style=\"height:20px\"><div id=s style=\"position:sticky;height:5px\"></div></div>");
+    assert_eq!(anchor_of(&l, "s"), None);
+}
+
+#[test]
+fn nested_anchor_belongs_to_the_outer() {
+    let l = lay("<div id=o style=\"position:fixed;top:0;height:50px\"><div id=i style=\"position:fixed;top:5px;height:10px\"></div></div>");
+    assert_eq!(anchor_of(&l, "o"), Some(nexus_layout::Anchor::Fixed));
+    assert_eq!(anchor_of(&l, "i"), None);
+}
