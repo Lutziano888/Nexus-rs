@@ -1,8 +1,9 @@
 //! Block layout: widths and heights of block-level boxes (CSS 2.1 §10.3.3, §10.6.3) and
 //! margin collapsing (§8.3.1).
 
-use nexus_css::{BoxSizing, ComputedStyle, Display, MaxSizeC, Overflow, Position, SizeC, LP};
+use nexus_css::{BoxSizing, Clear, ComputedStyle, Display, MaxSizeC, Overflow, Position, SizeC, LP};
 
+use crate::float::Exclusions;
 use crate::layout::Layouter;
 use crate::text::clamp_len;
 use crate::tree::{BoxId, BoxKind, Children, Geometry, Level, Source};
@@ -224,6 +225,19 @@ impl Layouter<'_> {
         g.border = e.border;
         g.padding = e.padding;
 
+        // Where the content box starts, in the coordinates of the formatting context the children are in; a
+        // formatting context root starts a context of its own.
+        let (saved_at, origin) = (self.at, self.origin);
+        let content_at = if bfc_root {
+            (0.0, 0.0)
+        } else {
+            (origin.0 + ml + e.border[3] + e.padding[3], origin.1 + e.border[0] + e.padding[0])
+        };
+        if bfc_root {
+            self.bfcs.push(Exclusions::new());
+        }
+        self.at = content_at;
+
         let collapse_top = !bfc_root && e.border[0] == 0.0 && e.padding[0] == 0.0;
         let collapse_bottom = !bfc_root && height.is_none() && e.border[2] == 0.0 && e.padding[2] == 0.0;
         let transformed = r.transformed;
@@ -249,6 +263,9 @@ impl Layouter<'_> {
         if positioned {
             self.cbs.pop();
         }
+        let floats_bottom = if bfc_root { self.bfcs.pop().map_or(f32::NEG_INFINITY, |x| x.bottom()) } else { f32::NEG_INFINITY };
+        self.at = saved_at;
+        self.origin = origin;
 
         let through = !placed.content
             && collapse_top
@@ -265,11 +282,33 @@ impl Layouter<'_> {
         } else {
             ((placed.cursor + placed.strut.sum()).max(0.0), Flow { top: placed.top, ..Flow::default() })
         };
+        // A formatting context root contains its floats.
+        let auto_h = if floats_bottom > auto_h { floats_bottom } else { auto_h };
         self.tree.get_mut(id).geo.height = clamp_len(limit(height.unwrap_or(auto_h)));
         if let Some(m) = self.tree.get(id).marker {
             self.place_marker(id, m, w);
         }
         flow
+    }
+
+    /// The top margins of the first descendants of block `c` that collapse with `c`'s own (a guess: only the first
+    /// in-flow child is followed, and percentages refer to `w`). Lets a box know where it will start before it is
+    /// laid out.
+    fn peek_top(&self, c: BoxId, w: f32) -> Strut {
+        let mut s = Strut::default();
+        let mut at = c;
+        for _ in 0..32 {
+            let b = self.tree.get(at);
+            let e = edges(&b.style, w);
+            if self.is_bfc_root(at) || e.border[0] != 0.0 || e.padding[0] != 0.0 {
+                break;
+            }
+            let Children::Blocks(list) = &b.children else { break };
+            let Some(&first) = list.iter().find(|&&k| self.tree.get(k).level != Level::OutOfFlow) else { break };
+            s.add(edges(&self.tree.get(first).style, w).margin[0].unwrap_or(0.0));
+            at = first;
+        }
+        s
     }
 
     /// Places the block-level children of a box whose content box is `w` wide (positions
@@ -285,8 +324,37 @@ impl Layouter<'_> {
                 g.y = clamp_len(p.cursor + p.strut.sum() + g.margin[0]);
                 continue;
             }
+            // Where the child will start, as far as it can be told before it is laid out: its own margin and the
+            // ones of its first descendants collapse with the margins before it.
+            let style = &self.tree.get(c).style;
+            let clear = style.reset.clear;
+            let mut est = p.strut;
+            est.add(edges(style, w).margin[0].unwrap_or(0.0));
+            est.merge(self.peek_top(c, w));
+            let y_est = if !p.content && collapse_top { 0.0 } else { p.cursor + est.sum() };
+            // Clearance: the border box starts below the floats it clears.
+            let clearance = match self.bfcs.last() {
+                Some(ex) if clear != Clear::None => {
+                    let below = ex.clear_y(clear) - self.at.1;
+                    (below.is_finite() && below > y_est).then_some(clamp_len(below))
+                }
+                _ => None,
+            };
+            self.origin = (self.at.0, self.at.1 + clearance.unwrap_or(y_est));
             let flow = self.layout_block(c, w, cb_h);
             let g = self.tree.get(c).geo;
+            if let Some(y) = clearance {
+                // The margins before a cleared box do not collapse with it (simplified, CSS 2.1 §9.5.2).
+                p.content = true;
+                p.cursor = y + border_box_height(&g);
+                p.strut = Strut::default();
+                p.strut.add(g.margin[2]);
+                p.strut.merge(flow.bottom);
+                let g = &mut self.tree.get_mut(c).geo;
+                g.x = g.margin[3];
+                g.y = clamp_len(y);
+                continue;
+            }
             p.strut.add(g.margin[0]);
             p.strut.merge(flow.top);
             // A child whose margins collapse with this box's top margin sits at its top.

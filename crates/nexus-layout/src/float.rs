@@ -1,5 +1,4 @@
 //! The float exclusion space of one block formatting context (CSS 2.1 §9.5.1, simplified; M7a design §6.2).
-#![allow(dead_code)] // Used from the next commit on.
 //! All coordinates are px in the coordinates of the formatting context.
 
 use nexus_css::{Clear, Float};
@@ -14,7 +13,6 @@ pub(crate) const MAX_FLOATS: usize = 1000;
 const EPS: f32 = 0.01;
 
 /// The margin boxes of the floats of one block formatting context.
-#[derive(Default)]
 pub(crate) struct Exclusions {
     left: Vec<Rect>,
     right: Vec<Rect>,
@@ -77,6 +75,10 @@ impl Exclusions {
     pub(crate) fn place(&mut self, side: Float, w: f32, h: f32, min_y: f32, x0: f32, x1: f32) -> (f32, f32) {
         let (w, h) = (clamp_len(w).max(0.0), clamp_len(h).max(0.0));
         let mut y = clamp_len(min_y);
+        if self.is_full() {
+            // Beyond the limit a float is not tracked: it sits at the top on its side.
+            return (clamp_len(if side == Float::Right { x1 - w } else { x0 }), y);
+        }
         if self.last_top.is_finite() {
             y = y.max(self.last_top);
         }
@@ -232,6 +234,7 @@ mod tests {
             e.place(Float::Left, 1.0, 1.0, 0.0, 0.0, 100.0);
         }
         assert!(e.is_full());
+        assert_eq!(e.place(Float::Left, 1.0, 1.0, 7.0, 0.0, 100.0), (0.0, 7.0));
         assert_eq!(e.len(), MAX_FLOATS);
     }
 }

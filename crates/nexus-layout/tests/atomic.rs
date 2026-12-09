@@ -166,10 +166,10 @@ fn form_controls() {
 }
 
 #[test]
-fn floats_are_top_aligned_atomics() {
+fn floats_do_not_stretch_their_parent() {
     let l = lay("<div id=p><div id=f style=\"float:left;width:20px;height:30px\"></div>text</div>");
     assert_eq!(rect(&l, "f"), (0.0, 0.0, 20.0, 30.0));
-    assert_eq!(rect(&l, "p").3, 30.0);
+    assert_eq!(rect(&l, "p").3, 10.0);
 }
 
 #[test]

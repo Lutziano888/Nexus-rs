@@ -7,9 +7,10 @@
 
 use std::ops::Range;
 
-use nexus_css::{ComputedStyle, LineHeightC, TextAlign, VerticalAlignC, WhiteSpace};
+use nexus_css::{ComputedStyle, Float, LineHeightC, TextAlign, VerticalAlignC, WhiteSpace};
 
 use crate::block::{edges, floor64, len};
+use crate::float::Exclusions;
 use crate::layout::Layouter;
 use crate::text::clamp_len;
 use crate::tree::{BoxId, BoxTree, FragKind, Fragment, InlineBox, InlineContent, ItemKind, Level, LineBox, LineMetrics};
@@ -23,6 +24,7 @@ struct Pos {
 
 /// The items of one line: from `start` up to `end`. A text item that `end` falls inside
 /// continues on the next line; empty items at `end` start the next line.
+#[derive(Clone, Copy)]
 struct Span {
     start: Pos,
     end: Pos,
@@ -57,24 +59,163 @@ impl Layouter<'_> {
         let content = &tree.inlines[i];
         let style = &tree.get(container).style.inherited;
         let indent = if content.first_line { len(style.text_indent, avail_w) } else { 0.0 };
-        let spans = break_lines(content, &tree.inline_boxes, style.white_space, avail_w, avail_w, indent, &sizes).spans;
+        let mut spare = Exclusions::new();
+        let ex = self.bfcs.last_mut().unwrap_or(&mut spare);
         let mut b = Builder::new(tree, content, &sizes, avail_w, indent, style.text_align);
         b.carry = tree.chain(content.carried);
-        let count = spans.len();
-        for (n, span) in spans.iter().enumerate() {
-            b.line(span, n == 0, n + 1 == count);
-        }
+        let mut live = Live {
+            b,
+            ex,
+            at: self.at,
+            width: avail_w,
+            lh: content.strut.line_height,
+            tree,
+            ids: &ids,
+            sizes: &sizes,
+            cur: (0.0, avail_w),
+            lines: 0,
+            deferred: Vec::new(),
+            floats: Vec::new(),
+        };
+        break_lines_with(content, &tree.inline_boxes, style.white_space, avail_w, indent, &sizes, &mut live);
+        let Live { b, floats, .. } = live;
         let Builder { lines, frags, placed, y, .. } = b;
 
         let content = &mut self.tree.inlines[i];
         content.lines = lines;
         content.frags = frags;
-        for (id, x, top) in placed {
+        for (id, x, top) in placed.into_iter().chain(floats) {
             let g = &mut self.tree.get_mut(id).geo;
             g.x = x;
             g.y = top;
         }
         y
+    }
+}
+
+/// Where the lines of a formatting context go: the breaker asks it for the width of each line and tells it about
+/// the lines and floats it finds, so that lines can be built, and floats placed, while the breaking goes on.
+trait LineSource {
+    /// Whether floats are out of line (placed by the source) instead of inline blocks.
+    fn floats_out(&self) -> bool;
+    /// The width of the line that starts now.
+    fn width(&mut self) -> f32;
+    /// Float number `atom` is anchored here; `top`: nothing is on the current line yet. The new width of the
+    /// current line, if the float changes it.
+    fn float(&mut self, atom: usize, top: bool) -> Option<f32>;
+    /// The empty current line does not fit its content: moves it below the next float that narrows it. The new
+    /// width, or `None` when no float is in the way.
+    fn move_down(&mut self) -> Option<f32>;
+    /// A line has ended (`last`: the content has). The width of the next line.
+    fn line(&mut self, span: &Span, last: bool) -> f32;
+}
+
+/// Lines of one fixed width, floats as inline blocks (min- and max-content sizes).
+struct Fixed(f32);
+
+impl LineSource for Fixed {
+    fn floats_out(&self) -> bool {
+        false
+    }
+    fn width(&mut self) -> f32 {
+        self.0
+    }
+    fn float(&mut self, _: usize, _: bool) -> Option<f32> {
+        None
+    }
+    fn move_down(&mut self) -> Option<f32> {
+        None
+    }
+    fn line(&mut self, _: &Span, _: bool) -> f32 {
+        self.0
+    }
+}
+
+/// Builds the lines as the breaker finds them and places the floats, in the exclusion space of the formatting
+/// context the content is in.
+struct Live<'a, 'e> {
+    b: Builder<'a>,
+    ex: &'e mut Exclusions,
+    /// The content box of the container, in the coordinates of the formatting context.
+    at: (f32, f32),
+    width: f32,
+    /// The height lines are probed with.
+    lh: f32,
+    tree: &'a BoxTree,
+    /// The atomic, float and out-of-flow boxes of the content, in order.
+    ids: &'a [BoxId],
+    sizes: &'a [[f32; 3]],
+    /// Offset and width of the line being broken, relative to the container's content box.
+    cur: (f32, f32),
+    lines: usize,
+    /// Floats that wait for the end of their line.
+    deferred: Vec<usize>,
+    /// Border box positions of the floats, relative to the container's content box.
+    floats: Vec<(BoxId, f32, f32)>,
+}
+
+impl Live<'_, '_> {
+    /// Offset and width of a line at the current `y`; the width.
+    fn room(&mut self) -> f32 {
+        let (l, r) = self.ex.free(self.at.1 + self.b.y, self.lh, self.at.0, self.at.0 + self.width);
+        self.cur = (l - self.at.0, r - l);
+        r - l
+    }
+
+    /// Places float `atom` at `y` (formatting context coordinates) or below.
+    fn place(&mut self, atom: usize, y: f32) {
+        let Some(&id) = self.ids.get(atom) else { return };
+        let [w, h, _] = self.sizes.get(atom).copied().unwrap_or_default();
+        let b = self.tree.get(id);
+        let m = b.geo.margin;
+        let side = match b.style.reset.float {
+            Float::Right => Float::Right,
+            _ => Float::Left,
+        };
+        let (x, y) = self.ex.place(side, w, h, y, self.at.0, self.at.0 + self.width);
+        self.floats.push((id, clamp_len(x + m[3] - self.at.0), clamp_len(y + m[0] - self.at.1)));
+    }
+}
+
+impl LineSource for Live<'_, '_> {
+    fn floats_out(&self) -> bool {
+        true
+    }
+
+    fn width(&mut self) -> f32 {
+        self.room()
+    }
+
+    fn float(&mut self, atom: usize, top: bool) -> Option<f32> {
+        if !top {
+            self.deferred.push(atom);
+            return None;
+        }
+        self.place(atom, self.at.1 + self.b.y);
+        Some(self.room())
+    }
+
+    fn move_down(&mut self) -> Option<f32> {
+        let y = self.at.1 + self.b.y;
+        match self.ex.next_bottom(y, self.lh) {
+            Some(bottom) if bottom > y => {
+                self.b.y = clamp_len(bottom - self.at.1);
+                Some(self.room())
+            }
+            _ => None,
+        }
+    }
+
+    fn line(&mut self, span: &Span, last: bool) -> f32 {
+        self.b.off = self.cur.0;
+        self.b.width = self.cur.1;
+        self.b.line(span, self.lines == 0, last);
+        self.lines += 1;
+        // Floats met in the middle of the line start below it.
+        for atom in std::mem::take(&mut self.deferred) {
+            self.place(atom, self.at.1 + self.b.y);
+        }
+        self.room()
     }
 }
 
@@ -160,7 +301,6 @@ fn own_line_height(style: &ComputedStyle) -> f32 {
 
 /// Lines found by [`break_lines`].
 pub(crate) struct Breaks {
-    spans: Vec<Span>,
     /// Width of the widest line without its hanging spaces, the first line with its indent.
     pub(crate) widest: f32,
 }
@@ -180,11 +320,28 @@ pub(crate) fn break_lines(
     indent: f32,
     sizes: &[[f32; 3]],
 ) -> Breaks {
+    break_lines_with(ifc, boxes, base_ws, cb_w, indent, sizes, &mut Fixed(avail))
+}
+
+/// [`break_lines`] with lines of any width: `src` tells the width of each line and builds them as they end.
+fn break_lines_with(
+    ifc: &InlineContent,
+    boxes: &[InlineBox],
+    base_ws: WhiteSpace,
+    cb_w: f32,
+    indent: f32,
+    sizes: &[[f32; 3]],
+    src: &mut dyn LineSource,
+) -> Breaks {
     let text = ifc.text.as_bytes();
     let mut opps = Vec::new();
     nexus_text::break_opportunities(&ifc.text, &mut opps);
     let start = Pos { item: 0, byte: 0 };
+    let avail = src.width();
     let mut b = Breaker {
+        src,
+        items: ifc.items.len() as u32,
+        text_len: text.len() as u32,
         spans: Vec::new(),
         avail,
         indent,
@@ -245,8 +402,16 @@ pub(crate) fn break_lines(
                 }
             }
             ItemKind::Atomic(_) | ItemKind::Float(_) => {
-                b.seg_w += sizes.get(atom).map_or(0.0, |s| s[0]);
-                b.seg_hang = 0.0;
+                if matches!(item.kind, ItemKind::Float(_)) && b.src.floats_out() {
+                    // Out of the line: it narrows the lines beside it, not this one.
+                    let top = b.line_w == 0.0 && b.seg_w == 0.0;
+                    if let Some(w) = b.src.float(atom, top) {
+                        b.avail = w;
+                    }
+                } else {
+                    b.seg_w += sizes.get(atom).map_or(0.0, |s| s[0]);
+                    b.seg_hang = 0.0;
+                }
                 atom += 1;
                 let wrap = wraps(ws(open));
                 while let Some(&(p, _)) = opps.get(next) {
@@ -290,7 +455,7 @@ pub(crate) fn break_lines(
     if b.start.item < end.item {
         b.push(end, false);
     }
-    Breaks { spans: b.spans, widest: b.widest }
+    Breaks { widest: b.widest }
 }
 
 /// How far content may stick out of a line and still fit: widths are sums of floats, and
@@ -301,7 +466,11 @@ const SLACK: f32 = 1.0 / 128.0;
 /// State of the line breaker. Content since the last opportunity is the segment; it
 /// goes on the current line if it fits (its hanging spaces need not), else it starts the
 /// next one. A line takes at least one segment, so breaking always moves on.
-struct Breaker {
+struct Breaker<'s> {
+    src: &'s mut dyn LineSource,
+    /// Number of items and bytes of the content.
+    items: u32,
+    text_len: u32,
     spans: Vec<Span>,
     avail: f32,
     indent: f32,
@@ -317,7 +486,7 @@ struct Breaker {
     widest: f32,
 }
 
-impl Breaker {
+impl Breaker<'_> {
     fn room(&self) -> f32 {
         if self.spans.is_empty() { self.avail - self.indent } else { self.avail }
     }
@@ -326,10 +495,13 @@ impl Breaker {
     fn push(&mut self, end: Pos, forced: bool) {
         let indent = if self.spans.is_empty() { self.indent } else { 0.0 };
         self.widest = self.widest.max(self.line_w - self.line_hang + indent);
-        self.spans.push(Span { start: self.start, end, forced });
+        let span = Span { start: self.start, end, forced };
+        self.spans.push(span);
         self.start = end;
         self.line_w = 0.0;
         self.line_hang = 0.0;
+        let last = end.item >= self.items && end.byte >= self.text_len;
+        self.avail = self.src.line(&span, last);
     }
 
     /// The line may end at `at`: the segment before it goes on this line or the next.
@@ -340,6 +512,11 @@ impl Breaker {
         let width = self.seg_w - self.seg_hang;
         if !self.empty && width > 0.0 && self.line_w + width > self.room() + SLACK {
             self.push(self.cand, false);
+        }
+        // A line without content that is too narrow for the segment moves below the floats that narrow it.
+        while self.line_w == 0.0 && width > self.room() + SLACK {
+            let Some(w) = self.src.move_down() else { break };
+            self.avail = w;
         }
         // A segment of nothing but hanging spaces adds to the spaces before it.
         self.line_hang = if self.seg_w == self.seg_hang { self.line_hang + self.seg_hang } else { self.seg_hang };
@@ -400,6 +577,9 @@ struct Builder<'a> {
     ifc: &'a InlineContent,
     sizes: &'a [[f32; 3]],
     cb_w: f32,
+    /// Offset and width of the line being built, from the content box of the container.
+    off: f32,
+    width: f32,
     indent: f32,
     align: TextAlign,
     lines: Vec<LineBox>,
@@ -439,6 +619,8 @@ impl<'a> Builder<'a> {
             ifc,
             sizes,
             cb_w,
+            off: 0.0,
+            width: cb_w,
             indent,
             align,
             lines: Vec::new(),
@@ -493,7 +675,9 @@ impl<'a> Builder<'a> {
                 ItemKind::Text { metrics, runs, .. } => self.text(k, metrics, runs, lo, hi),
                 ItemKind::Open(b) => self.open(*b, true),
                 ItemKind::Close(_) => self.close(true),
-                ItemKind::Atomic(id) | ItemKind::Float(id) => self.atomic(*id),
+                ItemKind::Atomic(id) => self.atomic(*id),
+                // Placed by the line source.
+                ItemKind::Float(_) => self.atom += 1,
                 ItemKind::OutOfFlow(id) => {
                     self.atom += 1;
                     self.oofs.push((*id, self.x, self.spaces));
@@ -674,8 +858,8 @@ impl<'a> Builder<'a> {
     /// [`LineBox::through`].
     fn finish(&mut self, span: &Span, first: bool, last: bool, through: Option<u32>) {
         let indent = if first { self.indent } else { 0.0 };
-        let rest = self.cb_w - indent - self.x;
-        let mut dx = indent;
+        let rest = self.width - indent - self.x;
+        let mut dx = self.off + indent;
         let mut spacing = 0.0;
         if rest > 0.0 {
             match self.align {

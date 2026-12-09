@@ -1,0 +1,190 @@
+mod common;
+
+use common::{line_boxes, lay, rect};
+
+/// Paragraphs without margins, one float of 50 × 30 px (`#f`) on the left or right.
+const P: &str = "<style>p{margin:0}</style>";
+
+fn f(side: &str) -> String {
+    format!("<div id=f style=\"float:{side};width:50px;height:30px\"></div>")
+}
+
+#[test]
+fn left_float_between_blocks() {
+    let l = lay(&format!("{P}<div style=\"width:200px\"><p id=a>aa</p>{}<p id=b>bb</p></div>", f("left")));
+    assert_eq!(rect(&l, "f"), (0.0, 10.0, 50.0, 30.0));
+    // The block runs underneath the float, its text does not.
+    assert_eq!(rect(&l, "b"), (0.0, 10.0, 200.0, 10.0));
+    assert_eq!(line_boxes(&l, "b")[0].x, 50.0);
+}
+
+#[test]
+fn right_float_between_blocks() {
+    let l = lay(&format!("{P}<div style=\"width:200px\"><p id=a>aa</p>{}<p id=b>bb</p></div>", f("right")));
+    assert_eq!(rect(&l, "f"), (150.0, 10.0, 50.0, 30.0));
+    assert_eq!(line_boxes(&l, "b")[0].x, 0.0);
+}
+
+#[test]
+fn two_left_floats_side_by_side() {
+    let l = lay("<div style=\"width:200px\"><div id=a style=\"float:left;width:50px;height:20px\"></div>\
+                  <div id=b style=\"float:left;width:60px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "a"), (0.0, 0.0, 50.0, 20.0));
+    assert_eq!(rect(&l, "b"), (50.0, 0.0, 60.0, 10.0));
+}
+
+#[test]
+fn float_that_does_not_fit_goes_below() {
+    let l = lay("<div style=\"width:200px\"><div id=a style=\"float:left;width:120px;height:20px\"></div>\
+                  <div id=b style=\"float:left;width:100px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "b"), (0.0, 20.0, 100.0, 10.0));
+}
+
+#[test]
+fn float_margins_count() {
+    let l = lay("<div style=\"width:200px\"><div id=a style=\"float:left;width:50px;height:20px;margin:5px\"></div>\
+                  <div id=b style=\"float:left;width:50px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "a"), (5.0, 5.0, 50.0, 20.0));
+    assert_eq!(rect(&l, "b"), (60.0, 0.0, 50.0, 10.0));
+}
+
+#[test]
+fn clear_moves_below_the_float() {
+    for (clear, y) in [("left", 30.0), ("both", 30.0), ("right", 0.0), ("none", 0.0)] {
+        let l = lay(&format!(
+            "<div style=\"width:200px\">{}<div id=c style=\"clear:{clear};height:5px\"></div></div>",
+            f("left")
+        ));
+        assert_eq!(rect(&l, "c"), (0.0, y, 200.0, 5.0), "clear:{clear}");
+    }
+}
+
+#[test]
+fn clearance_replaces_the_margin() {
+    // The padding keeps the margins from collapsing through the container.
+    let l = lay(&format!(
+        "<div style=\"width:200px;padding-top:1px\">{}<div id=c style=\"clear:both;margin-top:20px;height:5px\"></div></div>",
+        f("left")
+    ));
+    assert_eq!(rect(&l, "c").1, 31.0);
+    // A margin larger than the float is not cleared: it is already below.
+    let l = lay(&format!(
+        "<div style=\"width:200px;padding-top:1px\">{}<div id=c style=\"clear:both;margin-top:50px;height:5px\"></div></div>",
+        f("left")
+    ));
+    assert_eq!(rect(&l, "c").1, 51.0);
+}
+
+#[test]
+fn overflow_hidden_contains_its_floats() {
+    for style in ["overflow:hidden", "display:flow-root", "display:inline-block", "float:left"] {
+        let l = lay(&format!("<div id=o style=\"{style};width:200px\">{}</div>", f("left")));
+        assert_eq!(rect(&l, "o").3, 30.0, "{style}");
+    }
+    let l = lay(&format!("<div id=o style=\"width:200px\">{}</div>", f("left")));
+    assert_eq!(rect(&l, "o").3, 0.0);
+}
+
+#[test]
+fn nested_bfc_isolates_floats() {
+    let l = lay(&format!(
+        "{P}<div style=\"width:200px\"><div style=\"overflow:hidden;height:5px\">{}</div><p id=b>bb</p></div>",
+        f("left")
+    ));
+    // The float stays in its formatting context; the next paragraph is not narrowed.
+    assert_eq!(line_boxes(&l, "b")[0].x, 0.0);
+}
+
+#[test]
+fn float_inside_float() {
+    let l = lay("<div id=o style=\"float:left\"><div id=i style=\"float:left;width:50px;height:20px\"></div></div>");
+    assert_eq!(rect(&l, "o").3, 20.0);
+    assert_eq!(rect(&l, "i"), (0.0, 0.0, 50.0, 20.0));
+}
+
+#[test]
+fn paragraph_margin_after_float() {
+    let l = lay(&format!(
+        "<style>p{{margin:10px 0}}</style><div style=\"width:200px;overflow:hidden\">{}<p id=b>bb</p></div>",
+        f("left")
+    ));
+    assert_eq!(rect(&l, "f").1, 0.0);
+    assert_eq!(rect(&l, "b").1, 10.0);
+    assert_eq!(line_boxes(&l, "b")[0].x, 50.0);
+}
+
+#[test]
+fn text_beside_left_float() {
+    let l = lay(&format!(
+        "<div id=p style=\"width:200px\">{}aaaa bbbb cccc dddd eeee</div>",
+        f("left")
+    ));
+    let lines = line_boxes(&l, "p");
+    assert_eq!(lines.len(), 2);
+    assert_eq!((lines[0].x, lines[1].x, lines[1].y), (50.0, 50.0, 10.0));
+}
+
+#[test]
+fn text_beside_right_float_ends_before_it() {
+    let l = lay(&format!(
+        "<div id=p style=\"width:200px\">{}aaaa bbbb cccc dddd eeee</div>",
+        f("right")
+    ));
+    let lines = line_boxes(&l, "p");
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].x + lines[0].width <= 150.0);
+    assert_eq!(lines[0].x, 0.0);
+}
+
+#[test]
+fn text_resumes_full_width_below_float() {
+    let l = lay(
+        "<div id=p style=\"width:200px\"><div style=\"float:left;width:50px;height:10px\"></div>\
+         aaaa bbbb cccc dddd eeee ffff gggg hhhh</div>",
+    );
+    let lines = line_boxes(&l, "p");
+    assert_eq!(lines[0].x, 50.0);
+    assert_eq!(lines[1].x, 0.0);
+    assert_eq!(lines[1].y, 10.0);
+}
+
+#[test]
+fn line_too_narrow_moves_below_float() {
+    let l = lay(
+        "<div id=p style=\"width:200px\"><div style=\"float:left;width:195px;height:20px\"></div>abc</div>",
+    );
+    let lines = line_boxes(&l, "p");
+    assert_eq!((lines[0].x, lines[0].y), (0.0, 20.0));
+}
+
+#[test]
+fn float_anchored_mid_paragraph() {
+    let l = lay(&format!(
+        "<div id=p style=\"width:200px\">aaa {}bbb ccc ddd eee fff ggg hhh iii</div>",
+        f("right")
+    ));
+    // The line it is met on keeps its width; the float starts on the next line.
+    assert_eq!(rect(&l, "f"), (150.0, 10.0, 50.0, 30.0));
+    let lines = line_boxes(&l, "p");
+    assert_eq!(lines[0].y, 0.0);
+    assert!(lines[1].x + lines[1].width <= 150.0);
+}
+
+#[test]
+fn float_at_the_start_of_a_paragraph() {
+    let l = lay(&format!("{P}<p id=p style=\"width:200px\">{}aaaa bbbb cccc dddd eeee</p>", f("left")));
+    assert_eq!(rect(&l, "f"), (0.0, 0.0, 50.0, 30.0));
+    assert_eq!(line_boxes(&l, "p")[0].x, 50.0);
+}
+
+#[test]
+fn text_align_center_beside_float() {
+    let l = lay(&format!("<div id=p style=\"width:200px;text-align:center\">{}ab</div>", f("left")));
+    assert_eq!(line_boxes(&l, "p")[0].x, 115.0);
+}
+
+#[test]
+fn a_block_of_floats_has_no_height() {
+    let l = lay(&format!("{P}<div style=\"width:200px\"><p id=a>x</p>{}<p id=b>y</p></div>", f("left")));
+    assert_eq!(rect(&l, "b").1, 10.0);
+}

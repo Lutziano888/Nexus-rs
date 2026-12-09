@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use nexus_css::{Position, SizeC, LP};
 
 use crate::block::size;
+use crate::float::Exclusions;
 use crate::text::clamp_len;
 use crate::tree::{BoxId, BoxTree, Children, ItemKind, LayoutBox, Level, Rect};
 
@@ -22,7 +23,8 @@ pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
     let cell = Mutex::new(tree);
     let run = |cell: &Mutex<&mut BoxTree>| {
         let mut tree = cell.lock().unwrap_or_else(PoisonError::into_inner);
-        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new() }.run();
+        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0) }
+            .run();
     };
     std::thread::scope(|s| {
         let spawned = std::thread::Builder::new()
@@ -45,6 +47,14 @@ pub(crate) struct Layouter<'t> {
     /// Padding box width, definite height and whether the box is transformed, of the positioned or transformed
     /// boxes being laid out, innermost last. Transformed boxes are containing blocks for `fixed` too.
     pub(crate) cbs: Vec<(f32, Option<f32>, bool)>,
+    /// The floats of the block formatting contexts being laid out, innermost last.
+    pub(crate) bfcs: Vec<Exclusions>,
+    /// Origin of the content box of the box whose children are being laid out, in the coordinates of the innermost
+    /// formatting context.
+    pub(crate) at: (f32, f32),
+    /// Where the parent expects the border box of the box about to be laid out to start (same coordinates); only
+    /// read for boxes in normal flow.
+    pub(crate) origin: (f32, f32),
 }
 
 impl Layouter<'_> {
