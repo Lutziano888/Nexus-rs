@@ -376,3 +376,33 @@ des Nutzers).
 - [ ] **Step 5 (Nutzer):** Abnahme nach Design §7 im Release-Fenster: Rust-Artikel (Infobox und Bilder rechts,
   Text daneben), News (fixe Kopfleiste bleibt, Klick trifft sie), MDN (sticky klebt), Blog/Blog-Post/HN
   durchblättern.
+
+---
+
+## Umsetzungsstand (Cloud, 2026-12-09): Tasks 1–10 fertig, Task 11 offen (Windows)
+
+Commits `b1cdafd..` auf `main`. `cargo test --workspace --no-fail-fast`: nur der bekannte Linux-Fehlschlag
+(`existing_relative_path_on_the_command_line_opens_the_file`), `cargo build --workspace` ohne Warnungen.
+Messung (Linux, Release): `nexus-shot --bench-scroll` auf `news` (hat fixe/klebende Boxen): `median_ms` 0,6–0,7,
+`max_ms` ≈ 1,1; `first_paint_ms` news 84, wikipedia 79, blog 19.
+
+Abweichungen vom Plan (alle im Sinne des Designs):
+- Floats zwischen Blöcken liegen schon im Baum in einem anonymen Block mit einem `ItemKind::Float`-Anker; es gibt
+  keine Float-Kinder in `Children::Blocks`. Ein solcher Block hat keine Zeile und damit keine Höhe.
+- Zeilenumbruch und Zeilenbau laufen jetzt zusammen (`LineSource`/`Live` in `inline.rs`): Die Zeilen werden gebaut,
+  während der Umbruch sie findet, damit Floats an der richtigen Zeilen-y gesetzt werden. Ein Float am Zeilenanfang
+  gilt für diese Zeile; mitten in der Zeile verankert, steht es ab der nächsten (Design §6.3).
+- Die Lage eines Blocks im BFC wird vor dem Layout geschätzt (`peek_top` für zusammenfallende Ränder der ersten
+  Nachfahren); weicht die Endlage ab (z. B. leerer Float-Anker, dann Absatz mit Rand), stimmt der Bezug nur innerhalb
+  des Elternelements.
+- `clear` gilt an Blöcken und an Floats; `<br clear>` fehlt (kommt im Korpus nicht vor).
+- `Exclusions::place` hält ab 1 000 Floats nichts mehr fest (Float steht oben an seiner Seite), statt sie als
+  Inline-Block zu setzen.
+- Probe-Ids in `corpus/probe/flow.html` (Task 7) sind ergänzt, aber nur gegen Nexus gelesen; Chrome-Vergleich
+  (`compare.ps1`) steht aus.
+
+Bekannte Lücken für die Abnahme:
+- Deckebene liegt immer über der Seite. Auf `news` zeigt das klebende Kopfelement jetzt sein überlaufendes
+  Menü (Startseite, Sachsen-Anhalt, …) über dem Aufmacher; vorher verdeckte es ein späteres positioniertes Element.
+  Ursache ist das fehlende `overflow:hidden` (M7b), nicht die Deckebene selbst.
+- `sticky` bezieht sich nur auf das Fenster (kein eigener Scroll-Container, M7b).
