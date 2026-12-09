@@ -15,11 +15,13 @@ use nexus_paint::{build_display_list_with, element_top, hit_test, DisplayList, I
 use nexus_text::Fonts;
 pub use url::Url;
 
+mod image_service;
 mod images;
 mod load;
 mod nav;
 mod scroll;
 mod srcset;
+pub use image_service::{data_url, ImageEvent, ImageService, ImageSource};
 pub use images::{ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
 pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
@@ -62,7 +64,7 @@ impl ResourceLoader for MapLoader {
 }
 
 /// Resources of a saved corpus page: `url.txt` holds the page URL, `resources.txt`
-/// lines `absolute-url<TAB>relative-path`.
+/// lines `absolute-url<TAB>relative-path`. `Send` and `Sync`: the image service shares it in an `Arc`.
 pub struct CorpusLoader {
     files: HashMap<String, PathBuf>,
 }
@@ -86,11 +88,16 @@ impl CorpusLoader {
             .collect();
         Some((CorpusLoader { files }, base))
     }
+
+    /// The local file of `url`, if the manifest lists it.
+    pub(crate) fn path(&self, url: &Url) -> Option<&Path> {
+        self.files.get(url.as_str()).map(PathBuf::as_path)
+    }
 }
 
 impl ResourceLoader for CorpusLoader {
     fn load(&self, url: &Url) -> Option<Vec<u8>> {
-        std::fs::read(self.files.get(url.as_str())?).ok()
+        std::fs::read(self.path(url)?).ok()
     }
 }
 
@@ -361,32 +368,41 @@ enum FileError {
 pub fn open_file(path: &Path, device: &Device) -> Result<OpenedFile, String> {
     let file_url = std::path::absolute(path).ok().and_then(|p| Url::from_file_path(p).ok());
     match open_path(path, file_url.as_ref(), device) {
-        Ok((opened, _)) => Ok(opened),
+        Ok(p) => Ok(p.opened),
         Err(FileError::Unreadable(e)) => Err(format!("cannot read {}: {e}", path.display())),
         Err(FileError::Binary) => Err("not an HTML/text file".into()),
     }
 }
 
-/// [`open_file`] with `file_url` as the page URL of a plain file; also returns the URL from `url.txt` of a
-/// corpus page.
-fn open_path(path: &Path, file_url: Option<&Url>, device: &Device) -> Result<(OpenedFile, Option<Url>), FileError> {
+/// A file opened as a page; for a corpus page also the URL from `url.txt` and its resources.
+struct OpenedPath {
+    opened: OpenedFile,
+    corpus: Option<(Url, Arc<CorpusLoader>)>,
+}
+
+/// [`open_file`] with `file_url` as the page URL of a plain file; also returns the URL from `url.txt` and the
+/// loader of a corpus page.
+fn open_path(path: &Path, file_url: Option<&Url>, device: &Device) -> Result<OpenedPath, FileError> {
     let bytes = std::fs::read(path).map_err(FileError::Unreadable)?;
     if looks_binary(&bytes) {
         return Err(FileError::Binary);
     }
     let dir = path.parent().unwrap_or(Path::new("."));
-    type Source = (Box<dyn ResourceLoader>, Option<Url>, Option<String>);
-    let (loader, corpus_url, content_type): Source = match CorpusLoader::open(dir) {
+    let (corpus, content_type) = match CorpusLoader::open(dir) {
         Some((loader, base)) => {
             let ct = std::fs::read_to_string(dir.join("content-type.txt")).ok().map(|s| s.trim().to_owned());
-            (Box::new(loader), Some(base), ct.filter(|s| !s.is_empty()))
+            (Some((base, Arc::new(loader))), ct.filter(|s| !s.is_empty()))
         }
-        None => (Box::new(NoLoader), None, None),
+        None => (None, None),
     };
     let encoding = nexus_dom::decode_html(&bytes, content_type.as_deref()).encoding.name();
-    let page_url = corpus_url.as_ref().or(file_url);
-    let page = Page::load(&bytes, content_type.as_deref(), page_url, loader.as_ref(), device);
-    Ok((OpenedFile { page, encoding }, corpus_url))
+    let page_url = corpus.as_ref().map(|(url, _)| url).or(file_url);
+    let loader: &dyn ResourceLoader = match &corpus {
+        Some((_, loader)) => loader.as_ref(),
+        None => &NoLoader,
+    };
+    let page = Page::load(&bytes, content_type.as_deref(), page_url, loader, device);
+    Ok(OpenedPath { opened: OpenedFile { page, encoding }, corpus })
 }
 
 /// The document base URL: the first `<base href>`, resolved against the page URL.

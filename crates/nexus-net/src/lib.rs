@@ -1,7 +1,7 @@
 //! Nexus net: HTTP(S) fetching over ureq (rustls with ring) with the browser's limits.
 //!
 //! One [`Client`] shares connections and cookies between all its fetches. Bodies are
-//! bounded: a document over its limit is cut off, a stylesheet over its limit is an error.
+//! bounded: a document over its limit is cut off, a stylesheet or an image over its limit is an error.
 
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,6 +35,8 @@ pub struct Limits {
     pub html_bytes: u64,
     /// Most body bytes of a stylesheet; more is an error.
     pub css_bytes: u64,
+    /// Most body bytes of an image; more is an error.
+    pub image_bytes: u64,
 }
 
 impl Default for Limits {
@@ -45,6 +47,7 @@ impl Default for Limits {
             redirects: 10,
             html_bytes: 16 << 20,
             css_bytes: 4 << 20,
+            image_bytes: 16 << 20,
         }
     }
 }
@@ -54,6 +57,7 @@ impl Default for Limits {
 pub enum Kind {
     Document,
     Stylesheet,
+    Image,
 }
 
 impl Kind {
@@ -61,6 +65,7 @@ impl Kind {
         match self {
             Kind::Document => "text/html,*/*;q=0.8",
             Kind::Stylesheet => "text/css,*/*;q=0.1",
+            Kind::Image => "image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5",
         }
     }
 }
@@ -88,7 +93,7 @@ pub enum NetErrorKind {
     Tls,
     Timeout,
     TooManyRedirects,
-    /// A stylesheet over its size limit.
+    /// A stylesheet or an image over its size limit.
     TooLarge,
     /// Anything else: bad HTTP, bad encoding, bad URL.
     Protocol,
@@ -212,13 +217,9 @@ impl Client {
                 }
                 (body, truncated)
             }
-            Kind::Stylesheet => {
-                let body = res
-                    .body_mut()
-                    .with_config()
-                    .limit(self.limits.css_bytes)
-                    .read_to_vec()
-                    .map_err(NetError::from_ureq)?;
+            Kind::Stylesheet | Kind::Image => {
+                let limit = if kind == Kind::Image { self.limits.image_bytes } else { self.limits.css_bytes };
+                let body = res.body_mut().with_config().limit(limit).read_to_vec().map_err(NetError::from_ureq)?;
                 (body, false)
             }
         };

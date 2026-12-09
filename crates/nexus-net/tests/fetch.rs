@@ -137,6 +137,21 @@ fn stylesheet_asks_for_css() {
 }
 
 #[test]
+fn image_kind_sends_accept_and_limits() {
+    let big = vec![0u8; (16 << 20) + 1];
+    let (server, seen) = recording(move |req| match req.path.as_str() {
+        "/big.png" => ok(&[("content-type", "image/png")], &big),
+        _ => ok(&[("content-type", "image/png")], &[1, 2, 3]),
+    });
+    let c = Client::with_limits(Limits { total: Duration::from_secs(10), ..limits() });
+    assert_eq!(c.fetch(&server.url("/a.png"), Kind::Image).unwrap().body, [1, 2, 3]);
+    assert_eq!(header(&seen.lock().unwrap()[0], "accept"), Some("image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5"));
+    let err = c.fetch(&server.url("/big.png"), Kind::Image).unwrap_err();
+    assert_eq!(err.kind, NetErrorKind::TooLarge);
+    assert_eq!(Limits::default().image_bytes, 16 << 20);
+}
+
+#[test]
 fn silent_server_times_out() {
     let server = TestServer::start(|_| Reply::Silent);
     let start = Instant::now();

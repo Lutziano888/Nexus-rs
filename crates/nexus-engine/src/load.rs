@@ -9,7 +9,7 @@ use std::time::Instant;
 use nexus_css::Device;
 use nexus_net::{Client, Kind, NetError, Response};
 
-use crate::{looks_binary, ms_since, open_path, FileError, NoLoader, Page, ResourceLoader, Url};
+use crate::{looks_binary, ms_since, open_path, FileError, ImageSource, NoLoader, Page, ResourceLoader, Url};
 
 /// Shown when a file cannot be read.
 const FILE_UNREADABLE: &str = "Die Datei kann nicht gelesen werden.";
@@ -34,6 +34,9 @@ pub struct Loaded {
     pub doc_url: Url,
     /// The encoding the HTML was decoded with.
     pub encoding: &'static str,
+    /// Where the page's images come from: the network for an `http(s)` page, the corpus copies for a corpus page,
+    /// files (and the network) for a plain file. A page shown with [`error_page`] has `ImageSource::default()`.
+    pub images: ImageSource,
 }
 
 /// A page that could not be loaded.
@@ -54,27 +57,28 @@ impl LoadError {
 /// Loads `target`: a file (with its corpus stylesheets) or an `http(s)` page with its stylesheets over `client`.
 pub fn load_target(target: &Target, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
     match target {
-        Target::File(path) => load_file(path, &path.display().to_string(), device),
+        Target::File(path) => load_file(path, &path.display().to_string(), device, client),
         Target::Url(url) if url.scheme() == "file" => match url.to_file_path() {
-            Ok(path) => load_file(&path, url.as_str(), device),
+            Ok(path) => load_file(&path, url.as_str(), device, client),
             Err(()) => Err(LoadError::new(url.as_str(), FILE_UNREADABLE)),
         },
         Target::Url(url) => load_url(url, device, client),
     }
 }
 
-fn load_file(path: &Path, requested: &str, device: &Device) -> Result<Loaded, LoadError> {
+fn load_file(path: &Path, requested: &str, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
     let file_url = std::path::absolute(path)
         .ok()
         .and_then(|p| Url::from_file_path(p).ok())
         .ok_or_else(|| LoadError::new(requested, FILE_UNREADABLE))?;
     match open_path(path, Some(&file_url), device) {
-        Ok((opened, corpus_url)) => Ok(Loaded {
-            page: opened.page,
-            doc_url: corpus_url.unwrap_or_else(|| file_url.clone()),
-            load_url: file_url,
-            encoding: opened.encoding,
-        }),
+        Ok(p) => {
+            let (doc_url, images) = match p.corpus {
+                Some((url, corpus)) => (url, ImageSource { corpus: Some(corpus), ..ImageSource::default() }),
+                None => (file_url.clone(), ImageSource { client: Some(client.clone()), corpus: None, files: true }),
+            };
+            Ok(Loaded { page: p.opened.page, load_url: file_url, doc_url, encoding: p.opened.encoding, images })
+        }
         Err(FileError::Unreadable(_)) => Err(LoadError::new(requested, FILE_UNREADABLE)),
         Err(FileError::Binary) => Err(LoadError::new(requested, NOT_A_PAGE)),
     }
@@ -92,7 +96,8 @@ fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadE
     let loader = NetLoader::new(client);
     let mut page = Page::load(&res.body, content_type, Some(&res.url), &loader, device);
     page.timings.net_ms = net_ms;
-    Ok(Loaded { page, load_url: res.url.clone(), doc_url: res.url, encoding })
+    let images = ImageSource { client: Some(client.clone()), ..ImageSource::default() };
+    Ok(Loaded { page, load_url: res.url.clone(), doc_url: res.url, encoding, images })
 }
 
 /// Whether a response is shown as a page: HTML or XHTML by its type; without a type, anything that is
