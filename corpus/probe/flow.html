@@ -100,6 +100,13 @@ c</pre></div>
 <div class=case style="width: 300px"><div id=float-contain style="overflow: hidden"><div style="float: left; width: 60px; height: 30px"></div></div></div>
 <div class=case><p style="margin: 0">ab<span id=rel-inline style="position: relative; left: 7px; top: 3px">cd</span>ef</p></div>
 
+<!-- Tables (M7b): cells of a table with spacing, spans and vertical alignment; a collapsed grid; clipped overflow -->
+<div class=case><table style="border-spacing: 2px"><tr><td id=tbl-a style="padding: 1px">ab</td><td id=tbl-b style="padding: 1px">cdef</td></tr><tr><td id=tbl-c colspan=2 style="padding: 1px">span</td></tr></table></div>
+<div class=case><table style="border-spacing: 0; width: 300px"><tr><td id=tbl-w1 width=25% style="padding: 0">a</td><td id=tbl-w2 style="padding: 0">b</td></tr></table></div>
+<div class=case><table style="border-spacing: 0"><tr><td id=tbl-v style="padding: 0; height: 50px; vertical-align: middle">x</td><td id=tbl-tall style="padding: 0; height: 50px"></td></tr></table></div>
+<div class=case><table style="border-collapse: collapse"><tr><td id=tbl-col1 style="border: 1px solid; padding: 2px">a</td><td id=tbl-col2 style="border: 1px solid; padding: 2px">b</td></tr></table></div>
+<div class=case><div id=clip-box style="overflow: hidden; height: 20px"><div style="height: 100px"></div></div></div>
+
 <!-- Chrome writes "id x y width height" of every element with an id here; Nexus runs no
      scripts, so it stays empty there. -->
 <pre id=out></pre>

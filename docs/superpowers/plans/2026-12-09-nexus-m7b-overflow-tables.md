@@ -71,3 +71,33 @@ Reihenfolge (A), Tabellen haben ein Spalten-/Zeilenlayout (Paket B).
 
 - [ ] **C1:** `cargo test --workspace --no-fail-fast`, `paint.ps1` (29 von 29), `compare.ps1` (vorher 74 von 75),
   `shoot.ps1`, Abnahme im Fenster nach Design §7, Ergebnis in `corpus/BASELINE.md`, Abschnitt M7b.
+
+---
+
+## Umsetzungsstand (Cloud, 2026-12-09)
+
+Fertig: **A1–A4, B1–B4** (ohne eigenen Opus-Review; Limit). **A5 (`text-overflow: ellipsis`) offen.** C1 (Windows) offen.
+`cargo test --workspace --no-fail-fast`: nur der bekannte Linux-Fehlschlag, `cargo build --workspace` ohne Warnungen.
+
+Messung (Linux, Release, `first_paint_ms` / `--bench-scroll median_ms`): blog 23 / 0,3 · blog-post 17 / 0,4 ·
+hackernews 15 / 0,5 · mdn 71 / 1,4 · news 100 / 5,0 · wikipedia 93 / 2,3 (vor M7b: news 84 / 0,7, wikipedia 79 / 0,65;
+Grund: Schnittgruppen und Deckebene-Rest, weiterhin unter 16 ms).
+
+Abweichungen vom Plan:
+- **Schnitt (A1/A2):** `PushClip`/`PopClip` mit Ebene je Gruppe im Rasterer (`composite_clip`, 4×4-Abdeckung an den Ecken,
+  höchstens 8 Ebenen, darüber ungeschnitten). Schnitte, die nichts abschneiden, entfernt der Malbaum (`content_extent`);
+  sonst kostete news 18 ms je Bild. Wurzel und `body` schneiden nicht (ihr `overflow` gilt dem Fenster).
+- **z-index (A4):** `Waiting::Content` trennt negative Boxen vom Rest im Stapelkontext; `Overlay { at, until }` + `render_range`.
+  Nicht getestet: Treffertest für den Rest hinter einer Deckbox (Lücke, selten).
+- **Tabellen (B1–B3):** kein neuer Box-Baum: Tabellen, Zeilengruppen, Zeilen, Zellen bleiben Blöcke des Dokuments; `table.rs`
+  baut das Gitter beim Layout. Keine anonymen Tabellenboxen (nur das, was der HTML-Parser liefert, und CSS-Tabellen mit
+  vollständiger Struktur), kein `<col width>`, kein `caption-side`/`empty-cells`. `border-collapse: collapse`: breiterer Rahmen
+  gewinnt und gehört der Zelle davor/darüber, der Tabellenrand geht an die Randzellen (nur Breite/Stil/Farbe der Kante, keine
+  halben Rahmen). `vertical-align` in Zellen als Polster oben/unten (Baseline gilt als `top`).
+- **B4:** Malen und Treffertest brauchten keine Änderung (Zellen sind Blöcke).
+- **Neu dazu:** CSS `border-collapse`, `border-spacing`, `table-layout`; HTML `cellpadding`, `cellspacing`, `border` an
+  Zellen; Quirks-Modus-Regel (Tabellen erben keinen Text, wie Chrome); `center > table` zentriert (Chrome `-webkit-center`).
+- `corpus/probe/flow.html`: Ids `tbl-*`, `clip-box` für `compare.ps1`.
+
+Bekannte Lücken: siehe Design §2 sowie oben. Dazu: Die Infobox von Wikipedia ist in der Cloud-Schrift breiter als ihr Rahmen
+(Mindestbreite der Spalten; mit Arial auf Windows zu prüfen).
