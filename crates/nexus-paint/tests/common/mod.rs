@@ -3,9 +3,14 @@
 use nexus_css::{compute_styles, parse_stylesheet, ua_stylesheet, Device, Origin, Rgba};
 use nexus_dom::{parse_html, Document};
 use nexus_layout::{build_box_tree, layout, BoxTree, Rect};
-use nexus_paint::{build_display_list, render, DisplayList, Frame, RenderStats};
+use nexus_paint::{build_display_list, render, render_with, Bitmaps, DisplayList, Frame, RenderStats};
 use nexus_text::{testfont, FaceId, Family, Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
 use tiny_skia::{Color, IntSize, Pixmap};
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use nexus_image::Bitmap;
 
 pub const BLACK: Rgba = Rgba { r: 0, g: 0, b: 0, a: 255 };
 pub const WHITE: Rgba = Rgba { r: 255, g: 255, b: 255, a: 255 };
@@ -49,6 +54,32 @@ pub fn draw_stats(list: &DisplayList, w: u32, h: u32, top: i32, scale: f32) -> (
     let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
     let stats = render(list, &mut p.as_mut(), top, scale, &fonts, &mut glyphs);
     (p, stats)
+}
+
+/// Decoded bitmaps by key, for the tests.
+#[derive(Default)]
+pub struct TestBitmaps(pub HashMap<String, Bitmap>);
+
+impl Bitmaps for TestBitmaps {
+    fn bitmap(&self, key: &str) -> Option<&Bitmap> {
+        self.0.get(key)
+    }
+}
+
+/// A `w` × `h` bitmap from premultiplied RGBA pixels, row by row.
+pub fn bitmap(w: u32, h: u32, pixels: &[[u8; 4]]) -> Bitmap {
+    let data: Vec<u8> = pixels.iter().flatten().copied().collect();
+    Bitmap::new(w, h, Arc::from(data)).expect("bitmap")
+}
+
+/// Like [`draw`], with the bitmaps `images`.
+pub fn draw_with(list: &DisplayList, w: u32, h: u32, top: i32, scale: f32, images: &dyn Bitmaps) -> Pixmap {
+    let mut p = Pixmap::new(w, h).expect("pixmap");
+    p.fill(Color::WHITE);
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    render_with(list, &mut p.as_mut(), top, scale, &fonts, &mut glyphs, images);
+    p
 }
 
 /// RGBA of pixel (x, y); the pixmaps here are opaque, so premultiplied = straight.

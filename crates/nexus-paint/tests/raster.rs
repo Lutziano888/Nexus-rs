@@ -606,3 +606,157 @@ fn extreme_values_never_panic() {
     }
     l.dump(&fonts());
 }
+
+// ---- images ----
+
+const R: [u8; 4] = [255, 0, 0, 255];
+const G: [u8; 4] = [0, 255, 0, 255];
+const B: [u8; 4] = [0, 0, 255, 255];
+const W: [u8; 4] = [255; 4];
+
+fn image(tile: nexus_layout::Rect, repeat: [bool; 2], clip: nexus_layout::Rect, r: f32) -> Item {
+    Item::Image { key: "a".into(), tile, repeat, clip, radii: Radii([[r, r]; 4]), alpha: 1.0 }
+}
+
+fn bitmaps(w: u32, h: u32, pixels: &[[u8; 4]]) -> TestBitmaps {
+    let mut b = TestBitmaps::default();
+    b.0.insert("a".to_owned(), bitmap(w, h, pixels));
+    b
+}
+
+fn near4(a: [u8; 4], b: [u8; 4], tol: u8) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= tol)
+}
+
+#[test]
+fn image_is_painted_1_to_1() {
+    let r = rect(1.0, 1.0, 2.0, 2.0);
+    let l = list(vec![image(r, [false; 2], r, 0.0)]);
+    let p = draw_with(&l, 4, 4, 0, 1.0, &bitmaps(2, 2, &[R, G, B, W]));
+    assert_eq!(px(&p, 1, 1), R);
+    assert_eq!(px(&p, 2, 1), G);
+    assert_eq!(px(&p, 1, 2), B);
+    assert_eq!(px(&p, 2, 2), W);
+    for (x, y) in [(0, 0), (3, 0), (0, 3), (3, 3), (0, 1), (3, 2), (1, 0), (2, 3)] {
+        assert_eq!(px(&p, x, y), W, "({x},{y})");
+    }
+}
+
+#[test]
+fn image_scales_with_the_device() {
+    let r = rect(1.0, 1.0, 2.0, 2.0);
+    let l = list(vec![image(r, [false; 2], r, 0.0)]);
+    let p = draw_with(&l, 8, 8, 0, 2.0, &bitmaps(2, 2, &[R, G, B, W]));
+    assert_eq!(px(&p, 2, 2), R);
+    assert!(near4(px(&p, 5, 5), W, 2), "{:?}", px(&p, 5, 5));
+    assert_eq!(px(&p, 1, 1), W);
+    assert_eq!(px(&p, 6, 6), W);
+    // Between red and green: bilinear.
+    let mid = px(&p, 3, 2);
+    assert!(mid[0] > 128 && mid[1] > 0 && mid[1] < 128, "{mid:?}");
+}
+
+#[test]
+fn image_repeats_and_clips() {
+    let l = list(vec![image(rect(0.0, 0.0, 2.0, 2.0), [true, false], rect(0.0, 0.0, 7.0, 4.0), 0.0)]);
+    let p = draw_with(&l, 8, 4, 0, 1.0, &bitmaps(2, 2, &[R, G, R, G]));
+    for x in 0..7 {
+        let want = if x % 2 == 0 { R } else { G };
+        assert_eq!(px(&p, x, 0), want, "x = {x}");
+        assert_eq!(px(&p, x, 1), want, "x = {x}");
+    }
+    for y in 0..4 {
+        assert_eq!(px(&p, 7, y), W, "y = {y}");
+    }
+    for x in 0..8 {
+        assert_eq!(px(&p, x, 2), W);
+        assert_eq!(px(&p, x, 3), W);
+    }
+}
+
+#[test]
+fn missing_bitmap_paints_nothing() {
+    let r = rect(0.0, 0.0, 4.0, 4.0);
+    let l = list(vec![image(r, [true; 2], r, 0.0)]);
+    let p = draw_with(&l, 4, 4, 0, 1.0, &TestBitmaps::default());
+    assert!(all_px(&p, W));
+    let p = draw(&l, 4, 4, 0, 1.0);
+    assert!(all_px(&p, W));
+}
+
+#[test]
+fn transparent_pixels_blend() {
+    let r = rect(0.0, 0.0, 2.0, 2.0);
+    let l = list(vec![image(r, [false; 2], r, 0.0)]);
+    let p = draw_with(&l, 2, 2, 0, 1.0, &bitmaps(1, 1, &[[0, 0, 0, 128]]));
+    let v = px(&p, 1, 1);
+    assert!((127..=128).contains(&v[0]) && v[0] == v[1] && v[1] == v[2] && v[3] == 255, "{v:?}");
+}
+
+#[test]
+fn rounded_clip_masks_the_corner() {
+    let r = rect(0.0, 0.0, 20.0, 20.0);
+    let l = list(vec![image(r, [false; 2], r, 10.0)]);
+    let p = draw_with(&l, 20, 20, 0, 1.0, &bitmaps(20, 20, &[R; 400]));
+    assert_eq!(px(&p, 0, 0), W);
+    assert_eq!(px(&p, 10, 10), R);
+    // Pixel (2, 2) straddles the arc around (10, 10); (3, 3) lies inside it (its far corner is 7·√2 ≈ 9.9 away).
+    let edge = px(&p, 2, 2);
+    assert!(edge[0] == 255 && edge[1] > 0 && edge[1] < 255, "{edge:?}");
+    // Bands give the pixels of the full frame.
+    let band = draw_with(&l, 20, 7, 3, 1.0, &bitmaps(20, 20, &[R; 400]));
+    for y in 0..7 {
+        for x in 0..20 {
+            assert_eq!(px(&band, x, y), px(&p, x, y + 3), "({x},{y})");
+        }
+    }
+}
+
+#[test]
+fn opacity_group_fades_images() {
+    let r = rect(0.0, 0.0, 4.0, 4.0);
+    let mut l = DisplayList::new();
+    let g = l.push_opacity(0.5);
+    l.push(image(r, [false; 2], r, 0.0));
+    l.pop_opacity(g);
+    let p = draw_with(&l, 4, 4, 0, 1.0, &bitmaps(1, 1, &[R]));
+    assert!(near4(px(&p, 2, 2), [255, 128, 128, 255], 1), "{:?}", px(&p, 2, 2));
+}
+
+#[test]
+fn image_alpha_fades_the_image() {
+    let r = rect(0.0, 0.0, 4.0, 4.0);
+    let mut l = DisplayList::new();
+    l.push(Item::Image { key: "a".into(), tile: r, repeat: [false; 2], clip: r, radii: Radii::default(), alpha: 0.5 });
+    let p = draw_with(&l, 4, 4, 0, 1.0, &bitmaps(1, 1, &[R]));
+    assert!(near4(px(&p, 2, 2), [255, 128, 128, 255], 1), "{:?}", px(&p, 2, 2));
+}
+
+#[test]
+fn hostile_images_do_not_panic() {
+    let mut b = bitmaps(2, 2, &[R, G, B, W]);
+    b.0.insert("big".to_owned(), bitmap(1, 1, &[R]));
+    let mut l = DisplayList::new();
+    let vals = [f32::NAN, f32::INFINITY, -3e38, -1.0, 0.0, 0.3, 1.0, 7.5, 1e9, 3e38];
+    for &x in &vals {
+        for &w in &vals {
+            for rep in [[false; 2], [true; 2]] {
+                l.push(image(rect(x, x, w, w), rep, rect(-1.0, -1.0, 40.0, 30.0), 3.0));
+                l.push(image(rect(1.0, 2.0, w, 3.0), rep, rect(x, 0.0, w, 30.0), 0.0));
+            }
+        }
+    }
+    l.items.push(Item::Image {
+        key: "big".into(),
+        tile: rect(f32::NAN, 0.0, 1e-30, f32::INFINITY),
+        repeat: [true; 2],
+        clip: rect(-3e38, -3e38, 3e38, 3e38),
+        radii: Radii([[1e38; 2]; 4]),
+        alpha: f32::NAN,
+    });
+    for scale in [1e-30, 0.5, 1.0, 3.0, 1e6] {
+        for top in [i32::MIN, -10, 0, 1 << 29, i32::MAX] {
+            draw_with(&l, 40, 30, top, scale, &b);
+        }
+    }
+}

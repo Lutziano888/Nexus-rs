@@ -265,7 +265,7 @@ impl Builder<'_> {
         if self.donor != Some(id) {
             self.list.push(Item::Rect { rect, color: style.reset.background_color, radii });
         }
-        self.layers(style, rect, b.geo.border, radii);
+        self.layers(style, rect, b.geo.border, radii, 1.0);
         let colors = std::array::from_fn(|s| style.border_color(s));
         self.list.push(Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii });
         if let BoxKind::Replaced { natural_w, natural_h, image: Some(key), .. } = &b.kind {
@@ -275,13 +275,14 @@ impl Builder<'_> {
             let (w, h) = object_size(style.reset.object_fit, nat, (content.width, content.height));
             let (x, y) = place(style.reset.object_position, (content.x, content.y, content.width, content.height), (w, h));
             let tile = Rect { x, y, width: w, height: h };
-            self.list.push(Item::Image { key: key.clone(), tile, repeat: [false; 2], clip: content, radii: inner });
+            let (key, clip) = (key.clone(), content);
+            self.list.push(Item::Image { key, tile, repeat: [false; 2], clip, radii: inner, alpha: 1.0 });
         }
     }
 
     /// The background image layers of a box with border box `rect`, border `widths` and `radii`: the last listed
-    /// layer first. The origin is the padding box, the clip the border box.
-    fn layers(&mut self, style: &ComputedStyle, rect: Rect, widths: [f32; 4], radii: Radii) {
+    /// layer first. The origin is the padding box, the clip the border box; `alpha` is the opacity of inline boxes.
+    fn layers(&mut self, style: &ComputedStyle, rect: Rect, widths: [f32; 4], radii: Radii, alpha: f32) {
         let reset = &style.reset;
         let [t, r, b, l] = widths.map(|w| clamp_len(w).max(0.0));
         let pad = (rect.x + l, rect.y + t, rect.width - l - r, rect.height - t - b);
@@ -293,7 +294,7 @@ impl Builder<'_> {
             let (x, y) = place(pos, pad, tile);
             let repeat = bg_layer(&reset.background_repeat, i, [true; 2]);
             let tile = Rect { x, y, width: tile.0, height: tile.1 };
-            self.list.push(Item::Image { key, tile, repeat, clip: rect, radii });
+            self.list.push(Item::Image { key, tile, repeat, clip: rect, radii, alpha });
         }
     }
 
@@ -316,7 +317,7 @@ impl Builder<'_> {
         }
         let radii = radii(style, rect.width, rect.height, [start, end, end, start]);
         self.list.push(Item::Rect { rect, color: fade(style.reset.background_color, alpha), radii });
-        self.layers(style, rect, widths, radii);
+        self.layers(style, rect, widths, radii, alpha);
         let colors = std::array::from_fn(|s| fade(style.border_color(s), alpha));
         self.list.push(Item::Border { rect, widths, styles: style.reset.border_style, colors, radii });
     }

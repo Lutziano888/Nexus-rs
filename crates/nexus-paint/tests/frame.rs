@@ -214,3 +214,26 @@ fn a_new_display_list_is_painted_at_the_same_scroll_position() {
     f.render(&c, 0.0, &fonts, &mut glyphs);
     assert_eq!(&f.rgba()[..4], &[0, 128, 0, 255]);
 }
+
+#[test]
+fn render_with_images_after_invalidate_repaints() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let r = rect(0.0, 0.0, 10.0, 10.0);
+    let mut l = DisplayList::new();
+    l.push(Item::Image { key: "a".into(), tile: r, repeat: [true; 2], clip: r, radii: Radii::default(), alpha: 1.0 });
+    let mut f = Frame::new(20, 20, 1.0).unwrap();
+    let mut images = TestBitmaps::default();
+    f.render_with(&l, 0.0, &fonts, &mut glyphs, &images);
+    let at = |f: &Frame, x: usize, y: usize| -> [u8; 4] { f.rgba()[(y * 20 + x) * 4..][..4].try_into().unwrap() };
+    assert_eq!(at(&f, 5, 5), WHITE_PX);
+    images.0.insert("a".to_owned(), bitmap(1, 1, &[[255, 0, 0, 255]]));
+    // The same list at the same position paints nothing until the frame is invalidated.
+    f.render_with(&l, 0.0, &fonts, &mut glyphs, &images);
+    assert_eq!(at(&f, 5, 5), WHITE_PX);
+    f.invalidate();
+    let s = f.render_with(&l, 0.0, &fonts, &mut glyphs, &images);
+    assert!(s.full && s.items == 1, "{s:?}");
+    assert_eq!(at(&f, 5, 5), [255, 0, 0, 255]);
+    assert_eq!(at(&f, 15, 15), WHITE_PX);
+}

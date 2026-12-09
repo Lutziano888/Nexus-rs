@@ -272,7 +272,7 @@ fn images(items: &[Item]) -> Vec<(&str, Rect, [bool; 2], Rect, f32)> {
     items
         .iter()
         .filter_map(|i| match i {
-            Item::Image { key, tile, repeat, clip, radii } => Some((&**key, *tile, *repeat, *clip, radii.0[0][0])),
+            Item::Image { key, tile, repeat, clip, radii, .. } => Some((&**key, *tile, *repeat, *clip, radii.0[0][0])),
             _ => None,
         })
         .collect()
@@ -376,4 +376,20 @@ fn canvas_donor_and_inline_boxes_paint_images() {
     let v = images(&it);
     assert_eq!(v.len(), 1, "{it:#?}");
     assert_eq!(v[0].3.width, 26.0);
+}
+
+#[test]
+fn inline_opacity_fades_background_images() {
+    let html = "<span style=\"opacity:0.5;background:url(a) no-repeat\">ab</span>\
+                <div style=\"width:20px;height:20px;background:url(a)\"></div>";
+    let it = image_items(html, &[("a", (5, 5))], None);
+    let alphas: Vec<f32> = it
+        .iter()
+        .filter_map(|i| match i {
+            Item::Image { alpha, .. } => Some(*alpha),
+            _ => None,
+        })
+        .collect();
+    // The block background comes first, then the inline content.
+    assert_eq!(alphas, [1.0, 0.5], "{it:#?}");
 }

@@ -1,13 +1,15 @@
 //! The rasterizer: paints a display list into a band of device rows of the document.
 
 use nexus_css::Rgba;
+use nexus_image::Bitmap;
 use nexus_layout::Rect;
 use nexus_text::{FaceId, Fonts, GlyphCache, GlyphImage, PathCmd, MAX_MASK_SIZE};
 use tiny_skia::{Pixmap, PixmapMut};
 
 use crate::border;
+use crate::image::{Bitmaps, NoImages};
 use crate::list::{clamp_len, Deco, DisplayList, Item, PlacedGlyph, Radii};
-use crate::path::{blend, device_radii, fill_irect, is_square, window, DRect, Scratch};
+use crate::path::{blend, device_radii, fill_irect, is_square, over, window, DRect, Scratch};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderStats {
@@ -31,7 +33,8 @@ pub fn snap(v: f32, scale: f32) -> i32 {
 
 /// Paints `list` from device row `top` on: row 0 of `target` is document row `top` at `scale`.
 /// The canvas color is not painted (the caller does that). Groups get a transparent layer the size
-/// of `target` (at most 8 at a time), composited with the group's alpha at the end.
+/// of `target` (at most 8 at a time), composited with the group's alpha at the end. Images paint nothing (see
+/// [`render_with`]).
 pub fn render(
     list: &DisplayList,
     target: &mut PixmapMut<'_>,
@@ -39,6 +42,20 @@ pub fn render(
     scale: f32,
     fonts: &Fonts,
     glyphs: &mut GlyphCache,
+) -> RenderStats {
+    render_with(list, target, top, scale, fonts, glyphs, &NoImages)
+}
+
+/// Like [`render`]; [`Item::Image`]s are painted from the bitmaps of `images` (an image without a bitmap paints
+/// nothing).
+pub fn render_with(
+    list: &DisplayList,
+    target: &mut PixmapMut<'_>,
+    top: i32,
+    scale: f32,
+    fonts: &Fonts,
+    glyphs: &mut GlyphCache,
+    images: &dyn Bitmaps,
 ) -> RenderStats {
     let mut stats = RenderStats::default();
     if !(scale.is_finite() && scale > 0.0) {
@@ -48,7 +65,7 @@ pub fn render(
     // The band in px, one px wider each way than the device rows.
     let band = (top as f64 / s - 1.0, (top as f64 + target.height() as f64) / s + 1.0);
     let mut sf = Surfaces { base: target, layers: Vec::new(), pool: Vec::new(), groups: Vec::new(), mul: 1.0 };
-    let mut r = Raster { top, scale, scratch: Scratch::default(), cmds: Vec::new() };
+    let mut r = Raster { top, scale, scratch: Scratch::default(), cmds: Vec::new(), cols: Vec::new() };
     let n = list.items.len();
     let mut i = 0;
     while i < n {
@@ -92,6 +109,13 @@ pub fn render(
             Item::Decoration { kind, x, width, baseline, ascent, font_size, color } if visible => {
                 let color = tint(sf.mul, *color);
                 r.decoration(&mut sf.target(), *kind, (*x, *width), (*baseline, *ascent, *font_size), color);
+                stats.items += 1;
+            }
+            Item::Image { key, tile, repeat, clip, radii, alpha } if visible => {
+                if let Some(bm) = images.bitmap(key) {
+                    let alpha = alpha * sf.mul;
+                    r.image(&mut sf.target(), bm, tile, *repeat, clip, radii, alpha);
+                }
                 stats.items += 1;
             }
             _ => {}
@@ -224,6 +248,8 @@ struct Raster {
     scratch: Scratch,
     /// Outline of the glyph being painted.
     cmds: Vec<PathCmd>,
+    /// The bitmap columns of the target columns an image is painted on.
+    cols: Vec<Tap>,
 }
 
 /// A coordinate in device px as an integer, within ±10¹²; not finite → 0.
@@ -260,6 +286,100 @@ impl Raster {
         self.scratch.shape.clear();
         self.scratch.shape.rounded_rect(r, &c, false);
         self.scratch.fill_shape(pm, color, false);
+    }
+
+    /// Image `bm` in tile `tile`, repeated per `repeat`, in `clip` rounded by `radii`, times `alpha`. Tile and
+    /// clip edges are snapped to device pixels; each target pixel in the clip samples the bitmap bilinearly at
+    /// its center (1:1 when tile and bitmap have the same device size). Only pixels in clip ∩ target (∩ tile on
+    /// an axis that does not repeat) are touched.
+    #[allow(clippy::too_many_arguments)]
+    fn image(
+        &mut self,
+        pm: &mut PixmapMut<'_>,
+        bm: &Bitmap,
+        tile: &Rect,
+        repeat: [bool; 2],
+        clip: &Rect,
+        radii: &Radii,
+        alpha: f32,
+    ) {
+        // Not above 0 (or NaN): nothing.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(alpha > 0.0) {
+            return;
+        }
+        let m = (alpha.min(1.0) * 255.0).round() as u32;
+        let e = self.local(clip);
+        let (s, top, oy) = (self.scale, self.top as i64, self.scratch.oy);
+        if e[2] <= e[0] || e[3] <= e[1] || m == 0 {
+            return;
+        }
+        // The tile in target pixels.
+        let (x, y) = (clamp_len(tile.x), clamp_len(tile.y));
+        let (x1, y1) = (clamp_len(x + clamp_len(tile.width)), clamp_len(y + clamp_len(tile.height)));
+        let (tx0, ty0) = (snap(x, s) as i64, snap(y, s) as i64 - top);
+        let (tw, th) = (snap(x1, s) as i64 - tx0, snap(y1, s) as i64 - top - ty0);
+        if tw <= 0 || th <= 0 {
+            return;
+        }
+        // The pixels to paint: clip ∩ target, ∩ tile on an axis without repeat.
+        let (w, h) = (pm.width() as i64, pm.height() as i64);
+        let (mut x0, mut y0, mut x1, mut y1) = (e[0].max(0), oy.max(0), e[2].min(w), oy.saturating_add(e[3]).min(h));
+        if !repeat[0] {
+            (x0, x1) = (x0.max(tx0), x1.min(tx0 + tw));
+        }
+        if !repeat[1] {
+            (y0, y1) = (y0.max(ty0), y1.min(ty0 + th));
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (bw, bh) = (bm.width(), bm.height());
+        let data = bm.data();
+        let mut cols = std::mem::take(&mut self.cols);
+        cols.clear();
+        cols.extend((x0..x1).map(|x| tap(x - tx0, tw, bw, repeat[0]).unwrap_or_default()));
+        let c = device_radii(&radii.0, s as f64, (e[2] - e[0]) as f64, (e[3] - e[1]) as f64);
+        if is_square(&c) {
+            let stride = w as usize * 4;
+            let one = tw == bw as i64 && th == bh as i64;
+            let dst = pm.data_mut();
+            for y in y0..y1 {
+                let Some(r) = tap(y - ty0, th, bh, repeat[1]) else { continue };
+                let start = y as usize * stride;
+                let row = &mut dst[start + x0 as usize * 4..start + x1 as usize * 4];
+                if one {
+                    // 1:1: every target pixel is one bitmap pixel.
+                    let src = &data[r[0] as usize * bw as usize * 4..][..bw as usize * 4];
+                    for (d, c) in row.chunks_exact_mut(4).zip(&cols) {
+                        let i = c[0] as usize * 4;
+                        over(d, fade([src[i], src[i + 1], src[i + 2], src[i + 3]], m));
+                    }
+                } else {
+                    for (d, &c) in row.chunks_exact_mut(4).zip(&cols) {
+                        over(d, fade(sample(data, bw as usize, c, r), m));
+                    }
+                }
+            }
+        } else {
+            let r = DRect::from_edges(e);
+            if r.intersects(&window(pm, oy)) {
+                self.scratch.shape.clear();
+                self.scratch.shape.rounded_rect(r, &c, false);
+                let mut row: (i64, Option<Tap>) = (i64::MIN, None);
+                self.scratch.fill_shape_by(pm, &mut |x, y| {
+                    if x < x0 || x >= x1 || y < y0 || y >= y1 {
+                        return [0; 4];
+                    }
+                    if row.0 != y {
+                        row = (y, tap(y - ty0, th, bh, repeat[1]));
+                    }
+                    let Some(r) = row.1 else { return [0; 4] };
+                    fade(sample(data, bw as usize, cols[(x - x0) as usize], r), m)
+                });
+            }
+        }
+        self.cols = cols;
     }
 
     /// A decoration line from x to x + width: rows in device px from the formulas of Blink, with
@@ -343,6 +463,60 @@ impl Raster {
             }
         }
     }
+}
+
+/// Where a target pixel samples a bitmap on one axis: bitmap indices i0 and i1 and the weight of i1 in 256ths.
+type Tap = [u32; 3];
+
+/// The [`Tap`] of device pixel `d` (counted from the tile's first pixel) on an axis where the tile is `t` > 0
+/// device px and the bitmap `n` > 0 px: the pixel center, modulo `t` if `repeat`, scaled to the bitmap and
+/// clamped to its edge pixels. None outside a tile that does not repeat.
+fn tap(d: i64, t: i64, n: u32, repeat: bool) -> Option<Tap> {
+    let d = if repeat {
+        d.rem_euclid(t)
+    } else if (0..t).contains(&d) {
+        d
+    } else {
+        return None;
+    };
+    if t == n as i64 {
+        return Some([d as u32, d as u32, 0]);
+    }
+    let last = n.saturating_sub(1);
+    let b = ((d as f64 + 0.5) * n as f64 / t as f64 - 0.5).clamp(0.0, last as f64);
+    let i = b.floor();
+    let f = ((b - i) * 256.0).round() as u32;
+    let i0 = (i as u32).min(last);
+    let i1 = (i0 + 1).min(last);
+    Some(match f {
+        0 => [i0, i0, 0],
+        256.. => [i1, i1, 0],
+        _ => [i0, i1, f],
+    })
+}
+
+/// Bitmap `data` (premultiplied, `bw` px per row) sampled bilinearly at columns `c` and rows `r`.
+fn sample(data: &[u8], bw: usize, c: Tap, r: Tap) -> [u8; 4] {
+    let at = |x: u32, y: u32| {
+        let i = (y as usize * bw + x as usize) * 4;
+        [data[i], data[i + 1], data[i + 2], data[i + 3]]
+    };
+    let p00 = at(c[0], r[0]);
+    if c[2] == 0 && r[2] == 0 {
+        return p00;
+    }
+    let (p01, p10, p11) = (at(c[1], r[0]), at(c[0], r[1]), at(c[1], r[1]));
+    let (fx, fy) = (c[2], r[2]);
+    std::array::from_fn(|k| {
+        let upper = p00[k] as u32 * (256 - fx) + p01[k] as u32 * fx;
+        let lower = p10[k] as u32 * (256 - fx) + p11[k] as u32 * fx;
+        ((upper * (256 - fy) + lower * fy + 32768) >> 16) as u8
+    })
+}
+
+/// Premultiplied `p` times `m` / 255.
+fn fade(p: [u8; 4], m: u32) -> [u8; 4] {
+    if m >= 255 { p } else { p.map(|v| ((v as u32 * m + 127) / 255) as u8) }
 }
 
 /// Blends glyph image `img` with its top left corner on target pixel (x0, y0), clipped to the

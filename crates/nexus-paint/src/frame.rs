@@ -7,8 +7,9 @@ use nexus_css::Rgba;
 use nexus_text::{Fonts, GlyphCache};
 use tiny_skia::{Color, Pixmap, PixmapMut};
 
+use crate::image::{Bitmaps, NoImages};
 use crate::list::DisplayList;
-use crate::raster::{render, snap};
+use crate::raster::{render_with, snap};
 
 /// The most pixels per side of a frame.
 const MAX_SIDE: u32 = 16_384;
@@ -21,7 +22,7 @@ pub struct FrameStats {
     pub rows: u32,
     /// Display list items painted (not culled).
     pub items: u32,
-    /// Time spent in [`Frame::render`].
+    /// Time spent in [`Frame::render`] or [`Frame::render_with`].
     pub ms: f64,
 }
 
@@ -76,8 +77,22 @@ impl Frame {
     /// a [`GlyphCache`] used with only those (a `FaceId` indexes one `Fonts`). A list that is not the one the
     /// content shows (another list, or changed by its methods since: see [`DisplayList::generation`]) is painted
     /// in full; the same list at the same position paints nothing. Scrolling by less than the frame height moves the rows
-    /// that stay visible and paints only the exposed band; anything else paints the whole image.
+    /// that stay visible and paints only the exposed band; anything else paints the whole image. Images paint nothing
+    /// (see [`Frame::render_with`]).
     pub fn render(&mut self, list: &DisplayList, scroll: f32, fonts: &Fonts, glyphs: &mut GlyphCache) -> FrameStats {
+        self.render_with(list, scroll, fonts, glyphs, &NoImages)
+    }
+
+    /// Like [`Frame::render`], with images painted from the bitmaps of `images`. A bitmap that arrives later does not
+    /// show by itself: [`Frame::invalidate`] (or a new list) repaints.
+    pub fn render_with(
+        &mut self,
+        list: &DisplayList,
+        scroll: f32,
+        fonts: &Fonts,
+        glyphs: &mut GlyphCache,
+        images: &dyn Bitmaps,
+    ) -> FrameStats {
         let start = Instant::now();
         let (w, h) = (self.pixmap.width(), self.pixmap.height());
         let t = device_scroll(scroll, self.scale);
@@ -122,7 +137,7 @@ impl Frame {
                     let mix = |v: u8| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
                     target.fill(Color::from_rgba8(mix(canvas.r), mix(canvas.g), mix(canvas.b), 255));
                 }
-                stats.items = render(list, &mut target, doc_top, scale, fonts, glyphs).items;
+                stats.items = render_with(list, &mut target, doc_top, scale, fonts, glyphs, images).items;
                 stats.rows = rows;
             }
         }

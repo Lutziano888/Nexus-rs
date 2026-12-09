@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use nexus_css::{BgSizeC, ObjectFit, LP};
+use nexus_image::{Bitmap, DecodedCache};
 
 use crate::list::Radii;
 
@@ -19,6 +20,25 @@ pub struct NoImages;
 impl ImageLookup for NoImages {
     fn background(&self, _url: &str) -> Option<(Arc<str>, u32, u32)> {
         None
+    }
+}
+
+/// What the rasterizer paints [`crate::Item::Image`]s from: decoded bitmaps by key.
+pub trait Bitmaps {
+    /// The bitmap of `key`; `None`: not decoded (the image paints nothing).
+    fn bitmap(&self, key: &str) -> Option<&Bitmap>;
+}
+
+impl Bitmaps for NoImages {
+    fn bitmap(&self, _key: &str) -> Option<&Bitmap> {
+        None
+    }
+}
+
+impl Bitmaps for DecodedCache {
+    /// Marks the entry as used.
+    fn bitmap(&self, key: &str) -> Option<&Bitmap> {
+        self.get(key)
     }
 }
 

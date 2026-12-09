@@ -351,7 +351,34 @@ impl Scratch {
 
     /// Fills `shape` with `c` and exact area coverage; with `clipped` times the coverage of `clip`.
     pub fn fill_shape(&mut self, pm: &mut PixmapMut<'_>, c: Rgba, clipped: bool) {
-        if c.a == 0 || self.shape.segs.is_empty() || (clipped && self.clip.segs.is_empty()) {
+        if c.a == 0 {
+            return;
+        }
+        self.cover(pm, clipped, |p, _, _, cover| {
+            let a = (c.a as f64 * cover).round() as u32;
+            if a > 0 {
+                blend(p, c, a);
+            }
+        });
+    }
+
+    /// Fills `shape` with exact area coverage like [`Scratch::fill_shape`]; the color of target pixel (x, y) is
+    /// `shade(x, y)` (premultiplied), times the coverage (a mask), source-over.
+    pub fn fill_shape_by(&mut self, pm: &mut PixmapMut<'_>, shade: &mut dyn FnMut(i64, i64) -> [u8; 4]) {
+        self.cover(pm, false, |p, x, y, cover| {
+            let s = shade(x as i64, y as i64);
+            if s == [0; 4] {
+                return;
+            }
+            let s = if cover >= 1.0 { s } else { s.map(|v| (v as f64 * cover).round() as u8) };
+            over(p, s);
+        });
+    }
+
+    /// Calls `put` with each target pixel `shape` covers, its x, y and coverage (at least 0.5/255, at most 1); with
+    /// `clipped` times the coverage of `clip`.
+    fn cover(&mut self, pm: &mut PixmapMut<'_>, clipped: bool, mut put: impl FnMut(&mut [u8], usize, usize, f64)) {
+        if self.shape.segs.is_empty() || (clipped && self.clip.segs.is_empty()) {
             return;
         }
         let (w, h, oy) = (pm.width() as usize, pm.height() as f64, self.oy as f64);
@@ -391,13 +418,25 @@ impl Scratch {
                     clip_sum += std::mem::take(&mut self.clip_acc[x]);
                     cover *= clip_sum.abs().min(1.0);
                 }
-                let a = (c.a as f64 * cover).round() as u32;
-                if x < w && a > 0 {
+                // Below half a step of 255 nothing changes (prefix sums leave such residues past edges).
+                if x < w && cover >= 0.5 / 255.0 {
                     let i = (y * w + x) * 4;
-                    blend(&mut data[i..i + 4], c, a);
+                    put(&mut data[i..i + 4], x, y, cover);
                 }
             }
         }
+    }
+}
+
+/// Source-over of premultiplied `s` on premultiplied RGBA `p`: dst = s + dst·(255 − s alpha) / 255.
+pub(crate) fn over(p: &mut [u8], s: [u8; 4]) {
+    if s[3] == 255 {
+        p.copy_from_slice(&s);
+        return;
+    }
+    let ia = 255 - s[3] as u32;
+    for k in 0..4 {
+        p[k] = (s[k] as u32 + (p[k] as u32 * ia + 127) / 255).min(255) as u8;
     }
 }
 
@@ -525,6 +564,29 @@ mod tests {
             let area: f64 = pm.data().chunks_exact(4).map(|p| p[3] as f64 / 255.0).sum();
             assert!((area - 314.16).abs() < 3.0, "{area}");
         }
+    }
+
+    /// An opaque constant shade gives the pixels of `fill_shape`, and `shade` sees target coordinates.
+    #[test]
+    fn fill_shape_by_masks_like_fill_shape() {
+        let c = Rgba { r: 200, g: 40, b: 0, a: 255 };
+        let mut pms = [Pixmap::new(30, 30).unwrap(), Pixmap::new(30, 30).unwrap()];
+        let mut seen = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+        for (k, pm) in pms.iter_mut().enumerate() {
+            let mut sc = Scratch { oy: 3, ..Scratch::default() };
+            sc.shape.rounded_rect(DRect { x0: 2.0, y0: 0.0, x1: 25.5, y1: 20.0 }, &[[7.0, 5.0]; 4], false);
+            if k == 0 {
+                sc.fill_shape(&mut pm.as_mut(), c, false);
+            } else {
+                sc.fill_shape_by(&mut pm.as_mut(), &mut |x, y| {
+                    seen = (seen.0.min(x), seen.1.min(y), seen.2.max(x), seen.3.max(y));
+                    [c.r, c.g, c.b, c.a]
+                });
+            }
+        }
+        assert_eq!(seen, (2, 3, 25, 22));
+        let diff = pms[0].data().iter().zip(pms[1].data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(diff <= 1, "{diff}");
     }
 
     #[test]
