@@ -322,3 +322,41 @@ fn absolute_child_of_translated_relative_box() {
                  <div id=c style=\"position:absolute;right:0;width:10px;height:10px\"></div></div>");
     assert_eq!(rect(&l, "c").0, 190.0);
 }
+
+/// `(x, y)` of the fragments with text of the first inline content, in order.
+fn text_frags(l: &Laid) -> Vec<(f32, f32)> {
+    l.tree
+        .inlines
+        .iter()
+        .flat_map(|c| &c.frags)
+        .filter(|f| matches!(f.kind, nexus_layout::FragKind::Text { .. }))
+        .map(|f| (f.x, f.y))
+        .collect()
+}
+
+#[test]
+fn relative_inline_moves_its_fragments() {
+    let l = lay("<div style=\"margin:0\">a<span style=\"position:relative;top:5px;left:3px\">b</span>c</div>");
+    let f = text_frags(&l);
+    assert_eq!(f.len(), 3);
+    assert_eq!((f[1].0 - f[0].0, f[1].1 - f[0].1), (10.0 + 3.0, 5.0));
+    // The text after it does not move, the line neither.
+    assert_eq!((f[2].0 - f[0].0, f[2].1 - f[0].1), (20.0, 0.0));
+}
+
+#[test]
+fn relative_inline_nests_and_takes_right_and_bottom() {
+    let l = lay(
+        "<div>a<span style=\"position:relative;left:2px\"><b style=\"position:relative;right:5px;bottom:4px\">b</b></span></div>",
+    );
+    let f = text_frags(&l);
+    assert_eq!((f[1].0 - f[0].0, f[1].1 - f[0].1), (10.0 + 2.0 - 5.0, -4.0));
+}
+
+#[test]
+fn relative_inline_moves_atomic_child() {
+    let moved = lay("<div>a<span style=\"position:relative;left:7px;top:2px\"><i id=i style=\"display:inline-block;width:5px;height:5px\"></i></span></div>");
+    let plain = lay("<div>a<span><i id=i style=\"display:inline-block;width:5px;height:5px\"></i></span></div>");
+    let (m, p) = (rect(&moved, "i"), rect(&plain, "i"));
+    assert_eq!((m.0 - p.0, m.1 - p.1), (7.0, 2.0));
+}

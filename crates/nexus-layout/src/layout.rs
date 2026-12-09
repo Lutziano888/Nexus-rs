@@ -10,7 +10,7 @@ use nexus_css::{Position, SizeC, LP};
 use crate::block::size;
 use crate::float::Exclusions;
 use crate::text::clamp_len;
-use crate::tree::{BoxId, BoxTree, Children, ItemKind, LayoutBox, Level, Rect};
+use crate::tree::{BoxId, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect};
 
 /// Stack of the layout thread. Boxes nest at most 512 deep.
 const LAYOUT_STACK: usize = 64 << 20;
@@ -73,6 +73,7 @@ impl Layouter<'_> {
     fn absolutize(&mut self, root: BoxId) {
         let initial = Rect { x: 0.0, y: 0.0, width: self.vw, height: self.vh };
         let mut stack = vec![(root, 0.0f32, 0.0f32, self.vw, Some(self.vh), initial, initial)];
+        let any_relative_inline = self.tree.inline_boxes.iter().any(|b| b.style.reset.position == Position::Relative);
         while let Some((id, ox, oy, cb_w, cb_h, cb, fixed_cb)) = stack.pop() {
             let b = self.tree.get_mut(id);
             let (dx, dy) = relative_offset(b, cb_w, cb_h);
@@ -99,6 +100,12 @@ impl Layouter<'_> {
             let b = self.tree.get(id);
             let content = b.geo.content_box();
             let definite = definite.then_some(content.height);
+            // `position: relative` on inline boxes moves their fragments (and the atomic inlines in them).
+            let mut shifted = HashMap::new();
+            if any_relative_inline && let Children::Inline(i) = &b.children {
+                shifted = self.shift_inline(*i, content.width, definite);
+            }
+            let b = self.tree.get(id);
             let transformed = b.style.reset.transformed;
             let (cb, fixed_cb) = if b.style.reset.position == Position::Static && !transformed {
                 (cb, fixed_cb)
@@ -119,7 +126,11 @@ impl Layouter<'_> {
                 Children::Blocks(list) => stack.extend(list.iter().map(|&k| child(k))),
                 Children::Inline(i) => {
                     stack.extend(self.tree.inlines[*i as usize].items.iter().filter_map(|item| match item.kind {
-                        ItemKind::Atomic(k) | ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(child(k)),
+                        ItemKind::Atomic(k) => {
+                            let (sx, sy) = shifted.get(&k).copied().unwrap_or((0.0, 0.0));
+                            Some((k, content.x + sx, content.y + sy, content.width, definite, cb, fixed_cb))
+                        }
+                        ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(child(k)),
                         _ => None,
                     }))
                 }
@@ -128,6 +139,77 @@ impl Layouter<'_> {
                 stack.push(child(m));
             }
         }
+    }
+}
+
+impl Layouter<'_> {
+    /// Moves the fragments of the relatively positioned inline boxes of inline content `i` (and of the inline boxes
+    /// in them) by their offsets; `cb_w` and `cb_h` are the width and the definite height of the container's
+    /// content box. Returns the offsets of the atomic inlines in them.
+    fn shift_inline(&mut self, i: u32, cb_w: f32, cb_h: Option<f32>) -> HashMap<BoxId, (f32, f32)> {
+        let boxes = &self.tree.inline_boxes;
+        let content = &self.tree.inlines[i as usize];
+        // Per item: the innermost inline box it is in.
+        let mut current = content.carried;
+        let item_box: Vec<Option<u32>> = content
+            .items
+            .iter()
+            .map(|item| {
+                match item.kind {
+                    ItemKind::Open(b) => current = Some(b),
+                    ItemKind::Close(b) => current = boxes.get(b as usize).and_then(|b| b.parent),
+                    _ => {}
+                }
+                current
+            })
+            .collect();
+        // Offset of an inline box: its own and those of the boxes around it.
+        let mut memo: HashMap<u32, (f32, f32)> = HashMap::new();
+        let mut offset = |ib: Option<u32>| -> (f32, f32) {
+            let (mut dx, mut dy) = (0.0f32, 0.0f32);
+            let mut at = ib;
+            for _ in 0..boxes.len() {
+                let Some(b) = at else { break };
+                let Some(bx) = boxes.get(b as usize) else { break };
+                let (x, y) = *memo.entry(b).or_insert_with(|| {
+                    let r = &bx.style.reset;
+                    if r.position != Position::Relative {
+                        return (0.0, 0.0);
+                    }
+                    let [top, right, bottom, left] = r.inset;
+                    let x = size(left, Some(cb_w)).or_else(|| size(right, Some(cb_w)).map(|v| -v)).unwrap_or(0.0);
+                    let y = size(top, cb_h).or_else(|| size(bottom, cb_h).map(|v| -v)).unwrap_or(0.0);
+                    (clamp_len(x), clamp_len(y))
+                });
+                dx += x;
+                dy += y;
+                at = bx.parent;
+            }
+            (clamp_len(dx), clamp_len(dy))
+        };
+        let mut atomics = HashMap::new();
+        for (item, &b) in content.items.iter().zip(&item_box) {
+            if let ItemKind::Atomic(id) = item.kind {
+                let o = offset(b);
+                if o != (0.0, 0.0) {
+                    atomics.insert(id, o);
+                }
+            }
+        }
+        let moves: Vec<(f32, f32)> = content
+            .frags
+            .iter()
+            .map(|f| match f.kind {
+                FragKind::Text { item, .. } => offset(item_box.get(item as usize).copied().flatten()),
+                FragKind::Box { ib, .. } => offset(Some(ib)),
+                FragKind::Atomic(id) => atomics.get(&id).copied().unwrap_or((0.0, 0.0)),
+            })
+            .collect();
+        for (f, (dx, dy)) in self.tree.inlines[i as usize].frags.iter_mut().zip(moves) {
+            f.x = clamp_len(f.x + dx);
+            f.y = clamp_len(f.y + dy);
+        }
+        atomics
     }
 }
 
