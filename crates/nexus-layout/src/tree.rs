@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use nexus_css::ComputedStyle;
 use nexus_dom::NodeId;
@@ -105,13 +106,29 @@ pub enum Source {
     Anonymous,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What the page's image loading knows about an `<img>` element.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImageState {
+    /// Not decoded yet (or not requested): no natural size.
+    Pending,
+    /// Decoded: `key` names the picture, `width` x `height` are its pixels, `density` its
+    /// pixel density (`2x` = 2.0).
+    Ready { key: Arc<str>, width: u32, height: u32, density: f32 },
+    /// Failed to load or decode.
+    Broken,
+}
+
+/// Image states by `<img>` element.
+pub type ImageStates = HashMap<NodeId, ImageState>;
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum BoxKind {
     Flow,
     /// Content from outside the document (images, form controls); natural size in px (a
     /// missing side is the default object size, 300×150) and natural aspect ratio
-    /// (width / height), if the content has one.
-    Replaced { natural_w: f32, natural_h: f32, ratio: Option<f32> },
+    /// (width / height), if the content has one. `image` names the decoded picture of a ready
+    /// `img`.
+    Replaced { natural_w: f32, natural_h: f32, ratio: Option<f32>, image: Option<Arc<str>> },
 }
 
 /// How a box takes part in its parent's layout.

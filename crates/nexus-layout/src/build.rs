@@ -15,7 +15,7 @@ use crate::atomic::natural_size;
 use crate::inline::{baseline_shift, half_leading};
 use crate::marker::{marker_text, Counters};
 use crate::text::{clamp_len, IfcBuilder, StyleFonts};
-use crate::tree::{BoxId, BoxKind, BoxTree, Children, Geometry, InlineBox, LayoutBox, Level, Source};
+use crate::tree::{BoxId, BoxKind, BoxTree, Children, Geometry, ImageState, ImageStates, InlineBox, LayoutBox, Level, Source};
 
 /// Boxes nest at most this deep, inline boxes included (like Blink's limit on the depth of
 /// the DOM); deeper elements are treated like `display: contents`.
@@ -101,6 +101,7 @@ enum Step<'a> {
 struct Builder<'a, 'f> {
     doc: &'a Document,
     styles: &'a StyleMap,
+    images: &'a ImageStates,
     fonts: &'f mut Fonts,
     cache: StyleFonts,
     tree: BoxTree,
@@ -118,11 +119,18 @@ struct Builder<'a, 'f> {
 
 /// Builds the box tree of `doc` from its computed styles.
 pub fn build_box_tree(doc: &Document, styles: &StyleMap, fonts: &mut Fonts) -> BoxTree {
+    build_box_tree_with(doc, styles, fonts, &ImageStates::new())
+}
+
+/// Like [`build_box_tree`], with the states of the page's images: natural sizes of ready
+/// `img` elements, `alt` text for broken ones.
+pub fn build_box_tree_with(doc: &Document, styles: &StyleMap, fonts: &mut Fonts, images: &ImageStates) -> BoxTree {
     // Initial values as computed: no border style, so no border width.
     let anon = ResetStyle { display: Display::Block, border_width: [F32(0.0); 4], ..ResetStyle::initial() };
     let mut b = Builder {
         doc,
         styles,
+        images,
         fonts,
         cache: StyleFonts::default(),
         tree: BoxTree { boxes: Vec::new(), inlines: Vec::new(), inline_boxes: Vec::new(), root: None, by_node: HashMap::new() },
@@ -204,6 +212,13 @@ impl<'a> Builder<'a, '_> {
                 }
             }
             _ if name == "wbr" => self.text("\u{200B}", style),
+            // A broken image with `alt` text is its text, in a box of its own if it has a size.
+            role if replaced && broken_alt(doc, self.images, n).is_some() => {
+                let text = broken_alt(doc, self.images, n).unwrap_or_default();
+                let sized = !matches!(style.reset.width, SizeC::Auto) && !matches!(style.reset.height, SizeC::Auto);
+                let role = if role == Role::Inline && sized { Role::Atomic } else { role };
+                self.generate(Source::Element(n), style, role, false, Next::Text(text));
+            }
             role if replaced => self.generate(Source::Element(n), style, role, true, Next::Done),
             role => self.generate(Source::Element(n), style, role, false, Next::Before),
         }
@@ -238,8 +253,13 @@ impl<'a> Builder<'a, '_> {
         }
         let kind = if replaced {
             let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
-            let (natural_w, natural_h, ratio) = natural_size(self.doc, n, style, &metrics, self.fonts);
-            BoxKind::Replaced { natural_w, natural_h, ratio }
+            let state = self.images.get(&n).filter(|_| self.doc.local_name(n) == Some("img"));
+            let (natural_w, natural_h, ratio) = natural_size(self.doc, n, style, &metrics, self.fonts, state);
+            let image = match state {
+                Some(ImageState::Ready { key, .. }) => Some(key.clone()),
+                _ => None,
+            };
+            BoxKind::Replaced { natural_w, natural_h, ratio, image }
         } else {
             BoxKind::Flow
         };
@@ -456,6 +476,15 @@ fn decorated(style: &ComputedStyle) -> bool {
         || r.border_width.iter().any(|w| w.0 != 0.0)
         || r.padding.iter().any(nonzero)
         || r.margin.iter().any(|m| matches!(m, SizeC::Lp(lp) if nonzero(lp)))
+}
+
+/// The trimmed `alt` text of `img` element `n` if its image is broken and the text is not empty.
+fn broken_alt(doc: &Document, images: &ImageStates, n: NodeId) -> Option<String> {
+    if doc.local_name(n) != Some("img") || images.get(&n) != Some(&ImageState::Broken) {
+        return None;
+    }
+    let alt = doc.attr(n, "alt")?.trim();
+    (!alt.is_empty()).then(|| alt.to_owned())
 }
 
 /// A `details` element without `open`.

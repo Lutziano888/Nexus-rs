@@ -12,7 +12,7 @@ use crate::inline::break_lines;
 use crate::layout::Layouter;
 use crate::marker::parse_integer;
 use crate::text::{clamp_len, text_width, MAX_LEN};
-use crate::tree::{BoxId, BoxKind, Children, ItemKind, Level, LineMetrics};
+use crate::tree::{BoxId, BoxKind, Children, ImageState, ItemKind, Level, LineMetrics};
 
 /// Natural width, height and aspect ratio of replaced element `node` with `style` and its
 /// line `metrics` (HTML §15.4–15.5, Chrome's form controls). Text-like controls use the
@@ -25,6 +25,7 @@ pub(crate) fn natural_size(
     style: &ComputedStyle,
     metrics: &LineMetrics,
     fonts: &mut Fonts,
+    image: Option<&ImageState>,
 ) -> (f32, f32, Option<f32>) {
     let em = metrics.font_size;
     let lh = metrics.line_height;
@@ -33,7 +34,16 @@ pub(crate) fn natural_size(
         doc.attr(node, name).and_then(parse_integer).filter(|&v| v > 0).unwrap_or(default) as f32
     };
     let name = doc.local_name(node).unwrap_or("");
+    // A decoded image: its pixels over its density (a bad density counts as 1).
+    let ready = match image {
+        Some(&ImageState::Ready { width, height, density, .. }) if name == "img" && width > 0 && height > 0 => {
+            let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+            Some((width as f32, height as f32, d))
+        }
+        _ => None,
+    };
     let (w, h) = match name {
+        "img" => ready.map_or((0.0, 0.0), |(w, h, d)| (w / d, h / d)),
         "svg" | "iframe" | "video" | "embed" | "object" => (300.0, 150.0),
         // The bitmap size: non-negative integer attributes, else 300×150 (HTML §4.12.5).
         "canvas" => {
@@ -80,7 +90,15 @@ pub(crate) fn natural_size(
     };
     let (w, h) = (clamp_len(w).max(0.0), clamp_len(h).max(0.0));
     let ratio = match name {
-        "img" | "canvas" => (w > 0.0 && h > 0.0).then(|| w / h),
+        "img" => match ready {
+            Some((pw, ph, _)) => Some(pw / ph),
+            // Not decoded: the ratio of the `width` and `height` attributes, if both are positive.
+            None => match (count("width", 0), count("height", 0)) {
+                (aw, ah) if aw > 0.0 && ah > 0.0 => Some(aw / ah),
+                _ => None,
+            },
+        },
+        "canvas" => (w > 0.0 && h > 0.0).then(|| w / h),
         "svg" => doc.attr(node, "viewBox").and_then(view_box_ratio),
         _ => None,
     };
@@ -263,7 +281,7 @@ impl Layouter<'_> {
     /// min and max sizes, keeping the ratio of a derived side.
     pub(crate) fn replaced_size(&self, id: BoxId, cb_w: Option<f32>, cb_h: Option<f32>) -> (f32, f32) {
         let b = self.tree.get(id);
-        let BoxKind::Replaced { natural_w, natural_h, ratio } = b.kind else { return (0.0, 0.0) };
+        let &BoxKind::Replaced { natural_w, natural_h, ratio, .. } = &b.kind else { return (0.0, 0.0) };
         let r = &b.style.reset;
         let e = edges(&b.style, cb_w.unwrap_or(0.0));
         let h_edges = e.border[1] + e.border[3] + e.padding[1] + e.padding[3];

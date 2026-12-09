@@ -2,7 +2,7 @@
 
 use nexus_css::{compute_styles, parse_stylesheet, ua_stylesheet, Device, Origin, StyleMap};
 use nexus_dom::{parse_html, Document, NodeId};
-use nexus_layout::build_box_tree;
+use nexus_layout::{build_box_tree, build_box_tree_with, ImageState, ImageStates};
 use nexus_text::{testfont, Fonts};
 
 /// Prepended to every test page: with the test font every character is 10 px wide and a
@@ -56,6 +56,15 @@ pub fn lay_w(html: &str, w: f32) -> Laid {
     let (doc, styles) = styled(html);
     let mut tree = build_box_tree(&doc, &styles, &mut fonts());
     nexus_layout::layout(&mut tree, w, 600.0);
+    Laid { doc, styles, tree }
+}
+
+/// Like `lay`, with image `states` for the elements `(id, state)`.
+pub fn lay_images(html: &str, states: &[(&str, ImageState)]) -> Laid {
+    let (doc, styles) = styled(html);
+    let images: ImageStates = states.iter().map(|(id, s)| (find(&doc, id), s.clone())).collect();
+    let mut tree = build_box_tree_with(&doc, &styles, &mut fonts(), &images);
+    nexus_layout::layout(&mut tree, 800.0, 600.0);
     Laid { doc, styles, tree }
 }
 

@@ -1,7 +1,7 @@
 mod common;
 
-use common::{el, fonts, lay, line_texts, marker, rect, styled};
-use nexus_layout::{build_box_tree, layout};
+use common::{el, fonts, lay, lay_images, line_texts, marker, rect, styled};
+use nexus_layout::{build_box_tree, layout, ImageState};
 
 fn size(l: &common::Laid, id: &str) -> (f32, f32) {
     let r = rect(l, id);
@@ -277,4 +277,56 @@ fn percentage_heights_in_inline_content() {
     // In a container of indefinite height they stay `auto`.
     let l = lay(&format!("<div>{ib}</div>"));
     assert_eq!(rect(&l, "i").3, 0.0);
+}
+
+fn ready(w: u32, h: u32, density: f32) -> ImageState {
+    ImageState::Ready { key: "k".into(), width: w, height: h, density }
+}
+
+#[test]
+fn ready_image_has_its_natural_size() {
+    let l = lay_images("<img id=i>", &[("i", ready(200, 100, 2.0))]);
+    assert_eq!(size(&l, "i"), (100.0, 50.0));
+}
+
+#[test]
+fn width_attribute_keeps_the_ratio() {
+    let l = lay_images("<img id=i width=50>", &[("i", ready(200, 100, 1.0))]);
+    assert_eq!(size(&l, "i"), (50.0, 25.0));
+}
+
+#[test]
+fn pending_image_takes_the_ratio_from_attributes() {
+    let l = lay_images("<img id=i width=400 height=200 style=\"width:100px;height:auto\">", &[("i", ImageState::Pending)]);
+    assert_eq!(size(&l, "i"), (100.0, 50.0));
+    let l = lay_images("<img id=i width=400 height=200 style=\"width:100px\">", &[("i", ImageState::Pending)]);
+    assert_eq!(size(&l, "i"), (100.0, 200.0));
+    let l = lay_images("<img id=i width=400 style=\"width:100px\">", &[("i", ImageState::Pending)]);
+    assert_eq!(size(&l, "i"), (100.0, 0.0));
+}
+
+#[test]
+fn css_size_wins() {
+    let l = lay_images("<img id=i style=\"width:10px;height:10px\">", &[("i", ready(200, 100, 1.0))]);
+    assert_eq!(size(&l, "i"), (10.0, 10.0));
+}
+
+#[test]
+fn broken_with_alt_flows_as_text() {
+    let l = lay_images("<p id=p>a<img id=i alt=\"Bild\">b", &[("i", ImageState::Broken)]);
+    assert_eq!(line_texts(&l, "p"), ["aBildb"]);
+}
+
+#[test]
+fn broken_with_alt_and_size_is_a_box() {
+    let l = lay_images("<img id=i alt=\"Bild\" width=80 height=40>", &[("i", ImageState::Broken)]);
+    assert_eq!(size(&l, "i"), (80.0, 40.0));
+    assert_eq!(line_texts(&l, "i"), ["Bild"]);
+}
+
+#[test]
+fn broken_without_alt_stays_empty() {
+    let l = lay_images("<img id=i alt=\"\" width=80 height=40>", &[("i", ImageState::Broken)]);
+    assert_eq!(size(&l, "i"), (80.0, 40.0));
+    assert!(line_texts(&l, "i").is_empty());
 }
