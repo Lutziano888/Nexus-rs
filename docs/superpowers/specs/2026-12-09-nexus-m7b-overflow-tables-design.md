@@ -1,6 +1,6 @@
 # Nexus M7b – `overflow`, `z-index`/Deckebene, Tabellen · Design
 
-Stand: 2026-12-09 · Status: Entwurf, wartet auf Freigabe durch den Nutzer
+Stand: 2026-12-09 · Status: vom Nutzer freigegeben (2026-12-09)
 Grundlage: `docs/superpowers/specs/2026-12-04-nexus-engine-design.md` („Spec“), §7 (M7: `z-index`/Stacking,
 `overflow` clip/scroll, Tabellen; Ziel „Wikipedia sieht gut aus“).
 Vorher: M7a (Floats, `fixed`/`sticky`), `docs/superpowers/specs/2026-12-09-nexus-m7a-floats-position-design.md`;
