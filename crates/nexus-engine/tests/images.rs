@@ -1,0 +1,167 @@
+use nexus_css::Device;
+use nexus_engine::*;
+
+fn test_fonts() -> nexus_text::Fonts {
+    nexus_text::Fonts::from_static(
+        &[nexus_text::testfont::test(), nexus_text::testfont::test_bold(), nexus_text::testfont::fallback()],
+        "Test",
+    )
+}
+
+/// `html` loaded from https://h/ for `device`, laid out and painted with the test fonts.
+fn page_on(html: &str, device: &Device) -> Page {
+    let base = Url::parse("https://h/").unwrap();
+    let mut page = Page::load(html.as_bytes(), None, Some(&base), &NoLoader, device);
+    let mut fonts = test_fonts();
+    page.layout(&mut fonts);
+    page.paint(&fonts);
+    page
+}
+
+fn page(html: &str) -> Page {
+    page_on(html, &Device::DESKTOP)
+}
+
+fn keys(reqs: &[ImageRequest]) -> Vec<String> {
+    reqs.iter().map(|r| r.key.to_string()).collect()
+}
+
+fn relayout(page: &mut Page) {
+    let mut fonts = test_fonts();
+    page.layout(&mut fonts);
+    page.paint(&fonts);
+}
+
+#[test]
+fn requests_resolve_and_filter() {
+    let mut p = page(
+        r#"<img src=a.png><img src="javascript:x"><img src=file:///c:/x.png>
+        <div style="background:url(b.png)">x</div>"#,
+    );
+    let reqs = p.image_requests(0.0);
+    assert_eq!(keys(&reqs), ["https://h/a.png", "https://h/b.png"]);
+    assert_eq!(reqs[0].url.as_str(), "https://h/a.png");
+    assert_eq!(p.image_stats().requested, 2);
+}
+
+#[test]
+fn file_images_only_on_file_pages() {
+    let base = Url::parse("file:///c:/dir/page.html").unwrap();
+    let mut p = Page::load(b"<img src=x.png>", None, Some(&base), &NoLoader, &Device::DESKTOP);
+    let mut fonts = test_fonts();
+    p.layout(&mut fonts);
+    assert_eq!(keys(&p.image_requests(0.0)), ["file:///c:/dir/x.png"]);
+}
+
+#[test]
+fn fragments_share_a_key() {
+    let mut p = page("<img src=a.png#one><img src=a.png#two>");
+    let reqs = p.image_requests(0.0);
+    assert_eq!(keys(&reqs), ["https://h/a.png"]);
+}
+
+#[test]
+fn lazy_images_wait_for_the_viewport() {
+    let device = Device { width: 800.0, height: 600.0, scale: 1.0 };
+    let mut p = page_on(r#"<div style="height:2000px"></div><img loading=lazy src=l.png width=10 height=10>"#, &device);
+    assert!(p.image_requests(0.0).is_empty());
+    assert_eq!(keys(&p.image_requests(900.0)), ["https://h/l.png"]);
+    assert!(p.image_requests(900.0).is_empty());
+}
+
+#[test]
+fn visible_images_come_first() {
+    let device = Device { width: 800.0, height: 600.0, scale: 1.0 };
+    let mut p = page_on(r#"<img src=a.png><div style="height:2000px"></div><img src=b.png>"#, &device);
+    assert_eq!(keys(&p.image_requests(1500.0)), ["https://h/b.png", "https://h/a.png"]);
+}
+
+#[test]
+fn hidden_images_are_never_requested() {
+    let mut p = page(r#"<div style="display:none"><img src=a.png><p style="background:url(b.png)">x</p></div>"#);
+    assert!(p.image_requests(0.0).is_empty());
+}
+
+#[test]
+fn same_url_twice_is_one_request_with_the_larger_size() {
+    let mut p = page(
+        r#"<img src=a.png width=100 height=100>
+        <div style="width:400px;height:400px;background:url(a.png) 0 0/400px 400px"></div>"#,
+    );
+    let reqs = p.image_requests(0.0);
+    assert_eq!(keys(&reqs), ["https://h/a.png"]);
+    assert_eq!(p.image_probed("https://h/a.png", Probe::Ready { width: 800, height: 800 }), Update::Repaint);
+    p.paint(&test_fonts());
+    let a: std::sync::Arc<str> = "https://h/a.png".into();
+    assert_eq!(p.wanted_sizes(1.0), [(a.clone(), 400, 400)]);
+    assert_eq!(p.wanted_sizes(2.0), [(a.clone(), 800, 800)]);
+    assert_eq!(p.wanted_sizes(3.0), [(a, 800, 800)]);
+}
+
+#[test]
+fn wanted_sizes_keep_the_ratio_when_clamped() {
+    let mut p = page(r#"<img src=a.png style="width:400px;height:100px;object-fit:fill">"#);
+    p.image_requests(0.0);
+    p.image_probed("https://h/a.png", Probe::Ready { width: 200, height: 100 });
+    p.paint(&test_fonts());
+    assert_eq!(p.wanted_sizes(1.0), [("https://h/a.png".into(), 200, 50)]);
+}
+
+#[test]
+fn wanted_sizes_only_for_ready_images() {
+    let mut p = page(r#"<div style="width:40px;height:40px;background:url(a.png)"></div>"#);
+    p.image_requests(0.0);
+    assert!(p.wanted_sizes(1.0).is_empty());
+}
+
+#[test]
+fn probe_updates() {
+    let mut p = page(r#"<img src=a.png><img src=b.png width=5 height=5><div style="background:url(c.png)">x</div>"#);
+    assert_eq!(p.image_requests(0.0).len(), 3);
+    assert_eq!(p.image_probed("https://h/a.png", Probe::Ready { width: 30, height: 20 }), Update::Relayout);
+    relayout(&mut p);
+    let img = p.doc.find_first("img").unwrap();
+    let tree = p.boxes.as_ref().unwrap();
+    let content = tree.get(tree.box_of(img).unwrap()).geo.content_box();
+    assert_eq!((content.width, content.height), (30.0, 20.0));
+    assert_eq!(p.image_probed("https://h/b.png", Probe::Ready { width: 50, height: 50 }), Update::Repaint);
+    assert_eq!(p.image_probed("https://h/c.png", Probe::Ready { width: 8, height: 8 }), Update::Repaint);
+    p.paint(&test_fonts());
+    // The fixed-size `<img>` paints its image without a new layout.
+    let painted = p.display.as_ref().unwrap().items.iter().any(|i| {
+        matches!(i, nexus_paint::Item::Image { key, tile, .. } if &**key == "https://h/b.png" && tile.width == 5.0)
+    });
+    assert!(painted);
+    let sizes = p.wanted_sizes(1.0);
+    assert!(sizes.iter().any(|(k, _, _)| &**k == "https://h/c.png"));
+    assert_eq!(p.image_stats(), ImageStats { requested: 3, ready: 3, broken: 0, skipped: 0 });
+}
+
+#[test]
+fn broken_images_with_alt_relayout() {
+    let mut p = page(r#"<img src=a.png alt="hello"><img src=b.png>"#);
+    p.image_requests(0.0);
+    assert_eq!(p.image_probed("https://h/a.png", Probe::Broken), Update::Relayout);
+    assert_eq!(p.image_probed("https://h/b.png", Probe::Broken), Update::None);
+    assert_eq!(p.image_probed("https://h/unknown.png", Probe::Ready { width: 1, height: 1 }), Update::None);
+    assert_eq!(p.image_stats().broken, 2);
+}
+
+#[test]
+fn at_most_512_urls() {
+    let html: String = (0..600).map(|i| format!("<img src=i{i}.png>")).collect();
+    let mut p = page(&html);
+    assert_eq!(p.image_requests(0.0).len(), 512);
+    assert!(p.image_requests(0.0).is_empty());
+    let stats = p.image_stats();
+    assert_eq!((stats.requested, stats.skipped), (512, 88));
+}
+
+#[test]
+fn srcset_follows_the_scale() {
+    let mut p = page(r#"<img srcset="a.png 1x, b.png 2x">"#);
+    assert_eq!(keys(&p.image_requests(0.0)), ["https://h/a.png"]);
+    let mut fonts = test_fonts();
+    assert!(p.resize(&Device { scale: 2.0, ..Device::DESKTOP }, &mut fonts));
+    assert_eq!(keys(&p.image_requests(0.0)), ["https://h/b.png"]);
+}

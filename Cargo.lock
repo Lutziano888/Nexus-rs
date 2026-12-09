@@ -1184,6 +1184,7 @@ dependencies = [
  "cssparser",
  "nexus-css",
  "nexus-dom",
+ "nexus-image",
  "nexus-layout",
  "nexus-net",
  "nexus-paint",

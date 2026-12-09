@@ -1,0 +1,408 @@
+//! The images of one page: which ones it needs now (with the lazy range), what their headers said, what a new
+//! header means for the page (relayout or repaint) and the device sizes to decode them at.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use nexus_css::{ComputedStyle, Device, SizeC, StyleMap};
+use nexus_dom::{Document, NodeId};
+use nexus_layout::{BoxTree, Children, FragKind, ImageState, ImageStates, Source};
+use nexus_paint::{DisplayList, ImageLookup, Item};
+use url::Url;
+
+use crate::select_image;
+
+/// At most this many distinct image keys are requested per page.
+pub const MAX_IMAGES: usize = 512;
+
+/// An image to fetch: `url` without fragment, `key` the same as a string.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageRequest {
+    pub url: Url,
+    pub key: Arc<str>,
+}
+
+/// What the header of an image said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    Ready { width: u32, height: u32 },
+    Broken,
+}
+
+/// What the page must do so a probed image shows: `Repaint`: call [`crate::Page::paint`]; `Relayout`:
+/// [`crate::Page::layout`], then `paint`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Update {
+    None,
+    Repaint,
+    Relayout,
+}
+
+impl Update {
+    fn max(self, other: Update) -> Update {
+        let rank = |u: Update| match u {
+            Update::None => 0,
+            Update::Repaint => 1,
+            Update::Relayout => 2,
+        };
+        if rank(other) > rank(self) { other } else { self }
+    }
+}
+
+/// Counts of a page's images: keys requested, ready, broken, and keys left out over [`MAX_IMAGES`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImageStats {
+    pub requested: u32,
+    pub ready: u32,
+    pub broken: u32,
+    pub skipped: u32,
+}
+
+/// The source chosen for an `<img>`.
+#[derive(Clone, Debug)]
+struct Selected {
+    url: Url,
+    key: Arc<str>,
+    density: f32,
+}
+
+/// A requested key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Requested,
+    Ready { width: u32, height: u32 },
+    Broken,
+}
+
+/// One place an image is shown: vertical extent of its box, whether it waits for the lazy range, document order.
+#[derive(Clone, Debug)]
+struct Use {
+    url: Url,
+    key: Arc<str>,
+    top: f32,
+    bottom: f32,
+    lazy: bool,
+    order: u32,
+}
+
+/// The image table of a page.
+#[derive(Default)]
+pub struct PageImages {
+    base: Option<Url>,
+    /// Every `<img>` with its chosen source; `None`: no usable source.
+    selected: HashMap<NodeId, Option<Selected>>,
+    /// Requested keys (at most [`MAX_IMAGES`]) and what is known about them.
+    entries: HashMap<Arc<str>, State>,
+    /// Keys not requested because the page has [`MAX_IMAGES`] already.
+    skipped: HashSet<Arc<str>>,
+    /// Background URLs as written in the styles and their keys (`None`: not allowed).
+    backgrounds: HashMap<Arc<str>, Option<(Url, Arc<str>)>>,
+    /// Position of each node in document order.
+    order: HashMap<NodeId, u32>,
+    /// The uses in the current box tree; `None` after a new layout.
+    uses: Option<Vec<Use>>,
+}
+
+impl PageImages {
+    /// The table of `doc` with the sources of its `<img>`s chosen for `device`.
+    pub(crate) fn new(doc: &Document, base: Option<&Url>, device: &Device) -> PageImages {
+        let order = doc.descendants(doc.root()).enumerate().map(|(i, n)| (n, u32::try_from(i).unwrap_or(u32::MAX)));
+        let mut images = PageImages { base: base.cloned(), order: order.collect(), ..PageImages::default() };
+        images.select(doc, device);
+        images
+    }
+
+    /// Chooses the source of every `<img>` for `device` again.
+    pub(crate) fn select(&mut self, doc: &Document, device: &Device) {
+        let imgs: Vec<NodeId> = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("img")).collect();
+        self.selected = imgs
+            .into_iter()
+            .map(|n| {
+                let sel = select_image(doc, n, device).and_then(|(written, density)| {
+                    let (url, key) = self.resolve(&written)?;
+                    Some(Selected { url, key, density })
+                });
+                (n, sel)
+            })
+            .collect();
+        self.uses = None;
+    }
+
+    /// The box tree changed: the uses are collected again.
+    pub(crate) fn invalidate(&mut self) {
+        self.uses = None;
+    }
+
+    /// `written` resolved against the base (absolute only without one), without fragment, and its key; `None` for
+    /// schemes that are never requested.
+    fn resolve(&self, written: &str) -> Option<(Url, Arc<str>)> {
+        let written = written.trim();
+        let mut url = match &self.base {
+            Some(b) => b.join(written).ok()?,
+            None => Url::parse(written).ok()?,
+        };
+        let page_is_file = self.base.as_ref().is_some_and(|b| b.scheme() == "file");
+        match url.scheme() {
+            "http" | "https" | "data" => {}
+            "file" if page_is_file => {}
+            _ => return None,
+        }
+        url.set_fragment(None);
+        let key = Arc::from(url.as_str());
+        Some((url, key))
+    }
+
+    /// The key of background URL `written` (memoized).
+    fn background_key(&mut self, written: &Arc<str>) -> Option<(Url, Arc<str>)> {
+        if let Some(known) = self.backgrounds.get(written) {
+            return known.clone();
+        }
+        let resolved = self.resolve(written);
+        self.backgrounds.insert(written.clone(), resolved.clone());
+        resolved
+    }
+
+    /// The states the layout builds the `<img>` boxes from.
+    pub(crate) fn states(&self) -> ImageStates {
+        let mut out = ImageStates::new();
+        for (&n, sel) in &self.selected {
+            let Some(sel) = sel else { continue };
+            let state = match self.entries.get(&sel.key) {
+                Some(&State::Ready { width, height }) => {
+                    ImageState::Ready { key: sel.key.clone(), width, height, density: sel.density }
+                }
+                Some(State::Broken) => ImageState::Broken,
+                _ => ImageState::Pending,
+            };
+            out.insert(n, state);
+        }
+        out
+    }
+
+    /// Every place in `tree` that shows an image, in box order.
+    fn collect(&mut self, doc: &Document, tree: &BoxTree) -> Vec<Use> {
+        let mut uses = Vec::new();
+        let order_of = |source: Source, order: &HashMap<NodeId, u32>| match source {
+            Source::Element(n) | Source::Before(n) | Source::After(n) | Source::Marker(n) => {
+                order.get(&n).copied().unwrap_or(u32::MAX)
+            }
+            Source::Anonymous => u32::MAX,
+        };
+        for b in &tree.boxes {
+            let rect = b.geo.border_box();
+            let order = order_of(b.source, &self.order);
+            if let Source::Element(n) = b.source
+                && let Some(Some(sel)) = self.selected.get(&n)
+            {
+                let lazy = doc.attr(n, "loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy"));
+                let (url, key) = (sel.url.clone(), sel.key.clone());
+                uses.push(Use { url, key, top: rect.y, bottom: rect.y + rect.height, lazy, order });
+            }
+            self.background_uses(&b.style, rect.y, rect.y + rect.height, order, &mut uses);
+            if let Children::Inline(i) = b.children
+                && let Some(content) = tree.inlines.get(i as usize)
+            {
+                let origin = b.geo.content_box();
+                for f in &content.frags {
+                    let FragKind::Box { ib, .. } = f.kind else { continue };
+                    let Some(ibox) = tree.inline_boxes.get(ib as usize) else { continue };
+                    let top = origin.y + f.y;
+                    let order = order_of(ibox.source, &self.order);
+                    self.background_uses(&ibox.style, top, top + f.height, order, &mut uses);
+                }
+            }
+        }
+        uses
+    }
+
+    /// The background layers of `style` on a box from `top` to `bottom`.
+    fn background_uses(&mut self, style: &ComputedStyle, top: f32, bottom: f32, order: u32, uses: &mut Vec<Use>) {
+        for written in style.reset.background_image.iter().flatten() {
+            if let Some((url, key)) = self.background_key(written) {
+                uses.push(Use { url, key, top, bottom, lazy: true, order });
+            }
+        }
+    }
+
+    /// See [`crate::Page::image_requests`]; nothing without a box tree.
+    pub(crate) fn requests(
+        &mut self,
+        doc: &Document,
+        tree: Option<&BoxTree>,
+        scroll_y: f32,
+        viewport_h: f32,
+    ) -> Vec<ImageRequest> {
+        let Some(tree) = tree else { return Vec::new() };
+        let uses = match self.uses.take() {
+            Some(uses) => uses,
+            None => self.collect(doc, tree),
+        };
+        let y = if scroll_y.is_finite() { scroll_y } else { 0.0 };
+        let h = if viewport_h.is_finite() { viewport_h.max(0.0) } else { 0.0 };
+        // A box 0 x 0 counts at its place: the ends of the ranges are inclusive.
+        let meets = |u: &Use, from: f32, to: f32| u.top <= to && u.bottom >= from;
+        let mut due: Vec<(bool, u32, usize)> = uses
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| !u.lazy || meets(u, y, y + 2.0 * h))
+            .map(|(i, u)| (!meets(u, y, y + h), u.order, i))
+            .collect();
+        due.sort_by_key(|&(hidden, order, i)| (hidden, order, i));
+        let mut out = Vec::new();
+        for (_, _, i) in due {
+            let u = &uses[i];
+            if self.entries.contains_key(&u.key) || self.skipped.contains(&u.key) {
+                continue;
+            }
+            if self.entries.len() >= MAX_IMAGES {
+                self.skipped.insert(u.key.clone());
+                continue;
+            }
+            self.entries.insert(u.key.clone(), State::Requested);
+            out.push(ImageRequest { url: u.url.clone(), key: u.key.clone() });
+        }
+        self.uses = Some(uses);
+        out
+    }
+
+    /// Records `probe` for `key`; returns what the page must do, and the `<img>`s whose box only needs the image
+    /// (both sizes fixed) for [`crate::Page::image_probed`] to update in place.
+    pub(crate) fn probed(
+        &mut self,
+        doc: &Document,
+        styles: &StyleMap,
+        key: &str,
+        probe: Probe,
+    ) -> (Update, Vec<NodeId>) {
+        let Some(state) = self.entries.get_mut(key) else { return (Update::None, Vec::new()) };
+        let new = match probe {
+            Probe::Ready { width, height } => State::Ready { width, height },
+            Probe::Broken => State::Broken,
+        };
+        if *state == new {
+            return (Update::None, Vec::new());
+        }
+        let was_ready = matches!(*state, State::Ready { .. });
+        *state = new;
+        let mut update = Update::None;
+        let mut fixed = Vec::new();
+        for (&n, sel) in &self.selected {
+            if sel.as_ref().is_none_or(|s| &*s.key != key) {
+                continue;
+            }
+            let Some(style) = styles.get(n) else { continue };
+            let this = match probe {
+                Probe::Ready { .. } if fixed_size(style) => {
+                    fixed.push(n);
+                    Update::Repaint
+                }
+                Probe::Ready { .. } => Update::Relayout,
+                Probe::Broken if was_ready || doc.attr(n, "alt").is_some_and(|a| !a.trim().is_empty()) => {
+                    Update::Relayout
+                }
+                Probe::Broken => Update::None,
+            };
+            update = update.max(this);
+        }
+        let background = self.backgrounds.values().flatten().any(|(_, k)| &**k == key);
+        if background && (matches!(probe, Probe::Ready { .. }) || was_ready) {
+            update = update.max(Update::Repaint);
+        }
+        (update, fixed)
+    }
+
+    /// The key, pixel size and density of the ready image of `<img>` `n`.
+    pub(crate) fn ready_img(&self, n: NodeId) -> Option<(Arc<str>, u32, u32, f32)> {
+        let sel = self.selected.get(&n)?.as_ref()?;
+        match self.entries.get(&sel.key)? {
+            &State::Ready { width, height } => Some((sel.key.clone(), width, height, sel.density)),
+            _ => None,
+        }
+    }
+
+    /// See [`crate::Page::wanted_sizes`]; sorted by key.
+    pub(crate) fn wanted(&self, display: Option<&DisplayList>, scale: f32) -> Vec<(Arc<str>, u32, u32)> {
+        let Some(display) = display else { return Vec::new() };
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let device = |v: f32| {
+            let d = (v * scale).ceil();
+            if d.is_finite() && d > 0.0 { d.min(u32::MAX as f32) as u32 } else { 0 }
+        };
+        let mut wanted: HashMap<&Arc<str>, (u32, u32, u32, u32)> = HashMap::new();
+        for item in &display.items {
+            let Item::Image { key, tile, .. } = item else { continue };
+            let Some((key, &State::Ready { width, height })) = self.entries.get_key_value(&**key) else { continue };
+            let (w, h) = (device(tile.width), device(tile.height));
+            if width == 0 || height == 0 || w == 0 || h == 0 {
+                continue;
+            }
+            let e = wanted.entry(key).or_insert((0, 0, width, height));
+            e.0 = e.0.max(w);
+            e.1 = e.1.max(h);
+        }
+        let mut out: Vec<(Arc<str>, u32, u32)> = wanted
+            .into_iter()
+            .map(|(key, (w, h, pw, ph))| {
+                let (w, h) = shrink(w, h, pw as f64 / w as f64);
+                let (w, h) = shrink(w, h, ph as f64 / h as f64);
+                let (w, h) = cap_bitmap(w, h);
+                (key.clone(), w, h)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    pub(crate) fn stats(&self) -> ImageStats {
+        let count = |f: fn(&State) -> bool| self.entries.values().filter(|s| f(s)).count() as u32;
+        ImageStats {
+            requested: self.entries.len() as u32,
+            ready: count(|s| matches!(s, State::Ready { .. })),
+            broken: count(|s| matches!(s, State::Broken)),
+            skipped: self.skipped.len() as u32,
+        }
+    }
+}
+
+impl ImageLookup for PageImages {
+    /// Only ready images.
+    fn background(&self, url: &str) -> Option<(Arc<str>, u32, u32)> {
+        let key = match self.backgrounds.get(url) {
+            Some(known) => known.as_ref()?.1.clone(),
+            None => self.resolve(url)?.1,
+        };
+        match self.entries.get_key_value(&key)? {
+            (key, &State::Ready { width, height }) => Some((key.clone(), width, height)),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the content width and height of an `<img>` with `style` do not depend on its image: neither is
+/// `auto` (nor a percentage height, which can behave as `auto`).
+fn fixed_size(style: &ComputedStyle) -> bool {
+    let r = &style.reset;
+    matches!(r.width, SizeC::Lp(_)) && matches!(r.height, SizeC::Lp(lp) if lp.pct.0 == 0.0)
+}
+
+/// (w, h) scaled by `f` keeping the ratio when `f` < 1, at least 1 x 1 (a NaN `f` changes nothing).
+fn shrink(w: u32, h: u32, f: f64) -> (u32, u32) {
+    if f.is_nan() || f >= 1.0 {
+        return (w, h);
+    }
+    let s = |v: u32| ((v as f64 * f).round() as u32).clamp(1, v);
+    (s(w), s(h))
+}
+
+/// (w, h) shrunk keeping the ratio until its RGBA bitmap fits [`nexus_image::MAX_BITMAP`].
+fn cap_bitmap(w: u32, h: u32) -> (u32, u32) {
+    let fits = |w: u32, h: u32| w as u64 * h as u64 * 4 <= nexus_image::MAX_BITMAP as u64;
+    if fits(w, h) {
+        return (w, h);
+    }
+    let (mut w, mut h) = shrink(w, h, (nexus_image::MAX_BITMAP as f64 / 4.0 / (w as f64 * h as f64)).sqrt());
+    while !fits(w, h) {
+        (w, h) = ((w - 1).max(1), (h - 1).max(1));
+    }
+    (w, h)
+}

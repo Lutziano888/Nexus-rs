@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use nexus_css::{
@@ -9,15 +10,17 @@ use nexus_css::{
     Stylesheet,
 };
 use nexus_dom::{parse_html_bytes, Document, NodeId};
-use nexus_layout::{build_box_tree, layout, BoxTree};
-use nexus_paint::{build_display_list, element_top, hit_test, DisplayList};
+use nexus_layout::{build_box_tree_with, layout, BoxKind, BoxTree};
+use nexus_paint::{build_display_list_with, element_top, hit_test, DisplayList, ImageLookup};
 use nexus_text::Fonts;
 pub use url::Url;
 
+mod images;
 mod load;
 mod nav;
 mod scroll;
 mod srcset;
+pub use images::{ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
 pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
     fragment_only, interpret_input, link_allowed, search_url, split_fragment, Action, Entry, History, Navigator, Session,
@@ -127,6 +130,8 @@ pub struct Page {
     pub layout_count: u32,
     /// The document base URL (the first `<base href>`, else the page URL), for resolving links.
     pub base: Option<Url>,
+    /// The page's images: chosen sources, requests and what their headers said.
+    pub images: PageImages,
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -153,6 +158,7 @@ impl Page {
         let t = Instant::now();
         let styles = styles_for(&doc, &stylesheets, device);
         let style_ms = ms_since(t);
+        let images = PageImages::new(&doc, base.as_ref(), device);
 
         Page {
             doc,
@@ -165,6 +171,7 @@ impl Page {
             display: None,
             layout_count: 0,
             base,
+            images,
         }
     }
 
@@ -172,7 +179,7 @@ impl Page {
     /// the boxes and is dropped: call [`Page::paint`] next.
     pub fn layout(&mut self, fonts: &mut Fonts) {
         let t = Instant::now();
-        let mut tree = build_box_tree(&self.doc, &self.styles, fonts);
+        let mut tree = build_box_tree_with(&self.doc, &self.styles, fonts, &self.images.states());
         self.timings.box_ms = ms_since(t);
 
         let t = Instant::now();
@@ -181,13 +188,14 @@ impl Page {
         self.boxes = Some(tree);
         self.display = None;
         self.layout_count += 1;
+        self.images.invalidate();
     }
 
     /// Builds the display list from the laid-out boxes; does nothing before [`Page::layout`].
     pub fn paint(&mut self, fonts: &Fonts) {
         let Some(tree) = &self.boxes else { return };
         let t = Instant::now();
-        self.display = Some(build_display_list(&self.doc, tree, fonts));
+        self.display = Some(build_display_list_with(&self.doc, tree, fonts, &self.images));
         self.timings.paint_ms = ms_since(t);
     }
 
@@ -205,9 +213,44 @@ impl Page {
         let t = Instant::now();
         self.styles = styles_for(&self.doc, &self.stylesheets, device);
         self.timings.style_ms = ms_since(t);
+        self.images.select(&self.doc, device);
         self.layout(fonts);
         self.paint(fonts);
         true
+    }
+
+    /// Images due now and not asked for yet, visible ones first, then document order; at most 512 keys per page.
+    /// Due are `<img>`s without `loading=lazy` that have a box, and lazy ones and background layers whose box
+    /// meets the range from `scroll_y` to two viewport heights below it. Nothing before [`Page::layout`].
+    pub fn image_requests(&mut self, scroll_y: f32) -> Vec<ImageRequest> {
+        self.images.requests(&self.doc, self.boxes.as_ref(), scroll_y, self.viewport.1)
+    }
+
+    /// Records the header result of `key`; what the page must do so it shows. An `<img>` whose size does not
+    /// depend on the image gets it in its box at once (a repaint is enough).
+    pub fn image_probed(&mut self, key: &str, probe: Probe) -> Update {
+        let (update, fixed) = self.images.probed(&self.doc, &self.styles, key, probe);
+        let Some(tree) = self.boxes.as_mut() else { return update };
+        for n in fixed {
+            let (Some(id), Some((key, w, h, density))) = (tree.box_of(n), self.images.ready_img(n)) else { continue };
+            let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+            if let BoxKind::Replaced { natural_w, natural_h, ratio, image } = &mut tree.boxes[id.0 as usize].kind {
+                (*natural_w, *natural_h) = (w as f32 / d, h as f32 / d);
+                *ratio = (w > 0 && h > 0).then(|| w as f32 / h as f32);
+                *image = (w > 0 && h > 0).then_some(key);
+            }
+        }
+        update
+    }
+
+    /// Device size each key is painted at in the current display list (largest use; never above its pixel size,
+    /// keeping the ratio; capped to `MAX_BITMAP`), for ready images only, sorted by key.
+    pub fn wanted_sizes(&self, scale: f32) -> Vec<(Arc<str>, u32, u32)> {
+        self.images.wanted(self.display.as_ref(), scale)
+    }
+
+    pub fn image_stats(&self) -> ImageStats {
+        self.images.stats()
     }
 
     /// Height of the document in CSS px (0 before [`Page::paint`]).
@@ -282,6 +325,12 @@ fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device) -> StyleMa
     sheets.push(ua_stylesheet());
     sheets.extend(author.iter());
     compute_styles(doc, &sheets, device)
+}
+
+impl ImageLookup for Page {
+    fn background(&self, url: &str) -> Option<(Arc<str>, u32, u32)> {
+        self.images.background(url)
+    }
 }
 
 /// A page opened from a file and the encoding its HTML was decoded with.
