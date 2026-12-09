@@ -1,0 +1,168 @@
+mod common;
+
+use common::{lay, rect};
+
+fn flex(style: &str, items: &str) -> String {
+    format!("<div id=c style=\"display:flex;width:200px;{style}\">{items}</div>")
+}
+
+fn item(id: &str, style: &str) -> String {
+    format!("<div id={id} style=\"{style}\"></div>")
+}
+
+#[test]
+fn row_items_side_by_side_and_stretched() {
+    let l = lay(&flex("", &(item("a", "width:50px;height:30px") + &item("b", "width:60px"))));
+    assert_eq!(rect(&l, "a"), (0.0, 0.0, 50.0, 30.0));
+    // `align-items: stretch`: the second item is as high as the line.
+    assert_eq!(rect(&l, "b"), (50.0, 0.0, 60.0, 30.0));
+    assert_eq!(rect(&l, "c").3, 30.0);
+}
+
+#[test]
+fn grow_shares_the_free_space() {
+    let l = lay(&flex("", &(item("a", "flex:1;height:10px") + &item("b", "flex:3;height:10px"))));
+    assert_eq!(rect(&l, "a").2, 50.0);
+    assert_eq!(rect(&l, "b"), (50.0, 0.0, 150.0, 10.0));
+    let l = lay(&flex("", &(item("a", "width:40px;flex-grow:1;height:10px") + &item("b", "width:60px;height:10px"))));
+    assert_eq!(rect(&l, "a").2, 140.0);
+    assert_eq!(rect(&l, "b").0, 140.0);
+}
+
+#[test]
+fn shrink_takes_back_what_does_not_fit() {
+    let l = lay(&flex("", &(item("a", "width:150px;height:10px") + &item("b", "width:150px;height:10px"))));
+    assert_eq!((rect(&l, "a").2, rect(&l, "b").2), (100.0, 100.0));
+    // The shrink factor is weighted by the base size.
+    let l = lay(&flex("", &(item("a", "width:100px;height:10px") + &item("b", "width:200px;height:10px;flex-shrink:0"))));
+    assert_eq!(rect(&l, "b").2, 200.0);
+    assert_eq!(rect(&l, "a").2, 0.0);
+}
+
+#[test]
+fn basis_and_min_max() {
+    let l = lay(&flex("", &(item("a", "flex:0 0 50px;height:10px") + &item("b", "flex:1 1 0;max-width:80px;height:10px"))));
+    assert_eq!(rect(&l, "a").2, 50.0);
+    assert_eq!(rect(&l, "b").2, 80.0);
+    let l = lay(&flex("", &(item("a", "flex:1;min-width:120px;height:10px") + &item("b", "flex:1;height:10px"))));
+    assert_eq!(rect(&l, "a").2, 120.0);
+    assert_eq!(rect(&l, "b").2, 80.0);
+}
+
+#[test]
+fn wrap_starts_new_lines() {
+    let l = lay(&flex(
+        "flex-wrap:wrap",
+        &(item("a", "width:80px;height:10px") + &item("b", "width:80px;height:10px") + &item("w3", "width:80px;height:10px")),
+    ));
+    assert_eq!(rect(&l, "b").0, 80.0);
+    assert_eq!(rect(&l, "w3"), (0.0, 10.0, 80.0, 10.0));
+}
+
+#[test]
+fn justify_content() {
+    let items = item("a", "width:40px;height:10px") + &item("b", "width:40px;height:10px");
+    for (jc, ax, bx) in [
+        ("flex-start", 0.0, 40.0),
+        ("flex-end", 120.0, 160.0),
+        ("center", 60.0, 100.0),
+        ("space-between", 0.0, 160.0),
+        ("space-around", 30.0, 130.0),
+        ("space-evenly", 40.0, 120.0),
+    ] {
+        let l = lay(&flex(&format!("justify-content:{jc}"), &items));
+        assert_eq!((rect(&l, "a").0, rect(&l, "b").0), (ax, bx), "{jc}");
+    }
+}
+
+#[test]
+fn align_items_and_self() {
+    let tall = item("t", "width:10px;height:50px");
+    for (ai, y) in [("flex-start", 0.0), ("flex-end", 40.0), ("center", 20.0)] {
+        let l = lay(&flex(&format!("align-items:{ai}"), &(tall.clone() + &item("a", "width:10px;height:10px"))));
+        assert_eq!(rect(&l, "a").1, y, "{ai}");
+    }
+    let l = lay(&flex("align-items:flex-start", &(tall + &item("a", "width:10px;height:10px;align-self:flex-end"))));
+    assert_eq!(rect(&l, "a").1, 40.0);
+}
+
+#[test]
+fn gaps() {
+    let l = lay(&flex("gap:10px 20px;flex-wrap:wrap", &(item("a", "width:90px;height:10px") + &item("b", "width:90px;height:10px") + &item("w3", "width:90px;height:10px"))));
+    // Two fit in a line with the 20 px column gap (90 + 20 + 90); the third is on the next line 10 px lower.
+    assert_eq!(rect(&l, "b").0, 110.0);
+    assert_eq!(rect(&l, "w3").1, 20.0);
+}
+
+#[test]
+fn order_changes_the_sequence() {
+    let l = lay(&flex("", &(item("a", "width:50px;height:10px;order:2") + &item("b", "width:50px;height:10px") + &item("first", "width:50px;height:10px;order:-1"))));
+    assert_eq!((rect(&l, "first").0, rect(&l, "b").0, rect(&l, "a").0), (0.0, 50.0, 100.0));
+}
+
+#[test]
+fn auto_margins_take_the_free_space() {
+    let l = lay(&flex("", &(item("a", "width:40px;height:10px") + &item("b", "width:40px;height:10px;margin-left:auto"))));
+    assert_eq!(rect(&l, "b").0, 160.0);
+    let l = lay(&flex("height:100px", &item("a", "width:40px;height:10px;margin:auto")));
+    assert_eq!((rect(&l, "a").0, rect(&l, "a").1), (80.0, 45.0));
+}
+
+#[test]
+fn reverse_directions() {
+    let l = lay(&flex("flex-direction:row-reverse", &(item("a", "width:50px;height:10px") + &item("b", "width:50px;height:10px"))));
+    assert_eq!((rect(&l, "a").0, rect(&l, "b").0), (150.0, 100.0));
+}
+
+#[test]
+fn column_direction() {
+    let l = lay(&flex("flex-direction:column", &(item("a", "height:30px") + &item("b", "height:20px"))));
+    assert_eq!(rect(&l, "a"), (0.0, 0.0, 200.0, 30.0));
+    assert_eq!(rect(&l, "b").1, 30.0);
+    assert_eq!(rect(&l, "c").3, 50.0);
+    // With a height the items can grow; `align-items: center` shrinks them to their width.
+    let l = lay(&flex("flex-direction:column;height:100px;align-items:center", &(item("a", "width:50px;flex:1") + &item("b", "width:50px;height:20px"))));
+    assert_eq!(rect(&l, "a"), (75.0, 0.0, 50.0, 80.0));
+    assert_eq!(rect(&l, "b").1, 80.0);
+}
+
+#[test]
+fn loose_text_and_inline_children_become_items() {
+    let l = lay("<div id=c style=\"display:flex\"><a id=a>one</a><a id=b>two</a>text</div>");
+    assert_eq!((rect(&l, "a").0, rect(&l, "a").2), (0.0, 30.0));
+    assert_eq!(rect(&l, "b").0, 30.0);
+    assert_eq!(rect(&l, "c").3, 10.0);
+}
+
+#[test]
+fn inline_flex_shrinks_to_its_items() {
+    let l = lay(&format!("<div><span id=c style=\"display:inline-flex\">{}{}</span></div>", item("a", "width:30px;height:10px"), item("b", "width:40px;height:10px")));
+    assert_eq!(rect(&l, "c").2, 70.0);
+}
+
+#[test]
+fn text_items_do_not_shrink_below_their_longest_word() {
+    let l = lay(&flex("", "<div id=a style=\"flex:1\">aaaaaaaa b</div><div id=b style=\"width:150px\">x</div>"));
+    // 200 - 150 = 50 px would be left, but "aaaaaaaa" needs 80.
+    assert_eq!(rect(&l, "a").2, 80.0);
+}
+
+#[test]
+fn nested_flex_and_extreme_values_stay_finite() {
+    let l = lay(&flex("", &format!("<div id=a style=\"display:flex;flex:1\">{}</div>", item("x", "flex:1;height:10px"))));
+    assert_eq!(rect(&l, "x").2, 200.0);
+    for style in ["flex:1e30", "flex:0 0 1e30px", "width:1e30px", "margin-left:-1e30px", "flex-basis:-5px", "flex:1 1 calc(0px / 0)"] {
+        let l = lay(&flex("", &(item("a", &format!("{style};height:10px")) + &item("b", "height:10px;flex:1"))));
+        for id in ["a", "b", "c"] {
+            let r = rect(&l, id);
+            assert!([r.0, r.1, r.2, r.3].iter().all(|v| v.is_finite()), "{style} {id}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn many_items_stay_bounded() {
+    let items = "<div style=\"width:1px;height:1px\"></div>".repeat(3000);
+    let l = lay(&flex("flex-wrap:wrap", &items));
+    assert!(rect(&l, "c").3.is_finite());
+}

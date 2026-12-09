@@ -99,6 +99,38 @@ keywords!(BorderStyle {
 });
 keywords!(BorderCollapse { Separate = "separate", Collapse = "collapse" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
+keywords!(FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" });
+keywords!(FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" });
+keywords!(JustifyContent {
+    FlexStart = "flex-start" | "start" | "left" | "normal" | "stretch",
+    FlexEnd = "flex-end" | "end" | "right",
+    Center = "center",
+    SpaceBetween = "space-between",
+    SpaceAround = "space-around",
+    SpaceEvenly = "space-evenly",
+});
+keywords!(AlignItems {
+    Stretch = "stretch" | "normal",
+    FlexStart = "flex-start" | "start" | "self-start" | "baseline",
+    FlexEnd = "flex-end" | "end" | "self-end",
+    Center = "center",
+});
+keywords!(AlignSelf {
+    Auto = "auto",
+    Stretch = "stretch" | "normal",
+    FlexStart = "flex-start" | "start" | "self-start" | "baseline",
+    FlexEnd = "flex-end" | "end" | "self-end",
+    Center = "center",
+});
+keywords!(AlignContent {
+    Stretch = "stretch" | "normal",
+    FlexStart = "flex-start" | "start",
+    FlexEnd = "flex-end" | "end",
+    Center = "center",
+    SpaceBetween = "space-between",
+    SpaceAround = "space-around",
+    SpaceEvenly = "space-evenly",
+});
 keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
 keywords!(ListStyleType {
@@ -289,6 +321,18 @@ longhands! {
     BorderSpacing: "border-spacing", [Length; 2], inherited = true, parse_border_spacing;
     TableLayout: "table-layout", TableLayout, inherited = false, TableLayout::parse;
     TextOverflow: "text-overflow", TextOverflow, inherited = false, TextOverflow::parse;
+    FlexDirection: "flex-direction", FlexDirection, inherited = false, FlexDirection::parse;
+    FlexWrap: "flex-wrap", FlexWrap, inherited = false, FlexWrap::parse;
+    JustifyContent: "justify-content", JustifyContent, inherited = false, JustifyContent::parse;
+    AlignItems: "align-items", AlignItems, inherited = false, AlignItems::parse;
+    AlignSelf: "align-self", AlignSelf, inherited = false, AlignSelf::parse;
+    AlignContent: "align-content", AlignContent, inherited = false, AlignContent::parse;
+    FlexGrow: "flex-grow", f32, inherited = false, parse_nonneg_number;
+    FlexShrink: "flex-shrink", f32, inherited = false, parse_nonneg_number;
+    FlexBasis: "flex-basis", Size, inherited = false, parse_size;
+    Order: "order", i32, inherited = false, parse_integer;
+    RowGap: "row-gap", LengthPercentage, inherited = false, parse_lp_nonneg;
+    ColumnGap: "column-gap", LengthPercentage, inherited = false, parse_lp_nonneg;
     TextTransform: "text-transform", TextTransform, inherited = true, TextTransform::parse;
     WhiteSpace: "white-space", WhiteSpace, inherited = true, WhiteSpace::parse;
     LetterSpacing: "letter-spacing", Option<Length>, inherited = true, parse_spacing;
@@ -374,6 +418,9 @@ pub enum ShorthandId {
     ListStyle,
     Overflow,
     TextDecoration,
+    Flex,
+    FlexFlow,
+    Gap,
 }
 
 impl ShorthandId {
@@ -395,6 +442,9 @@ impl ShorthandId {
         ShorthandId::ListStyle,
         ShorthandId::Overflow,
         ShorthandId::TextDecoration,
+        ShorthandId::Flex,
+        ShorthandId::FlexFlow,
+        ShorthandId::Gap,
     ];
 
     pub fn name(self) -> &'static str {
@@ -416,6 +466,9 @@ impl ShorthandId {
             ShorthandId::ListStyle => "list-style",
             ShorthandId::Overflow => "overflow",
             ShorthandId::TextDecoration => "text-decoration",
+            ShorthandId::Flex => "flex",
+            ShorthandId::FlexFlow => "flex-flow",
+            ShorthandId::Gap => "gap",
         }
     }
 
@@ -466,6 +519,9 @@ impl ShorthandId {
             ShorthandId::ListStyle => &[L::ListStyleType, L::ListStylePosition],
             ShorthandId::Overflow => &[L::OverflowX, L::OverflowY],
             ShorthandId::TextDecoration => &[L::TextDecorationLine],
+            ShorthandId::Flex => &[L::FlexGrow, L::FlexShrink, L::FlexBasis],
+            ShorthandId::FlexFlow => &[L::FlexDirection, L::FlexWrap],
+            ShorthandId::Gap => &[L::RowGap, L::ColumnGap],
         }
     }
 }
@@ -715,6 +771,15 @@ fn parse_display<'i>(input: &mut Parser<'i>) -> Result<Display, PErr> {
         (true, Some("table")) => Display::InlineTable,
         _ => return Err(err(input)),
     })
+}
+
+fn parse_nonneg_number<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    let v = input.expect_number()?;
+    if v < 0.0 || !v.is_finite() { Err(err(input)) } else { Ok(v) }
+}
+
+fn parse_integer<'i>(input: &mut Parser<'i>) -> Result<i32, PErr> {
+    input.expect_integer().map_err(Into::into)
 }
 
 fn parse_z_index<'i>(input: &mut Parser<'i>) -> Result<ZIndex, PErr> {
@@ -1230,6 +1295,68 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
         }
         ShorthandId::TextDecoration => {
             out.push(P::TextDecorationLine(parse_text_decoration(input)?));
+            Ok(())
+        }
+        ShorthandId::Gap => {
+            let row = parse_lp_nonneg(input)?;
+            let column = input.try_parse(parse_lp_nonneg).unwrap_or_else(|_| row.clone());
+            out.extend([P::RowGap(row), P::ColumnGap(column)]);
+            Ok(())
+        }
+        ShorthandId::FlexFlow => {
+            let (mut dir, mut wrap) = (None, None);
+            while !input.is_exhausted() {
+                if let Ok(d) = input.try_parse(FlexDirection::parse) {
+                    dir = Some(d);
+                } else if let Ok(w) = input.try_parse(FlexWrap::parse) {
+                    wrap = Some(w);
+                } else {
+                    return Err(err(input));
+                }
+            }
+            out.push(P::FlexDirection(dir.unwrap_or(FlexDirection::Row)));
+            out.push(P::FlexWrap(wrap.unwrap_or(FlexWrap::Nowrap)));
+            Ok(())
+        }
+        ShorthandId::Flex => {
+            // `none` | `auto` | [ <grow> <shrink>? || <basis> ]
+            let pct0 = || Size::Lp(LengthPercentage::Percent(0.0));
+            let (grow, shrink, basis) = if try_ident(input, "none") {
+                (0.0, 0.0, Size::Auto)
+            } else if try_ident(input, "auto") {
+                (1.0, 1.0, Size::Auto)
+            } else if try_ident(input, "initial") {
+                (0.0, 1.0, Size::Auto)
+            } else {
+                let (mut grow, mut shrink, mut basis) = (None, None, None);
+                while !input.is_exhausted() {
+                    if let Ok(n) = input.try_parse(parse_nonneg_number) {
+                        if grow.is_none() {
+                            grow = Some(n);
+                        } else if shrink.is_none() {
+                            shrink = Some(n);
+                        } else if n == 0.0 && basis.is_none() {
+                            // A unitless 0 as the basis: `flex: 1 1 0`.
+                            basis = Some(Size::Lp(LengthPercentage::Length(Length::Px(0.0))));
+                        } else {
+                            return Err(err(input));
+                        }
+                    } else if let Ok(b) = input.try_parse(parse_size) {
+                        if basis.is_some() {
+                            return Err(err(input));
+                        }
+                        basis = Some(b);
+                    } else {
+                        return Err(err(input));
+                    }
+                }
+                if grow.is_none() && basis.is_none() {
+                    return Err(err(input));
+                }
+                // A number alone sets the basis to 0%; a basis alone grows nothing and shrinks.
+                (grow.unwrap_or(0.0), shrink.unwrap_or(1.0), basis.unwrap_or_else(pct0))
+            };
+            out.extend([P::FlexGrow(grow), P::FlexShrink(shrink), P::FlexBasis(basis)]);
             Ok(())
         }
     }

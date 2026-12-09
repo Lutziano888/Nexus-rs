@@ -206,8 +206,13 @@ impl Layouter<'_> {
 
     /// Min- and max-content width of the content box of `id`, once per layout run: the
     /// widest of its block children with their fixed margins, or of its inline content.
-    fn content_sizes(&mut self, id: BoxId) -> (f32, f32) {
+    pub(crate) fn content_sizes(&mut self, id: BoxId) -> (f32, f32) {
         if let Some(&sizes) = self.memo.get(&id) {
+            return sizes;
+        }
+        if self.is_flex(id) {
+            let sizes = self.flex_sizes(id);
+            self.memo.insert(id, sizes);
             return sizes;
         }
         if self.is_table(id) {

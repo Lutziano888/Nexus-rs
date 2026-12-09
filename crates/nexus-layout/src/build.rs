@@ -244,6 +244,15 @@ impl<'a> Builder<'a, '_> {
         if replaced && role == Role::Inline {
             role = Role::Atomic;
         }
+        // The children of a flex container are blockified: they are its items.
+        if matches!(role, Role::Inline | Role::Atomic | Role::Float)
+            && self.containers.last().is_some_and(|c| {
+                c.open.is_empty()
+                    && matches!(self.tree.get(c.id).style.reset.display, nexus_css::Display::Flex | nexus_css::Display::InlineFlex)
+            })
+        {
+            role = Role::Block;
+        }
         let depth = self.containers.last().map_or(0, |c| c.depth + c.open.len() as u32) + 1;
         if depth >= MAX_DEPTH {
             if !replaced {

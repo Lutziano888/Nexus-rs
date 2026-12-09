@@ -22,7 +22,7 @@ pub use properties::{
     text_decoration, BgPos, BgSize, BorderCollapse, BorderStyle, BoxSizing, Clear, Content, ContentItem, CssWideKeyword, Display, Float, FontFamily,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,
     ObjectFit, Overflow, Position, PropertyDeclaration, ShorthandId, Size, TextAlign, TextTransform, UnparsedValue, VerticalAlign,
-    TableLayout, TextOverflow, Visibility, WhiteSpace, ZIndex,
+    AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent, TableLayout, TextOverflow, Visibility, WhiteSpace, ZIndex,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};
 pub use selectors::{matches, matches_in, parse_selector_list, MatchContext, PseudoElement, RuleKey, Selector, SelectorList};
