@@ -1,6 +1,6 @@
 # Nexus M7a – Floats und Position · Design
 
-Stand: 2026-12-09 · Status: Entwurf, wartet auf Freigabe durch den Nutzer
+Stand: 2026-12-09 · Status: vom Nutzer freigegeben (2026-12-09)
 Grundlage: `docs/superpowers/specs/2026-12-04-nexus-engine-design.md` („Spec“), §7 (M7: Floats, `position`
 absolute/fixed/sticky, `z-index`/Stacking, `overflow` clip/scroll, Tabellen; Ziel „Wikipedia sieht gut aus“).
 Vorher: M6a (absolute Positionierung, `…/2026-12-08-nexus-m6a-position-design.md`), M6b (Bilder,
