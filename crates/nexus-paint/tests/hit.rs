@@ -158,7 +158,7 @@ fn overflow_clips_what_is_hit() {
     assert_eq!(hit(html, 10.0, 10.0).as_deref(), Some("b"));
     // Below the clip the child is cut off: the page behind it is hit.
     assert_eq!(hit(html, 10.0, 60.0).as_deref(), Some("c"));
-    assert_eq!(hit(html, 100.0, 10.0).as_deref(), Some("a"));
+    assert_eq!(hit(html, 100.0, 10.0).as_deref(), Some("<no id>"), "right of the box: the body");
 }
 
 #[test]
