@@ -2,6 +2,7 @@
 //! rasterizer that paints it into a band of device rows.
 
 mod border;
+mod clip;
 mod build;
 mod frame;
 mod hit;

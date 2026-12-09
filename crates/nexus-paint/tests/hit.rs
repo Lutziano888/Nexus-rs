@@ -150,3 +150,31 @@ fn hit_sticky_while_stuck() {
     assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 10.0, 105.0, 100.0, 600.0)).as_deref(), Some("s"));
     assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 10.0, 55.0, 100.0, 600.0)).as_deref(), Some("p"));
 }
+
+#[test]
+fn overflow_clips_what_is_hit() {
+    let html = "<div id=a style=\"overflow:hidden;width:50px;height:20px\">\
+                <div id=b style=\"height:100px\"></div></div><div id=c style=\"height:100px\"></div>";
+    assert_eq!(hit(html, 10.0, 10.0).as_deref(), Some("b"));
+    // Below the clip the child is cut off: the page behind it is hit.
+    assert_eq!(hit(html, 10.0, 60.0).as_deref(), Some("c"));
+    assert_eq!(hit(html, 100.0, 10.0).as_deref(), Some("a"));
+}
+
+#[test]
+fn positioned_boxes_are_clipped_only_by_their_containing_blocks() {
+    let cut = "<div id=a style=\"position:relative;overflow:hidden;width:50px;height:20px\">\
+               <div id=p style=\"position:absolute;top:0;left:0;width:200px;height:200px\"></div></div><div id=c style=\"height:300px\"></div>";
+    assert_eq!(hit(cut, 10.0, 10.0).as_deref(), Some("p"));
+    assert_eq!(hit(cut, 100.0, 100.0).as_deref(), Some("c"));
+    let free = "<div id=a style=\"overflow:hidden;width:50px;height:20px\">\
+                <div id=p style=\"position:absolute;top:0;left:0;width:200px;height:200px\"></div></div>";
+    assert_eq!(hit(free, 100.0, 100.0).as_deref(), Some("p"));
+}
+
+#[test]
+fn rounded_clip_cuts_the_corner_hit() {
+    let html = "<div id=a style=\"overflow:hidden;width:40px;height:40px;border-radius:20px\"><div id=b style=\"height:40px\"></div></div>";
+    assert_eq!(hit(html, 20.0, 20.0).as_deref(), Some("b"));
+    assert_eq!(hit(html, 1.0, 1.0).as_deref(), Some("a"));
+}

@@ -8,6 +8,7 @@ use nexus_css::Visibility;
 use nexus_dom::NodeId;
 use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
 
+use crate::clip::{clip_contains, clip_of, containing_clips, parents};
 use crate::build::{box_alpha, children, deferred, inline_alpha, own_context, screen_reader_only};
 use crate::text::{block_inlines, ifc_item_boxes};
 
@@ -57,6 +58,8 @@ fn hit_from(tree: &BoxTree, start: BoxId, x: f32, y: f32, skip_anchored: bool) -
         alpha: box_alpha(tree, &inline_alpha, &block_inlines),
         item_boxes: None,
         found: None,
+        outside: 0,
+        parents: parents(tree),
         work: Vec::new(),
         contexts: Vec::new(),
         skip_anchored,
@@ -74,6 +77,8 @@ enum Task {
     Content(BoxId, Elem),
     Frags { owner: BoxId, ifc: u32, next: u32, elem: Elem },
     Deferred,
+    /// Ends a clip group; `true` if the point was outside it.
+    PopClip(bool),
 }
 
 struct Hit<'a> {
@@ -91,6 +96,10 @@ struct Hit<'a> {
     contexts: Vec<Vec<(BoxId, Elem)>>,
     /// Boxes with an anchor are left out (they are walked on their own).
     skip_anchored: bool,
+    /// Per box: the box it is in.
+    parents: Vec<Option<BoxId>>,
+    /// The number of open clips the point is outside of: nothing is hit while it is above 0.
+    outside: u32,
 }
 
 impl Hit<'_> {
@@ -102,6 +111,7 @@ impl Hit<'_> {
                 Task::Content(id, elem) => self.content(id, elem),
                 Task::Frags { owner, ifc, next, elem } => self.frags(owner, ifc, next, elem),
                 Task::Deferred => self.deferred(),
+                Task::PopClip(outside) => self.outside -= u32::from(outside),
             }
         }
     }
@@ -121,6 +131,12 @@ impl Hit<'_> {
             return;
         };
         self.work.push(Task::Deferred);
+        // A positioned box is cut by the boxes it is contained in (as when painting).
+        if self.tree.get(next).anchor.is_none() {
+            for (rect, radii) in containing_clips(self.tree, &self.parents, next) {
+                self.begin_clip(rect, radii);
+            }
+        }
         if own_context(self.tree.get(next), self.alpha(next)) {
             self.work.push(Task::Context(next, elem));
             return;
@@ -155,9 +171,10 @@ impl Hit<'_> {
 
     fn backgrounds(&mut self, id: BoxId, elem: Elem) {
         let b = self.tree.get(id);
-        if b.style.inherited.visibility == Visibility::Visible && self.contains(b.geo.border_box()) {
+        if b.style.inherited.visibility == Visibility::Visible && self.contains(b.geo.border_box()) && self.outside == 0 {
             self.found = elem;
         }
+        self.clip_descendants(id);
         if let Children::Blocks(list) = &b.children {
             for &c in list.iter().rev() {
                 if !deferred(self.tree.get(c), self.alpha(c)) {
@@ -171,6 +188,7 @@ impl Hit<'_> {
     fn content(&mut self, id: BoxId, elem: Elem) {
         let tree = self.tree;
         let b = tree.get(id);
+        self.clip_descendants(id);
         match &b.children {
             Children::Empty => {}
             Children::Blocks(list) => {
@@ -211,7 +229,7 @@ impl Hit<'_> {
                 FragKind::Box { ib, .. } => {
                     let style = tree.inline_boxes.get(ib as usize).map(|b| &b.style);
                     let visible = style.is_some_and(|s| s.inherited.visibility == Visibility::Visible);
-                    if visible && self.contains(rect) {
+                    if visible && self.contains(rect) && self.outside == 0 {
                         self.found = self.inline_elem(Some(ib), elem);
                     }
                 }
@@ -220,7 +238,7 @@ impl Hit<'_> {
                         Some(ItemKind::Text { style, .. }) => style.inherited.visibility == Visibility::Visible,
                         _ => false,
                     };
-                    if visible && self.contains(rect) {
+                    if visible && self.contains(rect) && self.outside == 0 {
                         let ib = self.item_box(ifc, item);
                         self.found = self.inline_elem(ib, elem);
                     }
@@ -236,6 +254,19 @@ impl Hit<'_> {
                     return;
                 }
             }
+        }
+    }
+
+    /// Starts a clip group for the tasks pushed next; the point being outside it hides what is in it.
+    fn begin_clip(&mut self, rect: Rect, radii: crate::list::Radii) {
+        let outside = !clip_contains(rect, radii, self.x, self.y);
+        self.outside += u32::from(outside);
+        self.work.push(Task::PopClip(outside));
+    }
+
+    fn clip_descendants(&mut self, id: BoxId) {
+        if let Some((rect, radii)) = clip_of(self.tree, &self.parents, id) {
+            self.begin_clip(rect, radii);
         }
     }
 
