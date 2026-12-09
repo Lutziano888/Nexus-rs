@@ -89,6 +89,8 @@ struct Use {
 #[derive(Default)]
 pub struct PageImages {
     base: Option<Url>,
+    /// The page URL is `file:`: only then are `file:` images allowed (not for a `file:` `<base>` on a remote page).
+    file_page: bool,
     /// Every `<img>` with its chosen source; `None`: no usable source.
     selected: HashMap<NodeId, Option<Selected>>,
     /// Requested keys (at most [`MAX_IMAGES`]) and what is known about them.
@@ -104,10 +106,12 @@ pub struct PageImages {
 }
 
 impl PageImages {
-    /// The table of `doc` with the sources of its `<img>`s chosen for `device`.
-    pub(crate) fn new(doc: &Document, base: Option<&Url>, device: &Device) -> PageImages {
+    /// The table of `doc` loaded from `page_url`, with document base `base`, with the sources of its `<img>`s
+    /// chosen for `device`.
+    pub(crate) fn new(doc: &Document, page_url: Option<&Url>, base: Option<&Url>, device: &Device) -> PageImages {
         let order = doc.descendants(doc.root()).enumerate().map(|(i, n)| (n, u32::try_from(i).unwrap_or(u32::MAX)));
-        let mut images = PageImages { base: base.cloned(), order: order.collect(), ..PageImages::default() };
+        let file_page = page_url.is_some_and(|u| u.scheme() == "file");
+        let mut images = PageImages { base: base.cloned(), file_page, order: order.collect(), ..PageImages::default() };
         images.select(doc, device);
         images
     }
@@ -141,10 +145,9 @@ impl PageImages {
             Some(b) => b.join(written).ok()?,
             None => Url::parse(written).ok()?,
         };
-        let page_is_file = self.base.as_ref().is_some_and(|b| b.scheme() == "file");
         match url.scheme() {
             "http" | "https" | "data" => {}
-            "file" if page_is_file => {}
+            "file" if self.file_page => {}
             _ => return None,
         }
         url.set_fragment(None);
@@ -343,9 +346,7 @@ impl PageImages {
         let mut out: Vec<(Arc<str>, u32, u32)> = wanted
             .into_iter()
             .map(|(key, (w, h, pw, ph))| {
-                let (w, h) = shrink(w, h, pw as f64 / w as f64);
-                let (w, h) = shrink(w, h, ph as f64 / h as f64);
-                let (w, h) = cap_bitmap(w, h);
+                let (w, h) = nexus_image::cap_bitmap(w.min(pw), h.min(ph));
                 (key.clone(), w, h)
             })
             .collect();
@@ -383,26 +384,4 @@ impl ImageLookup for PageImages {
 fn fixed_size(style: &ComputedStyle) -> bool {
     let r = &style.reset;
     matches!(r.width, SizeC::Lp(_)) && matches!(r.height, SizeC::Lp(lp) if lp.pct.0 == 0.0)
-}
-
-/// (w, h) scaled by `f` keeping the ratio when `f` < 1, at least 1 x 1 (a NaN `f` changes nothing).
-fn shrink(w: u32, h: u32, f: f64) -> (u32, u32) {
-    if f.is_nan() || f >= 1.0 {
-        return (w, h);
-    }
-    let s = |v: u32| ((v as f64 * f).round() as u32).clamp(1, v);
-    (s(w), s(h))
-}
-
-/// (w, h) shrunk keeping the ratio until its RGBA bitmap fits [`nexus_image::MAX_BITMAP`].
-fn cap_bitmap(w: u32, h: u32) -> (u32, u32) {
-    let fits = |w: u32, h: u32| w as u64 * h as u64 * 4 <= nexus_image::MAX_BITMAP as u64;
-    if fits(w, h) {
-        return (w, h);
-    }
-    let (mut w, mut h) = shrink(w, h, (nexus_image::MAX_BITMAP as f64 / 4.0 / (w as f64 * h as f64)).sqrt());
-    while !fits(w, h) {
-        (w, h) = ((w - 1).max(1), (h - 1).max(1));
-    }
-    (w, h)
 }

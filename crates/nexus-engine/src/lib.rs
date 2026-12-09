@@ -158,7 +158,7 @@ impl Page {
         let t = Instant::now();
         let styles = styles_for(&doc, &stylesheets, device);
         let style_ms = ms_since(t);
-        let images = PageImages::new(&doc, base.as_ref(), device);
+        let images = PageImages::new(&doc, base_url, base.as_ref(), device);
 
         Page {
             doc,
@@ -243,8 +243,8 @@ impl Page {
         update
     }
 
-    /// Device size each key is painted at in the current display list (largest use; never above its pixel size,
-    /// keeping the ratio; capped to `MAX_BITMAP`), for ready images only, sorted by key.
+    /// Device size each key is painted at in the current display list (largest use; each side never above the
+    /// image's; then capped to `MAX_BITMAP` keeping that ratio), for ready images only, sorted by key.
     pub fn wanted_sizes(&self, scale: f32) -> Vec<(Arc<str>, u32, u32)> {
         self.images.wanted(self.display.as_ref(), scale)
     }

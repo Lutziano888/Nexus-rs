@@ -54,6 +54,12 @@ fn file_images_only_on_file_pages() {
 }
 
 #[test]
+fn a_file_base_on_a_remote_page_allows_no_file_images() {
+    let mut p = page(r#"<base href="file:///c:/dir/"><img src=x.png><img src=https://h/y.png>"#);
+    assert_eq!(keys(&p.image_requests(0.0)), ["https://h/y.png"]);
+}
+
+#[test]
 fn fragments_share_a_key() {
     let mut p = page("<img src=a.png#one><img src=a.png#two>");
     let reqs = p.image_requests(0.0);
@@ -99,12 +105,12 @@ fn same_url_twice_is_one_request_with_the_larger_size() {
 }
 
 #[test]
-fn wanted_sizes_keep_the_ratio_when_clamped() {
+fn wanted_sizes_clamp_each_side_to_the_image() {
     let mut p = page(r#"<img src=a.png style="width:400px;height:100px;object-fit:fill">"#);
     p.image_requests(0.0);
     p.image_probed("https://h/a.png", Probe::Ready { width: 200, height: 100 });
     p.paint(&test_fonts());
-    assert_eq!(p.wanted_sizes(1.0), [("https://h/a.png".into(), 200, 50)]);
+    assert_eq!(p.wanted_sizes(1.0), [("https://h/a.png".into(), 200, 100)]);
 }
 
 #[test]

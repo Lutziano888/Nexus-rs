@@ -106,7 +106,7 @@ pub fn probe(bytes: &[u8]) -> Option<(Format, u32, u32)> {
 }
 
 /// Shrinks (w, h) keeping the aspect ratio until `w * h * 4 <= MAX_BITMAP`, at least 1 x 1.
-fn cap_bitmap(w: u32, h: u32) -> (u32, u32) {
+pub fn cap_bitmap(w: u32, h: u32) -> (u32, u32) {
     let fits = |w: u32, h: u32| (w as u64) * (h as u64) * 4 <= MAX_BITMAP as u64;
     if fits(w, h) {
         return (w, h);
