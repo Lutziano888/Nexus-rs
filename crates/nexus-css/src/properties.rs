@@ -98,6 +98,7 @@ keywords!(BorderStyle {
     Outset = "outset"
 });
 keywords!(BorderCollapse { Separate = "separate", Collapse = "collapse" });
+keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
 keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
 keywords!(ListStyleType {
@@ -287,6 +288,7 @@ longhands! {
     BorderCollapse: "border-collapse", BorderCollapse, inherited = true, BorderCollapse::parse;
     BorderSpacing: "border-spacing", [Length; 2], inherited = true, parse_border_spacing;
     TableLayout: "table-layout", TableLayout, inherited = false, TableLayout::parse;
+    TextOverflow: "text-overflow", TextOverflow, inherited = false, TextOverflow::parse;
     TextTransform: "text-transform", TextTransform, inherited = true, TextTransform::parse;
     WhiteSpace: "white-space", WhiteSpace, inherited = true, WhiteSpace::parse;
     LetterSpacing: "letter-spacing", Option<Length>, inherited = true, parse_spacing;

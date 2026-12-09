@@ -429,7 +429,28 @@ impl<'a> Builder<'a, '_> {
     fn finish_ifc(&mut self, ifc: IfcBuilder, owner: BoxId) -> Option<u32> {
         let inherited = self.tree.get(owner).style.inherited.clone();
         let (_, strut) = self.cache.get(self.fonts, &inherited);
-        let content = ifc.finish(self.fonts, &mut self.cache, strut)?;
+        let mut content = ifc.finish(self.fonts, &mut self.cache, strut)?;
+        let owner_style = &self.tree.get(owner).style;
+        let r = &owner_style.reset;
+        if r.text_overflow == nexus_css::TextOverflow::Ellipsis
+            && r.overflow_x != nexus_css::Overflow::Visible
+            && inherited.white_space == WhiteSpace::Nowrap
+        {
+            let (group, _) = self.cache.get(self.fonts, &inherited);
+            let shape = nexus_text::ShapeStyle {
+                group,
+                size: inherited.font_size.0,
+                letter_spacing: inherited.letter_spacing.0,
+                word_spacing: inherited.word_spacing.0,
+            };
+            let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
+            self.fonts.shape("\u{2026}", content.text.len() as u32, &shape, &mut runs, &mut glyphs);
+            if let Some(run) = runs.pop() {
+                let width = clamp_len(glyphs.iter().map(|g| g.advance).sum());
+                let counts = (content.items.len(), content.runs.len(), content.glyphs.len());
+                content.ellipsis = Some(crate::tree::Ellipsis { run, glyphs, style: owner_style.clone(), metrics: strut, width, counts });
+            }
+        }
         self.tree.inlines.push(content);
         Some(self.tree.inlines.len() as u32 - 1)
     }

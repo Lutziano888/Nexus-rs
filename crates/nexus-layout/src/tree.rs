@@ -225,6 +225,21 @@ pub struct InlineContent {
     /// Its first line is the first formatted line of an element, which `text-indent`
     /// applies to; not for an anonymous block after a sibling (CSS Text 3 §8.1).
     pub(crate) first_line: bool,
+    /// For `text-overflow: ellipsis`: the shaped "…" the layout puts at the end of a line that is too long.
+    pub(crate) ellipsis: Option<Ellipsis>,
+}
+
+/// The "…" of a box with `text-overflow: ellipsis`, shaped with its font, and how much of the content it is not part
+/// of (the layout appends it when a line is cut, and takes it off again before the next layout).
+#[derive(Clone, Debug)]
+pub(crate) struct Ellipsis {
+    pub run: ShapedRun,
+    pub glyphs: Vec<Glyph>,
+    pub style: ComputedStyle,
+    pub metrics: LineMetrics,
+    pub width: f32,
+    /// Items, runs and glyphs of the content without the ellipsis.
+    pub counts: (usize, usize, usize),
 }
 
 /// A piece of inline content covering the bytes `start..end` of the text.

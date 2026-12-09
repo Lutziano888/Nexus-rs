@@ -13,7 +13,7 @@ use crate::block::{edges, floor64, len};
 use crate::float::Exclusions;
 use crate::layout::Layouter;
 use crate::text::clamp_len;
-use crate::tree::{BoxId, BoxTree, FragKind, Fragment, InlineBox, InlineContent, ItemKind, Level, LineBox, LineMetrics};
+use crate::tree::{BoxId, BoxTree, FragKind, Fragment, InlineBox, InlineContent, InlineItem, ItemKind, Level, LineBox, LineMetrics};
 
 /// A place in the inline content: item `item`, byte `byte` of the text.
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +38,13 @@ impl Layouter<'_> {
     /// Lines and fragments are relative to the container's content box.
     pub(crate) fn layout_inline(&mut self, ifc: u32, container: BoxId, avail_w: f32, cb_h: Option<f32>) -> f32 {
         let i = ifc as usize;
+        // An ellipsis of an earlier layout is not content.
+        if let Some(counts) = self.tree.inlines[i].ellipsis.as_ref().map(|e| e.counts) {
+            let c = &mut self.tree.inlines[i];
+            c.items.truncate(counts.0);
+            c.runs.truncate(counts.1);
+            c.glyphs.truncate(counts.2);
+        }
         // Line breaking needs the sizes of atomic inlines: lay them out first.
         let ids: Vec<BoxId> = self.tree.inlines[i]
             .items
@@ -84,6 +91,7 @@ impl Layouter<'_> {
         let content = &mut self.tree.inlines[i];
         content.lines = lines;
         content.frags = frags;
+        ellipsize(content, avail_w);
         for (id, x, top) in placed.into_iter().chain(floats) {
             let g = &mut self.tree.get_mut(id).geo;
             g.x = x;
@@ -220,6 +228,79 @@ impl LineSource for Live<'_, '_> {
         }
         self.room()
     }
+}
+
+/// Cuts the only line of `content` to `avail` px and ends it with the ellipsis if it is wider (`text-overflow`).
+fn ellipsize(content: &mut InlineContent, avail: f32) {
+    let Some(e) = content.ellipsis.clone() else { return };
+    let [line] = &content.lines[..] else { return };
+    let line = line.clone();
+    if line.x + line.width <= avail + 0.01 {
+        return;
+    }
+    let limit = (avail - e.width).max(0.0);
+    let mut kept: Vec<Fragment> = Vec::new();
+    let mut end_x = line.x;
+    for f in &content.frags[line.frags.start as usize..line.frags.end as usize] {
+        if f.x >= limit {
+            break;
+        }
+        let mut f = f.clone();
+        let right = f.x + f.width;
+        if right > limit {
+            match &mut f.kind {
+                FragKind::Text { glyphs, .. } => {
+                    let (mut x, mut n) = (f.x, glyphs.start);
+                    while n < glyphs.end {
+                        let adv = content.glyphs.get(n as usize).map_or(0.0, |g| g.advance);
+                        if x + adv > limit {
+                            break;
+                        }
+                        x += adv;
+                        n += 1;
+                    }
+                    if n == glyphs.start {
+                        break;
+                    }
+                    glyphs.end = n;
+                    f.width = x - f.x;
+                }
+                FragKind::Box { end, .. } => {
+                    f.width = (limit - f.x).max(0.0);
+                    *end = false;
+                }
+                FragKind::Atomic(_) => break,
+            }
+            end_x = f.x + f.width;
+            kept.push(f);
+            break;
+        }
+        end_x = right;
+        kept.push(f);
+    }
+    // The ellipsis as an item of its own after the text.
+    let first = content.glyphs.len() as u32;
+    content.glyphs.extend(e.glyphs.iter().copied());
+    let mut run = e.run.clone();
+    run.glyphs = first..content.glyphs.len() as u32;
+    let r = content.runs.len() as u32;
+    content.runs.push(run);
+    let at = content.text.len() as u32;
+    content.items.push(InlineItem {
+        kind: ItemKind::Text { style: e.style.clone(), metrics: e.metrics, runs: r..r + 1 },
+        start: at,
+        end: at,
+    });
+    kept.push(Fragment {
+        kind: FragKind::Text { item: content.items.len() as u32 - 1, glyphs: first..content.glyphs.len() as u32, spacing: 0.0 },
+        x: end_x,
+        y: line.baseline - e.metrics.ascent,
+        width: e.width,
+        height: e.metrics.ascent + e.metrics.descent,
+    });
+    content.lines[0].frags = 0..kept.len() as u32;
+    content.lines[0].width = end_x - line.x + e.width;
+    content.frags = kept;
 }
 
 /// Whether text with this `white-space` may wrap after a character.

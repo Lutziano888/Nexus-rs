@@ -277,3 +277,52 @@ fn box_fragments_know_their_edges() {
     let l = lay("<div><span id=v style=\"border:1px solid\">aa<p>x</p>bb</span></div>");
     assert_eq!(box_edges(&l, "v"), [(true, false), (false, true)]);
 }
+
+fn frags_of(l: &Laid, id: &str) -> Vec<nexus_layout::Fragment> {
+    let b = l.tree.box_of(el(l, id)).expect("box");
+    let nexus_layout::Children::Inline(i) = l.tree.get(b).children else { panic!("inline content") };
+    l.tree.inlines[i as usize].frags.clone()
+}
+
+#[test]
+fn text_overflow_ellipsis_cuts_the_line() {
+    let l = lay(
+        "<div id=p style=\"width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">aaaa bbbb cccc dddd</div>",
+    );
+    let n = el(&l, "p");
+    let lines = l.tree.lines(n);
+    assert_eq!(lines.len(), 1);
+    // 9 characters (90 px) and the "…" (10 px in the test font's fallback face) fill the 100 px.
+    assert_eq!(lines[0].width, 100.0);
+    let frags = frags_of(&l, "p");
+    let last = frags.last().expect("fragments");
+    assert_eq!(last.x, 90.0);
+    assert!(frags.len() >= 2);
+}
+
+#[test]
+fn text_overflow_leaves_short_text_and_other_boxes_alone() {
+    let l = lay(
+        "<div id=p style=\"width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">aaaa</div>\
+         <div id=q style=\"width:100px;overflow:hidden;white-space:nowrap\">aaaa bbbb cccc dddd</div>\
+         <div id=r style=\"width:100px;text-overflow:ellipsis;white-space:nowrap\">aaaa bbbb cccc dddd</div>",
+    );
+    assert_eq!(l.tree.lines(el(&l, "p"))[0].width, 40.0);
+    assert_eq!(l.tree.lines(el(&l, "q"))[0].width, 190.0);
+    // `overflow: visible` does not cut.
+    assert_eq!(l.tree.lines(el(&l, "r"))[0].width, 190.0);
+}
+
+#[test]
+fn text_overflow_ellipsis_survives_a_second_layout() {
+    let (doc, styles) = common::styled(
+        "<div id=p style=\"width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">aaaa bbbb cccc dddd</div>",
+    );
+    let mut tree = nexus_layout::build_box_tree(&doc, &styles, &mut common::fonts());
+    nexus_layout::layout(&mut tree, 800.0, 600.0);
+    nexus_layout::layout(&mut tree, 800.0, 600.0);
+    let n = common::find(&doc, "p");
+    assert_eq!(tree.lines(n)[0].width, 100.0);
+    nexus_layout::layout(&mut tree, 300.0, 600.0);
+    assert_eq!(tree.lines(n)[0].width, 100.0);
+}

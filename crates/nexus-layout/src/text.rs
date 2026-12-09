@@ -303,6 +303,7 @@ impl IfcBuilder {
             lines: Vec::new(),
             frags: Vec::new(),
             first_line: true,
+            ellipsis: None,
         })
     }
 }

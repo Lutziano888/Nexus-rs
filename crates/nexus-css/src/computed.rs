@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::properties::{
     BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
-    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex, TableLayout,
+    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex, TableLayout, TextOverflow,
 };
 use crate::values::{Color, Rgba, F32, LP};
 
@@ -110,6 +110,7 @@ pub struct ResetStyle {
     pub clear: Clear,
     pub box_sizing: BoxSizing,
     pub table_layout: TableLayout,
+    pub text_overflow: TextOverflow,
     pub width: SizeC,
     pub height: SizeC,
     pub min_width: SizeC,
@@ -194,6 +195,7 @@ impl ResetStyle {
             clear: Clear::None,
             box_sizing: BoxSizing::ContentBox,
             table_layout: TableLayout::Auto,
+            text_overflow: TextOverflow::Clip,
             width: SizeC::Auto,
             height: SizeC::Auto,
             min_width: SizeC::Auto,
