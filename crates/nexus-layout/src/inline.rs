@@ -172,6 +172,9 @@ impl Live<'_, '_> {
             Float::Right => Float::Right,
             _ => Float::Left,
         };
+        // A float that clears sits below the floats it clears.
+        let below = self.ex.clear_y(b.style.reset.clear);
+        let y = if below.is_finite() { y.max(below) } else { y };
         let (x, y) = self.ex.place(side, w, h, y, self.at.0, self.at.0 + self.width);
         self.floats.push((id, clamp_len(x + m[3] - self.at.0), clamp_len(y + m[0] - self.at.1)));
     }

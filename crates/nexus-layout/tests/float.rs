@@ -231,3 +231,50 @@ fn bfc_root_too_narrow_for_its_content_moves_below() {
     // 160 px of content do not fit beside the float (150 px left).
     assert_eq!(rect(&l, "h").1, 30.0);
 }
+
+#[test]
+fn many_floats_stay_bounded() {
+    let start = std::time::Instant::now();
+    let floats = "<div style=\"float:left;width:1px;height:10px\"></div>".repeat(2000);
+    let l = lay(&format!("<div id=o style=\"width:300px\">{floats}text text text</div>"));
+    assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+    assert!(rect(&l, "o").3.is_finite());
+}
+
+#[test]
+fn huge_and_negative_float_sizes() {
+    for style in [
+        "float:left;width:1e30px;height:1e30px",
+        "float:right;margin-left:-1e30px;width:50px;height:10px",
+        "float:left;width:calc(0px / 0);height:10px",
+        "float:left;width:50px;height:10px;margin:-1e30px",
+        "float:left;width:-5px;height:-5px",
+    ] {
+        let l = lay(&format!("<div id=o style=\"width:200px;overflow:hidden\"><div id=f style=\"{style}\"></div>aaa bbb</div>"));
+        let (x, y, w, h) = rect(&l, "f");
+        assert!([x, y, w, h].iter().all(|v| v.is_finite()), "{style}: {:?}", (x, y, w, h));
+        assert!(rect(&l, "o").3.is_finite(), "{style}");
+    }
+}
+
+#[test]
+fn wikipedia_infobox_and_thumbs() {
+    let l = lay(&format!(
+        "{P}<style>h2{{overflow:hidden;margin:0;border-bottom:1px solid}}</style>\
+         <div style=\"width:400px\"><div id=i style=\"float:right;clear:right;width:100px;height:60px;margin:0 0 10px 20px\"></div>\
+         <p id=a>aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii</p>\
+         <div id=t style=\"float:right;clear:right;width:100px;height:40px\"></div>\
+         <h2 id=h>head</h2><p id=b>aaaa bbbb cccc dddd eeee ffff</p></div>"
+    ));
+    assert_eq!(rect(&l, "i"), (300.0, 0.0, 100.0, 60.0));
+    // The paragraph beside the infobox has lines 280 px wide, then full width below it (y >= 70).
+    for line in line_boxes(&l, "a") {
+        let right = line.x + line.width;
+        assert!(if line.y < 70.0 { right <= 280.0 } else { right <= 400.0 }, "{line:?}");
+    }
+    // The thumbnail clears the infobox and sits below it.
+    assert_eq!(rect(&l, "t").1, 70.0);
+    // The heading is a formatting context root: narrowed beside the thumbnail, underline and all.
+    let h = rect(&l, "h");
+    assert!(h.1 < 110.0 && h.0 + h.2 <= 300.0, "{h:?}");
+}
