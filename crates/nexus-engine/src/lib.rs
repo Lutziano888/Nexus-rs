@@ -17,12 +17,14 @@ pub use url::Url;
 mod load;
 mod nav;
 mod scroll;
+mod srcset;
 pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
     fragment_only, interpret_input, link_allowed, search_url, split_fragment, Action, Entry, History, Navigator, Session,
 };
 pub use nexus_net::Client;
 pub use scroll::Scroll;
+pub use srcset::{parse_srcset, select_image, source_size, Candidate, Descriptor};
 
 /// `@import` nesting deeper than this is ignored.
 const MAX_IMPORT_DEPTH: usize = 4;

@@ -1181,6 +1181,7 @@ dependencies = [
 name = "nexus-engine"
 version = "0.1.0"
 dependencies = [
+ "cssparser",
  "nexus-css",
  "nexus-dom",
  "nexus-layout",
