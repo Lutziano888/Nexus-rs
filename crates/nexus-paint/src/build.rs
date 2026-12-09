@@ -186,6 +186,53 @@ impl Builder<'_> {
     fn end_clip(&mut self, push: usize) {
         self.clip_bottoms.pop();
         self.list.pop_clip(push);
+        // Most boxes with `overflow` other than `visible` hold their content: then the clip does nothing and costs
+        // the rasterizer a layer. A clip over everything is skipped by it.
+        if let Some(Item::PushClip { rect, radii, .. }) = self.list.items.get(push)
+            && radii.0.iter().all(|r| r[0] <= 0.0 || r[1] <= 0.0)
+            && let Some(inner) = self.content_extent(push)
+            && inner.0 >= rect.x - 1.0
+            && inner.1 >= rect.y - 1.0
+            && inner.2 <= rect.x + rect.width + 1.0
+            && inner.3 <= rect.y + rect.height + 1.0
+        {
+            let everywhere = Rect { x: -1e7, y: -1e7, width: 2e7, height: 2e7 };
+            if let Some(Item::PushClip { rect, .. }) = self.list.items.get_mut(push) {
+                *rect = everywhere;
+            }
+        }
+    }
+
+    /// The left, top, right and bottom edges of what the items inside the clip group at `push` paint, estimated
+    /// without much margin (text: the glyph origins, a font size to the right, above and a little below the
+    /// baseline). `None` if there is nothing.
+    fn content_extent(&self, push: usize) -> Option<(f32, f32, f32, f32)> {
+        let list = &self.list;
+        let mut e: Option<(f32, f32, f32, f32)> = None;
+        let mut add = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            e = Some(e.map_or((x0, y0, x1, y1), |e| (e.0.min(x0), e.1.min(y0), e.2.max(x1), e.3.max(y1))));
+        };
+        for item in list.items.get(push + 1..)? {
+            match item {
+                Item::Rect { rect, .. } | Item::Border { rect, .. } => add(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
+                Item::Image { clip, .. } => add(clip.x, clip.y, clip.x + clip.width, clip.y + clip.height),
+                Item::Decoration { x, width, baseline, ascent, font_size, .. } => {
+                    add(*x, baseline - ascent.max(*font_size), x + width, baseline + font_size * 0.2 + 2.0)
+                }
+                Item::Text { x, y, size, glyphs, .. } => {
+                    let placed = list.glyphs.get(glyphs.start as usize..glyphs.end as usize).unwrap_or_default();
+                    let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+                    for g in placed {
+                        (x0, x1) = (x0.min(g.x), x1.max(g.x));
+                    }
+                    if x0 <= x1 {
+                        add(x + x0, y - size, x + x1 + size, y + size * 0.4);
+                    }
+                }
+                Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
+            }
+        }
+        e
     }
 
     /// `v` or the lowest bottom edge still visible inside the open clips, whichever is higher.
