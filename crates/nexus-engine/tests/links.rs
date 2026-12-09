@@ -86,3 +86,17 @@ fn anchor_top_finds_a_name() {
     let html = "<body style=\"margin:0\"><div style=\"height:200px\"></div><div name=m>x</div>";
     assert_eq!(laid_out(html).anchor_top("m"), None);
 }
+
+#[test]
+fn link_in_fixed_bar_after_scroll() {
+    let html = "<body style=\"margin:0\"><div style=\"height:3000px\"></div>\
+                <div style=\"position:fixed;top:0;left:0;height:20px;width:100px\"><a href=\"/bar\">x</a></div>";
+    let page = laid_out(html);
+    // Scrolled by 1000 the bar is at page rows 1000..1020.
+    let at = |y: f32, scroll: f32| page.link_at_scrolled(5.0, y, scroll, 600.0).map(|u| u.to_string());
+    assert_eq!(at(5.0, 0.0).as_deref(), Some("https://x.test/bar"));
+    assert_eq!(at(1005.0, 1000.0).as_deref(), Some("https://x.test/bar"));
+    assert_eq!(at(5.0, 1000.0), None);
+    // The scroll-unaware `link_at` finds it where the layout put it.
+    assert_eq!(page.link_at(5.0, 5.0).map(|u| u.to_string()).as_deref(), Some("https://x.test/bar"));
+}

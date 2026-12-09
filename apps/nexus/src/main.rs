@@ -587,8 +587,11 @@ impl App {
             return None;
         }
         let shown = self.shown.as_ref()?;
-        let (x, y) = page_point(self.cursor.0, self.cursor.1, scale, bar_px(scale), shown.scroll.y());
-        shown.page.link_at(x, y)
+        let scroll = shown.scroll.y();
+        let (x, y) = page_point(self.cursor.0, self.cursor.1, scale, bar_px(scale), scroll);
+        // `fixed` and `sticky` boxes are where they are painted for this scroll position.
+        let view_h = css_px(gfx.window.inner_size().height as f64 - bar_px(scale) as f64, scale).max(0.0);
+        shown.page.link_at_scrolled(x, y, scroll, view_h)
     }
 
     /// Sets the mouse cursor icon for the mouse position; the window is only touched when the icon changes. While a

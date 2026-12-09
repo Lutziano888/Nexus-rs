@@ -11,7 +11,7 @@ use nexus_css::{
 };
 use nexus_dom::{parse_html_bytes, Document, NodeId};
 use nexus_layout::{build_box_tree_with, layout, BoxKind, BoxTree};
-use nexus_paint::{build_display_list_with, element_top, hit_test, DisplayList, ImageLookup};
+use nexus_paint::{build_display_list_with, element_top, hit_test, hit_test_scrolled, DisplayList, ImageLookup};
 use nexus_text::Fonts;
 pub use url::Url;
 
@@ -276,9 +276,21 @@ impl Page {
     /// `href` at or above the element hit there, resolved against [`Page::base`]. `None` before [`Page::layout`],
     /// without such a link, for an empty `href` or one that does not resolve. Any scheme is returned.
     pub fn link_at(&self, x: f32, y: f32) -> Option<Url> {
-        let tree = self.boxes.as_ref()?;
+        let hit = hit_test(self.boxes.as_ref()?, x, y)?;
+        self.link_of(hit)
+    }
+
+    /// Like [`Page::link_at`] for a window `view_h` CSS px high with the page scrolled by `scroll` px: (`x`, `y`) is
+    /// the point in document coordinates (the window row plus the scroll). `fixed` and `sticky` boxes are where
+    /// they are painted.
+    pub fn link_at_scrolled(&self, x: f32, y: f32, scroll: f32, view_h: f32) -> Option<Url> {
+        let hit = hit_test_scrolled(self.boxes.as_ref()?, x, y, scroll, view_h)?;
+        self.link_of(hit)
+    }
+
+    /// The link of the first `a` or `area` with an `href` at or above `hit`.
+    fn link_of(&self, hit: NodeId) -> Option<Url> {
         let d = &self.doc;
-        let hit = hit_test(tree, x, y)?;
         let link = std::iter::successors(Some(hit), |&n| d.parent_element(n))
             .find(|&n| matches!(d.local_name(n), Some("a" | "area")) && d.attr(n, "href").is_some())?;
         let href = d.attr(link, "href")?.trim();

@@ -123,3 +123,30 @@ fn floats_are_hit_over_the_block_they_overlap() {
     assert_eq!(hit(html, 10.0, 30.0).as_deref(), Some("f"));
     assert_eq!(hit(html, 100.0, 30.0).as_deref(), Some("a"));
 }
+
+#[test]
+fn hit_fixed_after_scroll() {
+    let html = "<div id=a style=\"height:2000px\"></div>\
+                <div id=f style=\"position:fixed;top:0;left:0;width:100px;height:20px\"></div>";
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    let id = |n: Option<nexus_dom::NodeId>| n.map(|n| doc.attr(n, "id").unwrap_or("<no id>").to_owned());
+    // Unscrolled: the bar at the top. Scrolled by 500: window row 10 is page row 510, the bar is there.
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 10.0, 10.0, 0.0, 600.0)).as_deref(), Some("f"));
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 10.0, 510.0, 500.0, 600.0)).as_deref(), Some("f"));
+    // The page under it, and the place the bar has left.
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 10.0, 540.0, 500.0, 600.0)).as_deref(), Some("a"));
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 10.0, 10.0, 500.0, 600.0)).as_deref(), Some("a"));
+    // Without scroll awareness `hit_test` finds it where the layout put it.
+    assert_eq!(id(hit_test(&tree, 10.0, 10.0)).as_deref(), Some("f"));
+}
+
+#[test]
+fn hit_sticky_while_stuck() {
+    let html = "<div style=\"height:50px\"></div><div id=p style=\"height:500px\">\
+                <div id=s style=\"position:sticky;top:0;height:10px;width:100px\"></div></div>";
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    let id = |n: Option<nexus_dom::NodeId>| n.map(|n| doc.attr(n, "id").unwrap_or("<no id>").to_owned());
+    // Stuck at scroll 100: it is at page row 100..110.
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 10.0, 105.0, 100.0, 600.0)).as_deref(), Some("s"));
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 10.0, 55.0, 100.0, 600.0)).as_deref(), Some("p"));
+}

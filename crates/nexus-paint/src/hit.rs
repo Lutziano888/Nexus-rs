@@ -25,6 +25,29 @@ pub fn hit_test(tree: &BoxTree, x: f32, y: f32) -> Option<NodeId> {
     if !x.is_finite() || !y.is_finite() {
         return None;
     }
+    hit_from(tree, root, x, y, false)
+}
+
+/// Like [`hit_test`] for a page scrolled by `scroll` px in a window `view_h` px high: (`x`, `y`) is the point in
+/// page coordinates (the window row plus the scroll). `fixed` and `sticky` boxes (see [`nexus_layout::Anchor`]) are
+/// where they are painted, over the page and in front of each other in reverse order of painting.
+pub fn hit_test_scrolled(tree: &BoxTree, x: f32, y: f32, scroll: f32, view_h: f32) -> Option<NodeId> {
+    let root = tree.root?;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    for (i, b) in tree.boxes.iter().enumerate().rev() {
+        let Some(anchor) = b.anchor else { continue };
+        if let Some(n) = hit_from(tree, BoxId(i as u32), x, y - anchor.offset(scroll, view_h), false) {
+            return Some(n);
+        }
+    }
+    hit_from(tree, root, x, y, true)
+}
+
+/// The element at (`x`, `y`) in box `start` and what is in it; without the `fixed` and `sticky` boxes in it if
+/// `skip_anchored`.
+fn hit_from(tree: &BoxTree, start: BoxId, x: f32, y: f32, skip_anchored: bool) -> Option<NodeId> {
     let inline_alpha = inline_alpha(tree);
     let block_inlines = block_inlines(tree);
     let mut hit = Hit {
@@ -36,8 +59,9 @@ pub fn hit_test(tree: &BoxTree, x: f32, y: f32) -> Option<NodeId> {
         found: None,
         work: Vec::new(),
         contexts: Vec::new(),
+        skip_anchored,
     };
-    hit.work.push(Task::Context(root, node(tree.get(root).source)));
+    hit.work.push(Task::Context(start, node(tree.get(start).source)));
     hit.run();
     hit.found
 }
@@ -65,6 +89,8 @@ struct Hit<'a> {
     work: Vec<Task>,
     /// Per open stacking context: its deferred boxes still to walk, the next one last.
     contexts: Vec<Vec<(BoxId, Elem)>>,
+    /// Boxes with an anchor are left out (they are walked on their own).
+    skip_anchored: bool,
 }
 
 impl Hit<'_> {
@@ -115,7 +141,7 @@ impl Hit<'_> {
         while let Some((c, outer)) = stack.pop() {
             let elem = self.elem(outer, c);
             let b = self.tree.get(c);
-            if screen_reader_only(b) {
+            if screen_reader_only(b) || (self.skip_anchored && b.anchor.is_some()) {
                 continue;
             }
             if deferred(b, self.alpha(c)) {
