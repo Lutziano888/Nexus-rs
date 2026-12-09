@@ -116,3 +116,10 @@ fn screen_reader_text_is_not_hit() {
                 width:1px;height:1px;overflow:hidden\">Skip</a></div>";
     assert_eq!(hit(html, 0.5, 0.5).as_deref(), Some("p"));
 }
+
+#[test]
+fn floats_are_hit_over_the_block_they_overlap() {
+    let html = "<div id=a style=\"height:50px\"></div><div id=f style=\"float:left;width:30px;height:20px;margin-top:-30px\"></div>";
+    assert_eq!(hit(html, 10.0, 30.0).as_deref(), Some("f"));
+    assert_eq!(hit(html, 100.0, 30.0).as_deref(), Some("a"));
+}

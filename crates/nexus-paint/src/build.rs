@@ -196,7 +196,18 @@ impl Builder<'_> {
                     }
                 }
             }
-            Children::Inline(i) => self.work.push(Task::Frags { owner: id, ifc: *i, next: 0, deco: chain }),
+            Children::Inline(i) => {
+                self.work.push(Task::Frags { owner: id, ifc: *i, next: 0, deco: chain });
+                // Floats are painted over the backgrounds of the blocks and under the text of their container.
+                for item in tree.inlines.get(*i as usize).map_or(&[][..], |c| &c.items[..]).iter().rev() {
+                    if let ItemKind::Float(f) = item.kind
+                        && !deferred(tree.get(f), self.alpha(f))
+                    {
+                        let chain = self.chain(chain, f);
+                        self.work.extend([Task::Content(f, chain), Task::Backgrounds(f)]);
+                    }
+                }
+            }
         }
         // An outside marker is painted with the box's inline content, before it, without decorations.
         if let Some(m) = b.marker

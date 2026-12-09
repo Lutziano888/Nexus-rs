@@ -172,7 +172,7 @@ impl Layouter<'_> {
     /// percentages count as 0. A replaced element with a percentage `width` or `max-width`
     /// is compressible: its min-content width resolves the percentage against 0 (CSS
     /// Sizing 3 §5.2.2), its max-content width is natural.
-    fn intrinsic(&mut self, id: BoxId) -> (f32, f32) {
+    pub(crate) fn intrinsic(&mut self, id: BoxId) -> (f32, f32) {
         let b = self.tree.get(id);
         let replaced = matches!(b.kind, BoxKind::Replaced { .. });
         let style = b.style.clone();
@@ -331,7 +331,7 @@ impl Layouter<'_> {
 }
 
 /// Left plus right margin of a box without percentages and `auto`.
-fn fixed_margins(style: &ComputedStyle) -> f32 {
+pub(crate) fn fixed_margins(style: &ComputedStyle) -> f32 {
     let m = &style.reset.margin;
     size(m[1], None).unwrap_or(0.0) + size(m[3], None).unwrap_or(0.0)
 }

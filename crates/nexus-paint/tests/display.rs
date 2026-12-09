@@ -393,3 +393,15 @@ fn inline_opacity_fades_background_images() {
     // The block background comes first, then the inline content.
     assert_eq!(alphas, [1.0, 0.5], "{it:#?}");
 }
+
+#[test]
+fn floats_are_painted_over_block_backgrounds_and_under_text() {
+    let d = lines(
+        "<div style=\"background:#00f;height:20px\"></div>\
+         <div style=\"float:left;width:30px;height:10px;background:#f00\"></div>x",
+    );
+    assert!(has_line(&d, "rect 0,0 800x20 #0000ffff"), "{d:#?}");
+    assert!(has_line(&d, "rect 0,20 30x10 #ff0000ff"), "{d:#?}");
+    assert!(pos(&d, "#0000ffff") < pos(&d, "#ff0000ff"), "{d:#?}");
+    assert!(pos(&d, "#ff0000ff") < pos(&d, "text"), "{d:#?}");
+}

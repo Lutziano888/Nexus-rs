@@ -3,6 +3,7 @@
 
 use nexus_css::{BoxSizing, Clear, ComputedStyle, Display, MaxSizeC, Overflow, Position, SizeC, LP};
 
+use crate::atomic::fixed_margins;
 use crate::float::Exclusions;
 use crate::layout::Layouter;
 use crate::text::clamp_len;
@@ -340,10 +341,26 @@ impl Layouter<'_> {
                 }
                 _ => None,
             };
-            self.origin = (self.at.0, self.at.1 + clearance.unwrap_or(y_est));
-            let flow = self.layout_block(c, w, cb_h);
+            let mut dx = 0.0;
+            let mut fixed_y = clearance;
+            let flow = if self.tree.get(c).level == Level::Block
+                && self.is_bfc_root(c)
+                && self.bfcs.last().is_some_and(|ex| ex.len() > 0)
+            {
+                // A formatting context root does not overlap the floats beside it.
+                let y = clearance.unwrap_or(y_est);
+                let (flow, y2, off) = self.layout_beside_floats(c, w, cb_h, y);
+                dx = off;
+                if y2 > y {
+                    fixed_y = Some(y2);
+                }
+                flow
+            } else {
+                self.origin = (self.at.0, self.at.1 + clearance.unwrap_or(y_est));
+                self.layout_block(c, w, cb_h)
+            };
             let g = self.tree.get(c).geo;
-            if let Some(y) = clearance {
+            if let Some(y) = fixed_y {
                 // The margins before a cleared box do not collapse with it (simplified, CSS 2.1 §9.5.2).
                 p.content = true;
                 p.cursor = y + border_box_height(&g);
@@ -351,7 +368,7 @@ impl Layouter<'_> {
                 p.strut.add(g.margin[2]);
                 p.strut.merge(flow.bottom);
                 let g = &mut self.tree.get_mut(c).geo;
-                g.x = g.margin[3];
+                g.x = clamp_len(g.margin[3] + dx);
                 g.y = clamp_len(y);
                 continue;
             }
@@ -373,11 +390,60 @@ impl Layouter<'_> {
                 p.strut.merge(flow.bottom);
             }
             let g = &mut self.tree.get_mut(c).geo;
-            g.x = g.margin[3];
+            g.x = clamp_len(g.margin[3] + dx);
             g.y = clamp_len(y);
         }
         p
     }
+
+    /// Lays out block-level formatting context root `c`, which does not overlap floats, starting at `y` (relative to
+    /// the content box of the container, which is `w` wide): with an `auto` width it takes the room beside the
+    /// floats, with another one it moves down until it fits. Returns the flow, the y it ended at and its offset
+    /// from the left of the container.
+    fn layout_beside_floats(&mut self, c: BoxId, w: f32, cb_h: Option<f32>, y: f32) -> (Flow, f32, f32) {
+        let style = self.tree.get(c).style.clone();
+        let replaced = matches!(self.tree.get(c).kind, BoxKind::Replaced { .. });
+        let (x0, x1) = (self.at.0, self.at.0 + w);
+        let top = self.at.1;
+        let flow;
+        let (end_y, left);
+        if !replaced && size(style.reset.width, Some(w)).is_none() {
+            // Room for at least its min-content width.
+            let need = self.intrinsic(c).0 + fixed_margins(&style);
+            let ex = self.bfcs.last();
+            let (y2, l2, r2) = ex.map_or((top + y, x0, x1), |ex| fit_beside(ex, top + y, need, x0, x1));
+            self.origin = (x0, y2);
+            flow = self.layout_block(c, r2 - l2, cb_h);
+            (end_y, left) = (y2 - top, l2);
+        } else {
+            self.origin = (x0, top + y);
+            flow = self.layout_block(c, w, cb_h);
+            let g = self.tree.get(c).geo;
+            // Auto margins take what is left; they do not count.
+            let need = g.border_box().width + fixed_margins(&style);
+            let ex = self.bfcs.last();
+            let (y2, l2, _) = ex.map_or((top + y, x0, x1), |ex| fit_beside(ex, top + y, need, x0, x1));
+            (end_y, left) = (y2 - top, l2);
+        }
+        (flow, end_y, left - x0)
+    }
+}
+
+/// Moves down from `y` (formatting context coordinates) until `need` px fit between the floats; returns the `y` and
+/// the free span `(left, right)` there. Ends at the lowest float.
+fn fit_beside(ex: &Exclusions, mut y: f32, need: f32, x0: f32, x1: f32) -> (f32, f32, f32) {
+    for _ in 0..=ex.len() {
+        let (l, r) = ex.free(y, 0.0, x0, x1);
+        if r - l + 0.01 >= need {
+            return (y, l, r);
+        }
+        match ex.next_bottom(y, 0.0) {
+            Some(b) if b > y => y = b,
+            _ => break,
+        }
+    }
+    let (l, r) = ex.free(y, 0.0, x0, x1);
+    (y, l, r)
 }
 
 /// Children placed in a block container.

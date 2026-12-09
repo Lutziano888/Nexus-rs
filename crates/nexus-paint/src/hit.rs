@@ -155,7 +155,17 @@ impl Hit<'_> {
                     }
                 }
             }
-            Children::Inline(i) => self.work.push(Task::Frags { owner: id, ifc: *i, next: 0, elem }),
+            Children::Inline(i) => {
+                self.work.push(Task::Frags { owner: id, ifc: *i, next: 0, elem });
+                for item in tree.inlines.get(*i as usize).map_or(&[][..], |c| &c.items[..]).iter().rev() {
+                    if let ItemKind::Float(f) = item.kind
+                        && !deferred(tree.get(f), self.alpha(f))
+                    {
+                        let elem = self.elem(elem, f);
+                        self.work.extend([Task::Content(f, elem), Task::Backgrounds(f, elem)]);
+                    }
+                }
+            }
         }
         if let Some(m) = b.marker
             && let Children::Inline(i) = tree.get(m).children
@@ -299,6 +309,14 @@ pub fn element_top(tree: &BoxTree, node: NodeId) -> Option<f32> {
             };
             if ours {
                 add(origin.y + f.y);
+            }
+        }
+        // Floats have no fragment of their own.
+        for (i, &b) in content.items.iter().zip(&items) {
+            if let ItemKind::Float(c) = i.kind
+                && within(b)
+            {
+                add(tree.get(c).geo.border_box().y);
             }
         }
     }

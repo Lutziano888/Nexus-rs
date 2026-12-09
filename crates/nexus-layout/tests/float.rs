@@ -172,7 +172,7 @@ fn float_anchored_mid_paragraph() {
 
 #[test]
 fn float_at_the_start_of_a_paragraph() {
-    let l = lay(&format!("{P}<p id=p style=\"width:200px\">{}aaaa bbbb cccc dddd eeee</p>", f("left")));
+    let l = lay(&format!("{P}<div id=p style=\"width:200px\">{}aaaa bbbb cccc dddd eeee</div>", f("left")));
     assert_eq!(rect(&l, "f"), (0.0, 0.0, 50.0, 30.0));
     assert_eq!(line_boxes(&l, "p")[0].x, 50.0);
 }
@@ -187,4 +187,47 @@ fn text_align_center_beside_float() {
 fn a_block_of_floats_has_no_height() {
     let l = lay(&format!("{P}<div style=\"width:200px\"><p id=a>x</p>{}<p id=b>y</p></div>", f("left")));
     assert_eq!(rect(&l, "b").1, 10.0);
+}
+
+#[test]
+fn bfc_root_beside_float_narrows() {
+    let l = lay(&format!(
+        "{P}<div style=\"width:200px\">{}<div id=h style=\"overflow:hidden\">head</div><p id=b>aaaa bbbb cccc dddd eeee</p></div>",
+        f("left")
+    ));
+    assert_eq!(rect(&l, "h"), (50.0, 0.0, 150.0, 10.0));
+    // The next paragraph is not a formatting context root: its box is full width, its lines are narrower.
+    assert_eq!(rect(&l, "b").0, 0.0);
+    assert_eq!(line_boxes(&l, "b")[0].x, 50.0);
+}
+
+#[test]
+fn bfc_root_beside_right_float() {
+    let l = lay(&format!("<div style=\"width:200px\">{}<div id=h style=\"overflow:hidden\">head</div></div>", f("right")));
+    assert_eq!(rect(&l, "h"), (0.0, 0.0, 150.0, 10.0));
+}
+
+#[test]
+fn bfc_root_with_fixed_width_moves_below() {
+    let l = lay(&format!(
+        "<div style=\"width:200px\">{}<div id=h style=\"overflow:hidden;width:180px;height:5px\"></div></div>",
+        f("left")
+    ));
+    assert_eq!(rect(&l, "h"), (0.0, 30.0, 180.0, 5.0));
+    // Beside the float when it fits.
+    let l = lay(&format!(
+        "<div style=\"width:200px\">{}<div id=h style=\"overflow:hidden;width:100px;height:5px\"></div></div>",
+        f("left")
+    ));
+    assert_eq!(rect(&l, "h"), (50.0, 0.0, 100.0, 5.0));
+}
+
+#[test]
+fn bfc_root_too_narrow_for_its_content_moves_below() {
+    let l = lay(&format!(
+        "<div style=\"width:200px\">{}<div id=h style=\"overflow:hidden\">abcdefghijklmnop</div></div>",
+        f("left")
+    ));
+    // 160 px of content do not fit beside the float (150 px left).
+    assert_eq!(rect(&l, "h").1, 30.0);
 }
