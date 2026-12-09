@@ -4,6 +4,7 @@ mod atomic;
 mod block;
 mod build;
 mod dump;
+mod float;
 mod inline;
 mod layout;
 mod marker;
