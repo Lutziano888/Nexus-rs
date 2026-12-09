@@ -760,3 +760,82 @@ fn hostile_images_do_not_panic() {
         }
     }
 }
+
+mod clip {
+    use super::*;
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+    fn red_in_clip(clip: Rect, radii: Radii, inner: Rect) -> DisplayList {
+        let mut l = DisplayList::new();
+        let g = l.push_clip(clip, radii);
+        l.push(Item::Rect { rect: inner, color: Rgba { r: 255, g: 0, b: 0, a: 255 }, radii: Radii::default() });
+        l.pop_clip(g);
+        l
+    }
+
+    #[test]
+    fn content_is_cut_at_the_clip() {
+        let l = red_in_clip(rect(10.0, 10.0, 20.0, 20.0), Radii::default(), rect(0.0, 0.0, 100.0, 100.0));
+        let p = draw(&l, 50, 50, 0, 1.0);
+        assert_eq!(px(&p, 15, 15), RED);
+        assert_eq!(px(&p, 29, 29), RED);
+        assert_eq!(px(&p, 5, 15), WHITE);
+        assert_eq!(px(&p, 30, 15), WHITE);
+        assert_eq!(px(&p, 15, 30), WHITE);
+        assert_eq!(px(&p, 40, 40), WHITE);
+    }
+
+    #[test]
+    fn content_inside_is_untouched() {
+        let l = red_in_clip(rect(0.0, 0.0, 50.0, 50.0), Radii::default(), rect(10.0, 10.0, 5.0, 5.0));
+        let p = draw(&l, 50, 50, 0, 1.0);
+        assert_eq!(px(&p, 12, 12), RED);
+        assert_eq!(px(&p, 20, 20), WHITE);
+    }
+
+    #[test]
+    fn rounded_corners_cut_the_content() {
+        let l = red_in_clip(rect(0.0, 0.0, 40.0, 40.0), Radii([[20.0, 20.0]; 4]), rect(0.0, 0.0, 40.0, 40.0));
+        let p = draw(&l, 40, 40, 0, 1.0);
+        assert_eq!(px(&p, 20, 20), RED);
+        assert_eq!(px(&p, 0, 0), WHITE, "the corner is outside the circle");
+        assert_eq!(px(&p, 20, 0), RED, "the top middle is inside");
+    }
+
+    #[test]
+    fn nested_clips_intersect() {
+        let mut l = DisplayList::new();
+        let a = l.push_clip(rect(0.0, 0.0, 30.0, 30.0), Radii::default());
+        let b = l.push_clip(rect(20.0, 20.0, 30.0, 30.0), Radii::default());
+        l.push(Item::Rect { rect: rect(0.0, 0.0, 100.0, 100.0), color: Rgba { r: 255, g: 0, b: 0, a: 255 }, radii: Radii::default() });
+        l.pop_clip(b);
+        l.pop_clip(a);
+        let p = draw(&l, 60, 60, 0, 1.0);
+        assert_eq!(px(&p, 25, 25), RED);
+        assert_eq!(px(&p, 10, 10), WHITE);
+        assert_eq!(px(&p, 40, 40), WHITE);
+    }
+
+    #[test]
+    fn bands_and_scale_match_a_full_render() {
+        let l = red_in_clip(rect(10.0, 10.5, 20.0, 20.0), Radii([[6.0, 6.0]; 4]), rect(0.0, 0.0, 100.0, 100.0));
+        for scale in [1.0, 1.5] {
+            let full = draw(&l, 60, 60, 0, scale);
+            let band = draw(&l, 60, 20, 15, scale);
+            for y in 0..20 {
+                for x in 0..60 {
+                    assert_eq!(px(&band, x, y), px(&full, x, y + 15), "scale {scale} at {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clip_outside_the_band_is_skipped() {
+        let l = red_in_clip(rect(0.0, 500.0, 20.0, 20.0), Radii::default(), rect(0.0, 0.0, 100.0, 1000.0));
+        let p = draw(&l, 50, 50, 0, 1.0);
+        assert!(all_px(&p, WHITE));
+    }
+}

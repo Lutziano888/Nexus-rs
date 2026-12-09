@@ -54,6 +54,10 @@ pub enum Item {
     /// Start of a group composited with `alpha`; `end` is the index of its [`Item::PopOpacity`].
     PushOpacity { alpha: f32, end: u32 },
     PopOpacity,
+    /// Start of a group whose items are painted only inside `rect` rounded by `radii` (the padding box of a box
+    /// with `overflow` other than `visible`); `end` is the index of its [`Item::PopClip`]. Clips nest.
+    PushClip { rect: Rect, radii: Radii, end: u32 },
+    PopClip,
 }
 
 /// The last generation handed out; 0 is never used.
@@ -201,6 +205,10 @@ impl DisplayList {
             }
             Item::PushOpacity { alpha, end } => (Item::PushOpacity { alpha: clamp_alpha(alpha), end }, EVERYWHERE),
             Item::PopOpacity => (Item::PopOpacity, EVERYWHERE),
+            Item::PushClip { rect, radii, end } => {
+                (Item::PushClip { rect: clamp_rect(rect), radii: clamp_radii(radii), end }, EVERYWHERE)
+            }
+            Item::PopClip => (Item::PopClip, EVERYWHERE),
         };
         self.items.push(item);
         self.bounds.push(bounds);
@@ -230,10 +238,35 @@ impl DisplayList {
         self.items.len() - 1
     }
 
+    /// Starts a group painted only inside `rect` rounded by `radii`; returns the index to pass to
+    /// [`DisplayList::pop_clip`].
+    pub fn push_clip(&mut self, rect: Rect, radii: Radii) -> usize {
+        self.items.push(Item::PushClip { rect: clamp_rect(rect), radii: clamp_radii(radii), end: 0 });
+        self.bounds.push(EVERYWHERE);
+        self.generation = next_generation();
+        self.items.len() - 1
+    }
+
+    /// Ends the group started at index `push` by [`DisplayList::push_clip`]. Its bounds are the union of its items'
+    /// (a superset of what is painted: the rasterizer clips).
+    pub fn pop_clip(&mut self, push: usize) {
+        if !matches!(self.items.get(push), Some(Item::PushClip { .. })) {
+            return;
+        }
+        self.close_group(push);
+    }
+
     /// Ends the group started at index `push`: the group's bounds are the union of its items'.
     /// Does nothing if `push` is not a group start.
     pub fn pop_opacity(&mut self, push: usize) {
-        if !matches!(self.items.get(push), Some(Item::PushOpacity { .. })) || self.bounds.len() != self.items.len() {
+        if !matches!(self.items.get(push), Some(Item::PushOpacity { .. })) {
+            return;
+        }
+        self.close_group(push);
+    }
+
+    fn close_group(&mut self, push: usize) {
+        if self.bounds.len() != self.items.len() {
             return;
         }
         let end = self.items.len();
@@ -244,16 +277,26 @@ impl DisplayList {
         while i < end {
             b = Some(b.map_or(self.bounds[i], |b| union(b, self.bounds[i])));
             i = match self.items[i] {
-                Item::PushOpacity { end: e, .. } if e as usize > i && (e as usize) < end => e as usize + 1,
+                Item::PushOpacity { end: e, .. } | Item::PushClip { end: e, .. } if e as usize > i && (e as usize) < end => {
+                    e as usize + 1
+                }
                 _ => i + 1,
             };
         }
         let b = b.unwrap_or(Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 });
-        if let Item::PushOpacity { end, .. } = &mut self.items[push] {
-            *end = end32;
-        }
+        let pop = match &mut self.items[push] {
+            Item::PushOpacity { end, .. } => {
+                *end = end32;
+                Item::PopOpacity
+            }
+            Item::PushClip { end, .. } => {
+                *end = end32;
+                Item::PopClip
+            }
+            _ => return,
+        };
         self.bounds[push] = b;
-        self.items.push(Item::PopOpacity);
+        self.items.push(pop);
         self.bounds.push(b);
         self.generation = next_generation();
     }
@@ -325,6 +368,8 @@ impl DisplayList {
             }
             Item::PushOpacity { alpha, .. } => write!(out, "push {}", N(*alpha)),
             Item::PopOpacity => write!(out, "pop"),
+            Item::PushClip { rect, radii, .. } => write!(out, "clip {}{}", Geo(rect), Rad(radii)),
+            Item::PopClip => write!(out, "endclip"),
         }
     }
 }

@@ -88,7 +88,34 @@ pub fn render_with(
                     stats.max_layers = stats.max_layers.max(sf.layers.len() as u32);
                 }
             }
-            Item::PopOpacity => sf.pop(),
+            Item::PopOpacity | Item::PopClip => sf.pop(),
+            Item::PushClip { rect: clip, radii, end } => {
+                let e = *end as usize;
+                let group = group_rect(list.bounds.get(i), top, s, sf.base.width(), sf.base.height());
+                if e > i && e < n && (!visible || group[2] <= group[0] || group[3] <= group[1]) {
+                    i = e;
+                } else {
+                    let edge = |v: f32| (v as f64 * s + 0.5).floor() as i64;
+                    let (x0, y0) = (clamp_len(clip.x), clamp_len(clip.y));
+                    let (x1, y1) = (clamp_len(x0 + clamp_len(clip.width)), clamp_len(y0 + clamp_len(clip.height)));
+                    let dev = [edge(x0), edge(y0) - top as i64, edge(x1), edge(y1) - top as i64];
+                    let corners = device_radii(&radii.0, s, (dev[2] - dev[0]) as f64, (dev[3] - dev[1]) as f64);
+                    // The device edges of what the group can paint (its bounds), without the margin of `group`.
+                    let inner = list.bounds.get(i).map(|b| {
+                        let (bx, by) = (clamp_len(b.x), clamp_len(b.y));
+                        let (bx1, by1) = (clamp_len(bx + clamp_len(b.width)), clamp_len(by + clamp_len(b.height)));
+                        [edge(bx), edge(by) - top as i64, edge(bx1), edge(by1) - top as i64]
+                    });
+                    let fits = inner.is_some_and(|b| dev[0] <= b[0] && dev[1] <= b[1] && dev[2] >= b[2] && dev[3] >= b[3]);
+                    if is_square(&corners) && fits {
+                        // Nothing sticks out: no clip needed.
+                        sf.groups.push(Group::Mul(sf.mul));
+                    } else {
+                        sf.push_clip(group, dev, corners);
+                        stats.max_layers = stats.max_layers.max(sf.layers.len() as u32);
+                    }
+                }
+            }
             Item::Rect { rect, color, radii } if visible => {
                 let color = tint(sf.mul, *color);
                 r.rect(&mut sf.target(), rect, color, radii);
@@ -151,6 +178,9 @@ fn tint(mul: f32, c: Rgba) -> Rgba {
 enum Group {
     /// A layer: composite its pixels in `rect` (x0, y0, x1, y1) with this alpha at the end.
     Layer { alpha: f32, rect: [i64; 4] },
+    /// A layer of a clip: composite the pixels in `rect` that are inside `clip` (x0, y0, x1, y1, rounded by
+    /// `corners`: top left, top right, bottom right, bottom left, device px) at the end; the rest is dropped.
+    Clip { rect: [i64; 4], clip: [i64; 4], corners: [[f64; 2]; 4] },
     /// No layer: the multiplier of the colors before the group.
     Mul(f32),
 }
@@ -203,16 +233,100 @@ impl Surfaces<'_, '_> {
         }
     }
 
+    /// Starts a clip group: what is painted until its `pop` is kept only inside `clip`. Without a free layer the
+    /// content is painted unclipped.
+    fn push_clip(&mut self, rect: [i64; 4], clip: [i64; 4], corners: [[f64; 2]; 4]) {
+        let layer = if self.layers.len() < MAX_LAYERS {
+            self.pool.pop().or_else(|| Pixmap::new(self.base.width(), self.base.height()))
+        } else {
+            None
+        };
+        match layer {
+            Some(l) => {
+                self.layers.push(l);
+                self.groups.push(Group::Clip { rect, clip, corners });
+            }
+            None => self.groups.push(Group::Mul(self.mul)),
+        }
+    }
+
     /// Ends the innermost group; a pop without a group does nothing.
     fn pop(&mut self) {
         match self.groups.pop() {
             Some(Group::Mul(m)) => self.mul = m,
+            Some(Group::Clip { rect, clip, corners }) => {
+                let Some(mut layer) = self.layers.pop() else { return };
+                composite_clip(&mut self.target(), &mut layer, rect, clip, &corners);
+                self.pool.push(layer);
+            }
             Some(Group::Layer { alpha, rect }) => {
                 let Some(mut layer) = self.layers.pop() else { return };
                 composite(&mut self.target(), &mut layer, rect, alpha);
                 self.pool.push(layer);
             }
             None => {}
+        }
+    }
+}
+
+/// How much of device pixel (`x`, `y`) lies inside the rectangle `clip` rounded by `corners`, 0 ..= 255.
+fn corner_cover(x: i64, y: i64, clip: [i64; 4], corners: &[[f64; 2]; 4]) -> u32 {
+    let (x0, y0, x1, y1) = (clip[0] as f64, clip[1] as f64, clip[2] as f64, clip[3] as f64);
+    let (fx, fy) = (x as f64, y as f64);
+    let [tl, tr, br, bl] = *corners;
+    // The corner the pixel is in (its square of the radii), with the center of the corner's ellipse.
+    let corner = if fx < x0 + tl[0] && fy < y0 + tl[1] {
+        Some((x0 + tl[0], y0 + tl[1], tl, 1.0, 1.0))
+    } else if fx + 1.0 > x1 - tr[0] && fy < y0 + tr[1] {
+        Some((x1 - tr[0], y0 + tr[1], tr, -1.0, 1.0))
+    } else if fx + 1.0 > x1 - br[0] && fy + 1.0 > y1 - br[1] {
+        Some((x1 - br[0], y1 - br[1], br, -1.0, -1.0))
+    } else if fx < x0 + bl[0] && fy + 1.0 > y1 - bl[1] {
+        Some((x0 + bl[0], y1 - bl[1], bl, 1.0, -1.0))
+    } else {
+        None
+    };
+    let Some((cx, cy, r, toward_x, toward_y)) = corner.filter(|c| c.2[0] > 0.0 && c.2[1] > 0.0) else { return 255 };
+    let mut inside = 0;
+    for j in 0..4 {
+        for i in 0..4 {
+            let (sx, sy) = (fx + (i as f64 + 0.5) / 4.0, fy + (j as f64 + 0.5) / 4.0);
+            let (dx, dy) = ((sx - cx) / r[0], (sy - cy) / r[1]);
+            // Inside the ellipse, or past its center towards the middle of the box on either axis.
+            let straight = (sx - cx) * toward_x >= 0.0 || (sy - cy) * toward_y >= 0.0;
+            if straight || dx * dx + dy * dy <= 1.0 {
+                inside += 1;
+            }
+        }
+    }
+    inside * 255 / 16
+}
+
+/// Source-over of the pixels of `layer` (premultiplied) in `rect` that lie inside `clip` onto `dst`; `rect` is
+/// cleared in `layer` afterwards.
+fn composite_clip(dst: &mut PixmapMut<'_>, layer: &mut Pixmap, rect: [i64; 4], clip: [i64; 4], corners: &[[f64; 2]; 4]) {
+    let w = dst.width() as usize;
+    let (x0, x1) = (rect[0].max(0) as usize, (rect[2].max(0) as usize).min(w));
+    let y1 = (rect[3].max(0) as usize).min(dst.height() as usize);
+    if x1 <= x0 {
+        return;
+    }
+    let (d, l) = (dst.data_mut(), layer.data_mut());
+    for y in (rect[1].max(0) as usize)..y1 {
+        let row_in = (y as i64) >= clip[1] && (y as i64) < clip[3];
+        for x in x0..x1 {
+            let i = (y * w + x) * 4;
+            let (dp, lp) = (&mut d[i..i + 4], &mut l[i..i + 4]);
+            if lp[3] != 0 && row_in && (x as i64) >= clip[0] && (x as i64) < clip[2] {
+                let m = corner_cover(x as i64, y as i64, clip, corners);
+                if m > 0 {
+                    let ia = 255 - (lp[3] as u32 * m + 127) / 255;
+                    for k in 0..4 {
+                        dp[k] = ((lp[k] as u32 * m + 127) / 255 + (dp[k] as u32 * ia + 127) / 255).min(255) as u8;
+                    }
+                }
+            }
+            lp.fill(0);
         }
     }
 }
