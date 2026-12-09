@@ -91,3 +91,19 @@ fn urls_with_commas() {
     assert_eq!(c[0].descriptor, Descriptor::X(1.0));
     assert_eq!(c[1].descriptor, Descriptor::X(2.0));
 }
+
+#[test]
+fn sizes_calc() {
+    assert_eq!(source_size(Some("calc(100vw - 32px)"), &dev(1280.0, 1.0)), 1248.0);
+    assert_eq!(source_size(Some("(max-width: 600px) calc(50vw + 10px), 300px"), &dev(500.0, 1.0)), 260.0);
+    assert_eq!(source_size(Some("calc(50% + 10px)"), &dev(500.0, 1.0)), 500.0);
+    assert_eq!(source_size(Some("50%"), &dev(500.0, 1.0)), 500.0);
+}
+
+#[test]
+fn hostile_inputs() {
+    let h = r#"<img srcset="a.png 0w, b.png 99999999999w, c.png 1e39x" src="d.png">"#;
+    assert_eq!(pick(h, &Device::DESKTOP), s("d.png", 1.0));
+    let h = r#"<img srcset="s.png 400w" sizes="0px" src="d.png">"#;
+    assert_eq!(pick(h, &Device::DESKTOP), s("d.png", 1.0));
+}

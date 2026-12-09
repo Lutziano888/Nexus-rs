@@ -1,7 +1,7 @@
 //! `srcset`, `sizes` and `<picture>` source selection (HTML §4.8.4.2).
 
 use cssparser::Parser;
-use nexus_css::{parse_length, parse_media_query_list, Context, Device};
+use nexus_css::{parse_length_percentage, parse_media_query_list, AllowNegative, Context, Device};
 use nexus_dom::{Document, NodeId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,12 +139,21 @@ pub fn source_size(sizes: Option<&str>, device: &Device) -> f32 {
                 _ => {}
             }
         }
-        let (media, len) = if split == 0 { ("", entry) } else { (&entry[..split], entry[split..].trim_start_matches(is_ws)) };
+        let (media, len) = match split {
+            0 => ("", entry),
+            _ => (&entry[..split], entry[split..].trim_start_matches(is_ws)),
+        };
         let px = if len.eq_ignore_ascii_case("auto") {
             Some(device.width)
         } else {
             let mut p = Parser::new(len);
-            parse_length(&mut p).ok().filter(|_| p.is_exhausted()).map(|l| l.to_px(&ctx))
+            // a pure percentage has no basis in `sizes`; calc() with a percentage part neither
+            parse_length_percentage(&mut p, AllowNegative::No)
+                .ok()
+                .filter(|_| p.is_exhausted())
+                .and_then(|l| l.compute(&ctx))
+                .filter(|lp| lp.pct.0 == 0.0)
+                .map(|lp| lp.px.0)
         };
         let Some(px) = px.filter(|v| v.is_finite() && *v >= 0.0) else { continue };
         if media.is_empty() || parse_media_query_list(media).evaluate(device) {
