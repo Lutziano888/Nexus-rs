@@ -494,3 +494,40 @@ fn stylesheet_urls_resolve_against_the_sheet() {
     assert_eq!(img("div"), vec![Some("https://h/img/a.png".into())]);
     assert_eq!(img("span"), vec![Some("b.png".into())]);
 }
+
+#[test]
+fn corpus_images_load_from_resources() {
+    let dir = std::env::temp_dir().join(format!("nexus-corpus-images-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("img")).unwrap();
+    std::fs::write(dir.join("url.txt"), "https://h/").unwrap();
+    std::fs::write(dir.join("resources.txt"), "https://h/i/a.png\timg/a.png\n").unwrap();
+    std::fs::write(dir.join("index.html"), "<img src=i/a.png>").unwrap();
+    let img = image::RgbaImage::from_pixel(7, 5, image::Rgba([10, 200, 30, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    std::fs::write(dir.join("img/a.png"), png.into_inner()).unwrap();
+
+    // Opened the way the engine does it: through `load_target`, which hands out the corpus as the image source.
+    let mut loaded = load_target(&Target::File(dir.join("index.html")), &Device::DESKTOP, &Client::new()).unwrap();
+    let mut fonts = nexus_text::Fonts::from_static(
+        &[nexus_text::testfont::test(), nexus_text::testfont::test_bold(), nexus_text::testfont::fallback()],
+        "Test",
+    );
+    loaded.page.layout(&mut fonts);
+    let requests = loaded.page.image_requests(0.0);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.as_str(), "https://h/i/a.png");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let service = ImageService::new(Box::new(move |e| { let _ = tx.send(e); }));
+    service.start_page(1, loaded.images.clone());
+    service.request(1, requests);
+    let event = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("an image event within 5 s");
+    match event {
+        ImageEvent::Probed { generation: 1, probe: Probe::Ready { width: 7, height: 5 }, .. } => {}
+        e => panic!("expected Probed Ready 7x5, got {e:?}"),
+    }
+    drop(service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
