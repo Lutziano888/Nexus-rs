@@ -1,11 +1,12 @@
 //! The display list of a laid-out box tree: the canvas, block boxes, inline boxes, text and the paint order, a
 //! simplified CSS 2.1 Appendix E (see the M4 plan). Without recursion: a work stack of [`Task`]s.
 
-use nexus_css::{ComputedStyle, Overflow, Position, Rgba, Visibility, ZIndex};
+use nexus_css::{bg_layer, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
 use nexus_dom::Document;
-use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
+use nexus_layout::{BoxId, BoxKind, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
 use nexus_text::Fonts;
 
+use crate::image::{inset, object_size, place, tile_size, ImageLookup, NoImages};
 use crate::list::{clamp_len, DisplayList, Item, Radii};
 use crate::text::{block_inlines, item_boxes, Chain, TextPainter};
 
@@ -16,7 +17,13 @@ use crate::text::{block_inlines, item_boxes, Chain, TextPainter};
 /// order, each whole. The root, boxes with `opacity` < 1 and positioned boxes with a `z-index` other than `auto` are
 /// stacking contexts: their positioned descendants are painted in them. `fonts` are the ones `tree` was built with
 /// (the faces of the text items).
-pub fn build_display_list(doc: &Document, tree: &BoxTree, _fonts: &Fonts) -> DisplayList {
+pub fn build_display_list(doc: &Document, tree: &BoxTree, fonts: &Fonts) -> DisplayList {
+    build_display_list_with(doc, tree, fonts, &NoImages)
+}
+
+/// Like [`build_display_list`], with the images `images` knows: background layers and `<img>` content become
+/// [`Item::Image`]s.
+pub fn build_display_list_with(doc: &Document, tree: &BoxTree, _fonts: &Fonts, images: &dyn ImageLookup) -> DisplayList {
     let mut list = DisplayList::new();
     let Some(root) = tree.root else { return list };
     let donor = canvas(doc, tree, root, &mut list);
@@ -27,6 +34,7 @@ pub fn build_display_list(doc: &Document, tree: &BoxTree, _fonts: &Fonts) -> Dis
     let block_inlines = block_inlines(tree);
     let mut b = Builder {
         tree,
+        images,
         list,
         donor,
         alpha: box_alpha(tree, &inline_alpha, &block_inlines),
@@ -73,6 +81,7 @@ struct Context {
 
 struct Builder<'a> {
     tree: &'a BoxTree,
+    images: &'a dyn ImageLookup,
     list: DisplayList,
     /// The box whose background became the canvas: it does not paint it again.
     donor: Option<BoxId>,
@@ -256,8 +265,36 @@ impl Builder<'_> {
         if self.donor != Some(id) {
             self.list.push(Item::Rect { rect, color: style.reset.background_color, radii });
         }
+        self.layers(style, rect, b.geo.border, radii);
         let colors = std::array::from_fn(|s| style.border_color(s));
         self.list.push(Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii });
+        if let BoxKind::Replaced { natural_w, natural_h, image: Some(key), .. } = &b.kind {
+            let content = b.geo.content_box();
+            let inner = inset(radii, std::array::from_fn(|s| b.geo.border[s] + b.geo.padding[s]));
+            let nat = (*natural_w, *natural_h);
+            let (w, h) = object_size(style.reset.object_fit, nat, (content.width, content.height));
+            let (x, y) = place(style.reset.object_position, (content.x, content.y, content.width, content.height), (w, h));
+            let tile = Rect { x, y, width: w, height: h };
+            self.list.push(Item::Image { key: key.clone(), tile, repeat: [false; 2], clip: content, radii: inner });
+        }
+    }
+
+    /// The background image layers of a box with border box `rect`, border `widths` and `radii`: the last listed
+    /// layer first. The origin is the padding box, the clip the border box.
+    fn layers(&mut self, style: &ComputedStyle, rect: Rect, widths: [f32; 4], radii: Radii) {
+        let reset = &style.reset;
+        let [t, r, b, l] = widths.map(|w| clamp_len(w).max(0.0));
+        let pad = (rect.x + l, rect.y + t, rect.width - l - r, rect.height - t - b);
+        for (i, url) in reset.background_image.iter().enumerate().rev() {
+            let Some((key, w, h)) = url.as_deref().and_then(|u| self.images.background(u)) else { continue };
+            let size = bg_layer(&reset.background_size, i, BgSizeC::Explicit(None, None));
+            let tile = tile_size(size, (w as f32, h as f32), (pad.2, pad.3));
+            let pos = bg_layer(&reset.background_position, i, [LP::ZERO; 2]);
+            let (x, y) = place(pos, pad, tile);
+            let repeat = bg_layer(&reset.background_repeat, i, [true; 2]);
+            let tile = Rect { x, y, width: tile.0, height: tile.1 };
+            self.list.push(Item::Image { key, tile, repeat, clip: rect, radii });
+        }
     }
 
     /// The background and border of the part `rect` of inline box `ib` on a line, with radii like a box: the left
@@ -279,6 +316,7 @@ impl Builder<'_> {
         }
         let radii = radii(style, rect.width, rect.height, [start, end, end, start]);
         self.list.push(Item::Rect { rect, color: fade(style.reset.background_color, alpha), radii });
+        self.layers(style, rect, widths, radii);
         let colors = std::array::from_fn(|s| fade(style.border_color(s), alpha));
         self.list.push(Item::Border { rect, widths, styles: style.reset.border_style, colors, radii });
     }

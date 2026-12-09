@@ -2,6 +2,7 @@
 
 use std::fmt::{self, Write};
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexus_css::{BorderStyle, Rgba};
@@ -46,6 +47,9 @@ pub enum Item {
     Text { x: f32, y: f32, face: FaceId, size: f32, color: Rgba, glyphs: Range<u32> },
     /// A decoration line of a text run from x to x + width.
     Decoration { kind: Deco, x: f32, width: f32, baseline: f32, ascent: f32, font_size: f32, color: Rgba },
+    /// An image: tile `tile` (document px; its size is one copy of the image), repeated per `repeat` (x, y) over
+    /// `clip`, painted only inside `clip` rounded by `radii`.
+    Image { key: Arc<str>, tile: Rect, repeat: [bool; 2], clip: Rect, radii: Radii },
     /// Start of a group composited with `alpha`; `end` is the index of its [`Item::PopOpacity`].
     PushOpacity { alpha: f32, end: u32 },
     PopOpacity,
@@ -174,6 +178,13 @@ impl DisplayList {
                 let b = clamp_rect(ltrb(x, top, x + width, baseline + font_size + 2.0));
                 (Item::Decoration { kind, x, width, baseline, ascent, font_size, color }, b)
             }
+            Item::Image { key, tile, repeat, clip, radii } => {
+                let (clip, tile) = (clamp_rect(clip), clamp_rect(tile));
+                if clip.width <= 0.0 || clip.height <= 0.0 || tile.width <= 0.0 || tile.height <= 0.0 {
+                    return;
+                }
+                (Item::Image { key, tile, repeat, clip, radii: clamp_radii(radii) }, clip)
+            }
             Item::PushOpacity { alpha, end } => (Item::PushOpacity { alpha: clamp_alpha(alpha), end }, EVERYWHERE),
             Item::PopOpacity => (Item::PopOpacity, EVERYWHERE),
         };
@@ -284,6 +295,15 @@ impl DisplayList {
                 };
                 let (x, b, w, a, fs) = (N(*x), N(*baseline), N(*width), N(*ascent), N(*font_size));
                 write!(out, "{name} {x},{b} {w} asc={a} fs={fs} {}", Hex(*color))
+            }
+            Item::Image { key, tile, repeat, clip, radii } => {
+                let rep = match repeat {
+                    [true, true] => "repeat",
+                    [true, false] => "repeat-x",
+                    [false, true] => "repeat-y",
+                    [false, false] => "no-repeat",
+                };
+                write!(out, "image {key} {} {rep} clip {}{}", Geo(tile), Geo(clip), Rad(radii))
             }
             Item::PushOpacity { alpha, .. } => write!(out, "push {}", N(*alpha)),
             Item::PopOpacity => write!(out, "pop"),

@@ -228,3 +228,152 @@ fn extent_ignores_boxes_left_and_above() {
                        800.0, 600.0);
     assert_eq!(l.extent.height, 1010.0);
 }
+
+// ---- images ----
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use nexus_layout::{build_box_tree_with, ImageState, ImageStates};
+use nexus_paint::{build_display_list_with, ImageLookup};
+
+struct TestImages(HashMap<&'static str, (u32, u32)>);
+
+impl ImageLookup for TestImages {
+    fn background(&self, url: &str) -> Option<(Arc<str>, u32, u32)> {
+        self.0.get(url).map(|&(w, h)| (Arc::from(url), w, h))
+    }
+}
+
+/// The items of `html` with the known background images `known` and the `<img id=i>` ready at `img` (pixels).
+fn image_items(html: &str, known: &[(&'static str, (u32, u32))], img: Option<(u32, u32)>) -> Vec<Item> {
+    let doc = nexus_dom::parse_html(&format!("{BASE}{html}"));
+    let css: String = doc
+        .descendants(doc.root())
+        .filter(|&n| doc.local_name(n) == Some("style"))
+        .map(|n| doc.text_content(n))
+        .collect();
+    let author = nexus_css::parse_stylesheet(&css, nexus_css::Origin::Author);
+    let device = nexus_css::Device { width: 800.0, height: 600.0, scale: 1.0 };
+    let styles = nexus_css::compute_styles(&doc, &[nexus_css::ua_stylesheet(), &author], &device);
+    let mut states = ImageStates::new();
+    if let Some((w, h)) = img {
+        let n = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("i")).expect("#i");
+        states.insert(n, ImageState::Ready { key: "img".into(), width: w, height: h, density: 1.0 });
+    }
+    let mut fonts = fonts();
+    let mut tree = build_box_tree_with(&doc, &styles, &mut fonts, &states);
+    nexus_layout::layout(&mut tree, 800.0, 600.0);
+    let images = TestImages(known.iter().copied().collect());
+    build_display_list_with(&doc, &tree, &fonts, &images).items
+}
+
+fn images(items: &[Item]) -> Vec<(&str, Rect, [bool; 2], Rect, f32)> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Image { key, tile, repeat, clip, radii } => Some((&**key, *tile, *repeat, *clip, radii.0[0][0])),
+            _ => None,
+        })
+        .collect()
+}
+
+use nexus_layout::Rect;
+
+fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, width: w, height: h }
+}
+
+#[test]
+fn img_fills_its_content_box() {
+    let it = image_items("<img id=i style=\"width:40px;height:40px;padding:5px\">", &[], Some((20, 10)));
+    let v = images(&it);
+    assert_eq!(v, vec![("img", r(5.0, 5.0, 40.0, 40.0), [false, false], r(5.0, 5.0, 40.0, 40.0), 0.0)], "{it:#?}");
+}
+
+#[test]
+fn object_fit_contain_and_cover() {
+    let tile = |fit: &str| {
+        let html = format!("<img id=i style=\"display:block;width:40px;height:40px;object-fit:{fit}\">");
+        images(&image_items(&html, &[], Some((20, 10)))).remove(0).1
+    };
+    assert_eq!(tile("contain"), r(0.0, 10.0, 40.0, 20.0));
+    assert_eq!(tile("cover"), r(-20.0, 0.0, 80.0, 40.0));
+    assert_eq!(tile("none"), r(10.0, 15.0, 20.0, 10.0));
+    assert_eq!(tile("scale-down"), r(10.0, 15.0, 20.0, 10.0));
+}
+
+#[test]
+fn background_layers_in_order() {
+    let it = image_items(
+        "<div style=\"width:20px;height:20px;border:1px solid #000;background:url(a) no-repeat, url(b) #f00\"></div>",
+        &[("a", (5, 5)), ("b", (5, 5))],
+        None,
+    );
+    let kinds: Vec<String> = it
+        .iter()
+        .map(|i| match i {
+            Item::Rect { .. } => "rect".to_owned(),
+            Item::Image { key, .. } => format!("image {key}"),
+            Item::Border { .. } => "border".to_owned(),
+            _ => "other".to_owned(),
+        })
+        .collect();
+    assert_eq!(kinds, ["rect", "image b", "image a", "border"]);
+}
+
+#[test]
+fn background_size_and_position() {
+    let tile = |bg: &str| {
+        let html = format!("<div style=\"width:100px;height:50px;background:url(a) {bg}\"></div>");
+        images(&image_items(&html, &[("a", (10, 10))], None)).remove(0).1
+    };
+    assert_eq!(tile("no-repeat right 10px top 5px / 20px auto"), r(70.0, 5.0, 20.0, 20.0));
+    let t = tile("no-repeat 0 0 / cover");
+    assert_eq!((t.width, t.height), (100.0, 100.0));
+    let t = tile("no-repeat 0 0 / contain");
+    assert_eq!((t.width, t.height), (50.0, 50.0));
+    let t = tile("no-repeat 0 0 / 50%");
+    assert_eq!((t.width, t.height), (50.0, 50.0));
+}
+
+#[test]
+fn unknown_background_paints_nothing() {
+    let it = image_items("<div style=\"width:20px;height:20px;background:url(a)\"></div>", &[], None);
+    assert!(images(&it).is_empty(), "{it:#?}");
+}
+
+#[test]
+fn background_clip_is_the_border_box_with_radii() {
+    let it = image_items(
+        "<div style=\"width:20px;height:20px;border:2px solid;border-radius:6px;background:url(a)\"></div>",
+        &[("a", (5, 5))],
+        None,
+    );
+    let v = images(&it);
+    assert_eq!(v.len(), 1, "{it:#?}");
+    assert_eq!((v[0].3, v[0].4), (r(0.0, 0.0, 24.0, 24.0), 6.0));
+    assert_eq!(v[0].2, [true, true]);
+}
+
+#[test]
+fn hidden_image_is_not_listed() {
+    let it = image_items(
+        "<div style=\"visibility:hidden;width:20px;height:20px;background:url(a)\"></div>\
+         <img id=i style=\"visibility:hidden;width:5px;height:5px\">",
+        &[("a", (5, 5))],
+        Some((5, 5)),
+    );
+    assert!(images(&it).is_empty(), "{it:#?}");
+}
+
+#[test]
+fn canvas_donor_and_inline_boxes_paint_images() {
+    let it = image_items("<body style=\"background:#f00 url(a)\"><div style=\"height:10px\"></div>", &[("a", (5, 5))], None);
+    assert!(it.iter().all(|i| !matches!(i, Item::Rect { .. })), "{it:#?}");
+    assert_eq!(images(&it).len(), 1, "{it:#?}");
+    let it = image_items("<span style=\"background:url(a) no-repeat;padding:0 3px\">ab</span>", &[("a", (5, 5))], None);
+    let v = images(&it);
+    assert_eq!(v.len(), 1, "{it:#?}");
+    assert_eq!(v[0].3.width, 26.0);
+}

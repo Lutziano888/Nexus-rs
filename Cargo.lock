@@ -1223,6 +1223,7 @@ version = "0.1.0"
 dependencies = [
  "nexus-css",
  "nexus-dom",
+ "nexus-image",
  "nexus-layout",
  "nexus-text",
  "tiny-skia 0.12.0",

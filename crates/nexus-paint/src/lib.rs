@@ -5,13 +5,15 @@ mod border;
 mod build;
 mod frame;
 mod hit;
+mod image;
 mod list;
 mod path;
 mod raster;
 mod text;
 
-pub use build::build_display_list;
+pub use build::{build_display_list, build_display_list_with};
 pub use frame::{device_scroll, Frame, FrameStats};
 pub use hit::{element_top, hit_test};
+pub use image::{ImageLookup, NoImages};
 pub use list::{Deco, DisplayList, Item, PlacedGlyph, Radii};
 pub use raster::{render, snap, RenderStats};
