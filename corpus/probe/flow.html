@@ -93,6 +93,13 @@ c</pre></div>
 <div class=case style="position: relative"><div id=abs-translate style="position: absolute; left: 50%; top: 10px; width: 200px; height: 20px; transform: translate(-50%)"></div></div>
 <div class=case><div id=translate-static style="width: 100px; height: 20px; margin-top: 40px; transform: translateY(-50%)"></div></div>
 
+<!-- Floats (M7a): ids of the floats, of the text beside them and of the boxes that clear or avoid them -->
+<div class=case style="width: 300px"><div id=float-left style="float: left; width: 60px; height: 30px"></div><div id=float-right style="float: right; width: 40px; height: 20px"></div><p id=float-text style="margin: 0">aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp</p></div>
+<div class=case style="width: 300px"><div style="float: left; width: 60px; height: 30px"></div><div id=float-clear style="clear: left; height: 10px"></div></div>
+<div class=case style="width: 300px"><div style="float: left; width: 60px; height: 30px"></div><div id=float-bfc style="overflow: hidden; height: 10px"></div></div>
+<div class=case style="width: 300px"><div id=float-contain style="overflow: hidden"><div style="float: left; width: 60px; height: 30px"></div></div></div>
+<div class=case><p style="margin: 0">ab<span id=rel-inline style="position: relative; left: 7px; top: 3px">cd</span>ef</p></div>
+
 <!-- Chrome writes "id x y width height" of every element with an id here; Nexus runs no
      scripts, so it stays empty there. -->
 <pre id=out></pre>
