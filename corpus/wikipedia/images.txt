@@ -1,0 +1,2 @@
+https://de.wikipedia.org/wiki/Special:CentralAutoLogin/start?useformat=desktop&type=1x1&usesul3=1	img/00.bin
+https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d5/Rust_programming_language_black_logo.svg/120px-Rust_programming_language_black_logo.svg.png?utm_source=de.wikipedia.org&utm_campaign=parser&utm_content=thumbnail	img/01.png
