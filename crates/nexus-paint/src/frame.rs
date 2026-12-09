@@ -37,6 +37,8 @@ fn valid(width: u32, height: u32, scale: f32) -> bool {
 
 pub struct Frame {
     pixmap: Pixmap,
+    /// The page with the overlays of the list painted over it; only while the list has overlays.
+    out: Option<Pixmap>,
     scale: f32,
     /// The document device row shown in row 0; `None` when the content is not valid.
     top: Option<i32>,
@@ -50,7 +52,7 @@ impl Frame {
         if !valid(width, height, scale) {
             return None;
         }
-        Some(Frame { pixmap: Pixmap::new(width, height)?, scale, top: None, shown: None })
+        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, scale, top: None, shown: None })
     }
 
     /// Changes size and scale; the content becomes invalid. False (and nothing changed) for a bad
@@ -62,6 +64,7 @@ impl Frame {
         if (width, height) != (self.pixmap.width(), self.pixmap.height()) {
             let Some(p) = Pixmap::new(width, height) else { return false };
             self.pixmap = p;
+            self.out = None;
         }
         self.scale = scale;
         self.top = None;
@@ -143,8 +146,48 @@ impl Frame {
         }
         self.top = Some(t);
         self.shown = Some(key);
+        self.overlays(list, scroll, t, fonts, glyphs, images, &mut stats);
         stats.ms = start.elapsed().as_secs_f64() * 1000.0;
         stats
+    }
+
+    /// Paints the overlays of `list` over a copy of the page (`out`), each moved by its anchor for `scroll`; the page
+    /// itself stays as it is, so that scrolling can shift its rows. Without overlays `out` is dropped.
+    #[allow(clippy::too_many_arguments)]
+    fn overlays(
+        &mut self,
+        list: &DisplayList,
+        scroll: f32,
+        top: i32,
+        fonts: &Fonts,
+        glyphs: &mut GlyphCache,
+        images: &dyn Bitmaps,
+        stats: &mut FrameStats,
+    ) {
+        if list.overlays.is_empty() {
+            self.out = None;
+            return;
+        }
+        let (w, h) = (self.pixmap.width(), self.pixmap.height());
+        let out = match &mut self.out {
+            Some(out) if (out.width(), out.height()) == (w, h) => out,
+            slot => match Pixmap::new(w, h) {
+                Some(p) => slot.insert(p),
+                None => return,
+            },
+        };
+        out.data_mut().copy_from_slice(self.pixmap.data());
+        let view_h = h as f32 / self.scale;
+        for ov in &list.overlays {
+            let moved = snap(ov.anchor.offset(scroll, view_h), self.scale);
+            stats.items += render_with(&ov.list, &mut out.as_mut(), top - moved, self.scale, fonts, glyphs, images).items;
+        }
+        stats.rows = h;
+    }
+
+    /// The pixmap to show: the page, with the overlays if there are any.
+    fn shown_pixmap(&self) -> &Pixmap {
+        self.out.as_ref().unwrap_or(&self.pixmap)
     }
 
     /// The document device row shown in the first row; `None` before the first render.
@@ -166,18 +209,18 @@ impl Frame {
 
     /// The pixels as RGBA, row by row (opaque after a render, so premultiplied = straight).
     pub fn rgba(&self) -> &[u8] {
-        self.pixmap.data()
+        self.shown_pixmap().data()
     }
 
     /// The pixels as 0RGB words, row by row; copies `min(out.len(), width × height)` of them.
     pub fn copy_xrgb(&self, out: &mut [u32]) {
-        for (o, p) in out.iter_mut().zip(self.pixmap.data().chunks_exact(4)) {
+        for (o, p) in out.iter_mut().zip(self.shown_pixmap().data().chunks_exact(4)) {
             *o = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
         }
     }
 
     /// Writes the pixels as a PNG file; the error is the encoder's or the file system's message.
     pub fn save_png(&self, path: &Path) -> Result<(), String> {
-        self.pixmap.save_png(path).map_err(|e| e.to_string())
+        self.shown_pixmap().save_png(path).map_err(|e| e.to_string())
     }
 }

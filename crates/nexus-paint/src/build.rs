@@ -7,7 +7,7 @@ use nexus_layout::{BoxId, BoxKind, BoxTree, Children, FragKind, ItemKind, Layout
 use nexus_text::Fonts;
 
 use crate::image::{inset, object_size, place, tile_size, ImageLookup, NoImages};
-use crate::list::{clamp_len, DisplayList, Item, Radii};
+use crate::list::{clamp_len, DisplayList, Item, Overlay, Radii};
 use crate::text::{block_inlines, item_boxes, Chain, TextPainter};
 
 /// The display list of `tree` (laid out) for `doc`. Paint order: the canvas; the backgrounds and borders of the
@@ -46,6 +46,7 @@ pub fn build_display_list_with(doc: &Document, tree: &BoxTree, _fonts: &Fonts, i
         text_bottom: 0.0,
         work: Vec::new(),
         contexts: Vec::new(),
+        outer: Vec::new(),
     };
     b.work.push(Task::Context(root, chain));
     b.run();
@@ -69,6 +70,8 @@ enum Task {
     Frags { owner: BoxId, ifc: u32, next: u32, deco: Chain },
     /// The next waiting positioned box of the innermost stacking context; ends the context when none is left.
     Deferred,
+    /// Ends the overlay of an anchored box (see [`Builder::begin_overlay`]).
+    EndOverlay,
 }
 
 /// A stacking context being painted.
@@ -102,6 +105,8 @@ struct Builder<'a> {
     text_bottom: f32,
     work: Vec<Task>,
     contexts: Vec<Context>,
+    /// The page list, the anchor and the `text_bottom` of the page while an overlay is painted into `list`.
+    outer: Vec<(DisplayList, nexus_layout::Anchor, f32)>,
 }
 
 impl Builder<'_> {
@@ -113,6 +118,7 @@ impl Builder<'_> {
                 Task::Content(id, chain) => self.content(id, chain),
                 Task::Frags { owner, ifc, next, deco } => self.frags(owner, ifc, next, deco),
                 Task::Deferred => self.deferred(),
+                Task::EndOverlay => self.end_overlay(),
             }
         }
     }
@@ -139,6 +145,9 @@ impl Builder<'_> {
             return;
         };
         self.work.push(Task::Deferred);
+        if let Some(anchor) = self.tree.get(next).anchor {
+            self.begin_overlay(anchor);
+        }
         if own_context(self.tree.get(next), self.alpha(next)) {
             self.work.push(Task::Context(next, chain));
             return;
@@ -149,6 +158,22 @@ impl Builder<'_> {
             context.waiting.extend(found.into_iter().rev());
         }
         self.work.extend([Task::Content(next, chain), Task::Backgrounds(next)]);
+    }
+
+    /// Paints the box that follows, with everything in it, into a list of its own: an [`Overlay`].
+    fn begin_overlay(&mut self, anchor: nexus_layout::Anchor) {
+        let mut inner = DisplayList::new();
+        inner.canvas = self.list.canvas;
+        let page = std::mem::replace(&mut self.list, inner);
+        self.outer.push((page, anchor, self.text_bottom));
+        self.work.push(Task::EndOverlay);
+    }
+
+    fn end_overlay(&mut self) {
+        let Some((page, anchor, text_bottom)) = self.outer.pop() else { return };
+        let list = std::mem::replace(&mut self.list, page);
+        self.text_bottom = text_bottom;
+        self.list.overlays.push(Overlay { anchor, list });
     }
 
     /// The positioned descendants of `id` (with decorations `chain`) and those with `opacity` < 1, in tree order,

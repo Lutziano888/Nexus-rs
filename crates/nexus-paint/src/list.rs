@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nexus_css::{BorderStyle, Rgba};
-use nexus_layout::Rect;
+use nexus_layout::{Anchor, Rect};
 use nexus_text::{FaceId, Fonts};
 
 /// Largest coordinate in the list, as in layout: f32 still has a fraction step below 4 there.
@@ -82,6 +82,16 @@ pub struct DisplayList {
     pub glyphs: Vec<PlacedGlyph>,
     /// The document size.
     pub extent: Rect,
+    /// The `fixed` and `sticky` subtrees, painted over the page in order: each moves by its [`Anchor`] with the
+    /// scroll position. The page list has none of their items.
+    pub overlays: Vec<Overlay>,
+}
+
+/// A subtree held against the window while the page scrolls.
+pub struct Overlay {
+    pub anchor: Anchor,
+    /// Its items, in document coordinates at scroll 0 (the canvas of this list is not used).
+    pub list: DisplayList,
 }
 
 impl Default for DisplayList {
@@ -123,6 +133,7 @@ impl DisplayList {
             bounds: Vec::new(),
             glyphs: Vec::new(),
             extent: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 },
+            overlays: Vec::new(),
         }
     }
 
