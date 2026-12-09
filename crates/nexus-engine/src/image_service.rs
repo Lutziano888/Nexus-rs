@@ -21,6 +21,9 @@ use crate::{CorpusLoader, ImageRequest, Probe};
 const FETCH_WORKERS: usize = nexus_net::MAX_PARALLEL;
 /// Most decode workers; there are `cores - 1` within 1 and this.
 const MAX_DECODE_WORKERS: usize = 4;
+/// Sources of more pixels than this are decoded one at a time: each needs its full size in RGBA (up to 400 MB at
+/// [`nexus_image::MAX_PIXELS`]) before it is shrunk, and several at once would take gigabytes.
+const LARGE_SOURCE: u64 = 16_000_000;
 
 /// Where the images of a page come from. `data:` URLs need nothing; `file:` URLs need `files`; `http(s)` URLs come
 /// from `corpus` if set (never from the network then), else over `client`. Without a way, an image is broken.
@@ -71,11 +74,14 @@ struct Shared {
     fetch_ready: Condvar,
     decode_ready: Condvar,
     packed: Mutex<PackedCache>,
+    /// Held across the decode of a source over [`LARGE_SOURCE`] pixels.
+    large: Mutex<()>,
     notify: Box<dyn Fn(ImageEvent) + Send + Sync>,
 }
 
-/// Fetches and decodes images on worker threads: 6 fetch workers and `cores - 1` (1 to 4) decode workers. The
-/// still-encoded bytes stay in a [`PackedCache`] across pages, so a decode at a new size needs no new fetch.
+/// Fetches and decodes images on worker threads: 6 fetch workers and `cores - 1` (1 to 4) decode workers, of which
+/// only one at a time decodes a source over 16 million pixels. The still-encoded bytes stay in a [`PackedCache`]
+/// across pages, so a decode at a new size needs no new fetch.
 ///
 /// `notify` is called on a worker thread while the service holds its lock (so no result of an old page is sent
 /// after [`ImageService::start_page`] returns): it must be quick and must not call the service.
@@ -104,6 +110,7 @@ impl ImageService {
             fetch_ready: Condvar::new(),
             decode_ready: Condvar::new(),
             packed: Mutex::new(PackedCache::new(budget)),
+            large: Mutex::new(()),
             notify,
         });
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
@@ -236,7 +243,12 @@ impl Shared {
             }
             return;
         };
-        match nexus_image::decode(&bytes, job.width, job.height) {
+        let large = nexus_image::probe(&bytes).is_some_and(|(_, w, h)| w as u64 * h as u64 > LARGE_SOURCE);
+        // Small decodes run in parallel, large ones one after the other (see `LARGE_SOURCE`).
+        let gate = large.then(|| self.large.lock().unwrap_or_else(|e| e.into_inner()));
+        let bitmap = nexus_image::decode(&bytes, job.width, job.height);
+        drop(gate);
+        match bitmap {
             Some(bitmap) => self.send(generation, ImageEvent::Decoded { generation, key: job.key, bitmap }),
             None => self.broken(generation, job.key),
         }
@@ -392,4 +404,70 @@ fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
         out.extend_from_slice(&n.to_be_bytes()[1..group.len()]);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in bytes {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([200, 30, 30, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// A PNG whose header says `w` x `h` (its data is for 1 x 1, so the decode fails after the header).
+    fn png_header(w: u32, h: u32) -> Vec<u8> {
+        let mut b = png(1, 1);
+        b[16..20].copy_from_slice(&w.to_be_bytes());
+        b[20..24].copy_from_slice(&h.to_be_bytes());
+        let crc = crc32(&b[12..29]);
+        b[29..33].copy_from_slice(&crc.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn large_sources_are_decoded_one_at_a_time_small_ones_alongside() {
+        let (tx, rx) = channel();
+        let service = ImageService::new(Box::new(move |e| {
+            let _ = tx.send(e);
+        }));
+        service.start_page(1, ImageSource::default());
+        let (large, small): (Arc<str>, Arc<str>) = ("https://h/large.png".into(), "https://h/small.png".into());
+        let bytes = png_header(5000, 4000);
+        assert_eq!(nexus_image::probe(&bytes).map(|(_, w, h)| (w, h)), Some((5000, 4000)));
+        service.shared.packed().insert(large.clone(), Arc::from(bytes));
+        service.shared.packed().insert(small.clone(), Arc::from(png(4, 4)));
+        // As if another large decode were running.
+        let gate = service.shared.large.lock().unwrap();
+        service.decode(1, large.clone(), 100, 100);
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "the large decode waits for the other");
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        if cores.saturating_sub(1).clamp(1, MAX_DECODE_WORKERS) > 1 {
+            service.decode(1, small.clone(), 4, 4);
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(ImageEvent::Decoded { key, .. }) => assert_eq!(key, small),
+                e => panic!("the small decode runs alongside: {e:?}"),
+            }
+        }
+        drop(gate);
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(ImageEvent::Probed { key, probe: Probe::Broken, .. }) => assert_eq!(key, large),
+            e => panic!("the large decode runs once the gate is free: {e:?}"),
+        }
+    }
 }
