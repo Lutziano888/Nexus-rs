@@ -57,6 +57,21 @@ pub fn render_with(
     glyphs: &mut GlyphCache,
     images: &dyn Bitmaps,
 ) -> RenderStats {
+    render_range(list, 0..list.items.len(), target, top, scale, fonts, glyphs, images)
+}
+
+/// Like [`render_with`] for the items `range` of the list only. The range should hold whole groups.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_range(
+    list: &DisplayList,
+    range: std::ops::Range<usize>,
+    target: &mut PixmapMut<'_>,
+    top: i32,
+    scale: f32,
+    fonts: &Fonts,
+    glyphs: &mut GlyphCache,
+    images: &dyn Bitmaps,
+) -> RenderStats {
     let mut stats = RenderStats::default();
     if !(scale.is_finite() && scale > 0.0) {
         return stats;
@@ -66,8 +81,8 @@ pub fn render_with(
     let band = (top as f64 / s - 1.0, (top as f64 + target.height() as f64) / s + 1.0);
     let mut sf = Surfaces { base: target, layers: Vec::new(), pool: Vec::new(), groups: Vec::new(), mul: 1.0 };
     let mut r = Raster { top, scale, scratch: Scratch::default(), cmds: Vec::new(), cols: Vec::new() };
-    let n = list.items.len();
-    let mut i = 0;
+    let n = range.end.min(list.items.len());
+    let mut i = range.start;
     while i < n {
         let visible = list.bounds.get(i).is_none_or(|b| {
             let y = b.y as f64;

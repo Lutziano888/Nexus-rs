@@ -110,3 +110,43 @@ fn sticky_overlay_moves_with_its_parent() {
     assert_eq!(frame_px(&frames[2], 5, 5), RED);
     assert_ne!(frame_px(&frames[3], 5, 5), RED);
 }
+
+#[test]
+fn something_painted_after_a_fixed_box_goes_over_it() {
+    // The fixed bar (z-index auto) is painted in tree order with the other positioned boxes; the later one is over it.
+    let html = "<div style=\"height:2000px\"></div>\
+                <div style=\"position:fixed;top:0;left:0;width:30px;height:30px;background:#f00\"></div>\
+                <div style=\"position:absolute;top:10px;left:10px;width:30px;height:30px;background:#00f\"></div>";
+    let (list, _) = build(html, 100.0, 100.0);
+    assert_eq!(list.overlays.len(), 1);
+    assert!(list.overlays[0].at < list.overlays[0].until);
+    for f in render(html, &[0.0, 50.0]) {
+        assert_eq!(frame_px(&f, 5, 5), RED);
+        // The overlap: the blue box is over the red bar at scroll 0; at scroll 50 it has left (y 10..40 → -40..-10).
+    }
+    let frames = render(html, &[0.0]);
+    assert_eq!(frame_px(&frames[0], 15, 15), BLUE);
+}
+
+#[test]
+fn a_fixed_box_with_nothing_after_it_has_no_rest() {
+    let (list, _) = build(FIXED_PAGE, 100.0, 100.0);
+    assert_eq!(list.overlays[0].at, list.overlays[0].until);
+}
+
+#[test]
+fn a_higher_z_index_goes_over_the_fixed_box_and_a_lower_one_does_not() {
+    let html = "<div style=\"height:2000px\"></div>\
+                <div style=\"position:fixed;z-index:5;top:0;left:0;width:30px;height:30px;background:#f00\"></div>\
+                <div style=\"position:absolute;z-index:9;top:10px;left:10px;width:30px;height:30px;background:#00f\"></div>\
+                <div style=\"position:absolute;z-index:1;top:10px;left:50px;width:30px;height:30px;background:#0f0\"></div>";
+    let frames = render(html, &[0.0]);
+    assert_eq!(frame_px(&frames[0], 15, 15), BLUE, "z-index 9 over 5");
+    // z-index 1 is below the bar: the page paints it, the overlay does not cover it there (no overlap) — in place.
+    assert_eq!(frame_px(&frames[0], 55, 15), [0, 255, 0, 255]);
+    let overlap = "<div style=\"height:2000px\"></div>\
+                   <div style=\"position:fixed;z-index:5;top:0;left:0;width:30px;height:30px;background:#f00\"></div>\
+                   <div style=\"position:absolute;z-index:1;top:10px;left:10px;width:30px;height:30px;background:#0f0\"></div>";
+    let frames = render(overlap, &[0.0]);
+    assert_eq!(frame_px(&frames[0], 15, 15), RED, "z-index 1 under 5");
+}

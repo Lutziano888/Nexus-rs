@@ -9,7 +9,7 @@ use tiny_skia::{Color, Pixmap, PixmapMut};
 
 use crate::image::{Bitmaps, NoImages};
 use crate::list::DisplayList;
-use crate::raster::{render_with, snap};
+use crate::raster::{render_range, render_with, snap};
 
 /// The most pixels per side of a frame.
 const MAX_SIDE: u32 = 16_384;
@@ -181,6 +181,11 @@ impl Frame {
         for ov in &list.overlays {
             let moved = snap(ov.anchor.offset(scroll, view_h), self.scale);
             stats.items += render_with(&ov.list, &mut out.as_mut(), top - moved, self.scale, fonts, glyphs, images).items;
+            // What the page painted after it in its stacking context goes over it.
+            if ov.at < ov.until {
+                let range = ov.at..ov.until;
+                stats.items += render_range(list, range, &mut out.as_mut(), top, self.scale, fonts, glyphs, images).items;
+            }
         }
         stats.rows = h;
     }

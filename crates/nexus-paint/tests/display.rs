@@ -482,3 +482,42 @@ fn rounded_overflow_clips_with_the_inner_radii() {
     let d = lines("<div style=\"overflow:hidden;width:40px;height:40px;border-radius:10px;border:2px solid #000\"><div style=\"height:50px;background:#f00\"></div></div>");
     assert!(has_line(&d, "clip 2,2 40x40 r=8") || d.iter().any(|l| l.starts_with("clip 2,2 40x40 r=8")), "{d:#?}");
 }
+
+#[test]
+fn z_index_sorts_the_late_boxes() {
+    let color = |c: &str, z: &str| {
+        format!("<div style=\"position:absolute;top:0;left:0;width:10px;height:10px;z-index:{z};background:{c}\"></div>")
+    };
+    // Tree order red (z 2), green (auto), blue (z -1), yellow (z 1): blue below the content, green, yellow, red.
+    let html = format!(
+        "{}{}{}{}<div style=\"height:5px;background:#808080\"></div>",
+        color("#f00", "2"),
+        color("#0f0", "auto"),
+        color("#00f", "-1"),
+        color("#ff0", "1")
+    );
+    let d = lines(&html);
+    let at = |c: &str| pos(&d, c);
+    assert!(at("#0000ffff") < at("#808080ff"), "negative below the flow: {d:#?}");
+    assert!(at("#808080ff") < at("#00ff00ff"), "{d:#?}");
+    assert!(at("#00ff00ff") < at("#ffff00ff") && at("#ffff00ff") < at("#ff0000ff"), "{d:#?}");
+}
+
+#[test]
+fn equal_z_index_keeps_tree_order() {
+    let d = lines(
+        "<div style=\"position:relative;z-index:1;height:5px;background:#f00\"></div>\
+         <div style=\"position:relative;z-index:1;height:5px;background:#0f0\"></div>\
+         <div style=\"position:relative;height:5px;background:#00f\"></div>",
+    );
+    assert!(pos(&d, "#0000ffff") < pos(&d, "#ff0000ff") && pos(&d, "#ff0000ff") < pos(&d, "#00ff00ff"), "{d:#?}");
+}
+
+#[test]
+fn a_context_paints_its_own_background_below_its_negative_children() {
+    let d = lines(
+        "<div style=\"position:relative;z-index:0;height:20px;background:#f00\">\
+         <div style=\"position:absolute;z-index:-1;top:0;left:0;width:5px;height:5px;background:#00f\"></div>x</div>",
+    );
+    assert!(pos(&d, "#ff0000ff") < pos(&d, "#0000ffff") && pos(&d, "#0000ffff") < pos(&d, "text"), "{d:#?}");
+}

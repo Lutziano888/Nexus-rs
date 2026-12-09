@@ -178,3 +178,14 @@ fn rounded_clip_cuts_the_corner_hit() {
     assert_eq!(hit(html, 20.0, 20.0).as_deref(), Some("b"));
     assert_eq!(hit(html, 1.0, 1.0).as_deref(), Some("a"));
 }
+
+#[test]
+fn z_index_decides_which_positioned_box_is_hit() {
+    let html = "<div id=hi style=\"position:absolute;z-index:2;top:0;left:0;width:30px;height:30px\"></div>\
+                <div id=lo style=\"position:absolute;z-index:1;top:0;left:0;width:30px;height:30px\"></div>\
+                <div id=neg style=\"position:absolute;z-index:-1;top:0;left:40px;width:30px;height:30px\"></div>\
+                <div id=flow style=\"height:50px\"></div>";
+    assert_eq!(hit(html, 10.0, 10.0).as_deref(), Some("hi"));
+    // A negative z-index is under the in-flow block.
+    assert_eq!(hit(html, 50.0, 10.0).as_deref(), Some("flow"));
+}

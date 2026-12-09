@@ -138,11 +138,12 @@ fn decorations_reach_positioned_and_translucent_blocks() {
          <div style=\"position:absolute;top:100px;left:0\">e</div></div>",
     );
     let under = starting(&d, "underline");
+    // `z-index: 1` (b, at y = 18) is painted after the boxes with `auto`.
     let want = [
         "underline 0,8 10 asc=8 fs=10 #000000ff",
-        "underline 0,18 10 asc=8 fs=10 #000000ff",
         "underline 0,28 10 asc=8 fs=10 #000000ff",
         "underline 0,38 10 asc=8 fs=10 #000000ff",
+        "underline 0,18 10 asc=8 fs=10 #000000ff",
     ];
     assert_eq!(under, want, "{d:#?}");
     assert!(pos(&d, "[70@0]") > 0, "{d:#?}");

@@ -77,14 +77,43 @@ enum Task {
     EndOverlay,
     /// Ends the clip group started at this index of the list (see [`Builder::begin_clip`]).
     PopClip(usize),
+    /// The backgrounds of the block descendants of a box (its own is already painted).
+    BackgroundsOf(BoxId),
+}
+
+/// What a stacking context still has to paint.
+enum Waiting {
+    /// A positioned box (or one with `opacity` < 1) with its decorations.
+    Box(BoxId, Chain),
+    /// The context's own box content and its descendants in flow.
+    Content,
 }
 
 /// A stacking context being painted.
 struct Context {
-    /// Its positioned boxes (and those with `opacity` < 1) still to paint with their decorations, the next one last.
-    waiting: Vec<(BoxId, Chain)>,
+    id: BoxId,
+    chain: Chain,
+    /// What is still to paint in order, the next one last: boxes with a negative `z-index`, the content, then the
+    /// other positioned boxes in tree order, then those with a positive `z-index` by `z-index`.
+    waiting: Vec<Waiting>,
     /// Index of its [`Item::PushOpacity`], if it is in an opacity group.
     group: Option<usize>,
+    /// The overlays begun in it (indexes into the page list's overlays): their rest ends with the context.
+    overlays: Vec<usize>,
+}
+
+/// The `z-index` of a box that is painted late: its value if it is positioned (else 0).
+pub(crate) fn z_of(b: &LayoutBox) -> i32 {
+    match (b.style.reset.position, b.style.reset.z_index) {
+        (Position::Static, _) | (_, ZIndex::Auto) => 0,
+        (_, ZIndex::Value(n)) => n,
+    }
+}
+
+/// Sorts `boxes` (in tree order) by `z-index`, stable; returns how many have a negative one.
+pub(crate) fn sort_by_z<T>(tree: &BoxTree, boxes: &mut [(BoxId, T)]) -> usize {
+    boxes.sort_by_key(|(id, _)| z_of(tree.get(*id)));
+    boxes.iter().take_while(|(id, _)| z_of(tree.get(*id)) < 0).count()
 }
 
 struct Builder<'a> {
@@ -111,7 +140,7 @@ struct Builder<'a> {
     work: Vec<Task>,
     contexts: Vec<Context>,
     /// The page list, the anchor and the `text_bottom` of the page while an overlay is painted into `list`.
-    outer: Vec<(DisplayList, nexus_layout::Anchor, f32)>,
+    outer: Vec<(DisplayList, nexus_layout::Anchor, f32, usize)>,
     /// Per box: the box it is in (`None` for the root).
     parents: Vec<Option<BoxId>>,
     /// The lowest bottom edge that is still visible inside the open clips, innermost last (for `text_bottom`).
@@ -129,6 +158,7 @@ impl Builder<'_> {
                 Task::Deferred => self.deferred(),
                 Task::EndOverlay => self.end_overlay(),
                 Task::PopClip(push) => self.end_clip(push),
+                Task::BackgroundsOf(id) => self.backgrounds_inner(id),
             }
         }
     }
@@ -140,21 +170,44 @@ impl Builder<'_> {
             return;
         }
         let group = (alpha < 1.0).then(|| self.list.push_opacity(alpha));
-        let mut waiting = self.positioned(id, chain);
+        let mut found = self.positioned(id, chain);
+        let negative = sort_by_z(self.tree, &mut found);
+        let mut waiting: Vec<Waiting> = found.drain(..negative).map(|(b, c)| Waiting::Box(b, c)).collect();
+        waiting.push(Waiting::Content);
+        waiting.extend(found.into_iter().map(|(b, c)| Waiting::Box(b, c)));
         waiting.reverse();
-        self.contexts.push(Context { waiting, group });
-        self.work.extend([Task::Deferred, Task::Content(id, chain), Task::Backgrounds(id)]);
+        // The box itself first; boxes below the content come right after it.
+        let b = self.tree.get(id);
+        self.block_box(id, b);
+        self.contexts.push(Context { id, chain, waiting, group, overlays: Vec::new() });
+        self.work.push(Task::Deferred);
     }
 
     fn deferred(&mut self) {
         let Some(context) = self.contexts.last_mut() else { return };
-        let Some((next, chain)) = context.waiting.pop() else {
-            if let Some(push) = self.contexts.pop().and_then(|c| c.group) {
+        let (id, ctx_chain) = (context.id, context.chain);
+        let Some(waiting) = context.waiting.pop() else {
+            let Some(done) = self.contexts.pop() else { return };
+            // What the context painted after an overlay of it goes over that overlay again.
+            let until = self.list.items.len();
+            for k in done.overlays {
+                if let Some(ov) = self.list.overlays.get_mut(k) {
+                    ov.until = until;
+                }
+            }
+            if let Some(push) = done.group {
                 self.list.pop_opacity(push);
             }
             return;
         };
         self.work.push(Task::Deferred);
+        let (next, chain) = match waiting {
+            Waiting::Box(b, c) => (b, c),
+            Waiting::Content => {
+                self.work.extend([Task::Content(id, ctx_chain), Task::BackgroundsOf(id)]);
+                return;
+            }
+        };
         if let Some(anchor) = self.tree.get(next).anchor {
             self.begin_overlay(anchor);
         }
@@ -171,7 +224,7 @@ impl Builder<'_> {
         // Positioned with `z-index: auto`: the positioned boxes in it are the context's, right after it.
         let found = self.positioned(next, chain);
         if let Some(context) = self.contexts.last_mut() {
-            context.waiting.extend(found.into_iter().rev());
+            context.waiting.extend(found.into_iter().rev().map(|(b, c)| Waiting::Box(b, c)));
         }
         self.work.extend([Task::Content(next, chain), Task::Backgrounds(next)]);
     }
@@ -254,15 +307,20 @@ impl Builder<'_> {
         let mut inner = DisplayList::new();
         inner.canvas = self.list.canvas;
         let page = std::mem::replace(&mut self.list, inner);
-        self.outer.push((page, anchor, self.text_bottom));
+        let at = page.items.len();
+        self.outer.push((page, anchor, self.text_bottom, at));
         self.work.push(Task::EndOverlay);
     }
 
     fn end_overlay(&mut self) {
-        let Some((page, anchor, text_bottom)) = self.outer.pop() else { return };
+        let Some((page, anchor, text_bottom, at)) = self.outer.pop() else { return };
         let list = std::mem::replace(&mut self.list, page);
         self.text_bottom = text_bottom;
-        self.list.overlays.push(Overlay { anchor, list });
+        self.list.overlays.push(Overlay { anchor, list, at, until: at });
+        let k = self.list.overlays.len() - 1;
+        if let Some(context) = self.contexts.last_mut() {
+            context.overlays.push(k);
+        }
     }
 
     /// The positioned descendants of `id` (with decorations `chain`) and those with `opacity` < 1, in tree order,
@@ -289,6 +347,11 @@ impl Builder<'_> {
     fn backgrounds(&mut self, id: BoxId) {
         let b = self.tree.get(id);
         self.block_box(id, b);
+        self.backgrounds_inner(id);
+    }
+
+    fn backgrounds_inner(&mut self, id: BoxId) {
+        let b = self.tree.get(id);
         self.clip_descendants(id);
         if let Children::Blocks(list) = &b.children {
             let (tree, alpha) = (self.tree, &self.alpha);

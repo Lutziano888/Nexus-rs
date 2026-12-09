@@ -9,7 +9,7 @@ use nexus_dom::NodeId;
 use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
 
 use crate::clip::{clip_contains, clip_of, containing_clips, parents};
-use crate::build::{box_alpha, children, deferred, inline_alpha, own_context, screen_reader_only};
+use crate::build::{box_alpha, children, deferred, inline_alpha, own_context, screen_reader_only, sort_by_z};
 use crate::text::{block_inlines, ifc_item_boxes};
 
 /// The nearest element at or above a box.
@@ -77,8 +77,22 @@ enum Task {
     Content(BoxId, Elem),
     Frags { owner: BoxId, ifc: u32, next: u32, elem: Elem },
     Deferred,
+    /// The backgrounds of the block descendants of a box (its own is done).
+    BackgroundsOf(BoxId, Elem),
     /// Ends a clip group; `true` if the point was outside it.
     PopClip(bool),
+}
+
+/// What a stacking context still has to walk, in paint order, the next one last (see [`crate::build`]).
+struct HitContext {
+    id: BoxId,
+    elem: Elem,
+    waiting: Vec<Waiting>,
+}
+
+enum Waiting {
+    Box(BoxId, Elem),
+    Content,
 }
 
 struct Hit<'a> {
@@ -93,7 +107,7 @@ struct Hit<'a> {
     found: Elem,
     work: Vec<Task>,
     /// Per open stacking context: its deferred boxes still to walk, the next one last.
-    contexts: Vec<Vec<(BoxId, Elem)>>,
+    contexts: Vec<HitContext>,
     /// Boxes with an anchor are left out (they are walked on their own).
     skip_anchored: bool,
     /// Per box: the box it is in.
@@ -112,25 +126,43 @@ impl Hit<'_> {
                 Task::Frags { owner, ifc, next, elem } => self.frags(owner, ifc, next, elem),
                 Task::Deferred => self.deferred(),
                 Task::PopClip(outside) => self.outside -= u32::from(outside),
+                Task::BackgroundsOf(id, elem) => self.backgrounds_inner(id, elem),
             }
         }
     }
 
     /// Like the builder's, but also for `opacity: 0`: such boxes are hit though not painted.
     fn context(&mut self, id: BoxId, elem: Elem) {
-        let mut waiting = self.positioned(id, elem);
+        let mut found = self.positioned(id, elem);
+        let negative = sort_by_z(self.tree, &mut found);
+        let mut waiting: Vec<Waiting> = found.drain(..negative).map(|(b, e)| Waiting::Box(b, e)).collect();
+        waiting.push(Waiting::Content);
+        waiting.extend(found.into_iter().map(|(b, e)| Waiting::Box(b, e)));
         waiting.reverse();
-        self.contexts.push(waiting);
-        self.work.extend([Task::Deferred, Task::Content(id, elem), Task::Backgrounds(id, elem)]);
+        // The box itself first.
+        let b = self.tree.get(id);
+        if b.style.inherited.visibility == Visibility::Visible && self.contains(b.geo.border_box()) && self.outside == 0 {
+            self.found = elem;
+        }
+        self.contexts.push(HitContext { id, elem, waiting });
+        self.work.push(Task::Deferred);
     }
 
     fn deferred(&mut self) {
-        let Some(waiting) = self.contexts.last_mut() else { return };
-        let Some((next, elem)) = waiting.pop() else {
+        let Some(context) = self.contexts.last_mut() else { return };
+        let (id, ctx_elem) = (context.id, context.elem);
+        let Some(waiting) = context.waiting.pop() else {
             self.contexts.pop();
             return;
         };
         self.work.push(Task::Deferred);
+        let (next, elem) = match waiting {
+            Waiting::Box(b, e) => (b, e),
+            Waiting::Content => {
+                self.work.extend([Task::Content(id, ctx_elem), Task::BackgroundsOf(id, ctx_elem)]);
+                return;
+            }
+        };
         // A positioned box is cut by the boxes it is contained in (as when painting).
         if self.tree.get(next).anchor.is_none() {
             for (rect, radii) in containing_clips(self.tree, &self.parents, next) {
@@ -142,8 +174,8 @@ impl Hit<'_> {
             return;
         }
         let found = self.positioned(next, elem);
-        if let Some(waiting) = self.contexts.last_mut() {
-            waiting.extend(found.into_iter().rev());
+        if let Some(context) = self.contexts.last_mut() {
+            context.waiting.extend(found.into_iter().rev().map(|(b, e)| Waiting::Box(b, e)));
         }
         self.work.extend([Task::Content(next, elem), Task::Backgrounds(next, elem)]);
     }
@@ -174,6 +206,11 @@ impl Hit<'_> {
         if b.style.inherited.visibility == Visibility::Visible && self.contains(b.geo.border_box()) && self.outside == 0 {
             self.found = elem;
         }
+        self.backgrounds_inner(id, elem);
+    }
+
+    fn backgrounds_inner(&mut self, id: BoxId, elem: Elem) {
+        let b = self.tree.get(id);
         self.clip_descendants(id);
         if let Children::Blocks(list) = &b.children {
             for &c in list.iter().rev() {

@@ -96,6 +96,10 @@ pub struct Overlay {
     pub anchor: Anchor,
     /// Its items, in document coordinates at scroll 0 (the canvas of this list is not used).
     pub list: DisplayList,
+    /// The items `at..until` of the page list were painted after it, in the same stacking context (other positioned
+    /// boxes, higher `z-index`): they are painted over it again. `at == until` when nothing was.
+    pub at: usize,
+    pub until: usize,
 }
 
 impl Default for DisplayList {
