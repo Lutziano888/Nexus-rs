@@ -349,6 +349,9 @@ fn percent_decode(s: &str) -> String {
 fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device) -> StyleMap {
     let mut sheets: Vec<&Stylesheet> = Vec::with_capacity(author.len() + 1);
     sheets.push(ua_stylesheet());
+    if doc.quirks_mode != nexus_dom::QuirksMode::NoQuirks {
+        sheets.push(nexus_css::ua_quirks_stylesheet());
+    }
     sheets.extend(author.iter());
     compute_styles(doc, &sheets, device)
 }
