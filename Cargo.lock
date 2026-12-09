@@ -1235,9 +1235,11 @@ dependencies = [
 name = "nexus-shot"
 version = "0.1.0"
 dependencies = [
+ "image",
  "nexus-css",
  "nexus-dom",
  "nexus-engine",
+ "nexus-image",
  "nexus-net",
  "nexus-paint",
  "nexus-sys",

@@ -2,22 +2,39 @@
 //! out, paints one frame and reports statistics. Optionally writes the frame as PNG or benchmarks scrolling.
 //!
 //! If `url.txt` and `resources.txt` lie next to the file (a saved corpus page), linked
-//! stylesheets are loaded from there and `content-type.txt` is honored.
+//! stylesheets and images are loaded from there and `content-type.txt` is honored.
+//!
+//! After the first frame (`first_paint_ms`) it waits for the images of the first screen and the ones not
+//! `loading=lazy`, lays out again and renders the frame that `--png` writes with them.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use nexus_css::{ua_stylesheet, Device};
-use nexus_engine::{load_target, open_file, Client, Page, Target, Url};
-use nexus_paint::Frame;
+use nexus_engine::{
+    load_target, open_file, Client, CorpusLoader, ImageEvent, ImageService, ImageSource, Page, Probe, Target, Update,
+    Url,
+};
+use nexus_image::{DecodedCache, DECODED_BUDGET};
+use nexus_paint::{Bitmaps, Frame};
 use nexus_text::{Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
 
 const USAGE: &str = concat!(
     "usage: nexus-shot <file.html|url> [--dump] [--styles] [--layout] [--rects] [--png <file>] [--scale <s>]",
-    " [--scroll <css-px>] [--bench-scroll]"
+    " [--scroll <css-px>] [--bench-scroll] [--images]"
 );
+
+/// Rounds of fetching, laying out and decoding: a new layout can bring new images into the first screen.
+const IMAGE_ROUNDS: usize = 3;
+/// Longest wait for one event of the image service; then the images still waited for count as broken.
+const IMAGE_WAIT: Duration = Duration::from_secs(30);
+/// The generation of the only page.
+const GENERATION: u64 = 1;
 
 struct Args {
     path: String,
@@ -29,6 +46,7 @@ struct Args {
     scale: f32,
     scroll: f32,
     bench_scroll: bool,
+    images: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -42,6 +60,7 @@ fn parse_args() -> Result<Args, String> {
         scale: 1.0,
         scroll: 0.0,
         bench_scroll: false,
+        images: false,
     };
     let mut path = None;
     let mut it = std::env::args().skip(1);
@@ -52,6 +71,7 @@ fn parse_args() -> Result<Args, String> {
             "--layout" => args.layout = true,
             "--rects" => args.rects = true,
             "--bench-scroll" => args.bench_scroll = true,
+            "--images" => args.images = true,
             "--png" => args.png = Some(it.next().ok_or_else(|| format!("--png needs a file\n{USAGE}"))?),
             "--scale" => {
                 let v = it.next().ok_or_else(|| format!("--scale needs a number\n{USAGE}"))?;
@@ -131,14 +151,14 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 /// Scrolls through the page one frame per step (shift plus band) and prints the frame times.
-fn bench_scroll(page: &Page, frame: &mut Frame, fonts: &Fonts, glyphs: &mut GlyphCache) {
+fn bench_scroll(page: &Page, frame: &mut Frame, fonts: &Fonts, glyphs: &mut GlyphCache, images: &dyn Bitmaps) {
     let Some(list) = &page.display else { return };
     // The first position is the initial full frame and not a scroll step.
     frame.invalidate();
-    frame.render(list, 0.0, fonts, glyphs);
+    frame.render_with(list, 0.0, fonts, glyphs, images);
     let mut times: Vec<f64> = bench_positions(page.content_height())[1..]
         .iter()
-        .map(|&y| frame.render(list, y, fonts, glyphs).ms)
+        .map(|&y| frame.render_with(list, y, fonts, glyphs, images).ms)
         .collect();
     let frames = times.len();
     let max = times.iter().copied().fold(0.0, f64::max);
@@ -146,7 +166,7 @@ fn bench_scroll(page: &Page, frame: &mut Frame, fonts: &Fonts, glyphs: &mut Glyp
     let mut full: Vec<f64> = (0..5)
         .map(|_| {
             frame.invalidate();
-            frame.render(list, 0.0, fonts, glyphs).ms
+            frame.render_with(list, 0.0, fonts, glyphs, images).ms
         })
         .collect();
     println!("bench frames={frames} median_ms={median_ms:.2} max_ms={max:.2} full_ms={:.2}", median(&mut full));
@@ -157,24 +177,144 @@ fn is_url(arg: &str) -> bool {
     arg.starts_with("http://") || arg.starts_with("https://")
 }
 
-/// Loads `arg`: an `http(s)` URL over the network, anything else as a file.
-fn open(arg: &str, device: &Device) -> Result<(Page, &'static str), String> {
+/// Loads `arg`: an `http(s)` URL over the network, anything else as a file. Also returns where the images of an
+/// `http(s)` page come from (`None` for a file: see [`file_images`]).
+fn open(arg: &str, device: &Device) -> Result<(Page, &'static str, Option<ImageSource>), String> {
     if is_url(arg) {
         let mut url = Url::parse(arg).map_err(|e| format!("invalid URL {arg}: {e}"))?;
         url.set_fragment(None);
         let loaded = load_target(&Target::Url(url), device, &Client::new())
             .map_err(|e| format!("{} ({})", e.message, e.url))?;
-        return Ok((loaded.page, loaded.encoding));
+        return Ok((loaded.page, loaded.encoding, Some(loaded.images)));
     }
     let opened = open_file(Path::new(arg), device)?;
-    Ok((opened.page, opened.encoding))
+    Ok((opened.page, opened.encoding, None))
+}
+
+/// Where the images of the file page `path` come from, as `load_target` decides it: the copies of a corpus page
+/// (never the network), else `file:` images and the network.
+fn file_images(path: &Path) -> ImageSource {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    match CorpusLoader::open(dir) {
+        Some((corpus, _)) => ImageSource { corpus: Some(Arc::new(corpus)), ..ImageSource::default() },
+        None => ImageSource { client: Some(Client::new()), corpus: None, files: true },
+    }
+}
+
+/// What waiting for the images gave: the decoded bitmaps, the time spent waiting for the service and the URLs
+/// requested, in order.
+struct LoadedImages {
+    decoded: DecodedCache,
+    ms: f64,
+    urls: Vec<String>,
+}
+
+/// Applies `update` to the page.
+fn apply(page: &mut Page, fonts: &mut Fonts, update: Update) {
+    match update {
+        Update::None => {}
+        Update::Repaint => page.paint(fonts),
+        Update::Relayout => {
+            page.layout(fonts);
+            page.paint(fonts);
+        }
+    }
+}
+
+/// The image service of one page and the keys it is waited for; results of keys given up are ignored.
+struct Waiter {
+    rx: Receiver<ImageEvent>,
+    given_up: HashSet<Arc<str>>,
+    ms: f64,
+}
+
+impl Waiter {
+    /// Waits until no key of `pending` is left: a `Probed` goes to the page, a `Decoded` into `decoded`. After
+    /// [`IMAGE_WAIT`] without an event, the keys left count as broken. Returns what the page must do.
+    fn wait(&mut self, page: &mut Page, decoded: &mut DecodedCache, mut pending: HashSet<Arc<str>>) -> Update {
+        let t = Instant::now();
+        let mut update = Update::None;
+        let mut note = |page: &mut Page, key: &str, probe: Probe| {
+            update = match (update, page.image_probed(key, probe)) {
+                (Update::Relayout, _) | (_, Update::Relayout) => Update::Relayout,
+                (Update::Repaint, _) | (_, Update::Repaint) => Update::Repaint,
+                _ => Update::None,
+            };
+        };
+        while !pending.is_empty() {
+            let Ok(event) = self.rx.recv_timeout(IMAGE_WAIT) else {
+                for key in pending.drain() {
+                    note(page, &key, Probe::Broken);
+                    self.given_up.insert(key);
+                }
+                break;
+            };
+            let key = match event {
+                ImageEvent::Probed { key, .. } | ImageEvent::Decoded { key, .. } if self.given_up.contains(&key) => {
+                    continue;
+                }
+                ImageEvent::Probed { key, probe, .. } => {
+                    note(page, &key, probe);
+                    key
+                }
+                ImageEvent::Decoded { key, bitmap, .. } => {
+                    decoded.insert(key.clone(), bitmap);
+                    key
+                }
+            };
+            pending.remove(&key);
+        }
+        self.ms += t.elapsed().as_secs_f64() * 1000.0;
+        update
+    }
+}
+
+/// Waits for the images of the first screen at `scroll` (and those not `lazy`) from `source`: in up to
+/// [`IMAGE_ROUNDS`] rounds it requests what the page wants, waits for the headers, lays out or paints again,
+/// decodes at the painted size for `scale` and waits for the bitmaps.
+fn load_images(page: &mut Page, fonts: &mut Fonts, source: ImageSource, scroll: f32, scale: f32) -> LoadedImages {
+    let (tx, rx) = channel();
+    // `notify` runs under the service lock: it only sends.
+    let service = ImageService::new(Box::new(move |e| {
+        let _ = tx.send(e);
+    }));
+    service.start_page(GENERATION, source);
+    let mut waiter = Waiter { rx, given_up: HashSet::new(), ms: 0.0 };
+    let mut decoded = DecodedCache::new(DECODED_BUDGET);
+    let mut urls = Vec::new();
+    for _ in 0..IMAGE_ROUNDS {
+        let requests = page.image_requests(scroll);
+        let fresh = !requests.is_empty();
+        let pending: HashSet<Arc<str>> = requests.iter().map(|r| r.key.clone()).collect();
+        urls.extend(requests.iter().map(|r| r.url.to_string()));
+        service.request(GENERATION, requests);
+        let update = waiter.wait(page, &mut decoded, pending);
+        apply(page, fonts, update);
+
+        let mut wanted = HashSet::new();
+        for (key, w, h) in page.wanted_sizes(scale) {
+            if decoded.size_of(&key) != Some((w, h)) && !waiter.given_up.contains(&key) {
+                service.decode(GENERATION, key.clone(), w, h);
+                wanted.insert(key);
+            }
+        }
+        let decode_work = !wanted.is_empty();
+        // A decode that fails reports the image broken.
+        let update = waiter.wait(page, &mut decoded, wanted);
+        apply(page, fonts, update);
+        // Nothing new: the next round would find nothing either.
+        if !fresh && !decode_work {
+            break;
+        }
+    }
+    LoadedImages { decoded, ms: waiter.ms, urls }
 }
 
 fn run(start: Instant) -> Result<(), String> {
     // The font scan runs in the background while the page loads.
     let mut fonts = Fonts::system();
     let args = parse_args()?;
-    let (mut page, encoding) = open(&args.path, &Device { scale: args.scale, ..Device::DESKTOP })?;
+    let (mut page, encoding, source) = open(&args.path, &Device { scale: args.scale, ..Device::DESKTOP })?;
 
     let t = Instant::now();
     fonts.ready();
@@ -194,7 +334,17 @@ fn run(start: Instant) -> Result<(), String> {
     let first_paint_ms = start.elapsed().as_secs_f64() * 1000.0;
     let ram_mb = nexus_sys::working_set_bytes().unwrap_or(0) as f64 / (1024.0 * 1024.0);
     let glyph_kb = glyphs.bytes() / 1024;
+    // The times of the first layout and paint; a layout for the images overwrites them.
+    let t = page.timings;
+
+    let source = source.unwrap_or_else(|| file_images(Path::new(&args.path)));
+    let images = load_images(&mut page, &mut fonts, source, args.scroll, args.scale);
     if let Some(png) = &args.png {
+        // The frame with the images (and the layout they gave).
+        if let Some(list) = &page.display {
+            frame.invalidate();
+            frame.render_with(list, args.scroll, &fonts, &mut glyphs, &images.decoded);
+        }
         frame.save_png(Path::new(png))?;
     }
 
@@ -212,14 +362,19 @@ fn run(start: Instant) -> Result<(), String> {
     if args.rects {
         print_rects(&page);
     }
-    let t = page.timings;
+    if args.images {
+        for url in &images.urls {
+            println!("image {url}");
+        }
+    }
+    let stats = page.image_stats();
     let rules = ua_stylesheet().style_rule_count() + page.stylesheets.iter().map(|s| s.style_rule_count()).sum::<usize>();
     let (inherited, reset) = page.styles.distinct();
     let (boxes, lines) = page.boxes.as_ref().map_or((0, 0), |b| (b.boxes.len(), b.line_count()));
     // Fetching the HTML (stylesheet fetches count to css_ms); only for pages from the network.
     let net = if is_url(&args.path) { format!(" net_ms={:.1}", t.net_ms) } else { String::new() };
     println!(
-        "nodes={}{net} parse_ms={:.1} css_ms={:.1} style_ms={:.1} sheets={} rules={rules} styles={inherited}/{reset} boxes={boxes} lines={lines} fonts_ms={fonts_ms:.1} box_ms={:.1} layout_ms={:.1} items={items} glyphs={placed} paint_ms={:.1} raster_ms={raster_ms:.1} first_paint_ms={first_paint_ms:.1} glyph_kb={glyph_kb} faces={} ram_mb={ram_mb:.1} encoding={encoding}",
+        "nodes={}{net} parse_ms={:.1} css_ms={:.1} style_ms={:.1} sheets={} rules={rules} styles={inherited}/{reset} boxes={boxes} lines={lines} fonts_ms={fonts_ms:.1} box_ms={:.1} layout_ms={:.1} items={items} glyphs={placed} paint_ms={:.1} raster_ms={raster_ms:.1} first_paint_ms={first_paint_ms:.1} glyph_kb={glyph_kb} faces={} ram_mb={ram_mb:.1} encoding={encoding} images={}/{}/{} image_ms={:.1} image_kb={}",
         page.doc.len(),
         t.parse_ms,
         t.css_ms,
@@ -229,9 +384,14 @@ fn run(start: Instant) -> Result<(), String> {
         t.layout_ms,
         t.paint_ms,
         fonts.loaded_faces(),
+        stats.requested,
+        stats.ready,
+        stats.broken,
+        images.ms,
+        images.decoded.bytes() / 1024,
     );
     if args.bench_scroll {
-        bench_scroll(&page, &mut frame, &fonts, &mut glyphs);
+        bench_scroll(&page, &mut frame, &fonts, &mut glyphs, &images.decoded);
     }
     Ok(())
 }

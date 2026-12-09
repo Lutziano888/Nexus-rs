@@ -229,3 +229,87 @@ fn unreachable_url_is_error() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).starts_with("error: Keine Verbindung zum Server."), "{}", stderr(&out));
 }
+
+/// A 40 x 30 PNG in one color.
+fn png_bytes(color: [u8; 4]) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(40, 30, image::Rgba(color));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// A server with `html` at `/` and `/a.png` answered with `image_status` and a 40 x 30 PNG (reddish).
+fn image_server(html: &'static str, image_status: u16) -> nexus_net::TestServer {
+    use nexus_net::{Reply, TestServer};
+    let png = png_bytes([200, 30, 30, 255]);
+    TestServer::start(move |req| match req.path.as_str() {
+        "/a.png" => Reply::Normal {
+            status: image_status,
+            headers: vec![("content-type".to_string(), "image/png".to_string())],
+            body: if image_status == 200 { png.clone() } else { b"not found".to_vec() },
+        },
+        _ => Reply::Normal {
+            status: 200,
+            headers: vec![("content-type".to_string(), "text/html".to_string())],
+            body: html.as_bytes().to_vec(),
+        },
+    })
+}
+
+/// The stats line of `s`.
+fn stats_line(s: &str) -> &str {
+    s.lines().find(|l| l.starts_with("nodes=")).unwrap_or_else(|| panic!("{s}"))
+}
+
+#[test]
+fn png_shows_the_image() {
+    let server = image_server("<body style=\"margin:8px\"><img src=/a.png>", 200);
+    let png = png_path("image.png");
+    let out = run(&[server.url("/").as_str(), "--png", png.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let shot = image::open(&png).expect("png readable").to_rgba8();
+    // The image covers (8, 8) to (48, 38); the page around it is white.
+    assert_eq!(shot.get_pixel(20, 20).0, [200, 30, 30, 255]);
+    assert_eq!(shot.get_pixel(100, 100).0, [255, 255, 255, 255]);
+}
+
+#[test]
+fn stats_count_images() {
+    let server = image_server("<img src=/a.png>", 200);
+    let out = run(&[server.url("/").as_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    let stats = stats_line(&s);
+    assert!(stats.contains(" images=1/1/0 "), "{stats}");
+    assert!(stats.contains(" image_ms=") && stats.contains(" image_kb="), "{stats}");
+    // 40 x 30 RGBA are 4800 bytes: 4 KiB.
+    assert!(stats.ends_with(" image_kb=4"), "{stats}");
+}
+
+#[test]
+fn broken_image_is_counted() {
+    let server = image_server("<p><img src=/a.png alt=\"Kaputtbild\"></p>", 404);
+    let out = run(&[server.url("/").as_str(), "--layout"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    assert!(stats_line(&s).contains(" images=1/0/1 "), "{s}");
+    assert!(s.contains("Kaputtbild"), "the alt text is laid out: {s}");
+}
+
+#[test]
+fn images_option_lists_urls() {
+    let server = image_server("<img src=/a.png>", 200);
+    let out = run(&[server.url("/").as_str(), "--images"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    let want = format!("image {}", server.url("/a.png"));
+    assert!(s.lines().any(|l| l == want), "{want:?} missing in {s}");
+    assert!(s.trim_end().lines().last().unwrap().starts_with("nodes="), "{s}");
+}
+
+#[test]
+fn file_without_images_has_zero_image_stats() {
+    let f = fixture("noimg.html", b"<p>hi");
+    let s = stdout(&run(&[f.to_str().unwrap()]));
+    assert!(s.contains(" images=0/0/0 image_ms="), "{s}");
+}
