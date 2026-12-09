@@ -1,14 +1,17 @@
 //! Nexus browser window: an address bar over a page. Pages load in a thread of their own; the title bar shows RAM,
 //! frame time, time to first frame and, for pages from the network, the network time.
 
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nexus_css::Device;
 use nexus_engine::{error_page, interpret_input, load_target, Action, LoadError, Loaded, Page, Scroll, Session};
-use nexus_engine::{Target, Url};
+use nexus_engine::{ImageEvent, ImageService, ImageSource, Target, Update, Url};
+use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
 use nexus_paint::{DisplayList, Frame};
 use nexus_sys::{clipboard_text, set_clipboard_text};
@@ -36,13 +39,16 @@ const NO_THREAD: &str = "Der Ladevorgang kann nicht gestartet werden.";
 /// Shown when a load thread panics.
 const LOAD_PANIC: &str = "Beim Laden ist ein interner Fehler aufgetreten.";
 
-/// Sent to the event loop by a load thread.
+/// Sent to the event loop by a load thread or the image service.
 enum UserEvent {
     Loaded { generation: u64, result: Result<Loaded, LoadError> },
+    Image(ImageEvent),
 }
 
 /// The page on screen and everything that belongs to showing it.
 struct Shown {
+    /// The load generation of the page; image events of other generations are ignored.
+    generation: u64,
     /// File name or URL, for the title.
     name: String,
     /// What went wrong, for an error page.
@@ -67,6 +73,14 @@ struct App {
     client: Client,
     proxy: EventLoopProxy<UserEvent>,
     session: Session,
+    /// Fetches and decodes the images of the page shown; its results come back as [`UserEvent::Image`].
+    images: ImageService,
+    /// Decoded images, kept across pages (Back shows them at once).
+    bitmaps: DecodedCache,
+    /// What the headers that arrived since the last frame need of the page; applied once before the next frame.
+    pending: Update,
+    /// Decodes asked for and not answered yet, with their size, so a frame does not ask again.
+    decoding: HashMap<Arc<str>, (u32, u32)>,
     /// The generation and target of the last load started, to name its error page.
     last_load: Option<(u64, Target)>,
     shown: Option<Box<Shown>>,
@@ -184,8 +198,87 @@ fn fit(frame: &mut Option<Frame>, width: u32, height: u32, scale: f32) -> bool {
     }
 }
 
+/// The stronger of two page updates: `Relayout` beats `Repaint` beats `None`.
+fn stronger(a: Update, b: Update) -> Update {
+    match (a, b) {
+        (Update::Relayout, _) | (_, Update::Relayout) => Update::Relayout,
+        (Update::Repaint, _) | (_, Update::Repaint) => Update::Repaint,
+        _ => Update::None,
+    }
+}
+
+/// An event of the image service for the page `generation` shown in `shown`: a header goes to the page and raises
+/// `pending` (applied once before the next frame), a bitmap goes into `bitmaps` and makes the frame paint in full.
+/// Events of other generations change nothing. True if the window must draw again.
+fn apply_image_event(
+    shown: &mut Shown,
+    generation: u64,
+    event: ImageEvent,
+    bitmaps: &mut DecodedCache,
+    pending: &mut Update,
+) -> bool {
+    match event {
+        ImageEvent::Probed { generation: g, key, probe } if g == generation => {
+            let update = shown.page.image_probed(&key, probe);
+            *pending = stronger(*pending, update);
+            update != Update::None
+        }
+        ImageEvent::Decoded { generation: g, key, bitmap } if g == generation => {
+            bitmaps.insert(key, bitmap);
+            // The frame only paints new rows when scrolling: the bitmap may land in rows already shown.
+            if let Some(frame) = &mut shown.frame {
+                frame.invalidate();
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Lays out and paints the page again as `pending` says, once for all headers since the last frame, and resets it.
+/// The scroll position stays in CSS px, only clamped to the new height in the viewport `device`.
+fn apply_pending(shown: &mut Shown, pending: &mut Update, device: Device, fonts: &mut Fonts) {
+    match std::mem::replace(pending, Update::None) {
+        Update::None => return,
+        Update::Repaint => shown.page.paint(fonts),
+        Update::Relayout => {
+            shown.page.layout(fonts);
+            shown.page.paint(fonts);
+        }
+    }
+    shown.scroll.set_extent(shown.page.content_height(), device.height);
+}
+
+/// The decodes to ask for from `wanted` (see [`Page::wanted_sizes`]): keys without a bitmap in `bitmaps` or with
+/// one smaller than wanted on either side, unless a decode at that size is already on its way (`decoding`, which
+/// gets the new ones).
+fn decodes_wanted(
+    wanted: Vec<(Arc<str>, u32, u32)>,
+    bitmaps: &DecodedCache,
+    decoding: &mut HashMap<Arc<str>, (u32, u32)>,
+) -> Vec<(Arc<str>, u32, u32)> {
+    let mut out = Vec::new();
+    for (key, w, h) in wanted {
+        let enough = bitmaps.size_of(&key).is_some_and(|(bw, bh)| bw >= w && bh >= h);
+        if !enough && decoding.get(&key) != Some(&(w, h)) {
+            decoding.insert(key.clone(), (w, h));
+            out.push((key, w, h));
+        }
+    }
+    out
+}
+
 impl App {
     fn new(start: Instant, proxy: EventLoopProxy<UserEvent>) -> App {
+        // Runs on a worker thread under the service lock: only hands the event to the event loop (never blocks,
+        // never calls the service). The mutex makes the proxy `Sync` on every platform.
+        let to_window = Mutex::new(proxy.clone());
+        let notify = move |event: ImageEvent| {
+            if let Ok(proxy) = to_window.lock() {
+                // A closed event loop wants no images any more.
+                let _ = proxy.send_event(UserEvent::Image(event));
+            }
+        };
         App {
             start,
             fonts: Fonts::system(),
@@ -193,6 +286,10 @@ impl App {
             client: Client::new(),
             proxy,
             session: Session::new(),
+            images: ImageService::new(Box::new(notify)),
+            bitmaps: DecodedCache::new(DECODED_BUDGET),
+            pending: Update::None,
+            decoding: HashMap::new(),
             last_load: None,
             shown: None,
             device: Device::DESKTOP,
@@ -284,9 +381,12 @@ impl App {
         let net = matches!(load_url.scheme(), "http" | "https");
         let name = page_name(&load_url);
         let Some(actions) = self.session.loaded(generation, load_url, doc_url) else { return };
-        let (mut page, error) = match result {
-            Ok(l) => (l.page, None),
-            Err(e) => (error_page(&e, &self.device), Some(format!("{}: {}", e.url, e.message))),
+        let (mut page, error, source) = match result {
+            Ok(l) => (l.page, None, l.images),
+            Err(e) => {
+                let message = format!("{}: {}", e.url, e.message);
+                (error_page(&e, &self.device), Some(message), ImageSource::default())
+            }
         };
         // Styled for the viewport when the load started: a new width restyles, lays out and paints.
         if !page.resize(&self.device, &mut self.fonts) {
@@ -298,11 +398,59 @@ impl App {
         scroll.set_extent(page.content_height(), self.device.height);
         let frame = self.shown.take().and_then(|s| s.frame);
         self.first_frame_ms = None;
-        self.shown = Some(Box::new(Shown { name, error, net_ms, page, scroll, frame }));
+        // From here on only results for this page count; work for the old one is dropped.
+        self.images.start_page(generation, source);
+        self.pending = Update::None;
+        self.decoding.clear();
+        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, scroll, frame }));
+        // Scroll and anchor first: the images due depend on the position.
         self.run(actions);
+        self.request_images();
         show_address(&mut self.field, self.focused, &self.session.bar_text());
         self.refresh_title();
         self.update_cursor();
+    }
+
+    /// Asks the image service for the images of the shown page that are due at its scroll position and not asked
+    /// for yet (after a load, a scroll, a resize and a new layout).
+    fn request_images(&mut self) {
+        if let Some(s) = &mut self.shown {
+            let requests = s.page.image_requests(s.scroll.y());
+            self.images.request(s.generation, requests);
+        }
+    }
+
+    /// Before a frame: applies the bundled update of the headers that arrived, asks for images due now and for the
+    /// decodes the display list needs at the current scale.
+    fn image_work(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        let relayout = self.pending == Update::Relayout;
+        apply_pending(s, &mut self.pending, self.device, &mut self.fonts);
+        self.request_images();
+        let Some(s) = &self.shown else { return };
+        let wanted = s.page.wanted_sizes(self.device.scale);
+        for (key, width, height) in decodes_wanted(wanted, &self.bitmaps, &mut self.decoding) {
+            self.images.decode(s.generation, key, width, height);
+        }
+        if relayout {
+            // The page moved under the mouse.
+            self.update_cursor();
+        }
+    }
+
+    /// A result of the image service; results for another page than the one shown are dropped.
+    fn image_event(&mut self, event: ImageEvent) {
+        let Some(s) = &mut self.shown else { return };
+        let (ImageEvent::Probed { generation, key, .. } | ImageEvent::Decoded { generation, key, .. }) = &event;
+        let answered = (*generation == s.generation).then(|| key.clone());
+        let redraw = apply_image_event(s, s.generation, event, &mut self.bitmaps, &mut self.pending);
+        if let Some(key) = answered {
+            // A bitmap or a broken report ends a decode on its way.
+            self.decoding.remove(&key);
+        }
+        if redraw {
+            self.request_redraw();
+        }
     }
 
     fn title(&self) -> String {
@@ -352,6 +500,7 @@ impl App {
     /// changes.
     fn redraw(&mut self) {
         self.sync_size();
+        self.image_work();
         let Some(gfx) = &mut self.gfx else { return };
         let size = gfx.window.inner_size();
         // Minimized windows report 0×0; softbuffer needs non-zero sizes.
@@ -392,7 +541,7 @@ impl App {
             && fit(&mut s.frame, w, h - bar_h, scale)
             && let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display)
         {
-            ms += frame.render(list, s.scroll.y(), &self.fonts, &mut self.glyphs).ms;
+            ms += frame.render_with(list, s.scroll.y(), &self.fonts, &mut self.glyphs, &self.bitmaps).ms;
             frame.copy_xrgb(page_buf);
             painted = true;
         }
@@ -624,6 +773,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Loaded { generation, result } => self.loaded(generation, result),
+            UserEvent::Image(event) => self.image_event(event),
         }
     }
 
@@ -690,6 +840,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_engine::{NoLoader, Probe};
+    use nexus_image::Bitmap;
     use nexus_text::testfont;
 
     #[test]
@@ -807,5 +959,131 @@ mod tests {
         assert_eq!(err, LoadError { url: "https://x.test/a".to_owned(), message: LOAD_PANIC.to_owned() });
         let failed = LoadError { url: "u".to_owned(), message: "m".to_owned() };
         assert_eq!(guarded(&target, || Err(failed.clone())).err(), Some(failed));
+    }
+
+    const A: &str = "https://x.test/a.png";
+    const B: &str = "https://x.test/b.png";
+    const C: &str = "https://x.test/c.png";
+
+    fn test_fonts() -> Fonts {
+        Fonts::from_static(&[testfont::test()], "Test")
+    }
+
+    /// The page `html` from `https://x.test/` shown as generation 2: laid out, painted, its images requested.
+    fn shown(html: &str, fonts: &mut Fonts) -> Shown {
+        let base = Url::parse("https://x.test/").unwrap();
+        let mut page = Page::load(html.as_bytes(), None, Some(&base), &NoLoader, &Device::DESKTOP);
+        page.layout(fonts);
+        page.paint(fonts);
+        let mut scroll = Scroll::new();
+        scroll.set_extent(page.content_height(), Device::DESKTOP.height);
+        let _ = page.image_requests(scroll.y());
+        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, scroll, frame: None }
+    }
+
+    fn probed(generation: u64, key: &str, width: u32, height: u32) -> ImageEvent {
+        ImageEvent::Probed { generation, key: Arc::from(key), probe: Probe::Ready { width, height } }
+    }
+
+    fn decoded(generation: u64, key: &str, width: u32, height: u32) -> ImageEvent {
+        let bitmap = Bitmap::new(width, height, Arc::from(vec![0u8; (width * height * 4) as usize])).unwrap();
+        ImageEvent::Decoded { generation, key: Arc::from(key), bitmap }
+    }
+
+    #[test]
+    fn image_event_of_old_page_is_ignored() {
+        let mut fonts = test_fonts();
+        let mut s = shown("<img src=a.png>", &mut fonts);
+        let (mut bitmaps, mut pending) = (DecodedCache::new(DECODED_BUDGET), Update::None);
+        assert!(!apply_image_event(&mut s, 2, probed(1, A, 40, 30), &mut bitmaps, &mut pending));
+        assert!(!apply_image_event(&mut s, 2, decoded(1, A, 40, 30), &mut bitmaps, &mut pending));
+        let broken = ImageEvent::Probed { generation: 3, key: Arc::from(A), probe: Probe::Broken };
+        assert!(!apply_image_event(&mut s, 2, broken, &mut bitmaps, &mut pending));
+        assert_eq!(pending, Update::None);
+        assert_eq!(bitmaps.size_of(A), None);
+        let stats = s.page.image_stats();
+        assert_eq!((stats.requested, stats.ready, stats.broken), (1, 0, 0));
+    }
+
+    #[test]
+    fn probed_marks_relayout_and_decoded_fills_the_cache() {
+        let mut fonts = test_fonts();
+        let mut s = shown("<img src=b.png width=10 height=10><img src=a.png>", &mut fonts);
+        let (mut bitmaps, mut pending) = (DecodedCache::new(DECODED_BUDGET), Update::None);
+        // Both sizes fixed: a repaint is enough.
+        assert!(apply_image_event(&mut s, 2, probed(2, B, 20, 20), &mut bitmaps, &mut pending));
+        assert_eq!(pending, Update::Repaint);
+        assert!(apply_image_event(&mut s, 2, probed(2, A, 40, 30), &mut bitmaps, &mut pending));
+        assert_eq!(pending, Update::Relayout);
+        // A later repaint does not lower a relayout.
+        let again = ImageEvent::Probed { generation: 2, key: Arc::from(B), probe: Probe::Broken };
+        apply_image_event(&mut s, 2, again, &mut bitmaps, &mut pending);
+        assert_eq!(pending, Update::Relayout);
+        assert_eq!(s.page.image_stats().ready, 1);
+        assert!(apply_image_event(&mut s, 2, decoded(2, A, 40, 30), &mut bitmaps, &mut pending));
+        assert_eq!(bitmaps.size_of(A), Some((40, 30)));
+        apply_pending(&mut s, &mut pending, Device::DESKTOP, &mut fonts);
+        assert_eq!(pending, Update::None);
+        // A decode that fails after the header was read reports the image broken: its box changes again.
+        let failed = ImageEvent::Probed { generation: 2, key: Arc::from(A), probe: Probe::Broken };
+        assert!(apply_image_event(&mut s, 2, failed, &mut bitmaps, &mut pending));
+        assert_eq!(pending, Update::Relayout);
+        apply_pending(&mut s, &mut pending, Device::DESKTOP, &mut fonts);
+        assert!(s.page.wanted_sizes(1.0).is_empty());
+    }
+
+    #[test]
+    fn relayout_keeps_the_scroll_position() {
+        let mut fonts = test_fonts();
+        let mut s = shown("<img src=a.png><div style=\"height:3000px\"></div>", &mut fonts);
+        let before = s.page.content_height();
+        assert!(before >= 3000.0, "{before}");
+        assert!(s.scroll.to(1000.0));
+        let (mut bitmaps, mut pending) = (DecodedCache::new(DECODED_BUDGET), Update::None);
+        assert!(apply_image_event(&mut s, 2, probed(2, A, 400, 400), &mut bitmaps, &mut pending));
+        apply_pending(&mut s, &mut pending, Device::DESKTOP, &mut fonts);
+        assert!(s.page.content_height() > before + 350.0, "{} {before}", s.page.content_height());
+        assert_eq!(s.scroll.y(), 1000.0);
+        // The scroll range follows the new height.
+        assert!(s.scroll.to(f32::MAX));
+        assert_eq!(s.scroll.y(), s.page.content_height() - Device::DESKTOP.height);
+    }
+
+    #[test]
+    fn pending_relayout_runs_once() {
+        let mut fonts = test_fonts();
+        let mut s = shown("<img src=a.png><img src=b.png><img src=c.png>", &mut fonts);
+        let count = s.page.layout_count;
+        let (mut bitmaps, mut pending) = (DecodedCache::new(DECODED_BUDGET), Update::None);
+        for key in [A, B, C] {
+            assert!(apply_image_event(&mut s, 2, probed(2, key, 20, 20), &mut bitmaps, &mut pending));
+        }
+        apply_pending(&mut s, &mut pending, Device::DESKTOP, &mut fonts);
+        assert_eq!(s.page.layout_count, count + 1);
+        apply_pending(&mut s, &mut pending, Device::DESKTOP, &mut fonts);
+        assert_eq!(s.page.layout_count, count + 1);
+        assert_eq!(s.page.wanted_sizes(1.0).len(), 3);
+    }
+
+    #[test]
+    fn decodes_only_what_is_missing_or_too_small_and_not_on_its_way() {
+        let mut bitmaps = DecodedCache::new(DECODED_BUDGET);
+        let mut decoding = HashMap::new();
+        let wanted = |w| vec![(Arc::<str>::from(A), w, 20), (Arc::<str>::from(B), 10, 10)];
+        let asked = decodes_wanted(wanted(20), &bitmaps, &mut decoding);
+        assert_eq!(asked, wanted(20));
+        // On their way: not asked again.
+        assert!(decodes_wanted(wanted(20), &bitmaps, &mut decoding).is_empty());
+        // A new size while on the way is asked for.
+        assert_eq!(decodes_wanted(wanted(30), &bitmaps, &mut decoding), vec![(Arc::from(A), 30, 20)]);
+        decoding.clear();
+        for event in [decoded(2, A, 30, 20), decoded(2, B, 10, 10)] {
+            let ImageEvent::Decoded { key, bitmap, .. } = event else { unreachable!() };
+            bitmaps.insert(key, bitmap);
+        }
+        // Large enough (also larger than needed): nothing to do; too small: decoded again.
+        assert!(decodes_wanted(wanted(20), &bitmaps, &mut decoding).is_empty());
+        assert!(decodes_wanted(wanted(30), &bitmaps, &mut decoding).is_empty());
+        assert_eq!(decodes_wanted(wanted(40), &bitmaps, &mut decoding), vec![(Arc::from(A), 40, 20)]);
     }
 }
