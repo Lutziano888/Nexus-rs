@@ -239,8 +239,10 @@ pub enum ItemKind {
     /// End of inline box `.0`. Boxes still open at the end of the content continue after a
     /// block.
     Close(u32),
-    /// An atomic inline or a float (U+FFFC in the text).
+    /// An atomic inline (U+FFFC in the text).
     Atomic(BoxId),
+    /// A float anchored at this place (U+FFFC in the text); the box itself is placed by the float rules.
+    Float(BoxId),
     /// An absolutely positioned box at this place (no text).
     OutOfFlow(BoxId),
     /// A forced line break (`<br>` or a preserved newline; `\n` in the text).

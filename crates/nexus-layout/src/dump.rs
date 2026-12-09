@@ -78,7 +78,7 @@ impl BoxTree {
                 Children::Empty => {}
                 Children::Blocks(children) => stack.extend(children.iter().map(|&c| (c, depth + 1))),
                 Children::Inline(i) => stack.extend(self.inlines[*i as usize].items.iter().filter_map(|item| match item.kind {
-                    ItemKind::Atomic(c) | ItemKind::OutOfFlow(c) => Some((c, depth + 1)),
+                    ItemKind::Atomic(c) | ItemKind::Float(c) | ItemKind::OutOfFlow(c) => Some((c, depth + 1)),
                     _ => None,
                 })),
             }
@@ -155,7 +155,7 @@ impl BoxTree {
                     out.push(']');
                     open.pop();
                 }
-                ItemKind::Atomic(c) => {
+                ItemKind::Atomic(c) | ItemKind::Float(c) => {
                     out.push('<');
                     out.push_str(&source_name(doc, self.get(*c).source));
                     out.push('>');

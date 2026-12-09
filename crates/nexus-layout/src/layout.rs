@@ -109,7 +109,7 @@ impl Layouter<'_> {
                 Children::Blocks(list) => stack.extend(list.iter().map(|&k| child(k))),
                 Children::Inline(i) => {
                     stack.extend(self.tree.inlines[*i as usize].items.iter().filter_map(|item| match item.kind {
-                        ItemKind::Atomic(k) | ItemKind::OutOfFlow(k) => Some(child(k)),
+                        ItemKind::Atomic(k) | ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(child(k)),
                         _ => None,
                     }))
                 }

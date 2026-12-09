@@ -242,7 +242,7 @@ impl Layouter<'_> {
         let (mut mins, mut maxs) = (Vec::new(), Vec::new());
         for k in 0..self.tree.inlines[i as usize].items.len() {
             let id = match self.tree.inlines[i as usize].items[k].kind {
-                ItemKind::Atomic(id) => id,
+                ItemKind::Atomic(id) | ItemKind::Float(id) => id,
                 ItemKind::OutOfFlow(_) => {
                     mins.push([0.0; 3]);
                     maxs.push([0.0; 3]);

@@ -41,7 +41,7 @@ impl Layouter<'_> {
             .items
             .iter()
             .filter_map(|item| match item.kind {
-                ItemKind::Atomic(id) | ItemKind::OutOfFlow(id) => Some(id),
+                ItemKind::Atomic(id) | ItemKind::Float(id) | ItemKind::OutOfFlow(id) => Some(id),
                 _ => None,
             })
             .collect();
@@ -244,7 +244,7 @@ pub(crate) fn break_lines(
                     }
                 }
             }
-            ItemKind::Atomic(_) => {
+            ItemKind::Atomic(_) | ItemKind::Float(_) => {
                 b.seg_w += sizes.get(atom).map_or(0.0, |s| s[0]);
                 b.seg_hang = 0.0;
                 atom += 1;
@@ -493,7 +493,7 @@ impl<'a> Builder<'a> {
                 ItemKind::Text { metrics, runs, .. } => self.text(k, metrics, runs, lo, hi),
                 ItemKind::Open(b) => self.open(*b, true),
                 ItemKind::Close(_) => self.close(true),
-                ItemKind::Atomic(id) => self.atomic(*id),
+                ItemKind::Atomic(id) | ItemKind::Float(id) => self.atomic(*id),
                 ItemKind::OutOfFlow(id) => {
                     self.atom += 1;
                     self.oofs.push((*id, self.x, self.spaces));
@@ -531,7 +531,7 @@ impl<'a> Builder<'a> {
                         cut = g.cluster;
                     }
                 }
-                ItemKind::Atomic(_) => return cut,
+                ItemKind::Atomic(_) | ItemKind::Float(_) => return cut,
                 _ => {}
             }
         }

@@ -286,7 +286,7 @@ pub fn element_top(tree: &BoxTree, node: NodeId) -> Option<f32> {
             .iter()
             .zip(&items)
             .filter_map(|(i, &b)| match i.kind {
-                ItemKind::Atomic(c) if within(b) => Some(c),
+                ItemKind::Atomic(c) | ItemKind::Float(c) if within(b) => Some(c),
                 _ => None,
             })
             .collect();

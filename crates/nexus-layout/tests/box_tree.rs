@@ -283,3 +283,40 @@ fn open_details_shows_everything() {
     assert!(rects.contains_key(&common::el(&l, "s")));
     assert!(rects.contains_key(&common::el(&l, "c")));
 }
+
+fn item_kinds(html: &str, id: &str) -> Vec<&'static str> {
+    let (doc, map) = styled(html);
+    let tree = build_box_tree(&doc, &map, &mut fonts());
+    let b = tree.box_of(find(&doc, id)).expect("box");
+    let Children::Inline(i) = &tree.get(b).children else { return Vec::new() };
+    tree.inlines[*i as usize]
+        .items
+        .iter()
+        .filter_map(|item| match item.kind {
+            ItemKind::Float(_) => Some("float"),
+            ItemKind::Atomic(_) => Some("atomic"),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn float_in_text_is_a_float_item() {
+    assert_eq!(
+        item_kinds("<p id=a>a<span style=\"float:left\">b</span>c<img width=3 height=3></p>", "a"),
+        ["float", "atomic"]
+    );
+}
+
+#[test]
+fn float_between_blocks_sits_in_an_anonymous_anchor_block() {
+    assert_eq!(
+        boxes("<div id=a><p>x</p><div style=\"float:right\">f</div><p>y</p></div>", "a"),
+        "block div\n  block p \"x\"\n  anon \"<div>\"\n    float div \"f\"\n  block p \"y\""
+    );
+}
+
+#[test]
+fn float_is_blockified() {
+    assert_eq!(boxes("<div id=a><span style=\"float:left\">f</span></div>", "a"), "block div \"<span>\"\n  float span \"f\"");
+}

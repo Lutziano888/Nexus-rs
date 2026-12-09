@@ -231,7 +231,7 @@ impl IfcBuilder {
     /// across it as if it were not there.
     pub(crate) fn atomic(&mut self, id: BoxId, float: bool) {
         self.trim = None;
-        self.item(ItemKind::Atomic(id), "\u{FFFC}");
+        self.item(if float { ItemKind::Float(id) } else { ItemKind::Atomic(id) }, "\u{FFFC}");
         if !float {
             self.collapse = false;
             self.col += 1;

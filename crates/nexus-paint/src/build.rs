@@ -357,7 +357,7 @@ pub(crate) fn children<T: Copy>(tree: &BoxTree, id: BoxId, chain: T, stack: &mut
         Children::Inline(i) => {
             let Some(ifc) = tree.inlines.get(*i as usize) else { return };
             stack.extend(ifc.items.iter().filter_map(|item| match item.kind {
-                ItemKind::Atomic(c) | ItemKind::OutOfFlow(c) => Some((c, chain)),
+                ItemKind::Atomic(c) | ItemKind::Float(c) | ItemKind::OutOfFlow(c) => Some((c, chain)),
                 _ => None,
             }));
         }
