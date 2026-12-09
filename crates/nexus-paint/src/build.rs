@@ -47,6 +47,8 @@ pub fn build_display_list_with(doc: &Document, tree: &BoxTree, _fonts: &Fonts, i
         work: Vec::new(),
         contexts: Vec::new(),
         outer: Vec::new(),
+        parents: parents(tree),
+        clip_bottoms: Vec::new(),
     };
     b.work.push(Task::Context(root, chain));
     b.run();
@@ -72,6 +74,8 @@ enum Task {
     Deferred,
     /// Ends the overlay of an anchored box (see [`Builder::begin_overlay`]).
     EndOverlay,
+    /// Ends the clip group started at this index of the list (see [`Builder::begin_clip`]).
+    PopClip(usize),
 }
 
 /// A stacking context being painted.
@@ -107,6 +111,10 @@ struct Builder<'a> {
     contexts: Vec<Context>,
     /// The page list, the anchor and the `text_bottom` of the page while an overlay is painted into `list`.
     outer: Vec<(DisplayList, nexus_layout::Anchor, f32)>,
+    /// Per box: the box it is in (`None` for the root).
+    parents: Vec<Option<BoxId>>,
+    /// The lowest bottom edge that is still visible inside the open clips, innermost last (for `text_bottom`).
+    clip_bottoms: Vec<f32>,
 }
 
 impl Builder<'_> {
@@ -119,6 +127,7 @@ impl Builder<'_> {
                 Task::Frags { owner, ifc, next, deco } => self.frags(owner, ifc, next, deco),
                 Task::Deferred => self.deferred(),
                 Task::EndOverlay => self.end_overlay(),
+                Task::PopClip(push) => self.end_clip(push),
             }
         }
     }
@@ -148,6 +157,12 @@ impl Builder<'_> {
         if let Some(anchor) = self.tree.get(next).anchor {
             self.begin_overlay(anchor);
         }
+        // A positioned box is cut by the boxes it is contained in, not by the ones it is painted in.
+        let clips = if self.tree.get(next).anchor.is_some() { Vec::new() } else { self.containing_clips(next) };
+        for (rect, radii) in clips {
+            let push = self.begin_clip(rect, radii);
+            self.work.push(Task::PopClip(push));
+        }
         if own_context(self.tree.get(next), self.alpha(next)) {
             self.work.push(Task::Context(next, chain));
             return;
@@ -158,6 +173,87 @@ impl Builder<'_> {
             context.waiting.extend(found.into_iter().rev());
         }
         self.work.extend([Task::Content(next, chain), Task::Backgrounds(next)]);
+    }
+
+    /// Starts a clip group in the list; the lowest visible bottom edge follows it.
+    fn begin_clip(&mut self, rect: Rect, radii: Radii) -> usize {
+        let cap = clamp_len(rect.y + rect.height);
+        let cap = self.clip_bottoms.last().map_or(cap, |c| c.min(cap));
+        self.clip_bottoms.push(cap);
+        self.list.push_clip(rect, radii)
+    }
+
+    fn end_clip(&mut self, push: usize) {
+        self.clip_bottoms.pop();
+        self.list.pop_clip(push);
+    }
+
+    /// `v` or the lowest bottom edge still visible inside the open clips, whichever is higher.
+    fn capped(&self, v: f32) -> f32 {
+        self.clip_bottoms.last().map_or(v, |c| v.min(*c))
+    }
+
+    /// The clip of box `id` (padding box, inner radii) if it clips: `overflow` other than `visible` and not the root
+    /// or the box in it (their `overflow` belongs to the viewport).
+    fn clip_of(&self, id: BoxId) -> Option<(Rect, Radii)> {
+        let b = self.tree.get(id);
+        let r = &b.style.reset;
+        if (r.overflow_x == Overflow::Visible && r.overflow_y == Overflow::Visible)
+            || Some(id) == self.tree.root
+            || self.parents.get(id.0 as usize).copied().flatten() == self.tree.root
+        {
+            return None;
+        }
+        let rect = b.geo.border_box();
+        let border = b.geo.border;
+        let radii = inset(radii(&b.style, rect.width, rect.height, [true; 4]), border);
+        let padding = Rect {
+            x: rect.x + border[3],
+            y: rect.y + border[0],
+            width: clamp_len(rect.width - border[1] - border[3]).max(0.0),
+            height: clamp_len(rect.height - border[0] - border[2]).max(0.0),
+        };
+        Some((padding, radii))
+    }
+
+    /// Starts the clip of box `id` for what is painted next in it; its end follows the tasks pushed after this.
+    fn clip_descendants(&mut self, id: BoxId) {
+        if let Some((rect, radii)) = self.clip_of(id) {
+            let push = self.begin_clip(rect, radii);
+            self.work.push(Task::PopClip(push));
+        }
+    }
+
+    /// The clips of the boxes box `id` is contained in, outermost first: its containing block, that one's, and so on.
+    /// For `absolute` that is the nearest positioned or transformed ancestor, for `fixed` the nearest transformed
+    /// one, else the parent.
+    fn containing_clips(&self, id: BoxId) -> Vec<(Rect, Radii)> {
+        let mut clips = Vec::new();
+        let mut at = id;
+        for _ in 0..64 {
+            let position = self.tree.get(at).style.reset.position;
+            let mut up = self.parents.get(at.0 as usize).copied().flatten();
+            if matches!(position, Position::Absolute | Position::Fixed) {
+                while let Some(p) = up {
+                    let r = &self.tree.get(p).style.reset;
+                    if r.transformed || (position == Position::Absolute && r.position != Position::Static) {
+                        break;
+                    }
+                    up = self.parents.get(p.0 as usize).copied().flatten();
+                }
+            }
+            let Some(cb) = up else { break };
+            if let Some(c) = self.clip_of(cb) {
+                clips.push(c);
+            }
+            // An anchored box moves as a whole: what is outside it does not clip it.
+            if self.tree.get(cb).anchor.is_some() {
+                break;
+            }
+            at = cb;
+        }
+        clips.reverse();
+        clips
     }
 
     /// Paints the box that follows, with everything in it, into a list of its own: an [`Overlay`].
@@ -200,6 +296,7 @@ impl Builder<'_> {
     fn backgrounds(&mut self, id: BoxId) {
         let b = self.tree.get(id);
         self.block_box(id, b);
+        self.clip_descendants(id);
         if let Children::Blocks(list) = &b.children {
             let (tree, alpha) = (self.tree, &self.alpha);
             let late = |c: BoxId| deferred(tree.get(c), alpha.get(c.0 as usize).copied().unwrap_or(1.0));
@@ -210,6 +307,7 @@ impl Builder<'_> {
     fn content(&mut self, id: BoxId, chain: Chain) {
         let tree = self.tree;
         let b = tree.get(id);
+        self.clip_descendants(id);
         match &b.children {
             Children::Empty => {}
             Children::Blocks(list) => {
@@ -248,7 +346,7 @@ impl Builder<'_> {
         let origin = tree.get(owner).geo.content_box();
         if next == 0 {
             for l in &content.lines {
-                self.text_bottom = self.text_bottom.max(clamp_len(origin.y + l.y + l.height));
+                self.text_bottom = self.text_bottom.max(self.capped(clamp_len(origin.y + l.y + l.height)));
             }
         }
         for (k, f) in content.frags.iter().enumerate().skip(next as usize) {
@@ -262,7 +360,7 @@ impl Builder<'_> {
                     let inline = ib.and_then(|b| self.inline_decos.get(b as usize)).copied().flatten();
                     let alpha = ib.and_then(|b| self.inline_alpha.get(b as usize)).copied().unwrap_or(1.0);
                     let bottom = self.text.fragment(&mut self.list, content, origin, f, [deco, inline], alpha);
-                    self.text_bottom = self.text_bottom.max(bottom);
+                    self.text_bottom = self.text_bottom.max(self.capped(bottom));
                 }
                 FragKind::Atomic(id) => {
                     let b = tree.get(id);
@@ -480,10 +578,51 @@ fn extent(tree: &BoxTree, root: BoxId, list: &DisplayList, text_bottom: f32) -> 
     let bb = g.border_box();
     let width = clamp_len(g.margin[3] + bb.width + g.margin[1]).max(0.0);
     let mut bottom = clamp_len(bb.y + bb.height + g.margin[2]).max(clamp_len(text_bottom));
+    // What is cut off by a clip does not count.
+    let mut caps: Vec<f32> = Vec::new();
     for item in &list.items {
-        if let Item::Rect { rect, .. } | Item::Border { rect, .. } = item {
-            bottom = bottom.max(clamp_len(rect.y + rect.height));
+        match item {
+            Item::PushClip { rect, .. } => {
+                let cap = clamp_len(rect.y + rect.height);
+                caps.push(caps.last().map_or(cap, |c| c.min(cap)));
+            }
+            Item::PopClip => {
+                caps.pop();
+            }
+            Item::Rect { rect, .. } | Item::Border { rect, .. } => {
+                let b = clamp_len(rect.y + rect.height);
+                bottom = bottom.max(caps.last().map_or(b, |c| b.min(*c)));
+            }
+            _ => {}
         }
     }
     Rect { x: 0.0, y: 0.0, width, height: bottom.max(0.0) }
+}
+
+/// Per box: the box it is in; `None` for the root and for boxes that are in none (a marker belongs to its list item).
+fn parents(tree: &BoxTree) -> Vec<Option<BoxId>> {
+    let mut out = vec![None; tree.boxes.len()];
+    for (i, b) in tree.boxes.iter().enumerate() {
+        let id = BoxId(i as u32);
+        let mut kids: Vec<BoxId> = Vec::new();
+        match &b.children {
+            Children::Empty => {}
+            Children::Blocks(list) => kids.extend(list),
+            Children::Inline(c) => {
+                if let Some(ifc) = tree.inlines.get(*c as usize) {
+                    kids.extend(ifc.items.iter().filter_map(|item| match item.kind {
+                        ItemKind::Atomic(k) | ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(k),
+                        _ => None,
+                    }));
+                }
+            }
+        }
+        kids.extend(b.marker);
+        for k in kids {
+            if let Some(slot) = out.get_mut(k.0 as usize) {
+                *slot = Some(id);
+            }
+        }
+    }
+    out
 }

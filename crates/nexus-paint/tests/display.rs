@@ -405,3 +405,80 @@ fn floats_are_painted_over_block_backgrounds_and_under_text() {
     assert!(pos(&d, "#0000ffff") < pos(&d, "#ff0000ff"), "{d:#?}");
     assert!(pos(&d, "#ff0000ff") < pos(&d, "text"), "{d:#?}");
 }
+
+#[test]
+fn overflow_hidden_clips_its_descendants_at_the_padding_box() {
+    let d = lines(
+        "<div style=\"overflow:hidden;width:50px;height:20px;border:2px solid #000;background:#00f\">\
+         <div style=\"height:100px;background:#f00\"></div></div><div style=\"height:5px;background:#0f0\"></div>",
+    );
+    // The border box is painted outside the clip; the child inside it.
+    assert!(!in_clip(&d, "#0000ffff"), "{d:#?}");
+    assert!(in_clip(&d, "#ff0000ff"), "{d:#?}");
+    assert!(d.iter().any(|l| l.starts_with("clip 2,2 50x20")), "{d:#?}");
+    assert!(!in_clip(&d, "#00ff00ff"), "the sibling is not clipped: {d:#?}");
+}
+
+#[test]
+fn visible_overflow_and_the_root_do_not_clip() {
+    let d = lines("<div style=\"height:20px\"><div style=\"height:100px;background:#f00\"></div></div>");
+    assert!(!d.iter().any(|l| l.starts_with("clip")), "{d:#?}");
+    let d = lines("<style>html,body{overflow:hidden}</style><div style=\"height:100px;background:#f00\"></div>");
+    assert!(!d.iter().any(|l| l.starts_with("clip")), "the viewport takes it: {d:#?}");
+}
+
+#[test]
+fn clipped_content_does_not_extend_the_page() {
+    // A 38 px header with a 352 px menu in it (as on tagesschau.de).
+    let (list, _) = build(
+        "<div style=\"overflow:hidden;height:38px\"><div style=\"height:352px;background:#f00\"></div></div>",
+        800.0,
+        600.0,
+    );
+    assert_eq!(list.extent.height, 38.0);
+}
+
+/// Whether the first line with `needle` is inside a clip group.
+fn in_clip(lines: &[String], needle: &str) -> bool {
+    let mut depth = 0;
+    for l in lines {
+        if l.starts_with("clip ") {
+            depth += 1;
+        } else if l == "endclip" {
+            depth -= 1;
+        } else if l.contains(needle) {
+            return depth > 0;
+        }
+    }
+    panic!("no {needle:?} in {lines:#?}");
+}
+
+#[test]
+fn positioned_descendants_are_cut_by_the_boxes_that_contain_them() {
+    // Contained by the clipping box: cut. Contained by the page (no positioned ancestor) or the viewport: not cut.
+    let d = lines(
+        "<div style=\"position:relative;overflow:hidden;width:50px;height:20px\">\
+         <div style=\"position:absolute;top:0;left:0;width:200px;height:200px;background:#f00\"></div></div>",
+    );
+    assert!(in_clip(&d, "#ff0000ff"), "{d:#?}");
+    let d = lines(
+        "<div style=\"overflow:hidden;width:50px;height:20px\">\
+         <div style=\"position:absolute;top:0;left:0;width:200px;height:200px;background:#f00\"></div></div>",
+    );
+    assert!(!in_clip(&d, "#ff0000ff"), "an outside containing block: {d:#?}");
+    // A fixed box is an overlay of its own, not cut by anything around it.
+    let (list, fonts) = build(
+        "<div style=\"overflow:hidden;width:50px;height:20px\">\
+         <div style=\"position:fixed;top:0;left:0;width:200px;height:200px;background:#f00\"></div></div>",
+        800.0,
+        600.0,
+    );
+    let dump = list.overlays[0].list.dump(&fonts);
+    assert!(dump.contains("#ff0000ff") && !dump.contains("clip"), "{dump}");
+}
+
+#[test]
+fn rounded_overflow_clips_with_the_inner_radii() {
+    let d = lines("<div style=\"overflow:hidden;width:40px;height:40px;border-radius:10px;border:2px solid #000\"><div style=\"height:50px;background:#f00\"></div></div>");
+    assert!(has_line(&d, "clip 2,2 40x40 r=8") || d.iter().any(|l| l.starts_with("clip 2,2 40x40 r=8")), "{d:#?}");
+}
