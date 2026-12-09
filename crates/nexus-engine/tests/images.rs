@@ -114,6 +114,32 @@ fn wanted_sizes_clamp_each_side_to_the_image() {
 }
 
 #[test]
+fn wanted_sizes_in_a_range_only_for_images_painted_there() {
+    let mut p = page(
+        r#"<img src=a.png width=100 height=100 style="display:block">
+        <div style="height:2000px"></div>
+        <div style="width:50px;height:50px;background:url(b.png)"></div>"#,
+    );
+    p.image_requests(0.0);
+    p.image_requests(1800.0);
+    for key in ["https://h/a.png", "https://h/b.png"] {
+        p.image_probed(key, Probe::Ready { width: 400, height: 400 });
+    }
+    p.paint(&test_fonts());
+    let (a, b): (std::sync::Arc<str>, std::sync::Arc<str>) = ("https://h/a.png".into(), "https://h/b.png".into());
+    assert_eq!(p.wanted_sizes(1.0), [(a.clone(), 100, 100), (b.clone(), 400, 400)]);
+    assert_eq!(p.wanted_sizes_in(1.0, 0.0, 1200.0), [(a.clone(), 100, 100)]);
+    assert_eq!(p.wanted_sizes_in(1.0, 1500.0, 2700.0), [(b.clone(), 400, 400)]);
+    // The range is half open: a box ending at `top` or starting at `bottom` is outside.
+    let a_bottom = 8.0 + 100.0;
+    assert!(p.wanted_sizes_in(1.0, a_bottom, 1000.0).is_empty());
+    assert_eq!(p.wanted_sizes_in(1.0, a_bottom - 1.0, 1000.0), [(a, 100, 100)]);
+    assert!(p.wanted_sizes_in(1.0, 2200.0, 3000.0).is_empty());
+    // A range that is not finite counts as unbounded on that side.
+    assert_eq!(p.wanted_sizes_in(1.0, f32::NAN, f32::NAN).len(), 2);
+}
+
+#[test]
 fn wanted_sizes_only_for_ready_images() {
     let mut p = page(r#"<div style="width:40px;height:40px;background:url(a.png)"></div>"#);
     p.image_requests(0.0);

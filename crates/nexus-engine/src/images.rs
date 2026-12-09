@@ -323,17 +323,29 @@ impl PageImages {
         }
     }
 
-    /// See [`crate::Page::wanted_sizes`]; sorted by key.
-    pub(crate) fn wanted(&self, display: Option<&DisplayList>, scale: f32) -> Vec<(Arc<str>, u32, u32)> {
+    /// See [`crate::Page::wanted_sizes_in`]; sorted by key.
+    pub(crate) fn wanted(
+        &self,
+        display: Option<&DisplayList>,
+        scale: f32,
+        top: f32,
+        bottom: f32,
+    ) -> Vec<(Arc<str>, u32, u32)> {
         let Some(display) = display else { return Vec::new() };
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let top = if top.is_finite() { top } else { f32::NEG_INFINITY };
+        let bottom = if bottom.is_finite() { bottom } else { f32::INFINITY };
         let device = |v: f32| {
             let d = (v * scale).ceil();
             if d.is_finite() && d > 0.0 { d.min(u32::MAX as f32) as u32 } else { 0 }
         };
         let mut wanted: HashMap<&Arc<str>, (u32, u32, u32, u32)> = HashMap::new();
         for item in &display.items {
-            let Item::Image { key, tile, .. } = item else { continue };
+            let Item::Image { key, tile, clip, .. } = item else { continue };
+            // The painted area is the clip (never empty in a list).
+            if clip.y >= bottom || clip.y + clip.height <= top {
+                continue;
+            }
             let Some((key, &State::Ready { width, height })) = self.entries.get_key_value(&**key) else { continue };
             let (w, h) = (device(tile.width), device(tile.height));
             if width == 0 || height == 0 || w == 0 || h == 0 {

@@ -253,7 +253,14 @@ impl Page {
     /// Device size each key is painted at in the current display list (largest use; each side never above the
     /// image's; then capped to `MAX_BITMAP` keeping that ratio), for ready images only, sorted by key.
     pub fn wanted_sizes(&self, scale: f32) -> Vec<(Arc<str>, u32, u32)> {
-        self.images.wanted(self.display.as_ref(), scale)
+        self.wanted_sizes_in(scale, f32::NEG_INFINITY, f32::INFINITY)
+    }
+
+    /// [`Page::wanted_sizes`] counting only the images whose painted area meets the document rows from `top` to
+    /// `bottom` (CSS px, `bottom` excluded); a side that is not finite is unbounded. The window passes the lazy
+    /// range (scroll position to two viewport heights below it), so the bitmaps it keeps stay within its budget.
+    pub fn wanted_sizes_in(&self, scale: f32, top: f32, bottom: f32) -> Vec<(Arc<str>, u32, u32)> {
+        self.images.wanted(self.display.as_ref(), scale, top, bottom)
     }
 
     pub fn image_stats(&self) -> ImageStats {

@@ -249,21 +249,37 @@ fn apply_pending(shown: &mut Shown, pending: &mut Update, device: Device, fonts:
     shown.scroll.set_extent(shown.page.content_height(), device.height);
 }
 
-/// The decodes to ask for from `wanted` (see [`Page::wanted_sizes`]): keys without a bitmap in `bitmaps` or with
+/// The decodes to ask for from `wanted` (see [`Page::wanted_sizes_in`]): keys without a bitmap in `bitmaps` or with
 /// one smaller than wanted on either side, unless a decode at that size is already on its way (`decoding`, which
-/// gets the new ones).
+/// gets the new ones). Stops before the wanted bitmaps (cached, on their way and new) would need more than `budget`
+/// bytes, the budget of `bitmaps`: else each arrival would evict another wanted one, decoded again next frame.
 fn decodes_wanted(
     wanted: Vec<(Arc<str>, u32, u32)>,
     bitmaps: &DecodedCache,
     decoding: &mut HashMap<Arc<str>, (u32, u32)>,
+    budget: usize,
 ) -> Vec<(Arc<str>, u32, u32)> {
-    let mut out = Vec::new();
+    let bytes = |w: u32, h: u32| w as u64 * h as u64 * 4;
+    let enough = |key: &str, w: u32, h: u32| bitmaps.size_of(key).is_some_and(|(bw, bh)| bw >= w && bh >= h);
+    let mut used: u64 = 0;
+    let mut todo = Vec::new();
     for (key, w, h) in wanted {
-        let enough = bitmaps.size_of(&key).is_some_and(|(bw, bh)| bw >= w && bh >= h);
-        if !enough && decoding.get(&key) != Some(&(w, h)) {
-            decoding.insert(key.clone(), (w, h));
-            out.push((key, w, h));
+        if let Some((bw, bh)) = bitmaps.size_of(&key).filter(|_| enough(&key, w, h)) {
+            used += bytes(bw, bh);
+        } else if decoding.get(&key) == Some(&(w, h)) {
+            used += bytes(w, h);
+        } else {
+            todo.push((key, w, h));
         }
+    }
+    let mut out = Vec::new();
+    for (key, w, h) in todo {
+        used += bytes(w, h);
+        if used > budget as u64 {
+            break;
+        }
+        decoding.insert(key.clone(), (w, h));
+        out.push((key, w, h));
     }
     out
 }
@@ -274,10 +290,9 @@ impl App {
         // never calls the service). The mutex makes the proxy `Sync` on every platform.
         let to_window = Mutex::new(proxy.clone());
         let notify = move |event: ImageEvent| {
-            if let Ok(proxy) = to_window.lock() {
-                // A closed event loop wants no images any more.
-                let _ = proxy.send_event(UserEvent::Image(event));
-            }
+            let proxy = to_window.lock().unwrap_or_else(|e| e.into_inner());
+            // A closed event loop wants no images any more.
+            let _ = proxy.send_event(UserEvent::Image(event));
         };
         App {
             start,
@@ -428,8 +443,10 @@ impl App {
         apply_pending(s, &mut self.pending, self.device, &mut self.fonts);
         self.request_images();
         let Some(s) = &self.shown else { return };
-        let wanted = s.page.wanted_sizes(self.device.scale);
-        for (key, width, height) in decodes_wanted(wanted, &self.bitmaps, &mut self.decoding) {
+        // Only the images near the view (the lazy range): all of a long page might not fit the cache.
+        let (top, view) = (s.scroll.y(), self.device.height);
+        let wanted = s.page.wanted_sizes_in(self.device.scale, top, top + 2.0 * view);
+        for (key, width, height) in decodes_wanted(wanted, &self.bitmaps, &mut self.decoding, DECODED_BUDGET) {
             self.images.decode(s.generation, key, width, height);
         }
         if relayout {
@@ -1070,20 +1087,44 @@ mod tests {
         let mut bitmaps = DecodedCache::new(DECODED_BUDGET);
         let mut decoding = HashMap::new();
         let wanted = |w| vec![(Arc::<str>::from(A), w, 20), (Arc::<str>::from(B), 10, 10)];
-        let asked = decodes_wanted(wanted(20), &bitmaps, &mut decoding);
+        let asked = decodes_wanted(wanted(20), &bitmaps, &mut decoding, DECODED_BUDGET);
         assert_eq!(asked, wanted(20));
         // On their way: not asked again.
-        assert!(decodes_wanted(wanted(20), &bitmaps, &mut decoding).is_empty());
+        assert!(decodes_wanted(wanted(20), &bitmaps, &mut decoding, DECODED_BUDGET).is_empty());
         // A new size while on the way is asked for.
-        assert_eq!(decodes_wanted(wanted(30), &bitmaps, &mut decoding), vec![(Arc::from(A), 30, 20)]);
+        assert_eq!(decodes_wanted(wanted(30), &bitmaps, &mut decoding, DECODED_BUDGET), vec![(Arc::from(A), 30, 20)]);
         decoding.clear();
         for event in [decoded(2, A, 30, 20), decoded(2, B, 10, 10)] {
             let ImageEvent::Decoded { key, bitmap, .. } = event else { unreachable!() };
             bitmaps.insert(key, bitmap);
         }
         // Large enough (also larger than needed): nothing to do; too small: decoded again.
-        assert!(decodes_wanted(wanted(20), &bitmaps, &mut decoding).is_empty());
-        assert!(decodes_wanted(wanted(30), &bitmaps, &mut decoding).is_empty());
-        assert_eq!(decodes_wanted(wanted(40), &bitmaps, &mut decoding), vec![(Arc::from(A), 40, 20)]);
+        assert!(decodes_wanted(wanted(20), &bitmaps, &mut decoding, DECODED_BUDGET).is_empty());
+        assert!(decodes_wanted(wanted(30), &bitmaps, &mut decoding, DECODED_BUDGET).is_empty());
+        assert_eq!(decodes_wanted(wanted(40), &bitmaps, &mut decoding, DECODED_BUDGET), vec![(Arc::from(A), 40, 20)]);
+    }
+
+    #[test]
+    fn decodes_stop_at_the_budget_so_nothing_is_evicted_and_decoded_again() {
+        // Three wanted bitmaps of 400 bytes each; the cache holds 1000 bytes.
+        let budget = 1000;
+        let mut bitmaps = DecodedCache::new(budget);
+        let mut decoding = HashMap::new();
+        let wanted = || [A, B, C].map(|k| (Arc::<str>::from(k), 10, 10)).to_vec();
+        let asked = decodes_wanted(wanted(), &bitmaps, &mut decoding, budget);
+        assert_eq!(asked, wanted()[..2]);
+        // The ones on their way count too: nothing more while they decode.
+        assert!(decodes_wanted(wanted(), &bitmaps, &mut decoding, budget).is_empty());
+        for (key, w, h) in asked {
+            let ImageEvent::Decoded { key, bitmap, .. } = decoded(2, &key, w, h) else { unreachable!() };
+            decoding.remove(&key);
+            bitmaps.insert(key, bitmap);
+        }
+        // Both stay cached and the next round asks for nothing: no evict / decode again loop.
+        assert!(decodes_wanted(wanted(), &bitmaps, &mut decoding, budget).is_empty());
+        assert_eq!((bitmaps.size_of(A), bitmaps.size_of(B)), (Some((10, 10)), Some((10, 10))));
+        // Scrolled on: A is out of range, so C fits.
+        let later = vec![(Arc::<str>::from(B), 10, 10), (Arc::<str>::from(C), 10, 10)];
+        assert_eq!(decodes_wanted(later, &bitmaps, &mut decoding, budget), vec![(Arc::from(C), 10, 10)]);
     }
 }
