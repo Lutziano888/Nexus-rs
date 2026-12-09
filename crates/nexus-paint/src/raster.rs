@@ -79,7 +79,7 @@ pub(crate) fn render_range(
     let s = scale as f64;
     // The band in px, one px wider each way than the device rows.
     let band = (top as f64 / s - 1.0, (top as f64 + target.height() as f64) / s + 1.0);
-    let mut sf = Surfaces { base: target, layers: Vec::new(), pool: Vec::new(), groups: Vec::new(), mul: 1.0 };
+    let mut sf = Surfaces { base: target, layers: Vec::new(), pool: Vec::new(), groups: Vec::new(), clips: Vec::new(), mul: 1.0 };
     let mut r = Raster { top, scale, scratch: Scratch::default(), cmds: Vec::new(), cols: Vec::new() };
     let n = range.end.min(list.items.len());
     let mut i = range.start;
@@ -122,9 +122,13 @@ pub(crate) fn render_range(
                         [edge(bx), edge(by) - top as i64, edge(bx1), edge(by1) - top as i64]
                     });
                     let fits = inner.is_some_and(|b| dev[0] <= b[0] && dev[1] <= b[1] && dev[2] >= b[2] && dev[3] >= b[3]);
-                    if is_square(&corners) && fits {
+                    // Inside a clip that is already cut to less: nothing more to cut.
+                    let covered = sf.clips.last().is_some_and(|c| dev[0] <= c[0] && dev[1] <= c[1] && dev[2] >= c[2] && dev[3] >= c[3]);
+                    if is_square(&corners) && (fits || covered) {
                         // Nothing sticks out: no clip needed.
                         sf.groups.push(Group::Mul(sf.mul));
+                    } else if is_square(&corners) {
+                        sf.push_strips(group, dev);
                     } else {
                         sf.push_clip(group, dev, corners);
                         stats.max_layers = stats.max_layers.max(sf.layers.len() as u32);
@@ -196,6 +200,9 @@ enum Group {
     /// A layer of a clip: composite the pixels in `rect` that are inside `clip` (x0, y0, x1, y1, rounded by
     /// `corners`: top left, top right, bottom right, bottom left, device px) at the end; the rest is dropped.
     Clip { rect: [i64; 4], clip: [i64; 4], corners: [[f64; 2]; 4] },
+    /// A square clip: the content was painted straight onto the target; these pixels outside the clip (rectangle x0, y0,
+    /// x1, y1 and its rows of RGBA bytes) are put back at the end.
+    Strips(Vec<([i64; 4], Vec<u8>)>),
     /// No layer: the multiplier of the colors before the group.
     Mul(f32),
 }
@@ -207,6 +214,8 @@ struct Surfaces<'a, 'b> {
     /// Layers not in use, to be reused.
     pool: Vec<Pixmap>,
     groups: Vec<Group>,
+    /// The device rectangles the clip layers in use cut to, each inside the one before (outermost first).
+    clips: Vec<[i64; 4]>,
     /// Product of the alphas of the active groups that have no layer.
     mul: f32,
 }
@@ -248,6 +257,37 @@ impl Surfaces<'_, '_> {
         }
     }
 
+    /// Starts a square clip group without a layer: saves what is outside `clip` in `rect` so that `pop` can put it back
+    /// after the content has been painted onto the target.
+    fn push_strips(&mut self, rect: [i64; 4], clip: [i64; 4]) {
+        let (w, h) = (self.base.width() as i64, self.base.height() as i64);
+        let r = [rect[0].clamp(0, w), rect[1].clamp(0, h), rect[2].clamp(0, w), rect[3].clamp(0, h)];
+        let c = [clip[0].clamp(r[0], r[2]), clip[1].clamp(r[1], r[3]), clip[2].clamp(r[0], r[2]), clip[3].clamp(r[1], r[3])];
+        let mut parts: Vec<[i64; 4]> = Vec::new();
+        if c[2] <= c[0] || c[3] <= c[1] {
+            parts.push(r);
+        } else {
+            parts.extend([[r[0], r[1], r[2], c[1]], [r[0], c[3], r[2], r[3]], [r[0], c[1], c[0], c[3]], [c[2], c[1], r[2], c[3]]]);
+        }
+        let mut data = self.target();
+        let stride = w as usize * 4;
+        let saved = parts
+            .into_iter()
+            .filter(|p| p[2] > p[0] && p[3] > p[1])
+            .map(|p| {
+                let mut bytes = Vec::with_capacity(((p[2] - p[0]) * (p[3] - p[1])) as usize * 4);
+                for y in p[1]..p[3] {
+                    let row = y as usize * stride;
+                    bytes.extend_from_slice(&data.data_mut()[row + p[0] as usize * 4..row + p[2] as usize * 4]);
+                }
+                (p, bytes)
+            })
+            .collect();
+        self.groups.push(Group::Strips(saved));
+        let inner = self.clips.last().map_or(clip, |c| [c[0].max(clip[0]), c[1].max(clip[1]), c[2].min(clip[2]), c[3].min(clip[3])]);
+        self.clips.push(inner);
+    }
+
     /// Starts a clip group: what is painted until its `pop` is kept only inside `clip`. Without a free layer the
     /// content is painted unclipped.
     fn push_clip(&mut self, rect: [i64; 4], clip: [i64; 4], corners: [[f64; 2]; 4]) {
@@ -260,6 +300,8 @@ impl Surfaces<'_, '_> {
             Some(l) => {
                 self.layers.push(l);
                 self.groups.push(Group::Clip { rect, clip, corners });
+                let inner = self.clips.last().map_or(clip, |c| [c[0].max(clip[0]), c[1].max(clip[1]), c[2].min(clip[2]), c[3].min(clip[3])]);
+                self.clips.push(inner);
             }
             None => self.groups.push(Group::Mul(self.mul)),
         }
@@ -269,10 +311,24 @@ impl Surfaces<'_, '_> {
     fn pop(&mut self) {
         match self.groups.pop() {
             Some(Group::Mul(m)) => self.mul = m,
+            Some(Group::Strips(saved)) => {
+                self.clips.pop();
+                let mut target = self.target();
+                let stride = target.width() as usize * 4;
+                let data = target.data_mut();
+                for (p, bytes) in saved {
+                    let row_len = (p[2] - p[0]) as usize * 4;
+                    for (k, y) in (p[1]..p[3]).enumerate() {
+                        let at = y as usize * stride + p[0] as usize * 4;
+                        data[at..at + row_len].copy_from_slice(&bytes[k * row_len..(k + 1) * row_len]);
+                    }
+                }
+            }
             Some(Group::Clip { rect, clip, corners }) => {
                 let Some(mut layer) = self.layers.pop() else { return };
                 composite_clip(&mut self.target(), &mut layer, rect, clip, &corners);
                 self.pool.push(layer);
+                self.clips.pop();
             }
             Some(Group::Layer { alpha, rect }) => {
                 let Some(mut layer) = self.layers.pop() else { return };

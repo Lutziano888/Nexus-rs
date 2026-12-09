@@ -38,3 +38,16 @@ absolut positionierte Kinder in der Flex-Kette (sie stehen an der statischen Pos
 ## 4. Plan (alles Sonnet, kein Subagent)
 1. CSS-Eigenschaften und Kurzformen. 2. `flex.rs` Layout (+ `content_sizes`). 3. Tests, Probe, Korpus-Sichtung.
 4. Statusabschnitt hier.
+
+## 5. Umsetzungsstand (Cloud, 2026-12-09)
+Fertig: CSS-Eigenschaften und Kurzformen (`flex`, `flex-flow`, `gap`), `flex.rs` (Zeilen/Spalten, Wrap, Grow/Shrink/Basis mit
+Einfrieren, `justify-content`, `align-items/-self/-content`, `gap`, `order`, `auto`-Ränder, Rückwärtsrichtungen, Min-/Max-Größen,
+automatisches Minimum = Min-Content), Min-/Max-Content der Container, Blockifizieren der Kinder (`build.rs`), Tests
+(`crates/nexus-layout/tests/flex.rs`, 17), Probe-Ids `flex-*` in `corpus/probe/flow.html`. `cargo test --workspace --no-fail-fast`:
+nur der bekannte Linux-Fehlschlag. Cloud-Sichtung: tagesschau-Menü waagerecht, Wikipedia-Kopf (Logo, Suche, Nutzerlinks) in einer Zeile.
+
+Nicht umgesetzt (siehe §2): Grundlinien-Ausrichtung (gilt als Anfang), `wrap-reverse`-Spiegelung der Zeilen, `min-height: auto` in
+Spalten, Floats/absolute Kinder als Items, `visibility: collapse`. Dazu kam in M7b/M8 nebenbei: quadratische `overflow`-Schnitte ohne
+Ebene (Streifen sichern/zurücksetzen) und `text-overflow: ellipsis` (einzeilig, `nowrap`).
+Messung (Linux, Release, `--bench-scroll median_ms`): news 1,8 · wikipedia 2,5 · mdn 1,5; `first_paint_ms` news 99, wikipedia 93, mdn 73.
+Abnahme auf Windows steht aus (`paint.ps1`, `compare.ps1` mit 14 neuen Ids, `shoot.ps1`, Fenster).

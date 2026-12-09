@@ -107,6 +107,12 @@ c</pre></div>
 <div class=case><table style="border-collapse: collapse"><tr><td id=tbl-col1 style="border: 1px solid; padding: 2px">a</td><td id=tbl-col2 style="border: 1px solid; padding: 2px">b</td></tr></table></div>
 <div class=case><div id=clip-box style="overflow: hidden; height: 20px"><div style="height: 100px"></div></div></div>
 
+<!-- Flexbox (M8): a row with grow, a wrapping row, a column and justify-content -->
+<div class=case><div style="display: flex; width: 400px"><div id=flex-a style="flex: 1; height: 20px"></div><div id=flex-b style="flex: 2; height: 20px"></div><div id=flex-c style="width: 100px; height: 20px"></div></div></div>
+<div class=case><div style="display: flex; width: 300px; flex-wrap: wrap; gap: 10px"><div id=flex-w1 style="width: 140px; height: 20px"></div><div id=flex-w2 style="width: 140px; height: 20px"></div><div id=flex-w3 style="width: 140px; height: 20px"></div></div></div>
+<div class=case><div style="display: flex; flex-direction: column; height: 100px; width: 200px"><div id=flex-col1 style="height: 20px"></div><div id=flex-col2 style="flex: 1"></div></div></div>
+<div class=case><div style="display: flex; width: 300px; justify-content: space-between; align-items: center; height: 60px"><div id=flex-j1 style="width: 50px; height: 20px"></div><div id=flex-j2 style="width: 50px; height: 40px"></div></div></div>
+
 <!-- Chrome writes "id x y width height" of every element with an id here; Nexus runs no
      scripts, so it stays empty there. -->
 <pre id=out></pre>
