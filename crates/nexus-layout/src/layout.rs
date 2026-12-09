@@ -24,7 +24,7 @@ pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
     let cell = Mutex::new(tree);
     let run = |cell: &Mutex<&mut BoxTree>| {
         let mut tree = cell.lock().unwrap_or_else(PoisonError::into_inner);
-        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0) }
+        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0), forced_width: None }
             .run();
     };
     std::thread::scope(|s| {
@@ -56,6 +56,8 @@ pub(crate) struct Layouter<'t> {
     /// Where the parent expects the border box of the box about to be laid out to start (same coordinates); only
     /// read for boxes in normal flow.
     pub(crate) origin: (f32, f32),
+    /// The border box width the next box laid out gets whatever its `width` says (table cells).
+    pub(crate) forced_width: Option<f32>,
 }
 
 impl Layouter<'_> {

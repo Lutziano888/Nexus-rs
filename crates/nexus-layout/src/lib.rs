@@ -10,6 +10,7 @@ mod layer;
 mod layout;
 mod marker;
 mod position;
+mod table;
 mod text;
 mod tree;
 

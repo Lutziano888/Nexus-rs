@@ -97,6 +97,8 @@ keywords!(BorderStyle {
     Inset = "inset",
     Outset = "outset"
 });
+keywords!(BorderCollapse { Separate = "separate", Collapse = "collapse" });
+keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
 keywords!(ListStyleType {
     None = "none",
@@ -282,6 +284,9 @@ longhands! {
     LineHeight: "line-height", LineHeight, inherited = true, parse_line_height;
     TextAlign: "text-align", TextAlign, inherited = true, TextAlign::parse;
     TextIndent: "text-indent", LengthPercentage, inherited = true, parse_lp_any;
+    BorderCollapse: "border-collapse", BorderCollapse, inherited = true, BorderCollapse::parse;
+    BorderSpacing: "border-spacing", [Length; 2], inherited = true, parse_border_spacing;
+    TableLayout: "table-layout", TableLayout, inherited = false, TableLayout::parse;
     TextTransform: "text-transform", TextTransform, inherited = true, TextTransform::parse;
     WhiteSpace: "white-space", WhiteSpace, inherited = true, WhiteSpace::parse;
     LetterSpacing: "letter-spacing", Option<Length>, inherited = true, parse_spacing;
@@ -571,6 +576,13 @@ fn parse_border_width<'i>(input: &mut Parser<'i>) -> Result<Length, PErr> {
         return Err(err(input));
     }
     Ok(l)
+}
+
+/// `border-spacing`: one or two non-negative lengths (horizontal, then vertical).
+fn parse_border_spacing<'i>(input: &mut Parser<'i>) -> Result<[Length; 2], PErr> {
+    let h = parse_length(input)?;
+    let v = input.try_parse(parse_length).unwrap_or_else(|_| h.clone());
+    Ok([h, v])
 }
 
 fn parse_spacing<'i>(input: &mut Parser<'i>) -> Result<Option<Length>, PErr> {

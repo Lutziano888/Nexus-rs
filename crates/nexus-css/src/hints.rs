@@ -232,9 +232,29 @@ fn border_widths(width: f32, style: BorderStyle, out: &mut Vec<P>) {
     out.extend([P::BorderTopStyle(style), P::BorderRightStyle(style), P::BorderBottomStyle(style), P::BorderLeftStyle(style)]);
 }
 
+/// The hints a table gives its cells: `cellpadding` and, with a `border`, a border of 1px (HTML §15.3.8).
+fn cell_hints_from_table(doc: &Document, el: NodeId, out: &mut Vec<P>) {
+    let table = std::iter::successors(doc.parent_element(el), |&n| doc.parent_element(n))
+        .take(4)
+        .find(|&n| doc.local_name(n) == Some("table"));
+    let Some(table) = table else { return };
+    if let Some(v) = doc.attr(table, "cellpadding").and_then(parse_non_negative) {
+        let p = || LengthPercentage::Length(Length::Px(v));
+        out.extend([P::PaddingTop(p()), P::PaddingRight(p()), P::PaddingBottom(p()), P::PaddingLeft(p())]);
+    }
+    if let Some(v) = doc.attr(table, "border") {
+        if parse_non_negative(v).unwrap_or(1.0) > 0.0 {
+            border_widths(1.0, BorderStyle::Inset, out);
+        }
+    }
+}
+
 /// Appends the presentational hints of element `el` to `out`.
 pub(crate) fn presentational_hints(doc: &Document, el: NodeId, out: &mut Vec<P>) {
     let Some(data) = doc.element(el) else { return };
+    if matches!(&*data.name.local, "td" | "th") {
+        cell_hints_from_table(doc, el, out);
+    }
     if data.attrs.is_empty() {
         return;
     }
@@ -316,6 +336,9 @@ pub(crate) fn presentational_hints(doc: &Document, el: NodeId, out: &mut Vec<P>)
         }
         "table" => {
             dimensions(attr("width"), attr("height"), true, out);
+            if let Some(v) = attr("cellspacing").and_then(parse_non_negative) {
+                out.push(P::BorderSpacing([Length::Px(v), Length::Px(v)]));
+            }
             if let Some(v) = attr("align") {
                 let v = v.trim();
                 if v.eq_ignore_ascii_case("center") {

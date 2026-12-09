@@ -175,6 +175,8 @@ impl Layouter<'_> {
     /// shrink to fit too, M3 has no table layout). A positioned box is the containing block of
     /// its out-of-flow descendants while its children are laid out.
     pub(crate) fn layout_box(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
+        let forced = self.forced_width.take();
+        self.collapse_borders(id);
         let b = self.tree.get(id);
         let style = b.style.clone();
         let replaced = matches!(b.kind, BoxKind::Replaced { .. }).then(|| self.replaced_size(id, Some(cb_w), cb_h));
@@ -188,7 +190,10 @@ impl Layouter<'_> {
 
         let mut width = match replaced {
             Some((w, _)) => Some(w),
-            None => size(r.width, Some(cb_w)).map(|w| content(w, h_edges)),
+            None => match forced {
+                Some(fw) => Some((fw - h_edges).max(0.0)),
+                None => size(r.width, Some(cb_w)).map(|w| content(w, h_edges)),
+            },
         };
         let min_w = size(r.min_width, Some(cb_w)).map_or(0.0, |w| content(w, h_edges));
         let max_w = max_size(r.max_width, Some(cb_w)).map(|w| content(w, h_edges));
@@ -248,6 +253,7 @@ impl Layouter<'_> {
             let ph = definite.map(|h| clamp_len(h + e.padding[0] + e.padding[2]));
             self.cbs.push((pw, ph, transformed));
         }
+        let is_table = self.is_table(id);
         let children = std::mem::replace(&mut self.tree.get_mut(id).children, Children::Empty);
         let placed = match &children {
             Children::Empty => Placed::default(),
@@ -257,6 +263,12 @@ impl Layouter<'_> {
                 let height = self.layout_inline(*i, id, w, if anonymous { cb_h } else { definite });
                 let content = !self.tree.inlines[*i as usize].lines.is_empty();
                 Placed { cursor: height, content, ..Placed::default() }
+            }
+            Children::Blocks(list) if is_table => {
+                // The grid is read from the tree: put the children back while the table is laid out.
+                self.tree.get_mut(id).children = Children::Blocks(list.clone());
+                let height = self.layout_table(id, w);
+                Placed { cursor: height, content: true, ..Placed::default() }
             }
             Children::Blocks(list) => self.layout_children(list, w, definite, collapse_top),
         };

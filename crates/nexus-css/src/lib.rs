@@ -19,10 +19,10 @@ pub use computed::{
 pub use declarations::{parse_declaration_block, Declaration, DeclarationBlock};
 pub use hints::parse_legacy_color;
 pub use properties::{
-    text_decoration, BgPos, BgSize, BorderStyle, BoxSizing, Clear, Content, ContentItem, CssWideKeyword, Display, Float, FontFamily,
+    text_decoration, BgPos, BgSize, BorderCollapse, BorderStyle, BoxSizing, Clear, Content, ContentItem, CssWideKeyword, Display, Float, FontFamily,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,
     ObjectFit, Overflow, Position, PropertyDeclaration, ShorthandId, Size, TextAlign, TextTransform, UnparsedValue, VerticalAlign,
-    Visibility, WhiteSpace, ZIndex,
+    TableLayout, Visibility, WhiteSpace, ZIndex,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};
 pub use selectors::{matches, matches_in, parse_selector_list, MatchContext, PseudoElement, RuleKey, Selector, SelectorList};

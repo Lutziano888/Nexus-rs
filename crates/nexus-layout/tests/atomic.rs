@@ -192,9 +192,10 @@ fn out_of_flow_static_position_in_line() {
 #[test]
 fn tables_shrink_to_fit() {
     let l = lay("<table id=t><tr><td>ab</td></tr></table>");
-    assert_eq!(size(&l, "t"), (22.0, 12.0));
+    // The cell (20 px of text and 1 px padding) and the 2 px `border-spacing` around it.
+    assert_eq!(size(&l, "t"), (26.0, 16.0));
     let l = lay("<table id=t style=\"margin:0 auto\"><tr><td>ab</td></tr></table>");
-    assert_eq!(rect(&l, "t").0, 389.0);
+    assert_eq!(rect(&l, "t").0, 387.0);
 }
 
 #[test]

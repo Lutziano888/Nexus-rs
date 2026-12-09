@@ -459,8 +459,14 @@ impl<'a> Builder<'a, '_> {
     fn new_box(&mut self, source: Source, kind: BoxKind, level: Level, style: ComputedStyle) -> BoxId {
         let id = BoxId(self.tree.boxes.len() as u32);
         let children = Children::Empty;
-        self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default(), anchor: None });
+        self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default(), anchor: None, span: (1, 1) });
         if let Source::Element(n) = source {
+            if self.tree.boxes[id.0 as usize].style.reset.display == nexus_css::Display::TableCell {
+                let span = |name: &str, max: u32| {
+                    self.doc.attr(n, name).and_then(|v| v.trim().parse::<u32>().ok()).map_or(1, |v| v.min(max))
+                };
+                self.tree.boxes[id.0 as usize].span = (span("colspan", 1000).max(1), span("rowspan", 65534));
+            }
             self.tree.by_node.insert(n, id);
         }
         id

@@ -210,6 +210,11 @@ impl Layouter<'_> {
         if let Some(&sizes) = self.memo.get(&id) {
             return sizes;
         }
+        if self.is_table(id) {
+            let sizes = self.table_sizes(id);
+            self.memo.insert(id, sizes);
+            return sizes;
+        }
         let (min, max) = match &self.tree.get(id).children {
             Children::Empty => (0.0, 0.0),
             &Children::Inline(i) => self.inline_sizes(i, id),

@@ -97,6 +97,8 @@ pub struct LayoutBox {
     pub geo: Geometry,
     /// Set for a `fixed` or `sticky` box that is held against the window while the page scrolls (see [`Anchor`]).
     pub anchor: Option<Anchor>,
+    /// `colspan` and `rowspan` of a table cell (1, 1 for other boxes); `rowspan` 0 means to the last row.
+    pub span: (u32, u32),
 }
 
 /// What generated a box (or an inline box).

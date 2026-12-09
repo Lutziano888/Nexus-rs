@@ -6,8 +6,8 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 use crate::properties::{
-    BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
-    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex,
+    BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
+    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex, TableLayout,
 };
 use crate::values::{Color, Rgba, F32, LP};
 
@@ -63,6 +63,9 @@ pub struct InheritedStyle {
     pub line_height: LineHeightC,
     pub text_align: TextAlign,
     pub text_indent: LP,
+    pub border_collapse: BorderCollapse,
+    /// `border-spacing` (horizontal, vertical) in px, 0 or more.
+    pub border_spacing: [F32; 2],
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
     pub letter_spacing: F32,
@@ -106,6 +109,7 @@ pub struct ResetStyle {
     pub float: Float,
     pub clear: Clear,
     pub box_sizing: BoxSizing,
+    pub table_layout: TableLayout,
     pub width: SizeC,
     pub height: SizeC,
     pub min_width: SizeC,
@@ -162,6 +166,8 @@ impl InheritedStyle {
             line_height: LineHeightC::Normal,
             text_align: TextAlign::Start,
             text_indent: LP::ZERO,
+            border_collapse: BorderCollapse::Separate,
+            border_spacing: [F32(0.0); 2],
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
             letter_spacing: F32(0.0),
@@ -187,6 +193,7 @@ impl ResetStyle {
             float: Float::None,
             clear: Clear::None,
             box_sizing: BoxSizing::ContentBox,
+            table_layout: TableLayout::Auto,
             width: SizeC::Auto,
             height: SizeC::Auto,
             min_width: SizeC::Auto,
