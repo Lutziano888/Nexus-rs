@@ -102,3 +102,20 @@ fn page_life_cycle_events_and_runaway_timers() {
     // At most 200 timers are kept, and one call runs at most 100.
     assert!(s.run_due_timers(&mut doc, Instant::now() + Duration::from_secs(5)) <= 100);
 }
+
+#[test]
+fn key_events_scroll_and_observers() {
+    let (mut doc, mut s) = setup(
+        "document.body.addEventListener('keydown', function (e) { console.log('key', e.key, e.ctrlKey, e instanceof KeyboardEvent); e.preventDefault(); });
+         window.addEventListener('scroll', function () { console.log('scroll', scrollY); });
+         new IntersectionObserver(function (l) { console.log('io', l[0].isIntersecting, l[0].target.id); }).observe(document.getElementById('p'));
+         new MutationObserver(function () {}).observe(document.body, { childList: true });",
+    );
+    let body = doc.find_first("body");
+    let ok = s.dispatch_ex(&mut doc, body, "keydown", true, "KeyboardEvent", &[("ctrlKey", 1.0)], &[("key", "a")]);
+    assert!(!ok);
+    s.set_scroll(40.0);
+    s.dispatch(&mut doc, None, "scroll", false, "Event", &[]);
+    s.run_due_timers(&mut doc, Instant::now() + Duration::from_secs(1));
+    assert_eq!(s.console(), ["key a true true", "scroll 40", "io true p"]);
+}

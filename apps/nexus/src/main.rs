@@ -504,12 +504,16 @@ impl App {
         let Some(device) = new_viewport(self.device, size.width, size.height, scale) else { return };
         self.device = device;
         if let Some(s) = &mut self.shown {
-            if s.page.resize(&self.device, &mut self.fonts)
-                && let Some(frame) = &mut s.frame
-            {
+            let relaid = s.page.resize(&self.device, &mut self.fonts);
+            if relaid && let Some(frame) = &mut s.frame {
                 frame.invalidate();
             }
             s.scroll.set_extent(s.page.content_height(), self.device.height);
+            if relaid && let Some(j) = &mut s.js {
+                j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
+                j.dispatch(&mut s.page.doc, None, "resize", false, "Event", &[]);
+                self.after_script();
+            }
         }
     }
 
@@ -579,9 +583,18 @@ impl App {
 
     /// Scrolls with `f`; redraws only if the position changed.
     fn scroll_with(&mut self, f: impl FnOnce(&mut Scroll) -> bool) {
+        let mut moved = false;
         if let Some(s) = &mut self.shown
             && f(&mut s.scroll)
         {
+            moved = true;
+            if let Some(j) = &mut s.js {
+                j.set_scroll(s.scroll.y());
+                j.dispatch(&mut s.page.doc, None, "scroll", false, "Event", &[]);
+            }
+        }
+        if moved {
+            self.after_script();
             self.request_redraw();
             // The page moved under the mouse.
             self.update_cursor();
@@ -729,8 +742,29 @@ impl App {
         } else if self.focused {
             self.field_key(&event.logical_key, typed);
         } else {
+            if self.key_to_page(event) {
+                return;
+            }
             self.scroll_key(&event.logical_key);
         }
+    }
+
+    /// Sends keydown to the shown page's `body`; true when a handler called `preventDefault`.
+    fn key_to_page(&mut self, event: &KeyEvent) -> bool {
+        let key = match &event.logical_key {
+            Key::Character(c) => c.to_string(),
+            Key::Named(n) => format!("{n:?}"),
+            _ => return false,
+        };
+        let key = if key == "Space" { " ".to_string() } else { key };
+        let (ctrl, alt, shift) = (self.modifiers.control_key(), self.modifiers.alt_key(), self.modifiers.shift_key());
+        let Some(s) = &mut self.shown else { return false };
+        let Some(js) = &mut s.js else { return false };
+        let body = s.page.doc.find_first("body");
+        let props = [("ctrlKey", f64::from(u8::from(ctrl))), ("altKey", f64::from(u8::from(alt))), ("shiftKey", f64::from(u8::from(shift)))];
+        let ok = js.dispatch_ex(&mut s.page.doc, body, "keydown", true, "KeyboardEvent", &props, &[("key", &key), ("code", &key)]);
+        self.after_script();
+        !ok
     }
 
     /// A key press with the focus in the address field.

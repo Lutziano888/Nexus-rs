@@ -71,7 +71,7 @@ const PRELUDE: &str = r#"
   sub('KeyboardEvent', { key: '', code: '', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false });
   g.__ev = function (type, bubbles, props) {
     var e = new (g[props && props.__class || 'Event'])(type, { bubbles: bubbles, cancelable: true });
-    for (var k in props) if (k !== '__class') e[k] = props[k];
+    for (var k in props) if (k !== '__class') e[k] = /Key$/.test(k) ? !!props[k] : props[k];
     return e;
   };
   g.navigator = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Nexus/0.1', language: 'de-DE', languages: ['de-DE', 'de', 'en'], platform: 'Win32', cookieEnabled: false, onLine: true };
@@ -99,6 +99,15 @@ const PRELUDE: &str = r#"
   };
   g.scrollTo = g.scroll = g.scrollBy = function () {};
   g.devicePixelRatio = 1; g.pageYOffset = g.scrollY = 0; g.pageXOffset = g.scrollX = 0;
+  g.MutationObserver = function (cb) { this.observe = function () {}; this.disconnect = function () {}; this.takeRecords = function () { return []; }; };
+  g.IntersectionObserver = function (cb) {
+    var self = this;
+    this.observe = function (el) {
+      setTimeout(function () { cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: el.getBoundingClientRect() }], self); }, 0);
+    };
+    this.unobserve = this.disconnect = function () {}; this.takeRecords = function () { return []; };
+  };
+  g.ResizeObserver = function (cb) { this.observe = this.unobserve = this.disconnect = function () {}; };
   g.requestIdleCallback = function (f) { return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1); };
   g.cancelIdleCallback = g.clearTimeout;
   g.queueMicrotask = g.queueMicrotask || function (f) { Promise.resolve().then(f); };
@@ -360,6 +369,12 @@ impl Scripting {
     /// Sends an event of type `ty` to `target` (`None`: the window), with `props` as extra fields of the event
     /// object (`class`: the constructor, e.g. `MouseEvent`). False when a handler called `preventDefault`.
     pub fn dispatch(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)]) -> bool {
+        self.dispatch_ex(doc, target, ty, bubbles, class, props, &[])
+    }
+
+    /// [`Scripting::dispatch`] with text fields as well (e.g. `key` of a `KeyboardEvent`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_ex(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)], texts: &[(&str, &str)]) -> bool {
         let prev = crate::bridge::lend(doc);
         let result = (|| -> JsResult<bool> {
             let global = self.cx.global_object();
@@ -369,6 +384,9 @@ impl Scripting {
             p.set(js_string!("__class"), JsString::from(class), false, &mut self.cx)?;
             for (k, v) in props {
                 p.set(JsString::from(*k), *v, false, &mut self.cx)?;
+            }
+            for (k, v) in texts {
+                p.set(JsString::from(*k), JsString::from(*v), false, &mut self.cx)?;
             }
             let evt = mk.call(&JsValue::undefined(), &[JsString::from(ty).into(), bubbles.into(), p.into()], &mut self.cx)?;
             let evt = evt.as_object().ok_or_else(|| JsNativeError::typ().with_message("no event"))?;
@@ -380,6 +398,14 @@ impl Scripting {
             log(&self.cx, format!("error: {e}"));
             true
         })
+    }
+
+    /// Sets `scrollY`/`pageYOffset` (CSS px).
+    pub fn set_scroll(&mut self, y: f32) {
+        let g = self.cx.global_object();
+        for k in ["scrollY", "pageYOffset"] {
+            g.set(JsString::from(k), f64::from(y), false, &mut self.cx).ok();
+        }
     }
 
     /// Runs the timers that are due at `now`, at most 100 of them; returns how many ran.
