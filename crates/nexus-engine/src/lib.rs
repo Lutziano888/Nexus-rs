@@ -21,7 +21,7 @@ mod load;
 mod script;
 
 pub use nexus_dom::NodeId;
-pub use nexus_js::Scripting;
+pub use nexus_js::{NetReply, NetRequest, Scripting};
 mod nav;
 mod scroll;
 mod srcset;

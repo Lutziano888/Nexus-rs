@@ -43,6 +43,8 @@ const LOAD_PANIC: &str = "Beim Laden ist ein interner Fehler aufgetreten.";
 enum UserEvent {
     Loaded { generation: u64, result: Result<Loaded, LoadError> },
     Image(ImageEvent),
+    /// The answer to a script's `fetch`/`XMLHttpRequest`.
+    Net { generation: u64, id: u32, result: Result<nexus_engine::NetReply, ()> },
 }
 
 /// The page on screen and everything that belongs to showing it.
@@ -418,6 +420,7 @@ impl App {
         self.pending = Update::None;
         self.decoding.clear();
         self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame }));
+        self.pump_net();
         // Scroll and anchor first: the images due depend on the position.
         self.run(actions);
         self.request_images();
@@ -456,6 +459,36 @@ impl App {
     }
 
     /// A result of the image service; results for another page than the one shown are dropped.
+    /// Sends the requests the scripts of the shown page made, each on a thread of its own.
+    fn pump_net(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        let Some(js) = &mut s.js else { return };
+        for r in js.take_requests() {
+            let Ok(url) = Url::parse(&r.url) else { continue };
+            let (client, proxy, generation, id) = (self.client.clone(), self.proxy.clone(), s.generation, r.id);
+            let req = nexus_net::ScriptRequest { method: r.method, url, headers: r.headers, body: r.body.into_bytes() };
+            let _ = std::thread::Builder::new().name("script-net".into()).spawn(move || {
+                let result = client
+                    .send(&req)
+                    .map(|a| nexus_engine::NetReply { status: a.status, url: a.url.to_string(), headers: a.headers, body: a.body })
+                    .map_err(|_| ());
+                let _ = proxy.send_event(UserEvent::Net { generation, id, result });
+            });
+        }
+    }
+
+    /// An answer to a script request: handed to the script of the page that asked, if it is still shown.
+    fn net_event(&mut self, generation: u64, id: u32, result: Result<nexus_engine::NetReply, ()>) {
+        let Some(s) = &mut self.shown else { return };
+        if s.generation != generation {
+            return;
+        }
+        if let Some(js) = &mut s.js {
+            js.net_done(&mut s.page.doc, id, result);
+        }
+        self.after_script();
+    }
+
     fn image_event(&mut self, event: ImageEvent) {
         let Some(s) = &mut self.shown else { return };
         let (ImageEvent::Probed { generation, key, .. } | ImageEvent::Decoded { generation, key, .. }) = &event;
@@ -634,6 +667,7 @@ impl App {
 
     /// After a script ran: when it changed the document, styles, layout and paint are made again.
     fn after_script(&mut self) {
+        self.pump_net();
         let Some(s) = &mut self.shown else { return };
         let dirty = s.js.as_mut().is_some_and(Scripting::take_dirty);
         if !dirty {
@@ -904,6 +938,7 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             UserEvent::Loaded { generation, result } => self.loaded(generation, result),
             UserEvent::Image(event) => self.image_event(event),
+            UserEvent::Net { generation, id, result } => self.net_event(generation, id, result),
         }
     }
 
