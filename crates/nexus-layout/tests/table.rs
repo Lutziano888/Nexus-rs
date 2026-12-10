@@ -155,3 +155,12 @@ fn huge_spans_and_big_tables_stay_bounded() {
     assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
     assert!(rect(&l, "t").3.is_finite());
 }
+
+#[test]
+fn a_table_grows_to_what_its_columns_need() {
+    // `width` 30 is less than the 60 px of the two columns; a fixed layout would keep it.
+    let l = lay(&table("style=\"width:30px\"", "<tr><td id=a>ab</td><td id=b>cdef</td></tr>"));
+    assert_eq!(rect(&l, "t").2, 60.0);
+    let l = lay(&table("style=\"width:30px;table-layout:fixed\"", "<tr><td id=a>ab</td><td id=b>cdef</td></tr>"));
+    assert_eq!(rect(&l, "t").2, 30.0);
+}

@@ -1,7 +1,7 @@
 //! Block layout: widths and heights of block-level boxes (CSS 2.1 §10.3.3, §10.6.3) and
 //! margin collapsing (§8.3.1).
 
-use nexus_css::{BoxSizing, Clear, ComputedStyle, Display, MaxSizeC, Overflow, Position, SizeC, LP};
+use nexus_css::{BoxSizing, Clear, ComputedStyle, Display, MaxSizeC, Overflow, Position, SizeC, TableLayout, LP};
 
 use crate::atomic::fixed_margins;
 use crate::float::Exclusions;
@@ -202,6 +202,10 @@ impl Layouter<'_> {
             _ if r.display == Display::Table => Some(cb_w),
             _ => None,
         };
+        // A table is never narrower than its columns need, whatever `width` says (unless its layout is fixed).
+        if let (Some(w), true) = (width, forced.is_none() && r.display == Display::Table && r.table_layout != TableLayout::Fixed) {
+            width = Some(w.max(self.content_sizes(id).0));
+        }
         if let (None, Some(avail)) = (width, shrink) {
             let margins = e.margin[1].unwrap_or(0.0) + e.margin[3].unwrap_or(0.0);
             width = Some(self.shrink_to_fit(id, avail - margins - h_edges));
