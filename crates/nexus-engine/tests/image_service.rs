@@ -128,7 +128,8 @@ fn data_urls_need_no_source() {
     assert_eq!(data_url(&format!("DATA:Image/WebP;charset=x;BASE64,{}", base64(b"RIFF"))), Some(b"RIFF".to_vec()));
     assert_eq!(data_url(&format!("data:image/gif;base64,{}", base64(b"GIF89a"))), Some(b"GIF89a".to_vec()));
     assert_eq!(data_url(text.as_str()), None);
-    assert_eq!(data_url("data:image/svg+xml,<svg/>"), None);
+    assert_eq!(data_url("data:image/svg+xml,<svg/>"), Some(b"<svg/>".to_vec()));
+    assert_eq!(data_url("data:text/html,<svg/>"), None);
     assert_eq!(data_url("data:image/png;base64,@@@@"), None);
     assert_eq!(data_url("data:image/png"), None);
     assert_eq!(data_url("https://h/a.png"), None);

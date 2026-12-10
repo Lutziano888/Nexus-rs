@@ -615,7 +615,7 @@ const B: [u8; 4] = [0, 0, 255, 255];
 const W: [u8; 4] = [255; 4];
 
 fn image(tile: nexus_layout::Rect, repeat: [bool; 2], clip: nexus_layout::Rect, r: f32) -> Item {
-    Item::Image { key: "a".into(), tile, repeat, clip, radii: Radii([[r, r]; 4]), alpha: 1.0 }
+    Item::Image { key: "a".into(), tile, repeat, clip, radii: Radii([[r, r]; 4]), alpha: 1.0, mask: None }
 }
 
 fn bitmaps(w: u32, h: u32, pixels: &[[u8; 4]]) -> TestBitmaps {
@@ -727,7 +727,7 @@ fn opacity_group_fades_images() {
 fn image_alpha_fades_the_image() {
     let r = rect(0.0, 0.0, 4.0, 4.0);
     let mut l = DisplayList::new();
-    l.push(Item::Image { key: "a".into(), tile: r, repeat: [false; 2], clip: r, radii: Radii::default(), alpha: 0.5 });
+    l.push(Item::Image { key: "a".into(), tile: r, repeat: [false; 2], clip: r, radii: Radii::default(), alpha: 0.5, mask: None });
     let p = draw_with(&l, 4, 4, 0, 1.0, &bitmaps(1, 1, &[R]));
     assert!(near4(px(&p, 2, 2), [255, 128, 128, 255], 1), "{:?}", px(&p, 2, 2));
 }
@@ -753,6 +753,7 @@ fn hostile_images_do_not_panic() {
         clip: rect(-3e38, -3e38, 3e38, 3e38),
         radii: Radii([[1e38; 2]; 4]),
         alpha: f32::NAN,
+        mask: None,
     });
     for scale in [1e-30, 0.5, 1.0, 3.0, 1e6] {
         for top in [i32::MIN, -10, 0, 1 << 29, i32::MAX] {
@@ -838,4 +839,16 @@ mod clip {
         let p = draw(&l, 50, 50, 0, 1.0);
         assert!(all_px(&p, WHITE));
     }
+}
+
+#[test]
+fn mask_image_paints_its_color_where_the_mask_is_opaque() {
+    let r = rect(0.0, 0.0, 2.0, 1.0);
+    let mut l = DisplayList::new();
+    let blue = nexus_css::Rgba { r: 0, g: 0, b: 255, a: 255 };
+    // The mask is opaque in its first pixel (the pixels' own colors do not matter) and transparent in the second.
+    l.push(Item::Image { key: "a".into(), tile: r, repeat: [false; 2], clip: r, radii: Radii::default(), alpha: 1.0, mask: Some(blue) });
+    let p = draw_with(&l, 2, 1, 0, 1.0, &bitmaps(2, 1, &[R, [0, 0, 0, 0]]));
+    assert!(near4(px(&p, 0, 0), [0, 0, 255, 255], 1), "{:?}", px(&p, 0, 0));
+    assert!(near4(px(&p, 1, 0), [255, 255, 255, 255], 1), "{:?}", px(&p, 1, 0));
 }

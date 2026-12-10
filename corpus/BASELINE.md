@@ -409,3 +409,11 @@ Die Stile werden nach den Skripten nur noch neu berechnet, wenn ein Skript das D
 Bekannte Lücken (M10): Tippen in `<input>`/`<textarea>`, `keyup`/`keypress`, Formular-Absenden, `abort()`, `FormData`,
 `Blob`, Preflight, echte `MutationObserver`/`ResizeObserver`, `localStorage` nur im Speicher, `cookie` leer, Größen beim
 ersten Skriptlauf noch 0, `getComputedStyle` beim ersten Aufruf leer.
+
+## mask-image (nach M10)
+
+`mask-image` (auch `-webkit-`), `mask-size`, `mask-position`, `mask-repeat` und SVG-Bilder (resvg, auch als `data:image/svg+xml`
+und für `background-image`/`<img>`): Die Hintergrundfarbe wird durch die Alphakanal-Maske gemalt. Vorher malten Icons
+(Wikipedia-Menü, Inhaltsverzeichnis-Pfeile, MDN-Navigation) ein volles schwarzes Quadrat. Solange die Maske noch lädt, wird
+nichts gemalt. Lücken: die Kurzschreibweise `mask`, `mask-mode`, `mask-composite`, `mask-clip`/`-origin`, Verläufe als Maske,
+SVG-Text und eingebettete Rasterbilder in SVG.

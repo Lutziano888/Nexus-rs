@@ -221,7 +221,7 @@ impl PageImages {
 
     /// The background layers of `style` on a box from `top` to `bottom`.
     fn background_uses(&mut self, style: &ComputedStyle, top: f32, bottom: f32, order: u32, uses: &mut Vec<Use>) {
-        for written in style.reset.background_image.iter().flatten() {
+        for written in style.reset.background_image.iter().chain(style.reset.mask_image.iter()).flatten() {
             if let Some((url, key)) = self.background_key(written) {
                 uses.push(Use { url, key, top, bottom, lazy: true, order });
             }

@@ -221,7 +221,7 @@ fn render_with_images_after_invalidate_repaints() {
     let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
     let r = rect(0.0, 0.0, 10.0, 10.0);
     let mut l = DisplayList::new();
-    l.push(Item::Image { key: "a".into(), tile: r, repeat: [true; 2], clip: r, radii: Radii::default(), alpha: 1.0 });
+    l.push(Item::Image { key: "a".into(), tile: r, repeat: [true; 2], clip: r, radii: Radii::default(), alpha: 1.0, mask: None });
     let mut f = Frame::new(20, 20, 1.0).unwrap();
     let mut images = TestBitmaps::default();
     f.render_with(&l, 0.0, &fonts, &mut glyphs, &images);

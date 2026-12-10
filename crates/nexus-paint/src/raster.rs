@@ -157,10 +157,17 @@ pub(crate) fn render_range(
                 r.decoration(&mut sf.target(), *kind, (*x, *width), (*baseline, *ascent, *font_size), color);
                 stats.items += 1;
             }
-            Item::Image { key, tile, repeat, clip, radii, alpha } if visible => {
+            Item::Image { key, tile, repeat, clip, radii, alpha, mask } if visible => {
                 if let Some(bm) = images.bitmap(key) {
                     let alpha = alpha * sf.mul;
-                    r.image(&mut sf.target(), bm, tile, *repeat, clip, radii, alpha);
+                    match mask {
+                        Some(color) => {
+                            if let Some(tinted) = tint_mask(bm, *color) {
+                                r.image(&mut sf.target(), &tinted, tile, *repeat, clip, radii, alpha);
+                            }
+                        }
+                        None => r.image(&mut sf.target(), bm, tile, *repeat, clip, radii, alpha),
+                    }
                 }
                 stats.items += 1;
             }
@@ -186,6 +193,17 @@ fn group_rect(bounds: Option<&Rect>, top: i32, scale: f64, w: u32, h: u32) -> [i
     let r = [edge(x0) - 2.0, edge(y0) - top as f64 - 2.0, edge(x1) + 2.0, edge(y1) - top as f64 + 2.0];
     let r = r.map(|v| if v.is_finite() { v.clamp(0.0, 1e9) as i64 } else { 0 });
     [r[0].min(full[2]), r[1].min(full[3]), r[2].min(full[2]), r[3].min(full[3])]
+}
+
+/// A copy of `bm` that is `color` wherever `bm` is opaque (premultiplied), for `mask-image`.
+fn tint_mask(bm: &Bitmap, color: Rgba) -> Option<Bitmap> {
+    let mut data = Vec::with_capacity(bm.data().len());
+    for px in bm.data().chunks_exact(4) {
+        let a = (px[3] as u32 * color.a as u32 + 127) / 255;
+        data.extend([color.r, color.g, color.b].map(|c| ((c as u32 * a + 127) / 255) as u8));
+        data.push(a as u8);
+    }
+    Bitmap::new(bm.width(), bm.height(), data.into())
 }
 
 /// `c` with its alpha times `mul` (the alpha of the groups without a layer).

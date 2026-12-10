@@ -452,10 +452,14 @@ impl Builder<'_> {
         }
         let rect = b.geo.border_box();
         let radii = radii(style, rect.width, rect.height, [true; 4]);
-        if self.donor != Some(id) {
+        let masked = has_mask(style);
+        if self.donor != Some(id) && !masked {
             self.list.push(Item::Rect { rect, color: style.reset.background_color, radii });
         }
         self.layers(style, rect, b.geo.border, radii, 1.0);
+        if masked {
+            self.mask_layers(style, rect, b.geo.border, radii, 1.0);
+        }
         let colors = std::array::from_fn(|s| style.border_color(s));
         self.list.push(Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii });
         if let BoxKind::Replaced { natural_w, natural_h, image: Some(key), .. } = &b.kind {
@@ -466,7 +470,7 @@ impl Builder<'_> {
             let (x, y) = place(style.reset.object_position, (content.x, content.y, content.width, content.height), (w, h));
             let tile = Rect { x, y, width: w, height: h };
             let (key, clip) = (key.clone(), content);
-            self.list.push(Item::Image { key, tile, repeat: [false; 2], clip, radii: inner, alpha: 1.0 });
+            self.list.push(Item::Image { key, tile, repeat: [false; 2], clip, radii: inner, alpha: 1.0, mask: None });
         }
     }
 
@@ -484,7 +488,29 @@ impl Builder<'_> {
             let (x, y) = place(pos, pad, tile);
             let repeat = bg_layer(&reset.background_repeat, i, [true; 2]);
             let tile = Rect { x, y, width: tile.0, height: tile.1 };
-            self.list.push(Item::Image { key, tile, repeat, clip: rect, radii, alpha });
+            self.list.push(Item::Image { key, tile, repeat, clip: rect, radii, alpha, mask: None });
+        }
+    }
+
+    /// The `mask-image` layers of a box: the background color painted through each loaded mask (nothing for a mask
+    /// that is not loaded yet, so no solid square shows meanwhile).
+    fn mask_layers(&mut self, style: &ComputedStyle, rect: Rect, widths: [f32; 4], radii: Radii, alpha: f32) {
+        let reset = &style.reset;
+        let color = fade(reset.background_color, alpha);
+        if color.a == 0 {
+            return;
+        }
+        let [t, r, b, l] = widths.map(|w| clamp_len(w).max(0.0));
+        let pad = (rect.x + l, rect.y + t, rect.width - l - r, rect.height - t - b);
+        for (i, url) in reset.mask_image.iter().enumerate().rev() {
+            let Some((key, w, h)) = url.as_deref().and_then(|u| self.images.background(u)) else { continue };
+            let size = bg_layer(&reset.mask_size, i, BgSizeC::Explicit(None, None));
+            let tile = tile_size(size, (w as f32, h as f32), (pad.2, pad.3));
+            let pos = bg_layer(&reset.mask_position, i, [LP::ZERO; 2]);
+            let (x, y) = place(pos, pad, tile);
+            let repeat = bg_layer(&reset.mask_repeat, i, [true; 2]);
+            let tile = Rect { x, y, width: tile.0, height: tile.1 };
+            self.list.push(Item::Image { key, tile, repeat, clip: rect, radii, alpha: 1.0, mask: Some(color) });
         }
     }
 
@@ -506,11 +532,22 @@ impl Builder<'_> {
             widths[1] = 0.0;
         }
         let radii = radii(style, rect.width, rect.height, [start, end, end, start]);
-        self.list.push(Item::Rect { rect, color: fade(style.reset.background_color, alpha), radii });
+        let masked = has_mask(style);
+        if !masked {
+            self.list.push(Item::Rect { rect, color: fade(style.reset.background_color, alpha), radii });
+        }
         self.layers(style, rect, widths, radii, alpha);
+        if masked {
+            self.mask_layers(style, rect, widths, radii, alpha);
+        }
         let colors = std::array::from_fn(|s| fade(style.border_color(s), alpha));
         self.list.push(Item::Border { rect, widths, styles: style.reset.border_style, colors, radii });
     }
+}
+
+/// The box has a `mask-image` (any layer other than `none`).
+fn has_mask(style: &ComputedStyle) -> bool {
+    style.reset.mask_image.iter().any(Option::is_some)
 }
 
 /// Painted at the end of its stacking context, whole: positioned or with `alpha` (see [`Builder::alpha`]) < 1.

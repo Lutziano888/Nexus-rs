@@ -329,7 +329,7 @@ fn read_file(path: &Path) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The bytes of a `data:` URL of type `image/png`, `image/jpeg`, `image/gif` or `image/webp` (any case, parameters
+/// The bytes of a `data:` URL of type `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `image/svg+xml` (any case, parameters
 /// allowed), base64 (ASCII whitespace ignored, padding optional) or percent-encoded. `None` for other types, bad
 /// base64, anything not a `data:` URL and data clearly over [`MAX_FILE`].
 pub fn data_url(url: &str) -> Option<Vec<u8>> {
@@ -341,7 +341,7 @@ pub fn data_url(url: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mime = meta.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml") {
         return None;
     }
     let is_base64 =
