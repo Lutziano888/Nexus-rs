@@ -178,3 +178,11 @@ fn an_item_contains_its_floats() {
     assert_eq!(rect(&l, "a").3, 40.0);
     assert_eq!(rect(&l, "b"), (0.0, 40.0, 200.0, 30.0));
 }
+
+#[test]
+fn legacy_webkit_box_is_a_plain_block() {
+    // The `line-clamp` trick: text and a span stay in one line, spaces included, instead of becoming items.
+    let l = lay("<div id=c style=\"display:-webkit-box;width:300px\">ab <span id=s>cd</span> ef</div>");
+    assert_eq!(rect(&l, "c").3, 10.0);
+    assert_eq!(rect(&l, "s").0, 30.0);
+}
