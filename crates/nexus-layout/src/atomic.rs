@@ -210,6 +210,11 @@ impl Layouter<'_> {
         if let Some(&sizes) = self.memo.get(&id) {
             return sizes;
         }
+        if self.is_grid(id) {
+            let sizes = self.grid_sizes(id);
+            self.memo.insert(id, sizes);
+            return sizes;
+        }
         if self.is_flex(id) {
             let sizes = self.flex_sizes(id);
             self.memo.insert(id, sizes);

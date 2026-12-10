@@ -248,7 +248,7 @@ impl<'a> Builder<'a, '_> {
         if matches!(role, Role::Inline | Role::Atomic | Role::Float)
             && self.containers.last().is_some_and(|c| {
                 c.open.is_empty()
-                    && matches!(self.tree.get(c.id).style.reset.display, nexus_css::Display::Flex | nexus_css::Display::InlineFlex)
+                    && matches!(self.tree.get(c.id).style.reset.display, nexus_css::Display::Flex | nexus_css::Display::InlineFlex | nexus_css::Display::Grid | nexus_css::Display::InlineGrid)
             })
         {
             role = Role::Block;

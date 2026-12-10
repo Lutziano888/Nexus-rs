@@ -15,6 +15,8 @@ use crate::computed::{
 };
 use crate::declarations::{parse_declaration_block, DeclarationBlock};
 use crate::hints::presentational_hints;
+use crate::computed::{TrackBoundC, TrackEntryC, TrackSizeC};
+use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
@@ -977,6 +979,22 @@ fn set_value(
         MaxSize::Lp(l) => l.compute(ctx).map_or(MaxSizeC::None, MaxSizeC::Lp),
     };
     let spacing = |v: &Option<Length>| F32(v.as_ref().map_or(0.0, |l| l.to_px(ctx)));
+    let bound = |b: &TrackBound| match b {
+        TrackBound::Auto => TrackBoundC::Auto,
+        TrackBound::MinContent => TrackBoundC::MinContent,
+        TrackBound::MaxContent => TrackBoundC::MaxContent,
+        TrackBound::Lp(l) => l.compute(ctx).map_or(TrackBoundC::Auto, TrackBoundC::Lp),
+        TrackBound::Fr(f) => TrackBoundC::Fr(F32(*f)),
+    };
+    let track_size = |t: &TrackSize| TrackSizeC { min: bound(&t.min), max: bound(&t.max) };
+    let track_entries = |v: &Vec<TrackEntry>| -> std::sync::Arc<[TrackEntryC]> {
+        v.iter()
+            .map(|e| match e {
+                TrackEntry::Track(t) => TrackEntryC::Track(track_size(t)),
+                TrackEntry::Repeat(n, ts) => TrackEntryC::Repeat(*n, ts.iter().map(track_size).collect()),
+            })
+            .collect()
+    };
     let border = |l: &Length| snap_border(l.to_px(ctx));
     let color = inh.color;
     // `right 10px` computes to `100% - 10px`.
@@ -1012,6 +1030,17 @@ fn set_value(
         P::BorderSpacing(v) => inh.border_spacing = v.each_ref().map(|l| F32(l.to_px(ctx).max(0.0))),
         P::TableLayout(v) => reset.table_layout = *v,
         P::TextOverflow(v) => reset.text_overflow = *v,
+        P::GridTemplateColumns(v) => reset.grid_template_columns = track_entries(v),
+        P::GridTemplateRows(v) => reset.grid_template_rows = track_entries(v),
+        P::GridAutoColumns(v) => reset.grid_auto_columns = v.iter().map(track_size).collect(),
+        P::GridAutoRows(v) => reset.grid_auto_rows = v.iter().map(track_size).collect(),
+        P::GridAutoFlow(v) => reset.grid_auto_flow = *v,
+        P::GridColumnStart(v) => reset.grid_column_start = *v,
+        P::GridColumnEnd(v) => reset.grid_column_end = *v,
+        P::GridRowStart(v) => reset.grid_row_start = *v,
+        P::GridRowEnd(v) => reset.grid_row_end = *v,
+        P::JustifyItems(v) => reset.justify_items = *v,
+        P::JustifySelf(v) => reset.justify_self = *v,
         P::FlexDirection(v) => reset.flex_direction = *v,
         P::FlexWrap(v) => reset.flex_wrap = *v,
         P::JustifyContent(v) => reset.justify_content = *v,
@@ -1146,6 +1175,17 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::BorderSpacing => di.border_spacing = si.border_spacing,
         L::TableLayout => dr.table_layout = sr.table_layout,
         L::TextOverflow => dr.text_overflow = sr.text_overflow,
+        L::GridTemplateColumns => dr.grid_template_columns = sr.grid_template_columns.clone(),
+        L::GridTemplateRows => dr.grid_template_rows = sr.grid_template_rows.clone(),
+        L::GridAutoColumns => dr.grid_auto_columns = sr.grid_auto_columns.clone(),
+        L::GridAutoRows => dr.grid_auto_rows = sr.grid_auto_rows.clone(),
+        L::GridAutoFlow => dr.grid_auto_flow = sr.grid_auto_flow,
+        L::GridColumnStart => dr.grid_column_start = sr.grid_column_start,
+        L::GridColumnEnd => dr.grid_column_end = sr.grid_column_end,
+        L::GridRowStart => dr.grid_row_start = sr.grid_row_start,
+        L::GridRowEnd => dr.grid_row_end = sr.grid_row_end,
+        L::JustifyItems => dr.justify_items = sr.justify_items,
+        L::JustifySelf => dr.justify_self = sr.justify_self,
         L::FlexDirection => dr.flex_direction = sr.flex_direction,
         L::FlexWrap => dr.flex_wrap = sr.flex_wrap,
         L::JustifyContent => dr.justify_content = sr.justify_content,

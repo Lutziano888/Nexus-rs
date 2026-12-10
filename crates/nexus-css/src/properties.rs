@@ -131,6 +131,48 @@ keywords!(AlignContent {
     SpaceAround = "space-around",
     SpaceEvenly = "space-evenly",
 });
+keywords!(GridAutoFlow { Row = "row" | "dense", Column = "column" });
+
+/// A grid track bound as written (`minmax()` takes two).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TrackBound {
+    Auto,
+    MinContent,
+    MaxContent,
+    Lp(LengthPercentage),
+    /// A flexible length in `fr`.
+    Fr(f32),
+}
+
+/// The size of one grid track: its minimum and its maximum.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackSize {
+    pub min: TrackBound,
+    pub max: TrackBound,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RepeatCount {
+    Count(u32),
+    AutoFill,
+    AutoFit,
+}
+
+/// An entry of a track list: a track or `repeat()` of some.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TrackEntry {
+    Track(TrackSize),
+    Repeat(RepeatCount, Vec<TrackSize>),
+}
+
+/// A grid line of an item: `auto`, a line number (negative counts from the end) or `span n`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GridLine {
+    Auto,
+    Line(i32),
+    Span(u32),
+}
+
 keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
 keywords!(ListStyleType {
@@ -327,6 +369,17 @@ longhands! {
     AlignItems: "align-items", AlignItems, inherited = false, AlignItems::parse;
     AlignSelf: "align-self", AlignSelf, inherited = false, AlignSelf::parse;
     AlignContent: "align-content", AlignContent, inherited = false, AlignContent::parse;
+    GridTemplateColumns: "grid-template-columns", Vec<TrackEntry>, inherited = false, parse_track_list;
+    GridTemplateRows: "grid-template-rows", Vec<TrackEntry>, inherited = false, parse_track_list;
+    GridAutoColumns: "grid-auto-columns", Vec<TrackSize>, inherited = false, parse_auto_tracks;
+    GridAutoRows: "grid-auto-rows", Vec<TrackSize>, inherited = false, parse_auto_tracks;
+    GridAutoFlow: "grid-auto-flow", GridAutoFlow, inherited = false, parse_auto_flow;
+    GridColumnStart: "grid-column-start", GridLine, inherited = false, parse_grid_line;
+    GridColumnEnd: "grid-column-end", GridLine, inherited = false, parse_grid_line;
+    GridRowStart: "grid-row-start", GridLine, inherited = false, parse_grid_line;
+    GridRowEnd: "grid-row-end", GridLine, inherited = false, parse_grid_line;
+    JustifyItems: "justify-items", AlignItems, inherited = false, AlignItems::parse;
+    JustifySelf: "justify-self", AlignSelf, inherited = false, AlignSelf::parse;
     FlexGrow: "flex-grow", f32, inherited = false, parse_nonneg_number;
     FlexShrink: "flex-shrink", f32, inherited = false, parse_nonneg_number;
     FlexBasis: "flex-basis", Size, inherited = false, parse_size;
@@ -421,6 +474,9 @@ pub enum ShorthandId {
     Flex,
     FlexFlow,
     Gap,
+    GridColumn,
+    GridRow,
+    GridArea,
 }
 
 impl ShorthandId {
@@ -445,6 +501,9 @@ impl ShorthandId {
         ShorthandId::Flex,
         ShorthandId::FlexFlow,
         ShorthandId::Gap,
+        ShorthandId::GridColumn,
+        ShorthandId::GridRow,
+        ShorthandId::GridArea,
     ];
 
     pub fn name(self) -> &'static str {
@@ -469,6 +528,9 @@ impl ShorthandId {
             ShorthandId::Flex => "flex",
             ShorthandId::FlexFlow => "flex-flow",
             ShorthandId::Gap => "gap",
+            ShorthandId::GridColumn => "grid-column",
+            ShorthandId::GridRow => "grid-row",
+            ShorthandId::GridArea => "grid-area",
         }
     }
 
@@ -522,6 +584,9 @@ impl ShorthandId {
             ShorthandId::Flex => &[L::FlexGrow, L::FlexShrink, L::FlexBasis],
             ShorthandId::FlexFlow => &[L::FlexDirection, L::FlexWrap],
             ShorthandId::Gap => &[L::RowGap, L::ColumnGap],
+            ShorthandId::GridColumn => &[L::GridColumnStart, L::GridColumnEnd],
+            ShorthandId::GridRow => &[L::GridRowStart, L::GridRowEnd],
+            ShorthandId::GridArea => &[L::GridRowStart, L::GridColumnStart, L::GridRowEnd, L::GridColumnEnd],
         }
     }
 }
@@ -771,6 +836,161 @@ fn parse_display<'i>(input: &mut Parser<'i>) -> Result<Display, PErr> {
         (true, Some("table")) => Display::InlineTable,
         _ => return Err(err(input)),
     })
+}
+
+fn parse_track_bound<'i>(input: &mut Parser<'i>) -> Result<TrackBound, PErr> {
+    if let Ok(b) = input.try_parse(|i| {
+        let id = i.expect_ident()?.clone();
+        if id.eq_ignore_ascii_case("auto") {
+            Ok(TrackBound::Auto)
+        } else if id.eq_ignore_ascii_case("min-content") {
+            Ok(TrackBound::MinContent)
+        } else if id.eq_ignore_ascii_case("max-content") {
+            Ok(TrackBound::MaxContent)
+        } else {
+            Err(err(i))
+        }
+    }) {
+        return Ok(b);
+    }
+    if let Ok(f) = input.try_parse(|i| match i.next()? {
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("fr") && *value >= 0.0 => Ok(*value),
+        _ => Err(err(i)),
+    }) {
+        return Ok(TrackBound::Fr(f));
+    }
+    parse_length_percentage(input, AllowNegative::No).map(TrackBound::Lp)
+}
+
+fn parse_track_size<'i>(input: &mut Parser<'i>) -> Result<TrackSize, PErr> {
+    if let Ok(t) = input.try_parse(|i| {
+        let f = i.expect_function()?.clone();
+        if f.eq_ignore_ascii_case("minmax") {
+            i.parse_nested_block(|i| {
+                let min = parse_track_bound(i)?;
+                i.expect_comma()?;
+                let max = parse_track_bound(i)?;
+                // A flexible minimum is not valid.
+                if matches!(min, TrackBound::Fr(_)) { Err(err(i)) } else { Ok(TrackSize { min, max }) }
+            })
+        } else if f.eq_ignore_ascii_case("fit-content") {
+            i.parse_nested_block(|i| {
+                parse_length_percentage(i, AllowNegative::No)?;
+                Ok(TrackSize { min: TrackBound::Auto, max: TrackBound::Auto })
+            })
+        } else {
+            Err(err(i))
+        }
+    }) {
+        return Ok(t);
+    }
+    Ok(match parse_track_bound(input)? {
+        TrackBound::Fr(f) => TrackSize { min: TrackBound::Auto, max: TrackBound::Fr(f) },
+        b => TrackSize { min: b.clone(), max: b },
+    })
+}
+
+/// Skips the line names `[a b]` before the next track.
+fn skip_line_names<'i>(input: &mut Parser<'i>) {
+    while input
+        .try_parse(|i| match i.next()? {
+            Token::SquareBracketBlock => i.parse_nested_block(|i| {
+                while i.next().is_ok() {}
+                Ok::<(), PErr>(())
+            }),
+            _ => Err(err(i)),
+        })
+        .is_ok()
+    {}
+}
+
+fn parse_track_list<'i>(input: &mut Parser<'i>) -> Result<Vec<TrackEntry>, PErr> {
+    if try_ident(input, "none") {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    loop {
+        skip_line_names(input);
+        if input.is_exhausted() {
+            break;
+        }
+        let repeat = input.try_parse(|i| {
+            let f = i.expect_function()?.clone();
+            if !f.eq_ignore_ascii_case("repeat") {
+                return Err(err(i));
+            }
+            i.parse_nested_block(|i| {
+                let count = if let Ok(n) = i.try_parse(|i| i.expect_integer()) {
+                    if n < 1 { return Err(err(i)); }
+                    RepeatCount::Count(n.min(1000) as u32)
+                } else if try_ident(i, "auto-fill") {
+                    RepeatCount::AutoFill
+                } else if try_ident(i, "auto-fit") {
+                    RepeatCount::AutoFit
+                } else {
+                    return Err(err(i));
+                };
+                i.expect_comma()?;
+                let mut tracks = Vec::new();
+                loop {
+                    skip_line_names(i);
+                    if i.is_exhausted() {
+                        break;
+                    }
+                    tracks.push(parse_track_size(i)?);
+                }
+                if tracks.is_empty() { Err(err(i)) } else { Ok(TrackEntry::Repeat(count, tracks)) }
+            })
+        });
+        match repeat {
+            Ok(r) => out.push(r),
+            Err(_) => out.push(TrackEntry::Track(parse_track_size(input)?)),
+        }
+        if out.len() > 1000 {
+            return Err(err(input));
+        }
+    }
+    if out.is_empty() { Err(err(input)) } else { Ok(out) }
+}
+
+fn parse_auto_tracks<'i>(input: &mut Parser<'i>) -> Result<Vec<TrackSize>, PErr> {
+    let mut out = vec![parse_track_size(input)?];
+    while !input.is_exhausted() {
+        out.push(parse_track_size(input)?);
+        if out.len() > 100 {
+            return Err(err(input));
+        }
+    }
+    Ok(out)
+}
+
+fn parse_auto_flow<'i>(input: &mut Parser<'i>) -> Result<GridAutoFlow, PErr> {
+    let first = GridAutoFlow::parse(input)?;
+    // `row dense` / `column dense`.
+    let _ = try_ident(input, "dense");
+    Ok(first)
+}
+
+fn parse_grid_line<'i>(input: &mut Parser<'i>) -> Result<GridLine, PErr> {
+    if try_ident(input, "auto") {
+        return Ok(GridLine::Auto);
+    }
+    if try_ident(input, "span") {
+        let n = input.expect_integer()?;
+        return if n >= 1 { Ok(GridLine::Span(n.min(1000) as u32)) } else { Err(err(input)) };
+    }
+    if let Ok(n) = input.try_parse(|i| i.expect_integer()) {
+        if n == 0 {
+            return Err(err(input));
+        }
+        if try_ident(input, "span") {
+            return Err(err(input));
+        }
+        return Ok(GridLine::Line(n.clamp(-1000, 1000)));
+    }
+    // A line name: not supported, as good as `auto`.
+    input.expect_ident()?;
+    Ok(GridLine::Auto)
 }
 
 fn parse_nonneg_number<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
@@ -1295,6 +1515,30 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
         }
         ShorthandId::TextDecoration => {
             out.push(P::TextDecorationLine(parse_text_decoration(input)?));
+            Ok(())
+        }
+        ShorthandId::GridColumn | ShorthandId::GridRow | ShorthandId::GridArea => {
+            // `a / b / c / d`; missing ones are `auto`, except that a missing end is `span 1` when the start is
+            // `span`-less is the same as `auto`.
+            let mut lines = vec![parse_grid_line(input)?];
+            while input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                lines.push(parse_grid_line(input)?);
+            }
+            let need = if s == ShorthandId::GridArea { 4 } else { 2 };
+            if lines.len() > need {
+                return Err(err(input));
+            }
+            lines.resize(need, GridLine::Auto);
+            match s {
+                ShorthandId::GridColumn => out.extend([P::GridColumnStart(lines[0]), P::GridColumnEnd(lines[1])]),
+                ShorthandId::GridRow => out.extend([P::GridRowStart(lines[0]), P::GridRowEnd(lines[1])]),
+                _ => out.extend([
+                    P::GridRowStart(lines[0]),
+                    P::GridColumnStart(lines[1]),
+                    P::GridRowEnd(lines[2]),
+                    P::GridColumnEnd(lines[3]),
+                ]),
+            }
             Ok(())
         }
         ShorthandId::Gap => {

@@ -255,6 +255,7 @@ impl Layouter<'_> {
         }
         let is_table = self.is_table(id);
         let is_flex = self.is_flex(id);
+        let is_grid = self.is_grid(id);
         let children = std::mem::replace(&mut self.tree.get_mut(id).children, Children::Empty);
         let placed = match &children {
             Children::Empty => Placed::default(),
@@ -269,6 +270,11 @@ impl Layouter<'_> {
                 // The grid is read from the tree: put the children back while the table is laid out.
                 self.tree.get_mut(id).children = Children::Blocks(list.clone());
                 let height = self.layout_table(id, w);
+                Placed { cursor: height, content: true, ..Placed::default() }
+            }
+            Children::Blocks(list) if is_grid => {
+                self.tree.get_mut(id).children = Children::Blocks(list.clone());
+                let height = self.layout_grid(id, w, definite);
                 Placed { cursor: height, content: true, ..Placed::default() }
             }
             Children::Blocks(list) if is_flex => {

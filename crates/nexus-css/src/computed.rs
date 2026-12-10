@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::properties::{
     BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
-    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex, TableLayout, TextOverflow, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
+    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
 };
 use crate::values::{Color, Rgba, F32, LP};
 
@@ -100,6 +100,28 @@ fn empty_list<T: Send + Sync + 'static>() -> Arc<[T]> {
     any.downcast_ref::<Arc<[T]>>().cloned().unwrap_or_else(|| Vec::new().into())
 }
 
+/// A grid track bound, computed.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TrackBoundC {
+    Auto,
+    MinContent,
+    MaxContent,
+    Lp(LP),
+    Fr(F32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TrackSizeC {
+    pub min: TrackBoundC,
+    pub max: TrackBoundC,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TrackEntryC {
+    Track(TrackSizeC),
+    Repeat(RepeatCount, Vec<TrackSizeC>),
+}
+
 /// Non-inherited properties. Box arrays are top, right, bottom, left
 /// (radii: top-left, top-right, bottom-right, bottom-left).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -111,6 +133,17 @@ pub struct ResetStyle {
     pub box_sizing: BoxSizing,
     pub table_layout: TableLayout,
     pub text_overflow: TextOverflow,
+    pub grid_template_columns: Arc<[TrackEntryC]>,
+    pub grid_template_rows: Arc<[TrackEntryC]>,
+    pub grid_auto_columns: Arc<[TrackSizeC]>,
+    pub grid_auto_rows: Arc<[TrackSizeC]>,
+    pub grid_auto_flow: GridAutoFlow,
+    pub grid_column_start: GridLine,
+    pub grid_column_end: GridLine,
+    pub grid_row_start: GridLine,
+    pub grid_row_end: GridLine,
+    pub justify_items: AlignItems,
+    pub justify_self: AlignSelf,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub justify_content: JustifyContent,
@@ -208,6 +241,17 @@ impl ResetStyle {
             box_sizing: BoxSizing::ContentBox,
             table_layout: TableLayout::Auto,
             text_overflow: TextOverflow::Clip,
+            grid_template_columns: Arc::from(Vec::new()),
+            grid_template_rows: Arc::from(Vec::new()),
+            grid_auto_columns: Arc::from(vec![TrackSizeC { min: TrackBoundC::Auto, max: TrackBoundC::Auto }]),
+            grid_auto_rows: Arc::from(vec![TrackSizeC { min: TrackBoundC::Auto, max: TrackBoundC::Auto }]),
+            grid_auto_flow: GridAutoFlow::Row,
+            grid_column_start: GridLine::Auto,
+            grid_column_end: GridLine::Auto,
+            grid_row_start: GridLine::Auto,
+            grid_row_end: GridLine::Auto,
+            justify_items: AlignItems::Stretch,
+            justify_self: AlignSelf::Auto,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::Nowrap,
             justify_content: JustifyContent::FlexStart,

@@ -51,7 +51,7 @@ impl Layouter<'_> {
     }
 
     /// The items of container `id`: in-flow children, ordered by `order` (stable), at most [`MAX_ITEMS`].
-    fn flex_items(&self, id: BoxId) -> Vec<BoxId> {
+    pub(crate) fn flex_items(&self, id: BoxId) -> Vec<BoxId> {
         let Children::Blocks(list) = &self.tree.get(id).children else { return Vec::new() };
         let mut items: Vec<BoxId> = list.iter().copied().filter(|&c| self.tree.get(c).level != Level::OutOfFlow).collect();
         items.sort_by_key(|&c| self.tree.get(c).style.reset.order);
@@ -59,7 +59,7 @@ impl Layouter<'_> {
         items
     }
 
-    fn gaps(&self, id: BoxId, w: f32) -> (f32, f32) {
+    pub(crate) fn gaps(&self, id: BoxId, w: f32) -> (f32, f32) {
         let r = &self.tree.get(id).style.reset;
         (clamp_len(len(r.column_gap, w)).max(0.0), clamp_len(len(r.row_gap, w)).max(0.0))
     }
