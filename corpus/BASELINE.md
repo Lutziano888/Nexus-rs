@@ -393,3 +393,19 @@ Bekannte Lücken (M7b–M9): `<br clear>`, anonyme Tabellenboxen, `<col width>`,
 Ausrichtung in Flex/Grid, `wrap-reverse`-Spiegelung, `min-height:auto` in Spalten, benannte Grid-Linien, `subgrid`,
 `dense`, scrollbare `overflow:scroll/auto` (nur Schnitt), `sticky` nur gegen das Fenster, Klick-Menüs ohne JS (M10),
 Treffertest für den Rest hinter einer festen Deckbox ungetestet.
+
+## M10 (JavaScript über Boa)
+
+Gebaut (Cloud, Linux, Release): `nexus-js` mit DOM-Brücke (Abfragen, Attribute, `innerHTML`/`outerHTML`/`insertAdjacentHTML`,
+`cloneNode`, `replaceChild`, `matches`/`closest`/`contains`, `createDocumentFragment`, `style`, `dataset`, `hidden`,
+Formular-Eigenschaften), Ereignisse (Capture/Target/Bubble, `on<type>`, Event-Konstruktoren, Timer, `DOMContentLoaded`/`load`,
+`resize`, `scroll`, `keydown` aus der App), Layout-Werte (`getBoundingClientRect`, `offset*`, `client*`, `innerWidth`),
+`getComputedStyle` (22 Eigenschaften), `fetch`/`XMLHttpRequest` (eigene Threads, Same-Origin/CORS-Prüfung), Observer-Stubs.
+
+Cloud-Messung (`NEXUS_JS_CONSOLE=1 nexus-shot --layout`): keine Skriptfehler auf hackernews, wikipedia, news, mdn, blog,
+blog-post. `first_paint_ms` (schwankt stark, zwei Läufe): hackernews 12,8, wikipedia 144–203, news 103–108, mdn 104–138.
+Die Stile werden nach den Skripten nur noch neu berechnet, wenn ein Skript das Dokument geändert hat (vorher immer).
+
+Bekannte Lücken (M10): Tippen in `<input>`/`<textarea>`, `keyup`/`keypress`, Formular-Absenden, `abort()`, `FormData`,
+`Blob`, Preflight, echte `MutationObserver`/`ResizeObserver`, `localStorage` nur im Speicher, `cookie` leer, Größen beim
+ersten Skriptlauf noch 0, `getComputedStyle` beim ersten Aufruf leer.

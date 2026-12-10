@@ -226,7 +226,9 @@ impl Page {
         let t = Instant::now();
         let js = script::run_scripts(&mut self.doc, &sources, self.base.as_ref());
         self.timings.js_ms += ms_since(t);
-        if js.is_some() {
+        // Styles are only computed again when a script changed the document.
+        let mut js = js;
+        if js.as_mut().is_some_and(nexus_js::Scripting::take_dirty) {
             self.restyle();
         }
         js
