@@ -1,0 +1,173 @@
+//! More DOM methods: innerHTML/outerHTML, insertAdjacentHTML, cloneNode, replaceChild, matches, closest, contains.
+
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue};
+use nexus_dom::{parse_fragment, Document, NodeData, NodeId};
+
+use crate::bridge::{arg_str, dirty, node_of, selectors, with_doc, wrap};
+
+fn s(v: String) -> JsValue {
+    JsString::from(v.as_str()).into()
+}
+
+fn context_name(doc: &Document, id: NodeId) -> String {
+    doc.local_name(id).unwrap_or("body").to_string()
+}
+
+/// Parses `html` in the context of `ctx` and returns the new (detached) nodes copied into `doc`.
+fn fragment_nodes(doc: &mut Document, ctx: NodeId, html: &str) -> Vec<NodeId> {
+    let frag = parse_fragment(html, &context_name(doc, ctx));
+    let holder = doc.create_element("template");
+    if let Some(root) = frag.element_children(frag.root()).next() {
+        doc.import_children(&frag, root, holder);
+    }
+    let kids: Vec<NodeId> = doc.children(holder).collect();
+    for k in &kids {
+        doc.detach(*k);
+    }
+    kids
+}
+
+pub(crate) fn get_inner_html(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    Ok(s(with_doc(|d| d.inner_html(id))?))
+}
+
+pub(crate) fn set_inner_html(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let html = arg_str(args, 0, cx)?;
+    with_doc(|d| {
+        while let Some(c) = d.node(id).first_child {
+            d.detach(c);
+        }
+        for n in fragment_nodes(d, id, &html) {
+            d.append(id, n);
+        }
+    })?;
+    dirty(cx);
+    Ok(JsValue::undefined())
+}
+
+pub(crate) fn get_outer_html(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    Ok(s(with_doc(|d| d.outer_html(id))?))
+}
+
+pub(crate) fn set_outer_html(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let html = arg_str(args, 0, cx)?;
+    with_doc(|d| {
+        let Some(parent) = d.node(id).parent else { return };
+        for n in fragment_nodes(d, parent, &html) {
+            d.insert_before(id, n);
+        }
+        d.detach(id);
+    })?;
+    dirty(cx);
+    Ok(JsValue::undefined())
+}
+
+pub(crate) fn insert_adjacent_html(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let pos = arg_str(args, 0, cx)?.to_ascii_lowercase();
+    let html = arg_str(args, 1, cx)?;
+    let ok = with_doc(|d| {
+        let parent = d.node(id).parent;
+        match pos.as_str() {
+            "beforebegin" | "afterend" if parent.is_none() => return false,
+            "beforebegin" | "afterbegin" | "beforeend" | "afterend" => {}
+            _ => return false,
+        }
+        let ctx = if pos.starts_with("before") && pos != "beforeend" || pos == "afterend" { parent.unwrap_or(id) } else { id };
+        let nodes = fragment_nodes(d, ctx, &html);
+        let first = d.node(id).first_child;
+        let next = d.node(id).next_sibling;
+        for n in nodes {
+            match pos.as_str() {
+                "beforebegin" => d.insert_before(id, n),
+                "afterbegin" => match first {
+                    Some(f) => d.insert_before(f, n),
+                    None => d.append(id, n),
+                },
+                "beforeend" => d.append(id, n),
+                _ => match next {
+                    Some(x) => d.insert_before(x, n),
+                    None => d.append(parent.unwrap_or(id), n),
+                },
+            }
+        }
+        true
+    })?;
+    if !ok {
+        return Err(JsNativeError::syntax().with_message("invalid insertAdjacentHTML position").into());
+    }
+    dirty(cx);
+    Ok(JsValue::undefined())
+}
+
+pub(crate) fn clone_node(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let deep = args.first().is_some_and(|v| v.to_boolean());
+    let c = with_doc(|d| d.clone_node(id, deep))?;
+    wrap(c, cx)
+}
+
+pub(crate) fn replace_child(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let parent = node_of(this, cx)?;
+    let new = node_of(args.first().unwrap_or(&JsValue::undefined()), cx)?;
+    let old = node_of(args.get(1).unwrap_or(&JsValue::undefined()), cx)?;
+    let ok = with_doc(|d| {
+        if d.node(old).parent != Some(parent) || d.descendants(new).any(|n| n == parent) {
+            return false;
+        }
+        if new != old {
+            d.insert_before(old, new);
+            d.detach(old);
+        }
+        true
+    })?;
+    if !ok {
+        return Err(JsNativeError::typ().with_message("cannot replace child").into());
+    }
+    dirty(cx);
+    Ok(args[1].clone())
+}
+
+pub(crate) fn matches_sel(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let list = selectors(&arg_str(args, 0, cx)?)?;
+    Ok(with_doc(|d| d.element(id).is_some() && list.0.iter().any(|s| nexus_css::matches(s, d, id)))?.into())
+}
+
+pub(crate) fn closest(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let list = selectors(&arg_str(args, 0, cx)?)?;
+    let found = with_doc(|d| {
+        let mut cur = Some(id);
+        while let Some(n) = cur {
+            if d.element(n).is_some() && list.0.iter().any(|s| nexus_css::matches(s, d, n)) {
+                return Some(n);
+            }
+            cur = d.node(n).parent;
+        }
+        None
+    })?;
+    match found {
+        Some(n) => wrap(n, cx),
+        None => Ok(JsValue::null()),
+    }
+}
+
+pub(crate) fn contains(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let Some(other) = args.first().filter(|v| !v.is_null_or_undefined()) else { return Ok(false.into()) };
+    let other = node_of(other, cx)?;
+    Ok(with_doc(|d| d.descendants(id).any(|n| n == other))?.into())
+}
+
+pub(crate) fn has_child_nodes(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    Ok(with_doc(|d| d.node(id).first_child.is_some())?.into())
+}
+
+#[allow(dead_code)]
+fn _unused(_: &NodeData) {}

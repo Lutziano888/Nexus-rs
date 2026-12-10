@@ -87,3 +87,44 @@ fn the_document_is_only_lent_during_a_run() {
     s.run(&mut doc, "console.log(f())").unwrap();
     assert_eq!(s.console(), ["a"]);
 }
+
+#[test]
+fn inner_html_outer_html_and_adjacent() {
+    let (doc, s, r) = run(
+        "var a = document.getElementById('a');
+         console.log(a.innerHTML);
+         a.innerHTML = '<b id=n>x &amp; y</b><br><i>z</i>';
+         console.log(a.children.length, document.getElementById('n').outerHTML);
+         a.insertAdjacentHTML('beforeend', '<u>e</u>'); a.insertAdjacentHTML('afterbegin', '<s>f</s>');
+         a.insertAdjacentHTML('afterend', '<hr>');
+         console.log(a.innerHTML, a.nextSibling.tagName);
+         document.getElementById('l').outerHTML = '<ol><li>q</ol>';",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(
+        s.console(),
+        [
+            "<p>one</p><p class=\"k\">two</p>",
+            "3 <b id=\"n\">x &amp; y</b>",
+            "<s>f</s><b id=\"n\">x &amp; y</b><br><i>z</i><u>e</u> HR"
+        ]
+    );
+    assert!(doc.find_first("ol").is_some() && doc.find_first("ul").is_none());
+}
+
+#[test]
+fn clone_replace_matches_closest_contains() {
+    let (_, s, r) = run(
+        "var a = document.getElementById('a'), p = a.querySelector('.k');
+         var c = a.cloneNode(true), d = a.cloneNode(false);
+         console.log(c !== a, c.children.length, d.children.length, c.parentNode);
+         console.log(p.matches('div .k'), p.matches('#a'), p.closest('#a') === a, p.closest('table'), a.contains(p), p.contains(a));
+         var n = document.createElement('em'); a.replaceChild(n, p);
+         console.log(a.children.length, a.lastChild.tagName, p.parentNode, a.hasChildNodes());",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(
+        s.console(),
+        ["true 2 0 null", "true false true null true false", "2 EM null true"]
+    );
+}

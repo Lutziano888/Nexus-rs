@@ -6,6 +6,7 @@ use boa_engine::object::builtins::JsFunction;
 use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::{Attribute, PropertyDescriptor};
 use boa_engine::{js_string, Context, JsError, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source};
+use crate::dom2 as d2;
 use nexus_css::{matches, parse_selector_list, SelectorList};
 use nexus_dom::{Document, NodeData, NodeId};
 
@@ -115,7 +116,7 @@ fn func(f: boa_engine::native_function::NativeFunctionPointer, cx: &mut Context)
     FunctionObjectBuilder::new(cx.realm(), NativeFunction::from_fn_ptr(f)).build()
 }
 
-fn selectors(text: &str) -> JsResult<SelectorList> {
+pub(crate) fn selectors(text: &str) -> JsResult<SelectorList> {
     parse_selector_list(text).map_err(|_| JsNativeError::syntax().with_message(format!("'{text}' is not a valid selector")).into())
 }
 
@@ -478,6 +479,8 @@ impl Scripting {
         let next_g = accessor_fn(sibling(|d, n| d.node(n).next_sibling), &mut cx);
         let prev_g = accessor_fn(sibling(|d, n| d.node(n).prev_sibling), &mut cx);
         let first_el = accessor_fn(sibling(|d, n| d.element_children(n).next()), &mut cx);
+        let (ih_g, ih_s) = (func(d2::get_inner_html, &mut cx), func(d2::set_inner_html, &mut cx));
+        let (oh_g, oh_s) = (func(d2::get_outer_html, &mut cx), func(d2::set_outer_html, &mut cx));
         let mut proto = ObjectInitializer::new(&mut cx);
         proto
             .function(NativeFunction::from_fn_ptr(query_selector), js_string!("querySelector"), 1)
@@ -492,6 +495,15 @@ impl Scripting {
             .function(NativeFunction::from_fn_ptr(insert_before), js_string!("insertBefore"), 2)
             .function(NativeFunction::from_fn_ptr(remove_child), js_string!("removeChild"), 1)
             .function(NativeFunction::from_fn_ptr(remove_self), js_string!("remove"), 0)
+            .function(NativeFunction::from_fn_ptr(d2::insert_adjacent_html), js_string!("insertAdjacentHTML"), 2)
+            .function(NativeFunction::from_fn_ptr(d2::clone_node), js_string!("cloneNode"), 1)
+            .function(NativeFunction::from_fn_ptr(d2::replace_child), js_string!("replaceChild"), 2)
+            .function(NativeFunction::from_fn_ptr(d2::matches_sel), js_string!("matches"), 1)
+            .function(NativeFunction::from_fn_ptr(d2::closest), js_string!("closest"), 1)
+            .function(NativeFunction::from_fn_ptr(d2::contains), js_string!("contains"), 1)
+            .function(NativeFunction::from_fn_ptr(d2::has_child_nodes), js_string!("hasChildNodes"), 0)
+            .accessor(js_string!("innerHTML"), Some(ih_g), Some(ih_s), attr)
+            .accessor(js_string!("outerHTML"), Some(oh_g), Some(oh_s), attr)
             .accessor(js_string!("textContent"), Some(get_text_f.clone()), Some(set_text_f.clone()), attr)
             .accessor(js_string!("innerText"), Some(get_text_f), Some(set_text_f), attr)
             .accessor(js_string!("id"), Some(id_g), Some(id_s), attr)
