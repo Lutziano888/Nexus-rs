@@ -172,3 +172,20 @@ fn document_fragment_moves_children() {
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(s.console(), ["4 I false 11"]);
 }
+
+#[test]
+fn computed_style_from_the_host() {
+    let mut doc = parse_html(PAGE);
+    let a = doc.find_first("div").unwrap();
+    let mut s = Scripting::new();
+    s.set_styles(vec![(a.index(), vec![("display", "block".to_string()), ("font-size", "16px".to_string())])]);
+    let r = s.run(
+        &mut doc,
+        "var a = document.getElementById('a'); a.style.color = 'red';
+         var c = getComputedStyle(a);
+         console.log(c.display, c.fontSize, c.getPropertyValue('font-size'), c.color);",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["block 16px 16px red"]);
+    assert!(s.wants_styles());
+}

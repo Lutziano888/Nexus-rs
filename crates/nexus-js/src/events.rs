@@ -85,7 +85,18 @@ const PRELUDE: &str = r#"
     Object.defineProperty(this, 'length', { get: function () { return n; } }); }
   g.localStorage = new Storage(); g.sessionStorage = new Storage();
   g.matchMedia = function (q) { return { matches: false, media: String(q), addListener: function () {}, removeListener: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; };
-  g.getComputedStyle = function () { return { getPropertyValue: function () { return ''; } }; };
+  g.getComputedStyle = function (el) {
+    var kebab = function (n) { return n.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); };
+    var get = function (n) {
+      var v = __computedValue(el, n);
+      return v !== '' ? v : (el.style ? el.style.getPropertyValue(n) : '');
+    };
+    return new Proxy({}, { get: function (_, k) {
+      if (typeof k !== 'string') return undefined;
+      if (k === 'getPropertyValue') return function (n) { return get(String(n)); };
+      return get(k === 'cssFloat' ? 'float' : kebab(k));
+    } });
+  };
   g.scrollTo = g.scroll = g.scrollBy = function () {};
   g.devicePixelRatio = 1; g.pageYOffset = g.scrollY = 0; g.pageXOffset = g.scrollX = 0;
   g.requestIdleCallback = function (f) { return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1); };

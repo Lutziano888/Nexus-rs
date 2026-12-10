@@ -32,6 +32,8 @@ pub(crate) struct State {
     log: Vec<String>,
     dirty: bool,
     pub(crate) rects: HashMap<usize, [f32; 4]>,
+    pub(crate) styles: HashMap<usize, Vec<(&'static str, String)>>,
+    pub(crate) wants_styles: bool,
     pub(crate) events: crate::events::Events,
 }
 
@@ -463,7 +465,7 @@ impl Default for Scripting {
 impl Scripting {
     pub fn new() -> Scripting {
         let mut cx = Context::default();
-        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, rects: HashMap::new(), events: Default::default() }));
+        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, rects: HashMap::new(), styles: HashMap::new(), wants_styles: false, events: Default::default() }));
         {
             let limits = cx.runtime_limits_mut();
             limits.set_loop_iteration_limit(LOOP_LIMIT);
@@ -617,6 +619,7 @@ impl Scripting {
         st(&cx).borrow_mut().wrappers.insert(0, doc.clone());
         cx.register_global_property(js_string!("document"), doc, attr).ok();
         crate::events::install(&mut cx);
+        cx.register_global_builtin_callable(js_string!("__computedValue"), 2, NativeFunction::from_fn_ptr(d2::computed_value)).ok();
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("prelude_dom.js"))) {
             log(&cx, format!("prelude_dom: {e}"));
         }
@@ -684,6 +687,21 @@ impl Scripting {
         for (k, v) in [("innerWidth", viewport.0), ("innerHeight", viewport.1)] {
             g.set(boa_engine::JsString::from(k), f64::from(v), false, &mut self.cx).ok();
         }
+    }
+
+    /// Whether a script asked for computed styles: the host then supplies them with [`Scripting::set_styles`].
+    pub fn wants_styles(&self) -> bool {
+        st(&self.cx).borrow().wants_styles
+    }
+
+    /// Whether computed values were handed over already.
+    pub fn has_styles(&self) -> bool {
+        !st(&self.cx).borrow().styles.is_empty()
+    }
+
+    /// Hands the realm the computed values for `getComputedStyle` (see `Page::style_snapshot`).
+    pub fn set_styles(&mut self, styles: Vec<(usize, Vec<(&'static str, String)>)>) {
+        st(&self.cx).borrow_mut().styles = styles.into_iter().collect();
     }
 
     /// Whether a script changed the document since the last call.

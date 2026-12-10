@@ -407,6 +407,40 @@ impl ComputedStyle {
         self.reset.border_color[side].resolve(self.inherited.color)
     }
 
+    /// Computed value of the CSS property `name` as script-visible text; `None` for properties not covered.
+    pub fn property(&self, name: &str) -> Option<String> {
+        let r = &self.reset;
+        let i = &self.inherited;
+        let rgb = |c: Rgba| {
+            if c.a == 255 { format!("rgb({}, {}, {})", c.r, c.g, c.b) } else { format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, fmt_num(c.a as f32 / 255.0)) }
+        };
+        Some(match name {
+            "display" => r.display.as_str().into(),
+            "position" => r.position.as_str().into(),
+            "float" => r.float.as_str().into(),
+            "visibility" => i.visibility.as_str().into(),
+            "overflow-x" => r.overflow_x.as_str().into(),
+            "overflow-y" => r.overflow_y.as_str().into(),
+            "text-align" => i.text_align.as_str().into(),
+            "opacity" => fmt_num(r.opacity.0),
+            "width" => fmt_size(r.width),
+            "height" => fmt_size(r.height),
+            "margin-top" => fmt_size(r.margin[0]),
+            "margin-right" => fmt_size(r.margin[1]),
+            "margin-bottom" => fmt_size(r.margin[2]),
+            "margin-left" => fmt_size(r.margin[3]),
+            "padding-top" => fmt_lp(r.padding[0]),
+            "padding-right" => fmt_lp(r.padding[1]),
+            "padding-bottom" => fmt_lp(r.padding[2]),
+            "padding-left" => fmt_lp(r.padding[3]),
+            "font-size" => format!("{}px", fmt_num(i.font_size.0)),
+            "font-weight" => i.font_weight.to_string(),
+            "color" => rgb(i.color),
+            "background-color" => rgb(r.background_color),
+            _ => return None,
+        })
+    }
+
     /// One-line summary for `nexus-shot --styles`.
     pub fn summary(&self) -> String {
         let r = &self.reset;

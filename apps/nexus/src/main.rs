@@ -404,6 +404,9 @@ impl App {
         }
         if let Some(j) = &mut js {
             j.set_layout(page.node_rects(), (self.device.width as f32, self.device.height as f32));
+            if j.wants_styles() {
+                j.set_styles(page.style_snapshot());
+            }
         }
         let net_ms = (net && error.is_none()).then_some(page.timings.net_ms);
         let mut scroll = Scroll::new();
@@ -619,7 +622,14 @@ impl App {
     /// After a script ran: when it changed the document, styles, layout and paint are made again.
     fn after_script(&mut self) {
         let Some(s) = &mut self.shown else { return };
-        if !s.js.as_mut().is_some_and(Scripting::take_dirty) {
+        let dirty = s.js.as_mut().is_some_and(Scripting::take_dirty);
+        if !dirty {
+            // The first `getComputedStyle` call finds no values yet: hand them over for the next ones.
+            if let Some(j) = &mut s.js {
+                if j.wants_styles() && !j.has_styles() {
+                    j.set_styles(s.page.style_snapshot());
+                }
+            }
             return;
         }
         s.page.restyle();
@@ -627,6 +637,9 @@ impl App {
         s.page.paint(&self.fonts);
         if let Some(j) = &mut s.js {
             j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
+            if j.wants_styles() {
+                j.set_styles(s.page.style_snapshot());
+            }
         }
         s.scroll.set_extent(s.page.content_height(), self.device.height);
         s.frame = None;

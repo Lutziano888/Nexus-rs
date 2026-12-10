@@ -217,3 +217,13 @@ pub(crate) fn create_fragment(_: &JsValue, _: &[JsValue], cx: &mut Context) -> J
     let id = with_doc(|d| d.create(NodeData::Document))?;
     wrap(id, cx)
 }
+
+/// `__computedValue(el, name)`: the computed value of the CSS property `name` (kebab case), `''` when unknown.
+pub(crate) fn computed_value(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(args.first().unwrap_or(&JsValue::undefined()), cx)?;
+    let name = arg_str(args, 1, cx)?;
+    let mut state = crate::bridge::st(cx).borrow_mut();
+    state.wants_styles = true;
+    let v = state.styles.get(&id.index()).and_then(|l| l.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()));
+    Ok(s(v.unwrap_or_default()))
+}

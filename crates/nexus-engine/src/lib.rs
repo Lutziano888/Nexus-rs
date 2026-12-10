@@ -247,6 +247,21 @@ impl Page {
         tree.node_rects().map(|(n, r)| (n.index(), [r.x, r.y, r.width, r.height])).collect()
     }
 
+    /// Script-visible computed values of the elements with a style (for `getComputedStyle`).
+    pub fn style_snapshot(&self) -> Vec<(usize, Vec<(&'static str, String)>)> {
+        const NAMES: [&str; 22] = [
+            "display", "position", "float", "visibility", "overflow-x", "overflow-y", "text-align", "opacity", "width",
+            "height", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right",
+            "padding-bottom", "padding-left", "font-size", "font-weight", "color", "background-color",
+        ];
+        let mut out = Vec::new();
+        for n in self.doc.descendants(self.doc.root()) {
+            let Some(st) = self.styles.get(n) else { continue };
+            out.push((n.index(), NAMES.iter().filter_map(|k| st.property(k).map(|v| (*k, v))).collect()));
+        }
+        out
+    }
+
     /// The element at (`x`, `y`) like [`Page::link_at_scrolled`].
     pub fn element_at_scrolled(&self, x: f32, y: f32, scroll: f32, view_h: f32) -> Option<NodeId> {
         hit_test_scrolled(self.boxes.as_ref()?, x, y, scroll, view_h)
