@@ -189,3 +189,18 @@ fn computed_style_from_the_host() {
     assert_eq!(s.console(), ["block 16px 16px red"]);
     assert!(s.wants_styles());
 }
+
+#[test]
+fn form_properties() {
+    let mut doc = parse_html("<body><form action=/s><input id=i value=v type=text><textarea id=t>hi</textarea><button id=b>Go</button></form></body>");
+    let mut s = Scripting::new();
+    let r = s.run(
+        &mut doc,
+        "var i = document.getElementById('i'), t = document.getElementById('t'), b = document.getElementById('b');
+         console.log(i.value, i.type, t.value, b.disabled, document.querySelector('form').action);
+         i.value = 'new'; b.disabled = true; i.type = 'password';
+         console.log(i.value, i.getAttribute('value'), b.hasAttribute('disabled'), i.getAttribute('type'));",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["v text hi false /s", "new v true password"]);
+}

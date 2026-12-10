@@ -75,6 +75,34 @@
     get: function () { return this.hasAttribute('hidden'); },
     set: function (v) { if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden'); }
   });
+  ['href', 'src', 'type', 'name', 'placeholder', 'title', 'alt', 'lang', 'rel', 'target', 'action', 'method'].forEach(function (n) {
+    Object.defineProperty(P, n, {
+      configurable: true, enumerable: true,
+      get: function () { var v = this.getAttribute(n); return v === null ? '' : v; },
+      set: function (v) { this.setAttribute(n, String(v)); }
+    });
+  });
+  ['disabled', 'checked', 'selected', 'required', 'readOnly:readonly', 'multiple', 'open'].forEach(function (d) {
+    var p = d.split(':'), n = p[p.length - 1], prop = p[0];
+    Object.defineProperty(P, prop, {
+      configurable: true, enumerable: true,
+      get: function () { return this.hasAttribute(n); },
+      set: function (v) { if (v) this.setAttribute(n, ''); else this.removeAttribute(n); }
+    });
+  });
+  Object.defineProperty(P, 'value', {
+    configurable: true, enumerable: true,
+    get: function () {
+      if (Object.prototype.hasOwnProperty.call(this, '__value')) return this.__value;
+      var t = this.tagName;
+      if (t === 'TEXTAREA') return this.textContent;
+      var v = this.getAttribute('value');
+      return v === null ? (t === 'OPTION' ? this.textContent : '') : v;
+    },
+    set: function (v) {
+      Object.defineProperty(this, '__value', { value: String(v), enumerable: false, configurable: true, writable: true });
+    }
+  });
   var C = { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 };
   globalThis.Node = function Node() {};
   Object.keys(C).forEach(function (k) { globalThis.Node[k] = C[k]; P[k] = C[k]; });
