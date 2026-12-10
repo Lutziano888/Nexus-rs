@@ -70,6 +70,24 @@ impl Kind {
     }
 }
 
+/// A request made by a script.
+#[derive(Clone, Debug)]
+pub struct ScriptRequest {
+    pub method: String,
+    pub url: Url,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// The answer to a [`ScriptRequest`], any status; header names are lower case.
+#[derive(Clone, Debug)]
+pub struct ScriptReply {
+    pub url: Url,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
 /// A response with any status (4xx and 5xx included).
 #[derive(Clone, Debug)]
 pub struct Response {
@@ -224,6 +242,43 @@ impl Client {
             }
         };
         Ok(Response { url: final_url, status, content_type, body, truncated })
+    }
+
+    /// Sends a script's request (`fetch`/`XMLHttpRequest`): any method, headers and body, redirects followed. The
+    /// body is cut off at `html_bytes`.
+    pub fn send(&self, req: &ScriptRequest) -> Result<ScriptReply, NetError> {
+        if !matches!(req.url.scheme(), "http" | "https") {
+            return Err(NetError { kind: NetErrorKind::Scheme, detail: format!("scheme {}", req.url.scheme()) });
+        }
+        let mut target = req.url.clone();
+        target.set_fragment(None);
+        let bad = |d: String| NetError { kind: NetErrorKind::Protocol, detail: d };
+        let mut b = ureq::http::Request::builder().method(req.method.as_str()).uri(target.as_str());
+        let mut has_accept = false;
+        for (n, v) in &req.headers {
+            has_accept |= n.eq_ignore_ascii_case("accept");
+            b = b.header(n.as_str(), v.as_str());
+        }
+        if !has_accept {
+            b = b.header("accept", "*/*");
+        }
+        let http = b.header("accept-language", ACCEPT_LANGUAGE).body(req.body.clone()).map_err(|e| bad(e.to_string()))?;
+        let mut res = self.agent.run(http).map_err(NetError::from_ureq)?;
+        let url = Url::parse(&res.get_uri().to_string()).unwrap_or(target);
+        let status = res.status().as_u16();
+        let headers = res
+            .headers()
+            .iter()
+            .filter_map(|(n, v)| Some((n.as_str().to_string(), v.to_str().ok()?.to_string())))
+            .collect();
+        let limit = self.limits.html_bytes;
+        let mut body = Vec::new();
+        res.body_mut()
+            .as_reader()
+            .take(limit)
+            .read_to_end(&mut body)
+            .map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
+        Ok(ScriptReply { url, status, headers, body })
     }
 
     /// Fetches all `urls` with at most [`MAX_PARALLEL`] at a time; results in input order.

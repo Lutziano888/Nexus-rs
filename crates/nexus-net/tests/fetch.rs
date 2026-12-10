@@ -217,3 +217,19 @@ fn unknown_host_fails() {
     let err = client().fetch(&Url::parse("http://nexus-test.invalid/").unwrap(), Kind::Document).unwrap_err();
     assert_eq!(err.kind, NetErrorKind::Dns);
 }
+
+#[test]
+fn sends_a_script_request_with_method_headers_and_body() {
+    let (server, seen) = recording(|_| ok(&[("x-a", "1")], b"pong"));
+    let req = nexus_net::ScriptRequest {
+        method: "POST".into(),
+        url: server.url("/api"),
+        headers: vec![("content-type".into(), "text/plain".into())],
+        body: b"ping".to_vec(),
+    };
+    let res = client().send(&req).unwrap();
+    assert_eq!((res.status, res.body.as_slice()), (200, &b"pong"[..]));
+    assert!(res.headers.iter().any(|(n, v)| n == "x-a" && v == "1"));
+    let seen = seen.lock().unwrap();
+    assert_eq!(header(&seen[0], "content-type"), Some("text/plain"));
+}
