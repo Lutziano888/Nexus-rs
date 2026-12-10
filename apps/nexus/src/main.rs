@@ -396,11 +396,14 @@ impl App {
                 (error_page(&e, &self.device), Some(message), ImageSource::default())
             }
         };
-        let js = page.run_scripts();
+        let mut js = page.run_scripts();
         // Styled for the viewport when the load started: a new width restyles, lays out and paints.
         if !page.resize(&self.device, &mut self.fonts) {
             page.layout(&mut self.fonts);
             page.paint(&self.fonts);
+        }
+        if let Some(j) = &mut js {
+            j.set_layout(page.node_rects(), (self.device.width as f32, self.device.height as f32));
         }
         let net_ms = (net && error.is_none()).then_some(page.timings.net_ms);
         let mut scroll = Scroll::new();
@@ -622,6 +625,9 @@ impl App {
         s.page.restyle();
         s.page.layout(&mut self.fonts);
         s.page.paint(&self.fonts);
+        if let Some(j) = &mut s.js {
+            j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
+        }
         s.scroll.set_extent(s.page.content_height(), self.device.height);
         s.frame = None;
         self.request_images();

@@ -144,3 +144,19 @@ fn style_dataset_hidden() {
     assert_eq!(s.console(), ["red 3px blue", "display:none none", "7 7 undefined", "true true 1 1"]);
     let _ = doc;
 }
+
+#[test]
+fn layout_rects_are_readable() {
+    let mut doc = parse_html(PAGE);
+    let a = doc.find_first("div").unwrap();
+    let mut s = Scripting::new();
+    s.set_layout(vec![(a.index(), [10.0, 20.0, 300.5, 40.0])], (1000.0, 700.0));
+    let r = s.run(
+        &mut doc,
+        "var a = document.getElementById('a'), r = a.getBoundingClientRect();
+         console.log(r.left, r.top, r.width, r.right, r.bottom, a.offsetWidth, a.clientHeight, innerWidth,
+                     document.getElementById('l').offsetWidth);",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["10 20 300.5 310.5 60 301 40 1000 0"]);
+}

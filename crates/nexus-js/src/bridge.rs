@@ -31,6 +31,7 @@ pub(crate) struct State {
     list_proto: Option<JsObject>,
     log: Vec<String>,
     dirty: bool,
+    pub(crate) rects: HashMap<usize, [f32; 4]>,
     pub(crate) events: crate::events::Events,
 }
 
@@ -454,7 +455,7 @@ impl Default for Scripting {
 impl Scripting {
     pub fn new() -> Scripting {
         let mut cx = Context::default();
-        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, events: Default::default() }));
+        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, rects: HashMap::new(), events: Default::default() }));
         {
             let limits = cx.runtime_limits_mut();
             limits.set_loop_iteration_limit(LOOP_LIMIT);
@@ -482,6 +483,10 @@ impl Scripting {
         let (ih_g, ih_s) = (func(d2::get_inner_html, &mut cx), func(d2::set_inner_html, &mut cx));
         let (oh_g, oh_s) = (func(d2::get_outer_html, &mut cx), func(d2::set_outer_html, &mut cx));
         let nt_g = func(d2::node_type, &mut cx);
+        let ow_g = func(|t, _, c| d2::rect_part(t, c, 2), &mut cx);
+        let oh2_g = func(|t, _, c| d2::rect_part(t, c, 3), &mut cx);
+        let ot_g = func(|t, _, c| d2::rect_part(t, c, 1), &mut cx);
+        let ol_g = func(|t, _, c| d2::rect_part(t, c, 0), &mut cx);
         let mut proto = ObjectInitializer::new(&mut cx);
         proto
             .function(NativeFunction::from_fn_ptr(query_selector), js_string!("querySelector"), 1)
@@ -503,6 +508,13 @@ impl Scripting {
             .function(NativeFunction::from_fn_ptr(d2::closest), js_string!("closest"), 1)
             .function(NativeFunction::from_fn_ptr(d2::contains), js_string!("contains"), 1)
             .function(NativeFunction::from_fn_ptr(d2::has_child_nodes), js_string!("hasChildNodes"), 0)
+            .function(NativeFunction::from_fn_ptr(d2::bounding_rect), js_string!("getBoundingClientRect"), 0)
+            .accessor(js_string!("offsetWidth"), Some(ow_g.clone()), None, attr)
+            .accessor(js_string!("clientWidth"), Some(ow_g), None, attr)
+            .accessor(js_string!("offsetHeight"), Some(oh2_g.clone()), None, attr)
+            .accessor(js_string!("clientHeight"), Some(oh2_g), None, attr)
+            .accessor(js_string!("offsetTop"), Some(ot_g), None, attr)
+            .accessor(js_string!("offsetLeft"), Some(ol_g), None, attr)
             .accessor(js_string!("nodeType"), Some(nt_g), None, attr)
             .accessor(js_string!("innerHTML"), Some(ih_g), Some(ih_s), attr)
             .accessor(js_string!("outerHTML"), Some(oh_g), Some(oh_s), attr)
@@ -653,6 +665,15 @@ impl Scripting {
         self.cx.register_global_property(js_string!("location"), loc.clone(), Attribute::all()).ok();
         if let Some(doc) = doc {
             let _ = doc.set(js_string!("location"), loc, false, &mut self.cx);
+        }
+    }
+
+    /// Hands the realm the boxes of the last layout (`[x, y, width, height]` per node index) and the viewport size.
+    pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
+        st(&self.cx).borrow_mut().rects = rects.into_iter().collect();
+        let g = self.cx.global_object();
+        for (k, v) in [("innerWidth", viewport.0), ("innerHeight", viewport.1)] {
+            g.set(boa_engine::JsString::from(k), f64::from(v), false, &mut self.cx).ok();
         }
     }
 

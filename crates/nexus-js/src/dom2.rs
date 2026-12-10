@@ -180,3 +180,22 @@ pub(crate) fn node_type(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsRe
     })?
     .into())
 }
+
+fn rect_of(id: NodeId, cx: &Context) -> [f32; 4] {
+    crate::bridge::st(cx).borrow().rects.get(&id.index()).copied().unwrap_or([0.0; 4])
+}
+
+pub(crate) fn rect_part(this: &JsValue, cx: &mut Context, i: usize) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    Ok(f64::from(rect_of(id, cx)[i].round()).into())
+}
+
+pub(crate) fn bounding_rect(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let [x, y, w, h] = rect_of(id, cx).map(f64::from);
+    let mut o = boa_engine::object::ObjectInitializer::new(cx);
+    for (k, v) in [("x", x), ("y", y), ("left", x), ("top", y), ("width", w), ("height", h), ("right", x + w), ("bottom", y + h)] {
+        o.property(JsString::from(k), v, boa_engine::property::Attribute::all());
+    }
+    Ok(o.build().into())
+}

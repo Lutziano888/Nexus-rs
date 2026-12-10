@@ -241,6 +241,12 @@ impl Page {
         self.images.select(&self.doc, &self.device);
     }
 
+    /// Border boxes `(node index, [x, y, width, height])` of the last layout, for the script realm.
+    pub fn node_rects(&self) -> Vec<(usize, [f32; 4])> {
+        let Some(tree) = &self.boxes else { return Vec::new() };
+        tree.node_rects().map(|(n, r)| (n.index(), [r.x, r.y, r.width, r.height])).collect()
+    }
+
     /// The element at (`x`, `y`) like [`Page::link_at_scrolled`].
     pub fn element_at_scrolled(&self, x: f32, y: f32, scroll: f32, view_h: f32) -> Option<NodeId> {
         hit_test_scrolled(self.boxes.as_ref()?, x, y, scroll, view_h)

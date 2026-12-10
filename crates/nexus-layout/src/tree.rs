@@ -32,6 +32,11 @@ impl BoxTree {
         self.by_node.get(&node).copied()
     }
 
+    /// Border boxes of all elements that have a main box, as `(node, rect)` in document coordinates.
+    pub fn node_rects(&self) -> impl Iterator<Item = (NodeId, Rect)> + '_ {
+        self.by_node.iter().map(|(n, b)| (*n, self.boxes[b.0 as usize].geo.border_box()))
+    }
+
     pub fn get(&self, id: BoxId) -> &LayoutBox {
         &self.boxes[id.0 as usize]
     }
