@@ -1,0 +1,604 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ptr;
+
+use boa_engine::object::builtins::JsFunction;
+use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
+use boa_engine::property::{Attribute, PropertyDescriptor};
+use boa_engine::{js_string, Context, JsError, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source};
+use nexus_css::{matches, parse_selector_list, SelectorList};
+use nexus_dom::{Document, NodeData, NodeId};
+
+/// Console lines kept per page.
+const MAX_LOG: usize = 500;
+/// Loop iterations one script may run before it is stopped.
+const LOOP_LIMIT: u64 = 20_000_000;
+const RECURSION_LIMIT: usize = 400;
+/// Scripts longer than this are not run.
+const MAX_SCRIPT: usize = 4 << 20;
+
+thread_local! {
+    static DOC: Cell<*mut Document> = const { Cell::new(ptr::null_mut()) };
+}
+
+/// What one realm keeps besides the engine: the wrapper of every node a script has seen (so `a === a`), the two
+/// prototypes, the console and whether the document changed. It lives in the context, not in thread-locals, so
+/// several realms can share a thread and drop in the right order.
+struct State {
+    wrappers: HashMap<usize, JsObject>,
+    node_proto: Option<JsObject>,
+    list_proto: Option<JsObject>,
+    log: Vec<String>,
+    dirty: bool,
+}
+
+fn st(cx: &Context) -> &RefCell<State> {
+    cx.get_data::<RefCell<State>>().expect("realm state")
+}
+
+fn dirty(cx: &Context) {
+    st(cx).borrow_mut().dirty = true;
+}
+
+/// Runs `f` on the document lent to the running script. Never nest calls.
+fn with_doc<R>(f: impl FnOnce(&mut Document) -> R) -> JsResult<R> {
+    let p = DOC.with(Cell::get);
+    if p.is_null() {
+        return Err(JsNativeError::typ().with_message("the document is not available").into());
+    }
+    // SAFETY: the pointer is set only while `Scripting::run` holds the `&mut Document`, and every caller uses the
+    // reference briefly without calling back into script code.
+    Ok(f(unsafe { &mut *p }))
+}
+
+fn log(cx: &Context, line: String) {
+    let mut s = st(cx).borrow_mut();
+    if s.log.len() < MAX_LOG {
+        s.log.push(line);
+    }
+}
+
+fn arg_str(args: &[JsValue], i: usize, cx: &mut Context) -> JsResult<String> {
+    match args.get(i) {
+        Some(v) => Ok(v.to_string(cx)?.to_std_string_escaped()),
+        None => Ok(String::new()),
+    }
+}
+
+fn node_of(v: &JsValue, cx: &mut Context) -> JsResult<NodeId> {
+    let o = v.as_object().ok_or_else(|| JsError::from(JsNativeError::typ().with_message("not a node")))?;
+    let id = o.get(js_string!("__id"), cx)?;
+    let i = id.as_number().ok_or_else(|| JsError::from(JsNativeError::typ().with_message("not a node")))?;
+    Ok(NodeId::from_index(i as usize))
+}
+
+fn wrap(id: NodeId, cx: &mut Context) -> JsResult<JsValue> {
+    if let Some(o) = st(cx).borrow().wrappers.get(&id.index()).cloned() {
+        return Ok(o.into());
+    }
+    let proto = st(cx).borrow().node_proto.clone();
+    let o = JsObject::with_object_proto(cx.intrinsics());
+    o.set_prototype(proto);
+    o.define_property_or_throw(
+        js_string!("__id"),
+        PropertyDescriptor::builder().value(id.index() as f64).writable(false).enumerable(false).configurable(false),
+        cx,
+    )?;
+    st(cx).borrow_mut().wrappers.insert(id.index(), o.clone());
+    Ok(o.into())
+}
+
+fn opt_wrap(id: Option<NodeId>, cx: &mut Context) -> JsResult<JsValue> {
+    match id {
+        Some(id) => wrap(id, cx),
+        None => Ok(JsValue::null()),
+    }
+}
+
+fn func(f: boa_engine::native_function::NativeFunctionPointer, cx: &mut Context) -> JsFunction {
+    FunctionObjectBuilder::new(cx.realm(), NativeFunction::from_fn_ptr(f)).build()
+}
+
+fn selectors(text: &str) -> JsResult<SelectorList> {
+    parse_selector_list(text).map_err(|_| JsNativeError::syntax().with_message(format!("'{text}' is not a valid selector")).into())
+}
+
+/// Elements below `root` (not `root` itself) that match `list`, in document order.
+fn query(doc: &Document, root: NodeId, list: &SelectorList, first_only: bool) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    for n in doc.descendants(root) {
+        if n != root && doc.element(n).is_some() && list.0.iter().any(|s| matches(s, doc, n)) {
+            out.push(n);
+            if first_only {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn array(ids: Vec<NodeId>, cx: &mut Context) -> JsResult<JsValue> {
+    let items = ids.into_iter().map(|i| wrap(i, cx)).collect::<JsResult<Vec<_>>>()?;
+    Ok(boa_engine::object::builtins::JsArray::from_iter(items, cx).into())
+}
+
+// ---------- document and element methods ----------
+
+fn query_selector(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let root = node_of(this, cx)?;
+    let list = selectors(&arg_str(args, 0, cx)?)?;
+    let found = with_doc(|d| query(d, root, &list, true))?;
+    opt_wrap(found.first().copied(), cx)
+}
+
+fn query_selector_all(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let root = node_of(this, cx)?;
+    let list = selectors(&arg_str(args, 0, cx)?)?;
+    let found = with_doc(|d| query(d, root, &list, false))?;
+    array(found, cx)
+}
+
+fn get_element_by_id(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let root = node_of(this, cx)?;
+    let id = arg_str(args, 0, cx)?;
+    let found = with_doc(|d| d.descendants(root).find(|&n| d.attr(n, "id") == Some(id.as_str())))?;
+    opt_wrap(found, cx)
+}
+
+fn get_elements_by_class_name(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let root = node_of(this, cx)?;
+    let want = arg_str(args, 0, cx)?;
+    let found = with_doc(|d| {
+        d.descendants(root)
+            .filter(|&n| n != root && d.attr(n, "class").is_some_and(|c| want.split_whitespace().all(|w| c.split_whitespace().any(|x| x == w))))
+            .collect::<Vec<_>>()
+    })?;
+    array(found, cx)
+}
+
+fn get_elements_by_tag_name(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let root = node_of(this, cx)?;
+    let tag = arg_str(args, 0, cx)?.to_ascii_lowercase();
+    let found = with_doc(|d| {
+        d.descendants(root).filter(|&n| n != root && d.local_name(n).is_some_and(|t| tag == "*" || t == tag)).collect::<Vec<_>>()
+    })?;
+    array(found, cx)
+}
+
+fn create_element(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let tag = arg_str(args, 0, cx)?.to_ascii_lowercase();
+    let id = with_doc(|d| d.create_element(&tag))?;
+    wrap(id, cx)
+}
+
+fn create_text_node(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let text = arg_str(args, 0, cx)?;
+    let id = with_doc(|d| d.create(NodeData::Text(text)))?;
+    wrap(id, cx)
+}
+
+fn get_attribute(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let name = arg_str(args, 0, cx)?.to_ascii_lowercase();
+    let v = with_doc(|d| d.attr(id, &name).map(str::to_string))?;
+    Ok(v.map_or(JsValue::null(), |s| JsValue::from(boa_engine::JsString::from(s.as_str()))))
+}
+
+fn set_attribute(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let name = arg_str(args, 0, cx)?.to_ascii_lowercase();
+    let value = arg_str(args, 1, cx)?;
+    with_doc(|d| d.set_attr(id, &name, &value))?;
+    dirty(cx);
+    Ok(JsValue::undefined())
+}
+
+fn remove_attribute(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let name = arg_str(args, 0, cx)?.to_ascii_lowercase();
+    with_doc(|d| d.remove_attr(id, &name))?;
+    dirty(cx);
+    Ok(JsValue::undefined())
+}
+
+fn has_attribute(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let name = arg_str(args, 0, cx)?.to_ascii_lowercase();
+    Ok(with_doc(|d| d.attr(id, &name).is_some())?.into())
+}
+
+fn append_child(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let parent = node_of(this, cx)?;
+    let child = node_of(args.first().unwrap_or(&JsValue::undefined()), cx)?;
+    // A node cannot become its own ancestor.
+    let cycle = with_doc(|d| d.descendants(child).any(|n| n == parent))?;
+    if cycle {
+        return Err(JsNativeError::typ().with_message("the new child contains the parent").into());
+    }
+    with_doc(|d| d.append(parent, child))?;
+    dirty(cx);
+    Ok(args[0].clone())
+}
+
+fn insert_before(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let parent = node_of(this, cx)?;
+    let child = node_of(args.first().unwrap_or(&JsValue::undefined()), cx)?;
+    let reference = match args.get(1) {
+        Some(v) if !v.is_null_or_undefined() => Some(node_of(v, cx)?),
+        _ => None,
+    };
+    let cycle = with_doc(|d| d.descendants(child).any(|n| n == parent))?;
+    if cycle {
+        return Err(JsNativeError::typ().with_message("the new child contains the parent").into());
+    }
+    with_doc(|d| match reference {
+        Some(r) if d.node(r).parent == Some(parent) => d.insert_before(r, child),
+        _ => d.append(parent, child),
+    })?;
+    dirty(cx);
+    Ok(args[0].clone())
+}
+
+fn remove_child(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let parent = node_of(this, cx)?;
+    let child = node_of(args.first().unwrap_or(&JsValue::undefined()), cx)?;
+    let ok = with_doc(|d| {
+        let is_child = d.node(child).parent == Some(parent);
+        if is_child {
+            d.detach(child);
+        }
+        is_child
+    })?;
+    if !ok {
+        return Err(JsNativeError::typ().with_message("the node is not a child of this node").into());
+    }
+    dirty(cx);
+    Ok(args[0].clone())
+}
+
+fn remove_self(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    with_doc(|d| d.detach(id))?;
+    dirty(cx);
+    Ok(JsValue::undefined())
+}
+
+// ---------- accessors ----------
+
+fn get_text(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let t = with_doc(|d| match &d.node(id).data {
+        NodeData::Text(t) | NodeData::Comment(t) => t.clone(),
+        _ => d.text_content(id),
+    })?;
+    Ok(boa_engine::JsString::from(t.as_str()).into())
+}
+
+fn set_text(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let text = arg_str(args, 0, cx)?;
+    with_doc(|d| d.set_text_content(id, &text))?;
+    dirty(cx);
+    Ok(JsValue::undefined())
+}
+
+fn attr_getter(name: &'static str) -> impl Fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue> + Copy {
+    move |this, _, cx| {
+        let id = node_of(this, cx)?;
+        let v = with_doc(|d| d.attr(id, name).unwrap_or("").to_string())?;
+        Ok(boa_engine::JsString::from(v.as_str()).into())
+    }
+}
+
+fn attr_setter(name: &'static str) -> impl Fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue> + Copy {
+    move |this, args, cx| {
+        let id = node_of(this, cx)?;
+        let v = arg_str(args, 0, cx)?;
+        with_doc(|d| d.set_attr(id, name, &v))?;
+        dirty(cx);
+        Ok(JsValue::undefined())
+    }
+}
+
+fn accessor_fn<F>(f: F, cx: &mut Context) -> JsFunction
+where
+    F: Fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue> + Copy + 'static,
+{
+    FunctionObjectBuilder::new(cx.realm(), NativeFunction::from_copy_closure(f)).build()
+}
+
+fn tag_name(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let t = with_doc(|d| d.local_name(id).map(str::to_ascii_uppercase))?;
+    Ok(t.map_or(JsValue::undefined(), |s| boa_engine::JsString::from(s.as_str()).into()))
+}
+
+fn parent_node(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let p = with_doc(|d| d.node(id).parent)?;
+    opt_wrap(p, cx)
+}
+
+fn children(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let c = with_doc(|d| d.element_children(id).collect::<Vec<_>>())?;
+    array(c, cx)
+}
+
+fn child_nodes(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let c = with_doc(|d| d.children(id).collect::<Vec<_>>())?;
+    array(c, cx)
+}
+
+fn sibling(f: fn(&Document, NodeId) -> Option<NodeId>) -> impl Fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue> + Copy {
+    move |this, _, cx| {
+        let id = node_of(this, cx)?;
+        let n = with_doc(|d| f(d, id))?;
+        opt_wrap(n, cx)
+    }
+}
+
+// ---------- class list ----------
+
+fn classes(id: NodeId) -> JsResult<Vec<String>> {
+    with_doc(|d| d.attr(id, "class").unwrap_or("").split_whitespace().map(str::to_string).collect())
+}
+
+fn set_classes(cx: &Context, id: NodeId, list: &[String]) -> JsResult<()> {
+    with_doc(|d| d.set_attr(id, "class", &list.join(" ")))?;
+    dirty(cx);
+    Ok(())
+}
+
+fn class_list(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let proto = st(cx).borrow().list_proto.clone();
+    let o = JsObject::with_object_proto(cx.intrinsics());
+    o.set_prototype(proto);
+    o.define_property_or_throw(
+        js_string!("__id"),
+        PropertyDescriptor::builder().value(id.index() as f64).writable(false).enumerable(false).configurable(false),
+        cx,
+    )?;
+    Ok(o.into())
+}
+
+fn cl_add(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let mut list = classes(id)?;
+    for i in 0..args.len() {
+        let c = arg_str(args, i, cx)?;
+        if !c.is_empty() && !list.contains(&c) {
+            list.push(c);
+        }
+    }
+    set_classes(cx, id, &list)?;
+    Ok(JsValue::undefined())
+}
+
+fn cl_remove(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let mut list = classes(id)?;
+    for i in 0..args.len() {
+        let c = arg_str(args, i, cx)?;
+        list.retain(|x| *x != c);
+    }
+    set_classes(cx, id, &list)?;
+    Ok(JsValue::undefined())
+}
+
+fn cl_contains(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let c = arg_str(args, 0, cx)?;
+    Ok(classes(id)?.contains(&c).into())
+}
+
+fn cl_toggle(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let c = arg_str(args, 0, cx)?;
+    let mut list = classes(id)?;
+    let has = list.contains(&c);
+    let want = match args.get(1) {
+        Some(f) if !f.is_undefined() => f.to_boolean(),
+        _ => !has,
+    };
+    if want && !has {
+        list.push(c);
+    } else if !want {
+        list.retain(|x| *x != c);
+    }
+    set_classes(cx, id, &list)?;
+    Ok(want.into())
+}
+
+// ---------- console ----------
+
+fn console_line(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let mut parts = Vec::new();
+    for i in 0..args.len() {
+        parts.push(arg_str(args, i, cx)?);
+    }
+    log(cx, parts.join(" "));
+    Ok(JsValue::undefined())
+}
+
+/// A JavaScript realm for one page.
+pub struct Scripting {
+    cx: Context,
+}
+
+impl Default for Scripting {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Scripting {
+    pub fn new() -> Scripting {
+        let mut cx = Context::default();
+        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false }));
+        {
+            let limits = cx.runtime_limits_mut();
+            limits.set_loop_iteration_limit(LOOP_LIMIT);
+            limits.set_recursion_limit(RECURSION_LIMIT);
+        }
+        let attr = Attribute::all();
+
+        // The shared prototype of element and text node wrappers.
+        let get_text_f = func(get_text, &mut cx);
+        let set_text_f = func(set_text, &mut cx);
+        let id_g = accessor_fn(attr_getter("id"), &mut cx);
+        let id_s = accessor_fn(attr_setter("id"), &mut cx);
+        let class_g = accessor_fn(attr_getter("class"), &mut cx);
+        let class_s = accessor_fn(attr_setter("class"), &mut cx);
+        let tag_g = func(tag_name, &mut cx);
+        let parent_g = func(parent_node, &mut cx);
+        let children_g = func(children, &mut cx);
+        let child_nodes_g = func(child_nodes, &mut cx);
+        let class_list_g = func(class_list, &mut cx);
+        let first_g = accessor_fn(sibling(|d, n| d.node(n).first_child), &mut cx);
+        let last_g = accessor_fn(sibling(|d, n| d.node(n).last_child), &mut cx);
+        let next_g = accessor_fn(sibling(|d, n| d.node(n).next_sibling), &mut cx);
+        let prev_g = accessor_fn(sibling(|d, n| d.node(n).prev_sibling), &mut cx);
+        let first_el = accessor_fn(sibling(|d, n| d.element_children(n).next()), &mut cx);
+        let mut proto = ObjectInitializer::new(&mut cx);
+        proto
+            .function(NativeFunction::from_fn_ptr(query_selector), js_string!("querySelector"), 1)
+            .function(NativeFunction::from_fn_ptr(query_selector_all), js_string!("querySelectorAll"), 1)
+            .function(NativeFunction::from_fn_ptr(get_elements_by_class_name), js_string!("getElementsByClassName"), 1)
+            .function(NativeFunction::from_fn_ptr(get_elements_by_tag_name), js_string!("getElementsByTagName"), 1)
+            .function(NativeFunction::from_fn_ptr(get_attribute), js_string!("getAttribute"), 1)
+            .function(NativeFunction::from_fn_ptr(set_attribute), js_string!("setAttribute"), 2)
+            .function(NativeFunction::from_fn_ptr(remove_attribute), js_string!("removeAttribute"), 1)
+            .function(NativeFunction::from_fn_ptr(has_attribute), js_string!("hasAttribute"), 1)
+            .function(NativeFunction::from_fn_ptr(append_child), js_string!("appendChild"), 1)
+            .function(NativeFunction::from_fn_ptr(insert_before), js_string!("insertBefore"), 2)
+            .function(NativeFunction::from_fn_ptr(remove_child), js_string!("removeChild"), 1)
+            .function(NativeFunction::from_fn_ptr(remove_self), js_string!("remove"), 0)
+            .accessor(js_string!("textContent"), Some(get_text_f.clone()), Some(set_text_f.clone()), attr)
+            .accessor(js_string!("innerText"), Some(get_text_f), Some(set_text_f), attr)
+            .accessor(js_string!("id"), Some(id_g), Some(id_s), attr)
+            .accessor(js_string!("className"), Some(class_g), Some(class_s), attr)
+            .accessor(js_string!("tagName"), Some(tag_g.clone()), None, attr)
+            .accessor(js_string!("nodeName"), Some(tag_g), None, attr)
+            .accessor(js_string!("parentNode"), Some(parent_g.clone()), None, attr)
+            .accessor(js_string!("parentElement"), Some(parent_g), None, attr)
+            .accessor(js_string!("children"), Some(children_g), None, attr)
+            .accessor(js_string!("childNodes"), Some(child_nodes_g), None, attr)
+            .accessor(js_string!("classList"), Some(class_list_g), None, attr)
+            .accessor(js_string!("firstChild"), Some(first_g), None, attr)
+            .accessor(js_string!("lastChild"), Some(last_g), None, attr)
+            .accessor(js_string!("nextSibling"), Some(next_g), None, attr)
+            .accessor(js_string!("previousSibling"), Some(prev_g), None, attr)
+            .accessor(js_string!("firstElementChild"), Some(first_el), None, attr);
+        let proto = proto.build();
+
+        let mut cl = ObjectInitializer::new(&mut cx);
+        cl.function(NativeFunction::from_fn_ptr(cl_add), js_string!("add"), 1)
+            .function(NativeFunction::from_fn_ptr(cl_remove), js_string!("remove"), 1)
+            .function(NativeFunction::from_fn_ptr(cl_toggle), js_string!("toggle"), 2)
+            .function(NativeFunction::from_fn_ptr(cl_contains), js_string!("contains"), 1);
+        let cl = cl.build();
+        {
+            let mut s = st(&cx).borrow_mut();
+            s.node_proto = Some(proto);
+            s.list_proto = Some(cl);
+        }
+
+        let console_f = |cx: &mut Context| {
+            let mut c = ObjectInitializer::new(cx);
+            for name in ["log", "info", "warn", "error", "debug"] {
+                c.function(NativeFunction::from_fn_ptr(console_line), boa_engine::JsString::from(name), 0);
+            }
+            c.build()
+        };
+        let console = console_f(&mut cx);
+        cx.register_global_property(js_string!("console"), console, attr).ok();
+
+        // `document` is a wrapper of the arena root, so the query methods work on it as on an element; the document
+        // specific methods go on top.
+        let doc_proto = st(&cx).borrow().node_proto.clone();
+        let mut doc = ObjectInitializer::new(&mut cx);
+        doc.function(NativeFunction::from_fn_ptr(get_element_by_id), js_string!("getElementById"), 1)
+            .function(NativeFunction::from_fn_ptr(create_element), js_string!("createElement"), 1)
+            .function(NativeFunction::from_fn_ptr(create_text_node), js_string!("createTextNode"), 1)
+            .property(js_string!("__id"), 0.0, Attribute::empty());
+        let doc = doc.build();
+        doc.set_prototype(doc_proto);
+        let body_g = accessor_fn(
+            |_, _, cx| {
+                let b = with_doc(|d| d.find_first("body"))?;
+                opt_wrap(b, cx)
+            },
+            &mut cx,
+        );
+        let head_g = accessor_fn(
+            |_, _, cx| {
+                let b = with_doc(|d| d.find_first("head"))?;
+                opt_wrap(b, cx)
+            },
+            &mut cx,
+        );
+        let html_g = accessor_fn(
+            |_, _, cx| {
+                let b = with_doc(|d| d.find_first("html"))?;
+                opt_wrap(b, cx)
+            },
+            &mut cx,
+        );
+        let title_g = accessor_fn(
+            |_, _, _| {
+                let t = with_doc(|d| d.find_first("title").map(|n| d.text_content(n)).unwrap_or_default())?;
+                Ok(boa_engine::JsString::from(t.trim()).into())
+            },
+            &mut cx,
+        );
+        for (name, g) in [("body", body_g), ("head", head_g), ("documentElement", html_g), ("title", title_g)] {
+            doc.define_property_or_throw(
+                boa_engine::JsString::from(name),
+                PropertyDescriptor::builder().get(g).enumerable(true).configurable(true),
+                &mut cx,
+            )
+            .ok();
+        }
+        // The document wrapper is the one for the arena root.
+        st(&cx).borrow_mut().wrappers.insert(0, doc.clone());
+        cx.register_global_property(js_string!("document"), doc, attr).ok();
+        let global = cx.global_object();
+        cx.register_global_property(js_string!("window"), global.clone(), attr).ok();
+        cx.register_global_property(js_string!("self"), global, attr).ok();
+        Scripting { cx }
+    }
+
+    /// Runs `source` against `doc`. A script that throws, is too long or runs too long is stopped and reported on the
+    /// console; the error text is also returned.
+    pub fn run(&mut self, doc: &mut Document, source: &str) -> Result<(), String> {
+        if source.len() > MAX_SCRIPT {
+            let e = "script too long".to_string();
+            log(&self.cx, format!("error: {e}"));
+            return Err(e);
+        }
+        let prev = DOC.with(|d| d.replace(doc as *mut Document));
+        let result = self.cx.eval(Source::from_bytes(source));
+        DOC.with(|d| d.set(prev));
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                let text = e.to_string();
+                log(&self.cx, format!("error: {text}"));
+                Err(text)
+            }
+        }
+    }
+
+    /// Whether a script changed the document since the last call.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut st(&self.cx).borrow_mut().dirty)
+    }
+
+    /// The console lines written so far (at most 500).
+    pub fn console(&self) -> Vec<String> {
+        st(&self.cx).borrow().log.clone()
+    }
+}

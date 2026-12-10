@@ -1,0 +1,89 @@
+use nexus_dom::parse_html;
+use nexus_js::Scripting;
+
+const PAGE: &str = "<body><div id=a class='x y'><p>one</p><p class=k>two</p></div><ul id=l><li>1<li>2</ul></body>";
+
+fn run(js: &str) -> (nexus_dom::Document, Scripting, Result<(), String>) {
+    let mut doc = parse_html(PAGE);
+    let mut s = Scripting::new();
+    let r = s.run(&mut doc, js);
+    (doc, s, r)
+}
+
+#[test]
+fn console_and_arithmetic() {
+    let (_, s, r) = run("console.log('a', 1 + 2, [1,2].length)");
+    assert!(r.is_ok());
+    assert_eq!(s.console(), ["a 3 2"]);
+}
+
+#[test]
+fn finds_elements_and_reads_text() {
+    let (_, s, _) = run(
+        "var a = document.getElementById('a');
+         console.log(a.tagName, a.className, a.children.length, a.querySelector('.k').textContent,
+                     document.querySelectorAll('li').length, document.body.firstElementChild.id,
+                     document.getElementById('nope'), a === document.querySelector('#a'));",
+    );
+    assert_eq!(s.console(), ["DIV x y 2 two 2 a null true"]);
+}
+
+#[test]
+fn writes_attributes_text_and_classes() {
+    let (doc, mut s, r) = run(
+        "var a = document.getElementById('a');
+         a.setAttribute('title', 'T'); a.classList.add('z'); a.classList.remove('x');
+         console.log(a.classList.toggle('y'), a.classList.contains('z'), a.hasAttribute('title'));
+         a.querySelector('p').textContent = 'changed'; a.id = 'b';",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["false true true"]);
+    assert!(s.take_dirty());
+    assert!(!s.take_dirty());
+    let b = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("b")).unwrap();
+    assert_eq!(doc.attr(b, "class"), Some("z"));
+    assert_eq!(doc.attr(b, "title"), Some("T"));
+    assert_eq!(doc.text_content(b), "changedtwo");
+}
+
+#[test]
+fn builds_and_moves_nodes() {
+    let (doc, _, r) = run(
+        "var li = document.createElement('li'); li.textContent = 'new'; li.className = 'n';
+         var l = document.getElementById('l'); l.appendChild(li);
+         l.insertBefore(document.createElement('li'), l.firstChild);
+         l.removeChild(l.children[1]);",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    let l = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("l")).unwrap();
+    let texts: Vec<String> = doc.element_children(l).map(|c| doc.text_content(c)).collect();
+    assert_eq!(texts, ["", "2", "new"]);
+}
+
+#[test]
+fn errors_do_not_crash_and_are_reported() {
+    let (_, s, r) = run("null.x");
+    assert!(r.is_err());
+    assert!(s.console()[0].starts_with("error:"));
+    let (_, _, r) = run("document.querySelector('<<<')");
+    assert!(r.is_err());
+    let (_, _, r) = run("var a=document.getElementById('a'); a.appendChild(a.firstChild); document.body.appendChild(document.body)");
+    assert!(r.is_err());
+}
+
+#[test]
+fn runaway_scripts_are_stopped() {
+    let (_, _, r) = run("while (true) {}");
+    assert!(r.is_err());
+    let (_, _, r) = run("function f(){ return f(); } f()");
+    assert!(r.is_err());
+}
+
+#[test]
+fn the_document_is_only_lent_during_a_run() {
+    let mut s = Scripting::new();
+    let mut doc = parse_html(PAGE);
+    s.run(&mut doc, "globalThis.f = function () { return document.getElementById('a').id; }").unwrap();
+    s.run(&mut doc, "console.log(f())").unwrap();
+    assert_eq!(s.console(), ["a"]);
+}

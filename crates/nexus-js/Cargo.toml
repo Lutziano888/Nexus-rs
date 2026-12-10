@@ -1,0 +1,10 @@
+[package]
+name = "nexus-js"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+nexus-dom = { workspace = true }
+nexus-css = { workspace = true }
+boa_engine = "0.22.0"

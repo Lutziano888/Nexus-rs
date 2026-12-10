@@ -3,14 +3,15 @@
 use std::num::NonZeroU32;
 
 use html5ever::tree_builder::QuirksMode;
-use html5ever::QualName;
+use html5ever::{ns, LocalName, QualName};
 
 /// Handle to a node in a [`Document`]: index + 1, so `Option<NodeId>` is 4 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NodeId(NonZeroU32);
 
 impl NodeId {
-    fn from_index(i: usize) -> Self {
+    /// The id of the node at arena position `i` (the inverse of [`NodeId::index`]).
+    pub fn from_index(i: usize) -> Self {
         let raw = u32::try_from(i + 1).expect("document exceeds u32::MAX nodes");
         NodeId(NonZeroU32::new(raw).expect("index + 1 is never zero"))
     }
@@ -149,6 +150,49 @@ impl Document {
                     self.node_mut(p).first_child = Some(new);
                 }
             }
+        }
+    }
+
+    /// Sets attribute `name` of element `id` (added when missing); false when `id` is no element.
+    pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) -> bool {
+        let NodeData::Element(e) = self.node_data_mut(id) else { return false };
+        match e.attrs.iter_mut().find(|a| &*a.name.local == name) {
+            Some(a) => a.value = value.into(),
+            None => e.attrs.push(Attr { name: QualName::new(None, ns!(), LocalName::from(name)), value: value.into() }),
+        }
+        true
+    }
+
+    /// Removes attribute `name` of element `id`.
+    pub fn remove_attr(&mut self, id: NodeId, name: &str) {
+        if let NodeData::Element(e) = self.node_data_mut(id) {
+            e.attrs.retain(|a| &*a.name.local != name);
+        }
+    }
+
+    /// Creates a detached HTML element.
+    pub fn create_element(&mut self, local: &str) -> NodeId {
+        let name = QualName::new(None, ns!(html), LocalName::from(local));
+        self.create(NodeData::Element(Box::new(ElementData { name, attrs: Vec::new(), template_contents: None })))
+    }
+
+    /// Replaces the content of `id`: a text node or comment gets `text`; an element loses its children and gets
+    /// one text node (none for an empty string).
+    pub fn set_text_content(&mut self, id: NodeId, text: &str) {
+        match self.node_data_mut(id) {
+            NodeData::Text(t) | NodeData::Comment(t) => {
+                *t = text.to_string();
+                return;
+            }
+            NodeData::Element(_) | NodeData::Document => {}
+            NodeData::Doctype { .. } => return,
+        }
+        while let Some(c) = self.node(id).first_child {
+            self.detach(c);
+        }
+        if !text.is_empty() {
+            let t = self.create(NodeData::Text(text.to_string()));
+            self.append(id, t);
         }
     }
 

@@ -1,0 +1,8 @@
+//! Nexus JS: JavaScript through Boa with a narrow bridge to the DOM arena.
+//!
+//! A JS element is a plain object holding the arena index of its node; every access goes through the
+//! [`Document`] that is lent to the engine while a script runs (and only then).
+
+mod bridge;
+
+pub use bridge::Scripting;
