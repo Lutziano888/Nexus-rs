@@ -76,7 +76,7 @@ fn sniffs_by_magic_bytes() {
     assert_eq!(sniff(&jpeg(8, 8)), Some(Format::Jpeg));
     assert_eq!(sniff(&gif(2, 2, &[[1, 2, 3, 255]])), Some(Format::Gif));
     assert_eq!(sniff(&webp(2, 2)), Some(Format::Webp));
-    assert_eq!(sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), None);
+    assert_eq!(sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some(Format::Svg));
     assert_eq!(sniff(b"GIF8"), None);
     assert_eq!(sniff(b""), None);
 }
