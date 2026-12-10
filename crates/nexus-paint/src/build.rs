@@ -190,10 +190,15 @@ impl Builder<'_> {
             let Some(done) = self.contexts.pop() else { return };
             // What the context painted after an overlay of it goes over that overlay again.
             let until = self.list.items.len();
-            for k in done.overlays {
+            for &k in &done.overlays {
                 if let Some(ov) = self.list.overlays.get_mut(k) {
                     ov.until = until;
                 }
+            }
+            // The context around it paints more after this one (a higher `z-index` elsewhere): that goes over
+            // the overlay too, so the parent takes the overlay over and extends `until` when it ends.
+            if let Some(parent) = self.contexts.last_mut() {
+                parent.overlays.extend(done.overlays);
             }
             if let Some(push) = done.group {
                 self.list.pop_opacity(push);

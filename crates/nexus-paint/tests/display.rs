@@ -521,3 +521,17 @@ fn a_context_paints_its_own_background_below_its_negative_children() {
     );
     assert!(pos(&d, "#ff0000ff") < pos(&d, "#0000ffff") && pos(&d, "#0000ffff") < pos(&d, "text"), "{d:#?}");
 }
+
+#[test]
+fn what_the_outer_context_paints_after_a_sticky_in_an_inner_one_goes_over_it() {
+    // The sticky box is in the context of `#in` (z-index 0); the header (z-index 3) is painted after that context
+    // and must be painted over the sticky box again: the overlay's range reaches the end of the page list.
+    let (list, _) = build(
+        "<div style=\"position:relative;z-index:0\" id=in><div style=\"position:sticky;top:0;height:50px;background:#00f\"></div></div>\
+         <div style=\"position:absolute;top:0;left:0;z-index:3;width:20px;height:20px;background:#f00\"></div>",
+        800.0,
+        600.0,
+    );
+    let ov = &list.overlays[0];
+    assert!(ov.at < ov.until && ov.until == list.items.len(), "{} {} {}", ov.at, ov.until, list.items.len());
+}
