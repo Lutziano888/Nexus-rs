@@ -481,6 +481,7 @@ impl Scripting {
         let first_el = accessor_fn(sibling(|d, n| d.element_children(n).next()), &mut cx);
         let (ih_g, ih_s) = (func(d2::get_inner_html, &mut cx), func(d2::set_inner_html, &mut cx));
         let (oh_g, oh_s) = (func(d2::get_outer_html, &mut cx), func(d2::set_outer_html, &mut cx));
+        let nt_g = func(d2::node_type, &mut cx);
         let mut proto = ObjectInitializer::new(&mut cx);
         proto
             .function(NativeFunction::from_fn_ptr(query_selector), js_string!("querySelector"), 1)
@@ -502,6 +503,7 @@ impl Scripting {
             .function(NativeFunction::from_fn_ptr(d2::closest), js_string!("closest"), 1)
             .function(NativeFunction::from_fn_ptr(d2::contains), js_string!("contains"), 1)
             .function(NativeFunction::from_fn_ptr(d2::has_child_nodes), js_string!("hasChildNodes"), 0)
+            .accessor(js_string!("nodeType"), Some(nt_g), None, attr)
             .accessor(js_string!("innerHTML"), Some(ih_g), Some(ih_s), attr)
             .accessor(js_string!("outerHTML"), Some(oh_g), Some(oh_s), attr)
             .accessor(js_string!("textContent"), Some(get_text_f.clone()), Some(set_text_f.clone()), attr)
@@ -594,6 +596,9 @@ impl Scripting {
         st(&cx).borrow_mut().wrappers.insert(0, doc.clone());
         cx.register_global_property(js_string!("document"), doc, attr).ok();
         crate::events::install(&mut cx);
+        if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("prelude_dom.js"))) {
+            log(&cx, format!("prelude_dom: {e}"));
+        }
         let global = cx.global_object();
         cx.register_global_property(js_string!("window"), global.clone(), attr).ok();
         cx.register_global_property(js_string!("self"), global, attr).ok();

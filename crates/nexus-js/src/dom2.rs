@@ -169,5 +169,14 @@ pub(crate) fn has_child_nodes(this: &JsValue, _: &[JsValue], cx: &mut Context) -
     Ok(with_doc(|d| d.node(id).first_child.is_some())?.into())
 }
 
-#[allow(dead_code)]
-fn _unused(_: &NodeData) {}
+pub(crate) fn node_type(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    Ok(with_doc(|d| match d.node(id).data {
+        NodeData::Element(_) => 1,
+        NodeData::Text(_) => 3,
+        NodeData::Comment(_) => 8,
+        NodeData::Document => 9,
+        NodeData::Doctype { .. } => 10,
+    })?
+    .into())
+}

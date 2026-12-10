@@ -128,3 +128,19 @@ fn clone_replace_matches_closest_contains() {
         ["true 2 0 null", "true false true null true false", "2 EM null true"]
     );
 }
+
+#[test]
+fn style_dataset_hidden() {
+    let (doc, s, r) = run(
+        "var a = document.getElementById('a');
+         a.style.color = 'red'; a.style.backgroundColor = 'blue'; a.style.setProperty('margin-top', '3px');
+         console.log(a.style.color, a.style.marginTop, a.style.getPropertyValue('background-color'));
+         a.style.color = ''; a.style.cssText = 'display:none';
+         console.log(a.getAttribute('style'), a.style.display);
+         a.dataset.fooBar = '7'; console.log(a.getAttribute('data-foo-bar'), a.dataset.fooBar, a.dataset.nope);
+         a.hidden = true; console.log(a.hasAttribute('hidden'), a.hidden, Node.ELEMENT_NODE, a.nodeType);",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["red 3px blue", "display:none none", "7 7 undefined", "true true 1 1"]);
+    let _ = doc;
+}
