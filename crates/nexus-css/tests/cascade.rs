@@ -544,3 +544,17 @@ fn bg_layer_pairs_cyclically() {
     assert_eq!(bg_layer(&[1, 2, 3], 4, 9), 2);
     assert_eq!(bg_layer::<i32>(&[], 5, 9), 9);
 }
+
+#[test]
+fn mask_image_and_webkit_alias() {
+    let (d, m) = style(
+        "<p id=a><p id=b>",
+        "#a{-webkit-mask-image:url(i.svg);mask-repeat:no-repeat;-webkit-mask-size:cover} #b{mask-image:none}",
+    );
+    let a = &s(&d, &m, "a").reset;
+    assert_eq!(&*a.mask_image, &[Some("i.svg".into())]);
+    assert_eq!(&*a.mask_repeat, &[[false, false]]);
+    assert_eq!(a.mask_size.len(), 1);
+    assert!(s(&d, &m, "a").reset.background_image.is_empty());
+    assert_eq!(&*s(&d, &m, "b").reset.mask_image, &[None]);
+}

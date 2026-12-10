@@ -1114,6 +1114,22 @@ fn set_value(
                 .collect()
         }
         P::BackgroundRepeat(v) => reset.background_repeat = v.iter().copied().collect(),
+        P::MaskImage(v) => reset.mask_image = v.clone(),
+        P::MaskPosition(v) => reset.mask_position = v.iter().map(|p| bg_pos(p)).collect(),
+        P::MaskSize(v) => {
+            reset.mask_size = v
+                .iter()
+                .map(|b| match b {
+                    BgSize::Cover => BgSizeC::Cover,
+                    BgSize::Contain => BgSizeC::Contain,
+                    BgSize::Explicit(w, h) => BgSizeC::Explicit(
+                        w.as_ref().and_then(|l| l.compute(ctx)),
+                        h.as_ref().and_then(|l| l.compute(ctx)),
+                    ),
+                })
+                .collect()
+        }
+        P::MaskRepeat(v) => reset.mask_repeat = v.iter().copied().collect(),
         P::ObjectFit(v) => reset.object_fit = *v,
         P::ObjectPosition(v) => reset.object_position = bg_pos(v),
         P::OverflowX(v) => reset.overflow_x = *v,
@@ -1249,6 +1265,10 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::BackgroundPosition => dr.background_position = sr.background_position.clone(),
         L::BackgroundSize => dr.background_size = sr.background_size.clone(),
         L::BackgroundRepeat => dr.background_repeat = sr.background_repeat.clone(),
+        L::MaskImage => dr.mask_image = sr.mask_image.clone(),
+        L::MaskPosition => dr.mask_position = sr.mask_position.clone(),
+        L::MaskSize => dr.mask_size = sr.mask_size.clone(),
+        L::MaskRepeat => dr.mask_repeat = sr.mask_repeat.clone(),
         L::ObjectFit => dr.object_fit = sr.object_fit,
         L::ObjectPosition => dr.object_position = sr.object_position,
         L::OverflowX => dr.overflow_x = sr.overflow_x,

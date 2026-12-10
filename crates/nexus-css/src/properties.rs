@@ -320,6 +320,11 @@ macro_rules! longhands {
             }
 
             pub fn from_name(name: &str) -> Option<Self> {
+                // `-webkit-mask-*` is an alias of `mask-*`.
+                let name = match name.get(..13) {
+                    Some(p) if p.eq_ignore_ascii_case("-webkit-mask-") => &name[8..],
+                    _ => name,
+                };
                 Self::ALL.iter().copied().find(|id| id.name().eq_ignore_ascii_case(name))
             }
 
@@ -435,6 +440,10 @@ longhands! {
     BackgroundPosition: "background-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
     BackgroundSize: "background-size", Vec<BgSize>, inherited = false, parse_background_size;
     BackgroundRepeat: "background-repeat", Vec<[bool; 2]>, inherited = false, parse_background_repeat;
+    MaskImage: "mask-image", Arc<[Option<Arc<str>>]>, inherited = false, parse_background_image;
+    MaskPosition: "mask-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
+    MaskSize: "mask-size", Vec<BgSize>, inherited = false, parse_background_size;
+    MaskRepeat: "mask-repeat", Vec<[bool; 2]>, inherited = false, parse_background_repeat;
     ObjectFit: "object-fit", ObjectFit, inherited = false, ObjectFit::parse;
     ObjectPosition: "object-position", [BgPos; 2], inherited = false, parse_position_pair;
     OverflowX: "overflow-x", Overflow, inherited = false, Overflow::parse;

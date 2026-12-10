@@ -62,13 +62,14 @@ impl Stylesheet {
             for rule in rules {
                 match rule {
                     CssRule::Style(r) => {
-                        let has_image =
-                            r.block.decls.iter().any(|d| matches!(d.decl, PropertyDeclaration::BackgroundImage(_)));
+                        let has_image = r.block.decls.iter().any(|d| {
+                            matches!(d.decl, PropertyDeclaration::BackgroundImage(_) | PropertyDeclaration::MaskImage(_))
+                        });
                         if !has_image {
                             continue;
                         }
                         for d in &mut Arc::make_mut(&mut r.block).decls {
-                            if let PropertyDeclaration::BackgroundImage(list) = &mut d.decl {
+                            if let PropertyDeclaration::BackgroundImage(list) | PropertyDeclaration::MaskImage(list) = &mut d.decl {
                                 *list = list.iter().map(|u| u.as_deref().and_then(resolve)).collect();
                             }
                         }

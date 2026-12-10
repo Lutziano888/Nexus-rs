@@ -179,6 +179,12 @@ pub struct ResetStyle {
     pub background_size: Arc<[BgSizeC]>,
     /// (x, y) repeats.
     pub background_repeat: Arc<[[bool; 2]]>,
+    /// `mask-image` and its layer lists, like the background ones: the alpha of the image masks the box's
+    /// background color.
+    pub mask_image: Arc<[Option<Arc<str>>]>,
+    pub mask_position: Arc<[[LP; 2]]>,
+    pub mask_size: Arc<[BgSizeC]>,
+    pub mask_repeat: Arc<[[bool; 2]]>,
     /// Initial `fill`.
     pub object_fit: ObjectFit,
     /// Initial `50% 50%`.
@@ -285,6 +291,10 @@ impl ResetStyle {
             background_position: empty_list(),
             background_size: empty_list(),
             background_repeat: empty_list(),
+            mask_image: empty_list(),
+            mask_position: empty_list(),
+            mask_size: empty_list(),
+            mask_repeat: empty_list(),
             object_fit: ObjectFit::Fill,
             object_position: [LP { px: F32(0.0), pct: F32(50.0) }; 2],
             overflow_x: Overflow::Visible,
