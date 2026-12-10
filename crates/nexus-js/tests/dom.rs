@@ -160,3 +160,15 @@ fn layout_rects_are_readable() {
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(s.console(), ["10 20 300.5 310.5 60 301 40 1000 0"]);
 }
+
+#[test]
+fn document_fragment_moves_children() {
+    let (_, s, r) = run(
+        "var f = document.createDocumentFragment();
+         f.appendChild(document.createElement('i')); f.appendChild(document.createElement('b'));
+         var l = document.getElementById('l'); l.insertBefore(f, l.firstChild);
+         console.log(l.children.length, l.firstChild.tagName, f.hasChildNodes(), f.nodeType);",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["4 I false 11"]);
+}

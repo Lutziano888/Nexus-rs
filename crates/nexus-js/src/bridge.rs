@@ -233,7 +233,11 @@ fn append_child(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<
     if cycle {
         return Err(JsNativeError::typ().with_message("the new child contains the parent").into());
     }
-    with_doc(|d| d.append(parent, child))?;
+    with_doc(|d| {
+        for c in d2::expand(d, child) {
+            d.append(parent, c);
+        }
+    })?;
     dirty(cx);
     Ok(args[0].clone())
 }
@@ -249,9 +253,13 @@ fn insert_before(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult
     if cycle {
         return Err(JsNativeError::typ().with_message("the new child contains the parent").into());
     }
-    with_doc(|d| match reference {
-        Some(r) if d.node(r).parent == Some(parent) => d.insert_before(r, child),
-        _ => d.append(parent, child),
+    with_doc(|d| {
+        for c in d2::expand(d, child) {
+            match reference {
+                Some(r) if d.node(r).parent == Some(parent) => d.insert_before(r, c),
+                _ => d.append(parent, c),
+            }
+        }
     })?;
     dirty(cx);
     Ok(args[0].clone())
@@ -565,6 +573,7 @@ impl Scripting {
         doc.function(NativeFunction::from_fn_ptr(get_element_by_id), js_string!("getElementById"), 1)
             .function(NativeFunction::from_fn_ptr(create_element), js_string!("createElement"), 1)
             .function(NativeFunction::from_fn_ptr(create_text_node), js_string!("createTextNode"), 1)
+            .function(NativeFunction::from_fn_ptr(d2::create_fragment), js_string!("createDocumentFragment"), 0)
             .property(js_string!("__id"), 0.0, Attribute::empty());
         let doc = doc.build();
         doc.set_prototype(doc_proto);

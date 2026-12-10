@@ -175,6 +175,7 @@ pub(crate) fn node_type(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsRe
         NodeData::Element(_) => 1,
         NodeData::Text(_) => 3,
         NodeData::Comment(_) => 8,
+        NodeData::Document if d.node(id).parent.is_none() && id.index() != 0 => 11,
         NodeData::Document => 9,
         NodeData::Doctype { .. } => 10,
     })?
@@ -198,4 +199,21 @@ pub(crate) fn bounding_rect(this: &JsValue, _: &[JsValue], cx: &mut Context) -> 
         o.property(JsString::from(k), v, boa_engine::property::Attribute::all());
     }
     Ok(o.build().into())
+}
+
+/// The nodes to insert for `child`: its children (detached) when it is a document fragment, else itself.
+pub(crate) fn expand(d: &mut Document, child: NodeId) -> Vec<NodeId> {
+    if !matches!(d.node(child).data, NodeData::Document) {
+        return vec![child];
+    }
+    let kids: Vec<NodeId> = d.children(child).collect();
+    for k in &kids {
+        d.detach(*k);
+    }
+    kids
+}
+
+pub(crate) fn create_fragment(_: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = with_doc(|d| d.create(NodeData::Document))?;
+    wrap(id, cx)
 }
