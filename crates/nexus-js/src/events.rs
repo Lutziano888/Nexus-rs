@@ -76,6 +76,21 @@ const PRELUDE: &str = r#"
   };
   g.navigator = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Nexus/0.1', language: 'de-DE', languages: ['de-DE', 'de', 'en'], platform: 'Win32', cookieEnabled: false, onLine: true };
   g.innerWidth = 1280; g.innerHeight = 800;
+  g.document.cookie = '';
+  function Storage() { var d = Object.create(null), n = 0; this.getItem = function (k) { k = String(k); return k in d ? d[k] : null; };
+    this.setItem = function (k, v) { k = String(k); if (!(k in d)) { if (n >= 500) return; n++; } d[k] = String(v).slice(0, 65536); };
+    this.removeItem = function (k) { k = String(k); if (k in d) { delete d[k]; n--; } };
+    this.clear = function () { d = Object.create(null); n = 0; };
+    this.key = function (i) { return Object.keys(d)[i] === undefined ? null : Object.keys(d)[i]; };
+    Object.defineProperty(this, 'length', { get: function () { return n; } }); }
+  g.localStorage = new Storage(); g.sessionStorage = new Storage();
+  g.matchMedia = function (q) { return { matches: false, media: String(q), addListener: function () {}, removeListener: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; };
+  g.getComputedStyle = function () { return { getPropertyValue: function () { return ''; } }; };
+  g.scrollTo = g.scroll = g.scrollBy = function () {};
+  g.devicePixelRatio = 1; g.pageYOffset = g.scrollY = 0; g.pageXOffset = g.scrollX = 0;
+  g.requestIdleCallback = function (f) { return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1); };
+  g.cancelIdleCallback = g.clearTimeout;
+  g.queueMicrotask = g.queueMicrotask || function (f) { Promise.resolve().then(f); };
 })(globalThis);
 "#;
 

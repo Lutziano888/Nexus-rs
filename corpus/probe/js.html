@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Nexus JS-Test</title>
+<style>
+  body { font: 16px Arial, sans-serif; margin: 20px; max-width: 700px }
+  button { font: inherit; padding: 6px 12px; margin: 4px 4px 4px 0 }
+  .box { border: 2px solid #555; padding: 8px; margin: 8px 0 }
+  .on { background: #cfe8ff; border-color: #06c }
+  #menu { display: none; border: 1px solid #999; padding: 6px }
+  #menu.open { display: block }
+  .tab { display: none } .tab.active { display: block }
+  .ok { color: #070 } .bad { color: #b00 }
+</style>
+<h1>JavaScript-Test</h1>
+<p>Jeder Punkt soll nach dem beschriebenen Klick so aussehen, wie dort steht.</p>
+
+<h2>1. Zähler</h2>
+<button id="count">Klick mich</button> Zähler: <b id="n">0</b>
+<p class="box">Erwartet: jeder Klick erhöht die Zahl um 1.</p>
+
+<h2>2. Menü auf/zu</h2>
+<button id="menubtn">Menü</button>
+<div id="menu">Eintrag A | Eintrag B | Eintrag C</div>
+<p class="box">Erwartet: der Kasten erscheint und verschwindet; die Seite darunter rutscht mit.</p>
+
+<h2>3. Tabs</h2>
+<button data-tab="t1">Tab 1</button><button data-tab="t2">Tab 2</button>
+<div class="tab active" id="t1">Inhalt von Tab 1</div>
+<div class="tab" id="t2">Inhalt von Tab 2</div>
+
+<h2>4. Liste per Skript</h2>
+<button id="add">Eintrag hinzufügen</button>
+<ul id="list"></ul>
+
+<h2>5. Timer</h2>
+<p>Sekunden seit dem Laden: <b id="sec">0</b> (zählt von allein)</p>
+<p id="late">Dieser Text wird nach 1,5 s grün.</p>
+
+<h2>6. Link mit preventDefault</h2>
+<a id="stay" href="https://example.com/">Dieser Link darf die Seite NICHT verlassen</a> <span id="stayres"></span>
+
+<h2>7. Selbsttest</h2>
+<ul id="self"></ul>
+<noscript><p class="bad">NOSCRIPT SICHTBAR (falsch, JavaScript ist an)</p></noscript>
+
+<script>
+  var $ = function (id) { return document.getElementById(id); };
+  var n = 0;
+  $('count').addEventListener('click', function () { $('n').textContent = ++n; });
+  $('menubtn').onclick = function () { $('menu').classList.toggle('open'); };
+  document.querySelectorAll('[data-tab]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('.tab').forEach(function (t) { t.classList.remove('active'); });
+      $(b.getAttribute('data-tab')).classList.add('active');
+    });
+  });
+  $('add').addEventListener('click', function () {
+    var li = document.createElement('li');
+    li.textContent = 'Eintrag ' + ($('list').children.length + 1);
+    $('list').appendChild(li);
+  });
+  var s = 0;
+  setInterval(function () { $('sec').textContent = ++s; }, 1000);
+  setTimeout(function () { $('late').className = 'ok'; }, 1500);
+  $('stay').addEventListener('click', function (e) { e.preventDefault(); $('stayres').textContent = '(geblieben, gut)'; });
+
+  function check(name, ok) {
+    var li = document.createElement('li');
+    li.className = ok ? 'ok' : 'bad';
+    li.textContent = (ok ? 'OK: ' : 'FEHLER: ') + name;
+    $('self').appendChild(li);
+  }
+  check('querySelector', document.querySelector('#menu') === $('menu'));
+  check('classList.contains', !$('menu').classList.contains('open'));
+  check('innerHTML-frei: textContent', $('n').textContent === '0');
+  check('localStorage', (localStorage.setItem('k', 'v'), localStorage.getItem('k') === 'v'));
+  window.addEventListener('load', function () { check('load-Ereignis', true); });
+  document.addEventListener('DOMContentLoaded', function () { check('DOMContentLoaded', true); });
+</script>
