@@ -373,9 +373,10 @@ fn run(start: Instant) -> Result<(), String> {
     // Fetching the HTML (stylesheet fetches count to css_ms); only for pages from the network.
     let net = if is_url(&args.path) { format!(" net_ms={:.1}", t.net_ms) } else { String::new() };
     println!(
-        "nodes={}{net} parse_ms={:.1} css_ms={:.1} style_ms={:.1} sheets={} rules={rules} styles={inherited}/{reset} boxes={boxes} lines={lines} fonts_ms={fonts_ms:.1} box_ms={:.1} layout_ms={:.1} items={items} glyphs={placed} paint_ms={:.1} raster_ms={raster_ms:.1} first_paint_ms={first_paint_ms:.1} glyph_kb={glyph_kb} faces={} ram_mb={ram_mb:.1} encoding={encoding} images={}/{}/{} image_ms={:.1} image_kb={}",
+        "nodes={}{net} parse_ms={:.1} js_ms={:.1} css_ms={:.1} style_ms={:.1} sheets={} rules={rules} styles={inherited}/{reset} boxes={boxes} lines={lines} fonts_ms={fonts_ms:.1} box_ms={:.1} layout_ms={:.1} items={items} glyphs={placed} paint_ms={:.1} raster_ms={raster_ms:.1} first_paint_ms={first_paint_ms:.1} glyph_kb={glyph_kb} faces={} ram_mb={ram_mb:.1} encoding={encoding} images={}/{}/{} image_ms={:.1} image_kb={}",
         page.doc.len(),
         t.parse_ms,
+        t.js_ms,
         t.css_ms,
         t.style_ms,
         page.stylesheets.len() + 1,

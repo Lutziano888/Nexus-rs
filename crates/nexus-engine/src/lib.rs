@@ -18,6 +18,7 @@ pub use url::Url;
 mod image_service;
 mod images;
 mod load;
+mod script;
 mod nav;
 mod scroll;
 mod srcset;
@@ -108,6 +109,8 @@ pub struct Timings {
     /// Fetching the HTML over the network (0 for files).
     pub net_ms: f64,
     pub parse_ms: f64,
+    /// Running the page's scripts.
+    pub js_ms: f64,
     pub css_ms: f64,
     pub style_ms: f64,
     /// Building the box tree.
@@ -154,8 +157,13 @@ impl Page {
         device: &Device,
     ) -> Page {
         let t = Instant::now();
-        let doc = parse_html_bytes(html, content_type);
+        let mut doc = parse_html_bytes(html, content_type);
         let parse_ms = ms_since(t);
+
+        let t = Instant::now();
+        let script_base = document_base(&doc, base_url);
+        let _scripts = script::run_scripts(&mut doc, script_base.as_ref(), loader);
+        let js_ms = ms_since(t);
 
         let t = Instant::now();
         let base = document_base(&doc, base_url);
@@ -171,7 +179,7 @@ impl Page {
             doc,
             styles,
             stylesheets,
-            timings: Timings { parse_ms, css_ms, style_ms, ..Timings::default() },
+            timings: Timings { parse_ms, js_ms, css_ms, style_ms, ..Timings::default() },
             viewport: (device.width, device.height),
             boxes: None,
             device: *device,

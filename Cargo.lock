@@ -1623,6 +1623,7 @@ dependencies = [
  "nexus-css",
  "nexus-dom",
  "nexus-image",
+ "nexus-js",
  "nexus-layout",
  "nexus-net",
  "nexus-paint",

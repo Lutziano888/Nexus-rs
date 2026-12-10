@@ -18,6 +18,7 @@ windows-sys = "0.59"
 nexus-dom = { path = "crates/nexus-dom" }
 nexus-sys = { path = "crates/nexus-sys" }
 nexus-css = { path = "crates/nexus-css" }
+nexus-js = { path = "crates/nexus-js" }
 nexus-engine = { path = "crates/nexus-engine" }
 cssparser = "0.38.0"
 url = "2"

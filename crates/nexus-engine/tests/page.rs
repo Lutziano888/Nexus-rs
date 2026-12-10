@@ -531,3 +531,25 @@ fn corpus_images_load_from_resources() {
     drop(service);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scripts_change_the_page_before_it_is_styled() {
+    let p = load(
+        "<style>.on{color:red}</style><p id=t>x</p><script>document.getElementById('t').className = 'on';</script>\
+         <script src=\"a.js\"></script><script type=module>document.getElementById('t').className='no'</script>",
+        &[("https://ex.test/dir/a.js", "document.getElementById('t').textContent = 'from file';")],
+    );
+    assert_eq!(color(&p, "t"), RED);
+    let d = &p.doc;
+    let n = d.descendants(d.root()).find(|&n| d.attr(n, "id") == Some("t")).unwrap();
+    assert_eq!(d.text_content(n), "from file");
+}
+
+#[test]
+fn a_broken_script_does_not_stop_the_page_and_noscript_is_hidden() {
+    let p = load("<script>throw new Error('x')</script><script>nope(</script><p id=t>ok</p><noscript><b id=n>no js</b></noscript>", &[]);
+    assert_eq!(color(&p, "t"), Rgba { r: 0, g: 0, b: 0, a: 255 });
+    let d = &p.doc;
+    let ns = d.find_first("noscript").unwrap();
+    assert!(d.attr(ns, "hidden").is_some());
+}
