@@ -558,3 +558,11 @@ fn mask_image_and_webkit_alias() {
     assert!(s(&d, &m, "a").reset.background_image.is_empty());
     assert_eq!(&*s(&d, &m, "b").reset.mask_image, &[None]);
 }
+
+#[test]
+fn width_intrinsic_keywords() {
+    let (d, m) = style("<p id=a><p id=b><p id=c><p id=e>", "#a{width:max-content}#b{width:min-content}#c{width:fit-content}#e{width:10px}");
+    let k = |id: &str| s(&d, &m, id).reset.width_intrinsic;
+    assert_eq!((k("a"), k("b"), k("c"), k("e")), (2, 1, 3, 0));
+    assert_eq!(s(&d, &m, "a").reset.width, SizeC::Auto);
+}

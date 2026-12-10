@@ -159,6 +159,8 @@ pub struct ResetStyle {
     pub row_gap: LP,
     pub column_gap: LP,
     pub width: SizeC,
+    /// `width: min-content | max-content | fit-content` as 1 | 2 | 3 (`width` itself is `auto` then); 0 otherwise.
+    pub width_intrinsic: u8,
     pub height: SizeC,
     pub min_width: SizeC,
     pub min_height: SizeC,
@@ -275,6 +277,7 @@ impl ResetStyle {
             row_gap: LP::ZERO,
             column_gap: LP::ZERO,
             width: SizeC::Auto,
+            width_intrinsic: 0,
             height: SizeC::Auto,
             min_width: SizeC::Auto,
             min_height: SizeC::Auto,

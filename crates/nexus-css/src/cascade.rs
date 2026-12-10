@@ -967,11 +967,11 @@ fn set_value(
     // back to 0 (lengths) or auto/none (sizes).
     let lp = |v: &LengthPercentage| v.compute(ctx).unwrap_or(LP::ZERO);
     let size = |v: &Size| match v {
-        Size::Auto => SizeC::Auto,
+        Size::Auto | Size::Intrinsic(_) => SizeC::Auto,
         Size::Lp(l) => l.compute(ctx).map_or(SizeC::Auto, SizeC::Lp),
     };
     let margin = |v: &Size| match v {
-        Size::Auto => SizeC::Auto,
+        Size::Auto | Size::Intrinsic(_) => SizeC::Auto,
         Size::Lp(l) => SizeC::Lp(lp(l)),
     };
     let max = |v: &MaxSize| match v {
@@ -1067,7 +1067,10 @@ fn set_value(
         P::Float(v) => reset.float = *v,
         P::Clear(v) => reset.clear = *v,
         P::BoxSizing(v) => reset.box_sizing = *v,
-        P::Width(v) => reset.width = size(v),
+        P::Width(v) => {
+            reset.width = size(v);
+            reset.width_intrinsic = if let Size::Intrinsic(k) = v { *k } else { 0 };
+        }
         P::Height(v) => reset.height = size(v),
         P::MinWidth(v) => reset.min_width = size(v),
         P::MinHeight(v) => reset.min_height = size(v),
@@ -1230,7 +1233,10 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::Float => dr.float = sr.float,
         L::Clear => dr.clear = sr.clear,
         L::BoxSizing => dr.box_sizing = sr.box_sizing,
-        L::Width => dr.width = sr.width,
+        L::Width => {
+            dr.width = sr.width;
+            dr.width_intrinsic = sr.width_intrinsic;
+        }
         L::Height => dr.height = sr.height,
         L::MinWidth => dr.min_width = sr.min_width,
         L::MinHeight => dr.min_height = sr.min_height,

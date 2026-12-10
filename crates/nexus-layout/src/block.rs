@@ -207,6 +207,13 @@ impl Layouter<'_> {
         if let (Some(w), true) = (width, forced.is_none() && r.display == Display::Table && r.table_layout != TableLayout::Fixed) {
             width = Some(w.max(self.content_sizes(id).0));
         }
+        // `width: min-content | max-content | fit-content`: shrink-to-fit with nothing, everything or the usual room.
+        let shrink = match (width, r.width_intrinsic) {
+            (None, 1) => Some(0.0),
+            (None, 2) => Some(1e9),
+            (None, 3) => shrink.or(Some(cb_w)),
+            _ => shrink,
+        };
         if let (None, Some(avail)) = (width, shrink) {
             let margins = e.margin[1].unwrap_or(0.0) + e.margin[3].unwrap_or(0.0);
             width = Some(self.shrink_to_fit(id, avail - margins - h_edges));

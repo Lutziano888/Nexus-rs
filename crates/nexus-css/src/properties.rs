@@ -230,6 +230,8 @@ pub enum LineHeight {
 pub enum Size {
     Auto,
     Lp(LengthPercentage),
+    /// `min-content`, `max-content` or `fit-content` (1, 2, 3); only `width` keeps it, the rest read it as `auto`.
+    Intrinsic(u8),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -673,6 +675,11 @@ fn parse_intrinsic_keyword(input: &mut Parser<'_>) -> bool {
 }
 
 fn parse_size<'i>(input: &mut Parser<'i>) -> Result<Size, PErr> {
+    for (k, v) in [("min-content", 1u8), ("max-content", 2), ("fit-content", 3)] {
+        if try_ident(input, k) {
+            return Ok(Size::Intrinsic(v));
+        }
+    }
     if try_ident(input, "auto") || parse_intrinsic_keyword(input) {
         return Ok(Size::Auto);
     }
