@@ -24,24 +24,40 @@ thread_local! {
 /// What one realm keeps besides the engine: the wrapper of every node a script has seen (so `a === a`), the two
 /// prototypes, the console and whether the document changed. It lives in the context, not in thread-locals, so
 /// several realms can share a thread and drop in the right order.
-struct State {
+pub(crate) struct State {
     wrappers: HashMap<usize, JsObject>,
     node_proto: Option<JsObject>,
     list_proto: Option<JsObject>,
     log: Vec<String>,
     dirty: bool,
+    pub(crate) events: crate::events::Events,
 }
 
-fn st(cx: &Context) -> &RefCell<State> {
+pub(crate) fn st(cx: &Context) -> &RefCell<State> {
     cx.get_data::<RefCell<State>>().expect("realm state")
 }
 
-fn dirty(cx: &Context) {
+impl State {
+    pub(crate) fn node_proto_clone(&self) -> Option<JsObject> {
+        self.node_proto.clone()
+    }
+}
+
+pub(crate) fn dirty(cx: &Context) {
     st(cx).borrow_mut().dirty = true;
 }
 
 /// Runs `f` on the document lent to the running script. Never nest calls.
-fn with_doc<R>(f: impl FnOnce(&mut Document) -> R) -> JsResult<R> {
+/// Lends `doc` to scripts until [`unlend`]; returns what was lent before.
+pub(crate) fn lend(doc: &mut Document) -> *mut Document {
+    DOC.with(|d| d.replace(doc as *mut Document))
+}
+
+pub(crate) fn unlend(prev: *mut Document) {
+    DOC.with(|d| d.set(prev));
+}
+
+pub(crate) fn with_doc<R>(f: impl FnOnce(&mut Document) -> R) -> JsResult<R> {
     let p = DOC.with(Cell::get);
     if p.is_null() {
         return Err(JsNativeError::typ().with_message("the document is not available").into());
@@ -51,28 +67,28 @@ fn with_doc<R>(f: impl FnOnce(&mut Document) -> R) -> JsResult<R> {
     Ok(f(unsafe { &mut *p }))
 }
 
-fn log(cx: &Context, line: String) {
+pub(crate) fn log(cx: &Context, line: String) {
     let mut s = st(cx).borrow_mut();
     if s.log.len() < MAX_LOG {
         s.log.push(line);
     }
 }
 
-fn arg_str(args: &[JsValue], i: usize, cx: &mut Context) -> JsResult<String> {
+pub(crate) fn arg_str(args: &[JsValue], i: usize, cx: &mut Context) -> JsResult<String> {
     match args.get(i) {
         Some(v) => Ok(v.to_string(cx)?.to_std_string_escaped()),
         None => Ok(String::new()),
     }
 }
 
-fn node_of(v: &JsValue, cx: &mut Context) -> JsResult<NodeId> {
+pub(crate) fn node_of(v: &JsValue, cx: &mut Context) -> JsResult<NodeId> {
     let o = v.as_object().ok_or_else(|| JsError::from(JsNativeError::typ().with_message("not a node")))?;
     let id = o.get(js_string!("__id"), cx)?;
     let i = id.as_number().ok_or_else(|| JsError::from(JsNativeError::typ().with_message("not a node")))?;
     Ok(NodeId::from_index(i as usize))
 }
 
-fn wrap(id: NodeId, cx: &mut Context) -> JsResult<JsValue> {
+pub(crate) fn wrap(id: NodeId, cx: &mut Context) -> JsResult<JsValue> {
     if let Some(o) = st(cx).borrow().wrappers.get(&id.index()).cloned() {
         return Ok(o.into());
     }
@@ -425,7 +441,7 @@ fn console_line(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsV
 
 /// A JavaScript realm for one page.
 pub struct Scripting {
-    cx: Context,
+    pub(crate) cx: Context,
 }
 
 impl Default for Scripting {
@@ -437,7 +453,7 @@ impl Default for Scripting {
 impl Scripting {
     pub fn new() -> Scripting {
         let mut cx = Context::default();
-        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false }));
+        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, events: Default::default() }));
         {
             let limits = cx.runtime_limits_mut();
             limits.set_loop_iteration_limit(LOOP_LIMIT);
@@ -565,6 +581,7 @@ impl Scripting {
         // The document wrapper is the one for the arena root.
         st(&cx).borrow_mut().wrappers.insert(0, doc.clone());
         cx.register_global_property(js_string!("document"), doc, attr).ok();
+        crate::events::install(&mut cx);
         let global = cx.global_object();
         cx.register_global_property(js_string!("window"), global.clone(), attr).ok();
         cx.register_global_property(js_string!("self"), global, attr).ok();
@@ -579,9 +596,10 @@ impl Scripting {
             log(&self.cx, format!("error: {e}"));
             return Err(e);
         }
-        let prev = DOC.with(|d| d.replace(doc as *mut Document));
+        let prev = lend(doc);
         let result = self.cx.eval(Source::from_bytes(source));
-        DOC.with(|d| d.set(prev));
+        let _ = self.cx.run_jobs();
+        unlend(prev);
         match result {
             Ok(_) => Ok(()),
             Err(e) => {

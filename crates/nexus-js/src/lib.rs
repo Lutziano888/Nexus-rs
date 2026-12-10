@@ -4,5 +4,6 @@
 //! [`Document`] that is lent to the engine while a script runs (and only then).
 
 mod bridge;
+mod events;
 
 pub use bridge::Scripting;
