@@ -113,6 +113,11 @@ c</pre></div>
 <div class=case><div style="display: flex; flex-direction: column; height: 100px; width: 200px"><div id=flex-col1 style="height: 20px"></div><div id=flex-col2 style="flex: 1"></div></div></div>
 <div class=case><div style="display: flex; width: 300px; justify-content: space-between; align-items: center; height: 60px"><div id=flex-j1 style="width: 50px; height: 20px"></div><div id=flex-j2 style="width: 50px; height: 40px"></div></div></div>
 
+<!-- Grid (M9): fixed and fraction columns, gap, a spanning item, named areas -->
+<div class=case><div style="display: grid; width: 400px; grid-template-columns: 100px 1fr 2fr; gap: 10px"><div id=grid-a style="height: 20px"></div><div id=grid-b style="height: 20px"></div><div id=grid-c style="height: 20px"></div><div id=grid-d style="grid-column: 1 / 3; height: 20px"></div></div></div>
+<div class=case><div style="display: grid; width: 300px; grid-template-columns: 80px 1fr; grid-template-areas: 'side main' 'side foot'"><div id=grid-side style="grid-area: side; height: 60px"></div><div id=grid-main style="grid-area: main; height: 20px"></div><div id=grid-foot style="grid-area: foot; height: 20px"></div></div></div>
+<div class=case><div style="display: grid; width: 300px; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0"><div id=grid-r1 style="height: 10px"></div><div id=grid-r2 style="height: 10px"></div><div id=grid-r3 style="height: 10px"></div></div></div>
+
 <!-- Chrome writes "id x y width height" of every element with an id here; Nexus runs no
      scripts, so it stays empty there. -->
 <pre id=out></pre>
