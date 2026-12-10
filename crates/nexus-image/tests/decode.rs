@@ -156,3 +156,18 @@ fn downscaling_does_not_leave_dark_halos() {
     assert!(d[3] > 0);
     assert!((d[0] as i32 - d[3] as i32).abs() <= 1, "premultiplied red {} vs alpha {}", d[0], d[3]);
 }
+
+const SVG: &[u8] = br##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" viewBox="0 0 20 10"><rect width="10" height="10" fill="#f00"/></svg>"##;
+
+#[test]
+fn svg_is_sniffed_probed_and_rasterized_at_the_asked_size() {
+    assert_eq!(sniff(SVG), Some(Format::Svg));
+    assert_eq!(probe(SVG), Some((Format::Svg, 20, 10)));
+    let bmp = decode(SVG, 40, 20).unwrap();
+    assert_eq!((bmp.width(), bmp.height()), (40, 20));
+    // Left half red and opaque, right half transparent (premultiplied RGBA).
+    assert_eq!(&bmp.data()[..4], &[255, 0, 0, 255]);
+    let right = ((5 * 40) + 30) * 4;
+    assert_eq!(bmp.data()[right + 3], 0);
+    assert_eq!(sniff(b"<html><body>hi</body></html>"), None);
+}

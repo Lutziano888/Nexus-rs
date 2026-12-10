@@ -11,6 +11,8 @@ pub enum Format {
     Jpeg,
     Gif,
     Webp,
+    /// Vector image: rasterized at the size asked for (no text, no embedded raster images).
+    Svg,
 }
 
 /// Premultiplied RGBA8, row-major, `width * height * 4` bytes.
@@ -63,9 +65,24 @@ pub fn sniff(bytes: &[u8]) -> Option<Format> {
         Some(Format::Gif)
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Some(Format::Webp)
+    } else if looks_like_svg(bytes) {
+        Some(Format::Svg)
     } else {
         None
     }
+}
+
+/// `<svg` (after an optional BOM, XML declaration, doctype or comments) within the first 2 KiB.
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(2048)];
+    let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    let start = head.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(head.len());
+    head[start..].starts_with(b"<") && head.windows(4).any(|w| w == b"<svg")
+}
+
+fn svg_tree(bytes: &[u8]) -> Option<resvg::usvg::Tree> {
+    let opt = resvg::usvg::Options::default();
+    resvg::usvg::Tree::from_data(bytes, &opt, &resvg::usvg::Resolvers::default()).ok()
 }
 
 fn to_image_format(f: Format) -> image::ImageFormat {
@@ -74,6 +91,7 @@ fn to_image_format(f: Format) -> image::ImageFormat {
         Format::Jpeg => image::ImageFormat::Jpeg,
         Format::Gif => image::ImageFormat::Gif,
         Format::Webp => image::ImageFormat::WebP,
+        Format::Svg => unreachable!("SVG is not decoded by the image crate"),
     }
 }
 
@@ -96,6 +114,11 @@ fn probe_inner(bytes: &[u8]) -> Option<(Format, u32, u32)> {
         return None;
     }
     let format = sniff(bytes)?;
+    if format == Format::Svg {
+        let size = svg_tree(bytes)?.size();
+        let (w, h) = ((size.width().ceil() as u32).max(1), (size.height().ceil() as u32).max(1));
+        return within_limits(w, h).then_some((format, w, h));
+    }
     let (w, h) = reader(bytes, format).into_dimensions().ok()?;
     within_limits(w, h).then_some((format, w, h))
 }
@@ -126,6 +149,9 @@ fn decode_inner(bytes: &[u8], width: u32, height: u32) -> Option<Bitmap> {
         return None;
     }
     let (format, nw, nh) = probe_inner(bytes)?;
+    if format == Format::Svg {
+        return render_svg(bytes, width, height, (nw, nh));
+    }
     let mut img = reader(bytes, format).decode().ok()?.into_rgba8();
     if img.width() != nw || img.height() != nh {
         return None;
@@ -143,6 +169,18 @@ fn decode_inner(bytes: &[u8], width: u32, height: u32) -> Option<Bitmap> {
     let img = if (tw, th) != (nw, nh) { resize(&img, tw, th, FilterType::Triangle) } else { img };
     let (w, h) = (img.width(), img.height());
     Bitmap::new(w, h, Arc::from(img.into_raw()))
+}
+
+/// Rasterizes an SVG to `width` x `height` (capped to `MAX_BITMAP` bytes), stretching it to that box.
+fn render_svg(bytes: &[u8], width: u32, height: u32, natural: (u32, u32)) -> Option<Bitmap> {
+    let tree = svg_tree(bytes)?;
+    let (tw, th) = cap_bitmap(width.min(MAX_SIDE), height.min(MAX_SIDE));
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(tw, th)?;
+    let size = tree.size();
+    let _ = natural;
+    let transform = resvg::tiny_skia::Transform::from_scale(tw as f32 / size.width(), th as f32 / size.height());
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Bitmap::new(tw, th, Arc::from(pixmap.take()))
 }
 
 /// Decodes the first image, premultiplies, then shrinks it to at most `width` x `height` (never grows) and to
