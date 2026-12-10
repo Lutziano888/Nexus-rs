@@ -15,11 +15,13 @@ use nexus_paint::{build_display_list_with, element_top, hit_test, hit_test_scrol
 use nexus_text::Fonts;
 pub use url::Url;
 
+mod activate;
 mod image_service;
 mod images;
 mod load;
 mod script;
 
+pub use activate::{activate, is_clickable};
 pub use nexus_dom::NodeId;
 pub use nexus_js::{NetReply, NetRequest, Scripting};
 mod nav;

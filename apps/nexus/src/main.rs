@@ -665,6 +665,56 @@ impl App {
         Some((node, x, y, x, y - scroll))
     }
 
+    /// The click's default action on the element under the mouse (checkbox, radio, label, details); true when the
+    /// document changed. A script gets `change` for a control that changed.
+    fn default_action(&mut self) -> bool {
+        let Some((node, ..)) = self.element_under_mouse() else { return false };
+        let Some(s) = &mut self.shown else { return false };
+        let Some(changed) = nexus_engine::activate(&mut s.page.doc, node) else { return false };
+        if let Some(js) = &mut s.js {
+            js.dispatch(&mut s.page.doc, Some(changed), "change", true, "Event", &[]);
+        }
+        true
+    }
+
+    /// Styles, layout and paint again after the document changed.
+    fn relayout_now(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        s.page.restyle();
+        s.page.layout(&mut self.fonts);
+        s.page.paint(&self.fonts);
+        if let Some(j) = &mut s.js {
+            j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
+            if j.wants_styles() {
+                j.set_styles(s.page.style_snapshot());
+            }
+        }
+        s.scroll.set_extent(s.page.content_height(), self.device.height);
+        s.frame = None;
+        self.request_images();
+        self.request_redraw();
+        self.update_cursor();
+    }
+
+    /// Whether a click at the mouse position does something (see [`nexus_engine::is_clickable`], or a script
+    /// listens for `click` on the element or above it).
+    fn clickable_under_mouse(&self) -> bool {
+        let Some((node, ..)) = self.element_under_mouse() else { return false };
+        let Some(s) = &self.shown else { return false };
+        if nexus_engine::is_clickable(&s.page.doc, node) {
+            return true;
+        }
+        let Some(js) = &s.js else { return false };
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            if js.has_listener(n.index(), "click") {
+                return true;
+            }
+            cur = s.page.doc.node(n).parent;
+        }
+        false
+    }
+
     /// After a script ran: when it changed the document, styles, layout and paint are made again.
     fn after_script(&mut self) {
         self.pump_net();
@@ -721,7 +771,7 @@ impl App {
             let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width);
             bar_cursor(part, self.session.can_back(), self.session.can_forward())
         } else {
-            page_cursor(self.link_under_mouse().is_some())
+            page_cursor(self.link_under_mouse().is_some() || self.clickable_under_mouse())
         };
         if icon != self.icon {
             self.icon = icon;
@@ -884,7 +934,10 @@ impl App {
                 self.after_script();
             }
             if !prevented {
-                if let Some(url) = self.link_under_mouse() {
+                let changed = self.default_action();
+                if changed {
+                    self.relayout_now();
+                } else if let Some(url) = self.link_under_mouse() {
                     self.follow(&url);
                 }
             }

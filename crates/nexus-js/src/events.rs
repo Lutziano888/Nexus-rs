@@ -30,6 +30,12 @@ pub(crate) struct Timer {
     raf: bool,
 }
 
+impl Events {
+    pub(crate) fn has_listener(&self, node: usize, ty: &str) -> bool {
+        self.listeners.get(&(node, ty.to_string())).is_some_and(|l| !l.is_empty())
+    }
+}
+
 pub(crate) struct Events {
     listeners: HashMap<(usize, String), Vec<Listener>>,
     count: usize,
@@ -398,6 +404,12 @@ impl Scripting {
             log(&self.cx, format!("error: {e}"));
             true
         })
+    }
+
+    /// Whether a listener for `ty` is registered on the node with arena index `node`.
+    pub fn has_listener(&self, node: usize, ty: &str) -> bool {
+        let state = crate::bridge::st(&self.cx).borrow();
+        state.events.has_listener(node, ty)
     }
 
     /// Sets `scrollY`/`pageYOffset` (CSS px).
