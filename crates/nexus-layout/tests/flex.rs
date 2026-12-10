@@ -166,3 +166,15 @@ fn many_items_stay_bounded() {
     let l = lay(&flex("flex-wrap:wrap", &items));
     assert!(rect(&l, "c").3.is_finite());
 }
+
+#[test]
+fn an_item_contains_its_floats() {
+    // A flex item is a formatting context root: it grows around a float, whether or not it floats itself.
+    let l = lay(&flex(
+        "flex-direction:column",
+        "<div id=a style=\"float:left\"><div style=\"float:left;width:50px;height:40px\"></div></div>\
+         <div id=b><div style=\"float:left;width:50px;height:30px\"></div></div>",
+    ));
+    assert_eq!(rect(&l, "a").3, 40.0);
+    assert_eq!(rect(&l, "b"), (0.0, 40.0, 200.0, 30.0));
+}

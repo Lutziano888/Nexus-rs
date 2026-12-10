@@ -99,6 +99,8 @@ pub struct LayoutBox {
     pub anchor: Option<Anchor>,
     /// `colspan` and `rowspan` of a table cell (1, 1 for other boxes); `rowspan` 0 means to the last row.
     pub span: (u32, u32),
+    /// An item of a flex or grid container: it starts a formatting context of its own (and so contains its floats).
+    pub item: bool,
 }
 
 /// What generated a box (or an inline box).

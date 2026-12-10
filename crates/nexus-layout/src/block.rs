@@ -158,6 +158,7 @@ impl Layouter<'_> {
         let clips = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
         Some(id) == self.tree.root
             || b.level != Level::Block
+            || b.item
             || matches!(b.kind, BoxKind::Replaced { .. })
             || !matches!(r.display, Display::Block | Display::ListItem)
             || clips(r.overflow_x)

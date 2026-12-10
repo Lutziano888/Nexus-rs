@@ -245,13 +245,14 @@ impl<'a> Builder<'a, '_> {
             role = Role::Atomic;
         }
         // The children of a flex container are blockified: they are its items.
-        if matches!(role, Role::Inline | Role::Atomic | Role::Float)
-            && self.containers.last().is_some_and(|c| {
-                c.open.is_empty()
-                    && matches!(self.tree.get(c.id).style.reset.display, nexus_css::Display::Flex | nexus_css::Display::InlineFlex | nexus_css::Display::Grid | nexus_css::Display::InlineGrid)
-            })
-        {
+        let in_flex = self.containers.last().is_some_and(|c| {
+            c.open.is_empty()
+                && matches!(self.tree.get(c.id).style.reset.display, nexus_css::Display::Flex | nexus_css::Display::InlineFlex | nexus_css::Display::Grid | nexus_css::Display::InlineGrid)
+        });
+        let mut item = false;
+        if in_flex && matches!(role, Role::Inline | Role::Atomic | Role::Float | Role::Block) {
             role = Role::Block;
+            item = true;
         }
         let depth = self.containers.last().map_or(0, |c| c.depth + c.open.len() as u32) + 1;
         if depth >= MAX_DEPTH {
@@ -297,6 +298,7 @@ impl<'a> Builder<'a, '_> {
             self.split_for_block();
         }
         let id = self.new_box(source, kind, level, style.clone());
+        self.tree.boxes[id.0 as usize].item = item;
         if let Some(c) = self.containers.last_mut() {
             match level {
                 Level::Block => c.blocks.push(id),
@@ -489,7 +491,7 @@ impl<'a> Builder<'a, '_> {
     fn new_box(&mut self, source: Source, kind: BoxKind, level: Level, style: ComputedStyle) -> BoxId {
         let id = BoxId(self.tree.boxes.len() as u32);
         let children = Children::Empty;
-        self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default(), anchor: None, span: (1, 1) });
+        self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default(), anchor: None, span: (1, 1), item: false });
         if let Source::Element(n) = source {
             if self.tree.boxes[id.0 as usize].style.reset.display == nexus_css::Display::TableCell {
                 let span = |name: &str, max: u32| {
