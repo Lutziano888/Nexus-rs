@@ -64,6 +64,19 @@ fn track_of(t: &TrackSizeC, avail: Option<f32>) -> Track {
     Track { min: resolve_bound(&t.min, avail), max: resolve_bound(&t.max, avail), base: 0.0, limit: 0.0 }
 }
 
+/// Where the area `name` of the template is: first row, rows, first column, columns.
+fn area_rect(areas: &[Vec<Option<std::sync::Arc<str>>>], name: &str) -> Option<(usize, usize, usize, usize)> {
+    let (mut r0, mut r1, mut c0, mut c1) = (usize::MAX, 0, usize::MAX, 0);
+    for (r, row) in areas.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            if cell.as_deref() == Some(name) {
+                (r0, r1, c0, c1) = (r0.min(r), r1.max(r + 1), c0.min(c), c1.max(c + 1));
+            }
+        }
+    }
+    if r0 == usize::MAX { None } else { Some((r0, r1 - r0, c0, c1 - c0)) }
+}
+
 /// The 0-based line index of line number `n` (negative: from the end) in `count` explicit tracks.
 fn line_index(n: i32, count: usize) -> i64 {
     if n > 0 { n as i64 - 1 } else { count as i64 + 1 + n as i64 }
@@ -152,8 +165,14 @@ impl Layouter<'_> {
         let mut specs: Vec<(Option<usize>, usize, Option<usize>, usize)> = Vec::with_capacity(ids.len());
         for &c in &ids {
             let s = &self.tree.get(c).style.reset;
-            let (cs, cn) = span_of(s.grid_column_start, s.grid_column_end, ncols);
-            let (rs, rn) = span_of(s.grid_row_start, s.grid_row_end, nrows);
+            let (mut cs, mut cn) = span_of(s.grid_column_start, s.grid_column_end, ncols);
+            let (mut rs, mut rn) = span_of(s.grid_row_start, s.grid_row_end, nrows);
+            // A named area of the container's `grid-template-areas`.
+            if let Some(name) = &s.grid_area_name
+                && let Some((r0, rcount, c0, ccount)) = area_rect(&r.grid_template_areas, name)
+            {
+                (cs, cn, rs, rn) = (Some(c0), ccount, Some(r0), rcount);
+            }
             specs.push(if column_flow { (rs, rn, cs, cn) } else { (cs, cn, rs, rn) });
         }
         let mut width = flow_cols.max(1);
@@ -364,7 +383,8 @@ impl Layouter<'_> {
         let (cgap, _) = self.gaps(id, 0.0);
         let (mut cols, _) = self.explicit_tracks(&r.grid_template_columns, None, cgap);
         let (rows, _) = self.explicit_tracks(&r.grid_template_rows, None, 0.0);
-        let (mut items, ncols, nrows) = self.grid_place(id, cols.len(), rows.len());
+        let area_cols = r.grid_template_areas.first().map_or(0, Vec::len);
+        let (mut items, ncols, nrows) = self.grid_place(id, cols.len().max(area_cols), rows.len().max(r.grid_template_areas.len()));
         let _ = nrows;
         self.grow_tracks(&mut cols, &r.grid_auto_columns, ncols);
         for it in items.iter_mut() {
@@ -398,7 +418,9 @@ impl Layouter<'_> {
         let (cgap, rgap) = self.gaps(id, w);
         let (mut cols, fit) = self.explicit_tracks(&r.grid_template_columns, Some(w), cgap);
         let (mut rows, _) = self.explicit_tracks(&r.grid_template_rows, ch, rgap);
-        let (mut items, ncols, nrows) = self.grid_place(id, cols.len(), rows.len());
+        // The areas make the explicit grid at least as large as they are.
+        let (area_rows, area_cols) = (r.grid_template_areas.len(), r.grid_template_areas.first().map_or(0, Vec::len));
+        let (mut items, ncols, nrows) = self.grid_place(id, cols.len().max(area_cols), rows.len().max(area_rows));
         self.grow_tracks(&mut cols, &r.grid_auto_columns, ncols);
         self.grow_tracks(&mut rows, &r.grid_auto_rows, nrows);
         // Out-of-flow children sit at their static position.

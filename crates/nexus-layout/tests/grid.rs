@@ -157,3 +157,32 @@ fn extreme_values_stay_finite() {
     let l = lay(&grid(&"", &"<div style=\"height:1px\"></div>".repeat(3000)));
     assert!(rect(&l, "c").3.is_finite());
 }
+
+#[test]
+fn template_areas_place_named_items() {
+    let l = lay(&grid(
+        "grid-template-columns:50px 1fr;grid-template-rows:20px 30px;grid-template-areas:&quot;side main&quot; &quot;side foot&quot;",
+        &(cell("m", "grid-area:main") + &cell("s", "grid-area:side") + &cell("f", "grid-area:foot")),
+    ));
+    assert_eq!(rect(&l, "s"), (0.0, 0.0, 50.0, 50.0));
+    assert_eq!(rect(&l, "m"), (50.0, 0.0, 250.0, 20.0));
+    assert_eq!(rect(&l, "f"), (50.0, 20.0, 250.0, 30.0));
+}
+
+#[test]
+fn areas_with_empty_cells_and_implicit_tracks() {
+    let l = lay(&grid(
+        "grid-template-columns:40px 20px 1fr;grid-template-areas:&quot;a . b&quot;",
+        &(cell("a", "grid-area:a;height:10px") + &cell("b", "grid-area:b;height:10px")),
+    ));
+    assert_eq!((rect(&l, "a").0, rect(&l, "b").0), (0.0, 60.0));
+    // The areas also make rows the template did not list.
+    let l = lay(&grid("grid-template-areas:&quot;x&quot; &quot;y&quot;", &(cell("x", "grid-area:x;height:10px") + &cell("y", "grid-area:y;height:10px"))));
+    assert_eq!(rect(&l, "y").1, 10.0);
+}
+
+#[test]
+fn grid_area_with_numbers() {
+    let l = lay(&grid("grid-template-columns:100px 100px 100px;grid-template-rows:10px 10px", &cell("a", "grid-area:1 / 2 / 3 / 4")));
+    assert_eq!(rect(&l, "a"), (100.0, 0.0, 200.0, 20.0));
+}

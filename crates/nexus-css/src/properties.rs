@@ -373,6 +373,8 @@ longhands! {
     GridTemplateRows: "grid-template-rows", Vec<TrackEntry>, inherited = false, parse_track_list;
     GridAutoColumns: "grid-auto-columns", Vec<TrackSize>, inherited = false, parse_auto_tracks;
     GridAutoRows: "grid-auto-rows", Vec<TrackSize>, inherited = false, parse_auto_tracks;
+    GridTemplateAreas: "grid-template-areas", Vec<Vec<Option<Arc<str>>>>, inherited = false, parse_template_areas;
+    GridAreaName: "-nexus-grid-area-name", Option<Arc<str>>, inherited = false, parse_area_name;
     GridAutoFlow: "grid-auto-flow", GridAutoFlow, inherited = false, parse_auto_flow;
     GridColumnStart: "grid-column-start", GridLine, inherited = false, parse_grid_line;
     GridColumnEnd: "grid-column-end", GridLine, inherited = false, parse_grid_line;
@@ -586,7 +588,7 @@ impl ShorthandId {
             ShorthandId::Gap => &[L::RowGap, L::ColumnGap],
             ShorthandId::GridColumn => &[L::GridColumnStart, L::GridColumnEnd],
             ShorthandId::GridRow => &[L::GridRowStart, L::GridRowEnd],
-            ShorthandId::GridArea => &[L::GridRowStart, L::GridColumnStart, L::GridRowEnd, L::GridColumnEnd],
+            ShorthandId::GridArea => &[L::GridRowStart, L::GridColumnStart, L::GridRowEnd, L::GridColumnEnd, L::GridAreaName],
         }
     }
 }
@@ -962,6 +964,33 @@ fn parse_auto_tracks<'i>(input: &mut Parser<'i>) -> Result<Vec<TrackSize>, PErr>
         }
     }
     Ok(out)
+}
+
+/// `grid-template-areas`: `none` or strings of names (`.` is an empty cell), all the same length.
+fn parse_template_areas<'i>(input: &mut Parser<'i>) -> Result<Vec<Vec<Option<Arc<str>>>>, PErr> {
+    if try_ident(input, "none") {
+        return Ok(Vec::new());
+    }
+    let mut rows: Vec<Vec<Option<Arc<str>>>> = Vec::new();
+    while !input.is_exhausted() {
+        let s = input.expect_string()?.to_string();
+        let cells: Vec<Option<Arc<str>>> = s
+            .split_whitespace()
+            .map(|w| if w.chars().all(|c| c == '.') { None } else { Some(Arc::from(w)) })
+            .collect();
+        if cells.is_empty() || rows.first().is_some_and(|r| r.len() != cells.len()) || rows.len() >= 1000 || cells.len() > 1000 {
+            return Err(err(input));
+        }
+        rows.push(cells);
+    }
+    if rows.is_empty() { Err(err(input)) } else { Ok(rows) }
+}
+
+fn parse_area_name<'i>(input: &mut Parser<'i>) -> Result<Option<Arc<str>>, PErr> {
+    if try_ident(input, "none") || try_ident(input, "auto") {
+        return Ok(None);
+    }
+    Ok(Some(Arc::from(&*input.expect_ident()?.clone())))
 }
 
 fn parse_auto_flow<'i>(input: &mut Parser<'i>) -> Result<GridAutoFlow, PErr> {
@@ -1520,6 +1549,25 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
         ShorthandId::GridColumn | ShorthandId::GridRow | ShorthandId::GridArea => {
             // `a / b / c / d`; missing ones are `auto`, except that a missing end is `span 1` when the start is
             // `span`-less is the same as `auto`.
+            // `grid-area: name`
+            if s == ShorthandId::GridArea {
+                if let Ok(name) = input.try_parse(|i| {
+                    let id = i.expect_ident()?.clone();
+                    if id.eq_ignore_ascii_case("auto") || id.eq_ignore_ascii_case("span") || !i.is_exhausted() {
+                        return Err(err(i));
+                    }
+                    Ok(Arc::<str>::from(&*id))
+                }) {
+                    out.extend([
+                        P::GridAreaName(Some(name)),
+                        P::GridRowStart(GridLine::Auto),
+                        P::GridColumnStart(GridLine::Auto),
+                        P::GridRowEnd(GridLine::Auto),
+                        P::GridColumnEnd(GridLine::Auto),
+                    ]);
+                    return Ok(());
+                }
+            }
             let mut lines = vec![parse_grid_line(input)?];
             while input.try_parse(|i| i.expect_delim('/')).is_ok() {
                 lines.push(parse_grid_line(input)?);
@@ -1533,6 +1581,7 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
                 ShorthandId::GridColumn => out.extend([P::GridColumnStart(lines[0]), P::GridColumnEnd(lines[1])]),
                 ShorthandId::GridRow => out.extend([P::GridRowStart(lines[0]), P::GridRowEnd(lines[1])]),
                 _ => out.extend([
+                    P::GridAreaName(None),
                     P::GridRowStart(lines[0]),
                     P::GridColumnStart(lines[1]),
                     P::GridRowEnd(lines[2]),
