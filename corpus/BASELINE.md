@@ -366,3 +366,30 @@ Bekannte Lücken (M7a):
 - Die Lage eines Blocks im Float-Kontext wird vor dem Layout geschätzt; bei zusammenfallenden Rändern, die erst
   spätere Geschwister bestimmen, stimmt der Bezug zu Floats außerhalb des Elternelements nur auf einen Rand genau.
 - Seitenkopf und Tabs von Wikipedia stehen untereinander (Flexbox, M8); Infobox-Tabelle ohne Tabellenlayout (M7b).
+
+
+## M7b, M8, M9 (Überlauf, z-index, Tabellen, Flexbox, Grid)
+
+Abnahme (automatisch, Nutzer, Windows, 2026-12-10):
+- `cargo test --workspace --no-fail-fast`: alle Tests grün.
+- `powershell -File corpus/probe/paint.ps1`: **regions within tolerance: 29 of 29**.
+- `powershell -File corpus/probe/compare.ps1`: **within 1px: 104 of 105** (vorher 74 von 75). Die neuen Ids für
+  Tabellen (`tbl-*`, `clip-box`), Flex (`flex-*`) und Grid (`grid-*`) liegen alle innerhalb 1 px; es bleibt nur
+  `cb-line` (Nexus 23, Chrome 20, seit M3). Absatzhöhen stimmen genau (90, 108, 72).
+- Cloud (Linux, Release, `--bench-scroll`, `median_ms` / `first_paint_ms`): wikipedia 2,7 / 152, mdn 1,4 / 101,
+  news 1,6 / 147, hackernews 0,5 / 17, blog 0,3 / 31.
+
+Abnahme im Fenster (Nutzer, 2026-12-10), Titelleiste: RAM 58–83 MB, Bildzeit 2–17 ms, erstes Bild 142–739 ms.
+- Wikipedia (Rust-Artikel): Kopfzeile in einer Zeile, Infobox zweispaltig im Rahmen, Text umfließt sie.
+- `www.wikipedia.org`: Sprachen um den Globus. Hacker News: Spalten, Kopfleiste. MDN: drei Spalten ohne Überlappung.
+- tagesschau: Menü waagerecht, Bild in der weißen Box, Überschriften mit Leerzeichen, Teaser nebeneinander.
+
+Beim Abnehmen gefundene Fehler (alle behoben):
+- Eine Tabelle mit `width` blieb schmaler als ihre Spalten (Infobox ragte aus dem Rahmen), `177c043`.
+- Flex-/Grid-Items umschlossen ihre Floats nicht (Höhe 0, Items übereinander, Seite dreimal zu hoch), `2dfa02a`.
+- `display:-webkit-box` (Line-Clamp-Trick) wurde als Flex behandelt und verschluckte Leerzeichen, `e83a815`.
+
+Bekannte Lücken (M7b–M9): `<br clear>`, anonyme Tabellenboxen, `<col width>`, `caption-side`, Grundlinien-
+Ausrichtung in Flex/Grid, `wrap-reverse`-Spiegelung, `min-height:auto` in Spalten, benannte Grid-Linien, `subgrid`,
+`dense`, scrollbare `overflow:scroll/auto` (nur Schnitt), `sticky` nur gegen das Fenster, Klick-Menüs ohne JS (M10),
+Treffertest für den Rest hinter einer festen Deckbox ungetestet.
