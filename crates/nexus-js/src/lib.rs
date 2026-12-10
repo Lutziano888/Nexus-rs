@@ -6,5 +6,7 @@
 mod bridge;
 mod dom2;
 mod events;
+mod net;
 
 pub use bridge::Scripting;
+pub use net::{NetReply, NetRequest};

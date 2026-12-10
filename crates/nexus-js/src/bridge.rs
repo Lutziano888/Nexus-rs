@@ -34,6 +34,8 @@ pub(crate) struct State {
     pub(crate) rects: HashMap<usize, [f32; 4]>,
     pub(crate) styles: HashMap<usize, Vec<(&'static str, String)>>,
     pub(crate) wants_styles: bool,
+    pub(crate) net_out: Vec<crate::net::NetRequest>,
+    pub(crate) base: String,
     pub(crate) events: crate::events::Events,
 }
 
@@ -465,7 +467,7 @@ impl Default for Scripting {
 impl Scripting {
     pub fn new() -> Scripting {
         let mut cx = Context::default();
-        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, rects: HashMap::new(), styles: HashMap::new(), wants_styles: false, events: Default::default() }));
+        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, rects: HashMap::new(), styles: HashMap::new(), wants_styles: false, net_out: Vec::new(), base: String::new(), events: Default::default() }));
         {
             let limits = cx.runtime_limits_mut();
             limits.set_loop_iteration_limit(LOOP_LIMIT);
@@ -619,6 +621,10 @@ impl Scripting {
         st(&cx).borrow_mut().wrappers.insert(0, doc.clone());
         cx.register_global_property(js_string!("document"), doc, attr).ok();
         crate::events::install(&mut cx);
+        cx.register_global_builtin_callable(js_string!("__netSend"), 5, NativeFunction::from_fn_ptr(crate::net::net_send)).ok();
+        if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("net.js"))) {
+            log(&cx, format!("net: {e}"));
+        }
         cx.register_global_builtin_callable(js_string!("__computedValue"), 2, NativeFunction::from_fn_ptr(d2::computed_value)).ok();
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("prelude_dom.js"))) {
             log(&cx, format!("prelude_dom: {e}"));
@@ -654,6 +660,7 @@ impl Scripting {
     /// Gives the page a `location` for `href` (an absolute URL).
     pub fn set_location(&mut self, href: &str) {
         let Ok(u) = url::Url::parse(href) else { return };
+        st(&self.cx).borrow_mut().base = href.to_string();
         let s = |v: &str| boa_engine::JsString::from(v);
         let origin = match u.origin() {
             url::Origin::Tuple(..) => u.origin().ascii_serialization(),
