@@ -1645,6 +1645,7 @@ dependencies = [
  "boa_engine",
  "nexus-css",
  "nexus-dom",
+ "url",
 ]
 
 [[package]]

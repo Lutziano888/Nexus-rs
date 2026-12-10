@@ -9,7 +9,7 @@ use nexus_css::{
     compute_styles, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Device, Origin, StyleMap,
     Stylesheet,
 };
-use nexus_dom::{parse_html_bytes, Document, NodeId};
+use nexus_dom::{parse_html_bytes, Document};
 use nexus_layout::{build_box_tree_with, layout, BoxKind, BoxTree};
 use nexus_paint::{build_display_list_with, element_top, hit_test, hit_test_scrolled, DisplayList, ImageLookup};
 use nexus_text::Fonts;
@@ -19,6 +19,9 @@ mod image_service;
 mod images;
 mod load;
 mod script;
+
+pub use nexus_dom::NodeId;
+pub use nexus_js::Scripting;
 mod nav;
 mod scroll;
 mod srcset;
@@ -142,6 +145,8 @@ pub struct Page {
     pub base: Option<Url>,
     /// The page's images: chosen sources, requests and what their headers said.
     pub images: PageImages,
+    /// The text of the page's classic scripts, fetched but not run yet: see [`Page::run_scripts`].
+    pub scripts: Vec<String>,
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -157,12 +162,11 @@ impl Page {
         device: &Device,
     ) -> Page {
         let t = Instant::now();
-        let mut doc = parse_html_bytes(html, content_type);
+        let doc = parse_html_bytes(html, content_type);
         let parse_ms = ms_since(t);
 
         let t = Instant::now();
-        let script_base = document_base(&doc, base_url);
-        let _scripts = script::run_scripts(&mut doc, script_base.as_ref(), loader);
+        let scripts = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader);
         let js_ms = ms_since(t);
 
         let t = Instant::now();
@@ -187,6 +191,7 @@ impl Page {
             layout_count: 0,
             base,
             images,
+            scripts,
         }
     }
 
@@ -212,6 +217,33 @@ impl Page {
         let t = Instant::now();
         self.display = Some(build_display_list_with(&self.doc, tree, fonts, &self.images));
         self.timings.paint_ms = ms_since(t);
+    }
+
+    /// Runs the page's scripts (once, on the thread that keeps the returned realm for events and timers), then
+    /// restyles for what they changed. `None` when the page has no script. The scripts are dropped afterwards.
+    pub fn run_scripts(&mut self) -> Option<nexus_js::Scripting> {
+        let sources = std::mem::take(&mut self.scripts);
+        let t = Instant::now();
+        let js = script::run_scripts(&mut self.doc, &sources, self.base.as_ref());
+        self.timings.js_ms += ms_since(t);
+        if js.is_some() {
+            self.restyle();
+        }
+        js
+    }
+
+    /// Computes the styles again from the stored sheets (the document changed); call [`Page::layout`] and
+    /// [`Page::paint`] next.
+    pub fn restyle(&mut self) {
+        let t = Instant::now();
+        self.styles = styles_for(&self.doc, &self.stylesheets, &self.device);
+        self.timings.style_ms = ms_since(t);
+        self.images.select(&self.doc, &self.device);
+    }
+
+    /// The element at (`x`, `y`) like [`Page::link_at_scrolled`].
+    pub fn element_at_scrolled(&self, x: f32, y: f32, scroll: f32, view_h: f32) -> Option<NodeId> {
+        hit_test_scrolled(self.boxes.as_ref()?, x, y, scroll, view_h)
     }
 
     /// Adapts the page to a new window size. A different width or scale factor recomputes the styles (`@media`,

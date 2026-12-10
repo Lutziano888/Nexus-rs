@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use nexus_css::Device;
 use nexus_engine::{error_page, interpret_input, load_target, Action, LoadError, Loaded, Page, Scroll, Session};
-use nexus_engine::{ImageEvent, ImageService, ImageSource, Target, Update, Url};
+use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Scripting, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
 use nexus_paint::{DisplayList, Frame};
@@ -56,6 +56,8 @@ struct Shown {
     /// Time to fetch the HTML, for a page from the network.
     net_ms: Option<f64>,
     page: Page,
+    /// The page's JavaScript realm (it lives on this thread), for events and timers.
+    js: Option<Scripting>,
     scroll: Scroll,
     frame: Option<Frame>,
 }
@@ -394,6 +396,7 @@ impl App {
                 (error_page(&e, &self.device), Some(message), ImageSource::default())
             }
         };
+        let js = page.run_scripts();
         // Styled for the viewport when the load started: a new width restyles, lays out and paints.
         if !page.resize(&self.device, &mut self.fonts) {
             page.layout(&mut self.fonts);
@@ -408,7 +411,7 @@ impl App {
         self.images.start_page(generation, source);
         self.pending = Update::None;
         self.decoding.clear();
-        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, scroll, frame }));
+        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame }));
         // Scroll and anchor first: the images due depend on the position.
         self.run(actions);
         self.request_images();
@@ -594,6 +597,54 @@ impl App {
         shown.page.link_at_scrolled(x, y, scroll, view_h)
     }
 
+    /// The element of the shown page under the mouse with the mouse position in document and in window CSS px:
+    /// `(node, page x, page y, client x, client y)`.
+    fn element_under_mouse(&self) -> Option<(NodeId, f32, f32, f32, f32)> {
+        let gfx = self.gfx.as_ref()?;
+        let scale = sane_scale(gfx.window.scale_factor());
+        if in_bar(self.cursor.1, scale) {
+            return None;
+        }
+        let shown = self.shown.as_ref()?;
+        let scroll = shown.scroll.y();
+        let (x, y) = page_point(self.cursor.0, self.cursor.1, scale, bar_px(scale), scroll);
+        let view_h = css_px(gfx.window.inner_size().height as f64 - bar_px(scale) as f64, scale).max(0.0);
+        let node = shown.page.element_at_scrolled(x, y, scroll, view_h)?;
+        Some((node, x, y, x, y - scroll))
+    }
+
+    /// After a script ran: when it changed the document, styles, layout and paint are made again.
+    fn after_script(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        if !s.js.as_mut().is_some_and(Scripting::take_dirty) {
+            return;
+        }
+        s.page.restyle();
+        s.page.layout(&mut self.fonts);
+        s.page.paint(&self.fonts);
+        s.scroll.set_extent(s.page.content_height(), self.device.height);
+        s.frame = None;
+        self.request_images();
+        self.request_redraw();
+        self.update_cursor();
+    }
+
+    /// Runs the timers of the shown page that are due.
+    fn run_timers(&mut self) {
+        let now = Instant::now();
+        if let Some(s) = &mut self.shown {
+            if let Some(js) = &mut s.js {
+                js.run_due_timers(&mut s.page.doc, now);
+            }
+        }
+        self.after_script();
+    }
+
+    /// When the next timer of the shown page is due.
+    fn next_timer(&self) -> Option<Instant> {
+        self.shown.as_ref()?.js.as_ref()?.next_timer_due()
+    }
+
     /// Sets the mouse cursor icon for the mouse position; the window is only touched when the icon changes. While a
     /// load is pending the page still shown answers.
     fn update_cursor(&mut self) {
@@ -732,8 +783,23 @@ impl App {
         let (x, y) = (css_px(self.cursor.0, scale), css_px(self.cursor.1, scale));
         if !in_bar(self.cursor.1, scale) {
             self.focused = false;
-            if let Some(url) = self.link_under_mouse() {
-                self.follow(&url);
+            let mut prevented = false;
+            if let Some((node, px, py, cx, cy)) = self.element_under_mouse() {
+                let props = [("clientX", cx as f64), ("clientY", cy as f64), ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0)];
+                if let Some(s) = &mut self.shown {
+                    if let Some(js) = &mut s.js {
+                        for ty in ["mousedown", "mouseup"] {
+                            js.dispatch(&mut s.page.doc, Some(node), ty, true, "MouseEvent", &props);
+                        }
+                        prevented = !js.dispatch(&mut s.page.doc, Some(node), "click", true, "MouseEvent", &props);
+                    }
+                }
+                self.after_script();
+            }
+            if !prevented {
+                if let Some(url) = self.link_under_mouse() {
+                    self.follow(&url);
+                }
             }
         } else {
             let part = bar_hit(x, y, width);
@@ -789,10 +855,17 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if self.next_timer().is_some_and(|t| t <= Instant::now()) {
+            self.run_timers();
+        }
         if let StartCause::ResumeTimeReached { .. } | StartCause::Init = cause {
             self.refresh_title();
-            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + TITLE_REFRESH));
         }
+        let mut wake = Instant::now() + TITLE_REFRESH;
+        if let Some(t) = self.next_timer() {
+            wake = wake.min(t);
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -989,7 +1062,7 @@ mod tests {
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), Device::DESKTOP.height);
         let _ = page.image_requests(scroll.y());
-        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, scroll, frame: None }
+        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, js: None, scroll, frame: None }
     }
 
     fn probed(generation: u64, key: &str, width: u32, height: u32) -> ImageEvent {

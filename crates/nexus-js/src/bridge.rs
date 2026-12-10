@@ -12,7 +12,7 @@ use nexus_dom::{Document, NodeData, NodeId};
 /// Console lines kept per page.
 const MAX_LOG: usize = 500;
 /// Loop iterations one script may run before it is stopped.
-const LOOP_LIMIT: u64 = 20_000_000;
+const LOOP_LIMIT: u64 = 3_000_000;
 const RECURSION_LIMIT: usize = 400;
 /// Scripts longer than this are not run.
 const MAX_SCRIPT: usize = 4 << 20;
@@ -607,6 +607,35 @@ impl Scripting {
                 log(&self.cx, format!("error: {text}"));
                 Err(text)
             }
+        }
+    }
+
+    /// Gives the page a `location` for `href` (an absolute URL).
+    pub fn set_location(&mut self, href: &str) {
+        let Ok(u) = url::Url::parse(href) else { return };
+        let s = |v: &str| boa_engine::JsString::from(v);
+        let origin = match u.origin() {
+            url::Origin::Tuple(..) => u.origin().ascii_serialization(),
+            url::Origin::Opaque(_) => "null".to_string(),
+        };
+        let host = match u.port() {
+            Some(p) => format!("{}:{p}", u.host_str().unwrap_or("")),
+            None => u.host_str().unwrap_or("").to_string(),
+        };
+        let mut o = ObjectInitializer::new(&mut self.cx);
+        o.property(js_string!("href"), s(u.as_str()), Attribute::all())
+            .property(js_string!("origin"), s(&origin), Attribute::all())
+            .property(js_string!("protocol"), s(&format!("{}:", u.scheme())), Attribute::all())
+            .property(js_string!("host"), s(&host), Attribute::all())
+            .property(js_string!("hostname"), s(u.host_str().unwrap_or("")), Attribute::all())
+            .property(js_string!("pathname"), s(u.path()), Attribute::all())
+            .property(js_string!("search"), s(&u.query().map(|q| format!("?{q}")).unwrap_or_default()), Attribute::all())
+            .property(js_string!("hash"), s(&u.fragment().map(|q| format!("#{q}")).unwrap_or_default()), Attribute::all());
+        let loc = o.build();
+        let doc = self.cx.global_object().get(js_string!("document"), &mut self.cx).ok().and_then(|d| d.as_object());
+        self.cx.register_global_property(js_string!("location"), loc.clone(), Attribute::all()).ok();
+        if let Some(doc) = doc {
+            let _ = doc.set(js_string!("location"), loc, false, &mut self.cx);
         }
     }
 

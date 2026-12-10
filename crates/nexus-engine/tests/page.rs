@@ -9,7 +9,9 @@ const BLUE: Rgba = Rgba { r: 0, g: 0, b: 255, a: 255 };
 fn load(html: &str, files: &[(&str, &str)]) -> Page {
     let map: HashMap<String, Vec<u8>> = files.iter().map(|(u, c)| (u.to_string(), c.as_bytes().to_vec())).collect();
     let base = Url::parse("https://ex.test/dir/page.html").unwrap();
-    Page::load(html.as_bytes(), None, Some(&base), &MapLoader(map), &Device::DESKTOP)
+    let mut p = Page::load(html.as_bytes(), None, Some(&base), &MapLoader(map), &Device::DESKTOP);
+    p.run_scripts();
+    p
 }
 
 fn color(p: &Page, id: &str) -> Rgba {
@@ -552,4 +554,21 @@ fn a_broken_script_does_not_stop_the_page_and_noscript_is_hidden() {
     let d = &p.doc;
     let ns = d.find_first("noscript").unwrap();
     assert!(d.attr(ns, "hidden").is_some());
+}
+
+#[test]
+fn a_click_handler_changes_the_style_after_restyle() {
+    let base = Url::parse("https://ex.test/").unwrap();
+    let html = "<style>.open{color:red}</style><button id=b>menu</button>\
+                <script>document.getElementById('b').addEventListener('click', function () { this.classList.toggle('open'); });\
+                console.log(location.hostname, typeof setTimeout)</script>";
+    let mut p = Page::load(html.as_bytes(), None, Some(&base), &NoLoader, &Device::DESKTOP);
+    let mut js = p.run_scripts().expect("realm");
+    assert_eq!(js.console(), ["ex.test function"]);
+    assert_ne!(color(&p, "b"), RED);
+    let b = p.doc.descendants(p.doc.root()).find(|&n| p.doc.attr(n, "id") == Some("b")).unwrap();
+    assert!(js.dispatch(&mut p.doc, Some(b), "click", true, "MouseEvent", &[]));
+    assert!(js.take_dirty());
+    p.restyle();
+    assert_eq!(color(&p, "b"), RED);
 }

@@ -8,3 +8,4 @@ publish.workspace = true
 nexus-dom = { workspace = true }
 nexus-css = { workspace = true }
 boa_engine = "0.22.0"
+url = { workspace = true }
