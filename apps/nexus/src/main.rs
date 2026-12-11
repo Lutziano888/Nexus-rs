@@ -463,6 +463,12 @@ impl App {
     fn pump_net(&mut self) {
         let Some(s) = &mut self.shown else { return };
         let Some(js) = &mut s.js else { return };
+        // `NEXUS_JS_CONSOLE=1`: what the scripts write to the console (errors included) goes to stderr.
+        if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+            for line in js.take_console() {
+                eprintln!("js: {line}");
+            }
+        }
         for r in js.take_requests() {
             let Ok(url) = Url::parse(&r.url) else { continue };
             let (client, proxy, generation, id) = (self.client.clone(), self.proxy.clone(), s.generation, r.id);

@@ -721,6 +721,11 @@ impl Scripting {
         std::mem::take(&mut st(&self.cx).borrow_mut().dirty)
     }
 
+    /// The console lines written since the last call (the log is emptied).
+    pub fn take_console(&mut self) -> Vec<String> {
+        std::mem::take(&mut st(&self.cx).borrow_mut().log)
+    }
+
     /// The console lines written so far (at most 500).
     pub fn console(&self) -> Vec<String> {
         st(&self.cx).borrow().log.clone()
