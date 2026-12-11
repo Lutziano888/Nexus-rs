@@ -164,7 +164,8 @@ impl Page {
         device: &Device,
     ) -> Page {
         let t = Instant::now();
-        let doc = parse_html_bytes(html, content_type);
+        let mut doc = parse_html_bytes(html, content_type);
+        doc.flatten_shadow_roots();
         let parse_ms = ms_since(t);
 
         let t = Instant::now();

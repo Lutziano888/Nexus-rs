@@ -139,3 +139,49 @@ impl Document {
         copy
     }
 }
+
+impl Document {
+    /// Flattens declarative shadow roots (`<template shadowrootmode>`): the host gets the shadow tree as its
+    /// children, with the host's own children moved into the matching `<slot>`s (named by `slot`, or the default
+    /// one); children no slot takes are not shown, like in a browser. Styles of the shadow tree become global.
+    /// Returns how many roots were flattened.
+    pub fn flatten_shadow_roots(&mut self) -> usize {
+        let hosts: Vec<(NodeId, NodeId, NodeId)> = self
+            .descendants(self.root())
+            .filter_map(|t| {
+                let e = self.element(t)?;
+                if &*e.name.local != "template" || self.attr(t, "shadowrootmode").is_none() {
+                    return None;
+                }
+                let host = self.node(t).parent.filter(|&p| self.element(p).is_some())?;
+                Some((host, t, e.template_contents?))
+            })
+            .collect();
+        let mut count = 0;
+        for (host, template, contents) in hosts {
+            let light: Vec<NodeId> = self.children(host).filter(|&c| c != template).collect();
+            for &c in &light {
+                self.detach(c);
+            }
+            self.detach(template);
+            let slots: Vec<NodeId> = self
+                .descendants(contents)
+                .filter(|&n| self.local_name(n) == Some("slot"))
+                .collect();
+            for c in light {
+                let name = self.attr(c, "slot").unwrap_or("").to_string();
+                let target = slots.iter().copied().find(|&s| self.attr(s, "name").unwrap_or("") == name);
+                if let Some(slot) = target {
+                    self.append(slot, c);
+                }
+            }
+            let kids: Vec<NodeId> = self.children(contents).collect();
+            for k in kids {
+                self.detach(k);
+                self.append(host, k);
+            }
+            count += 1;
+        }
+        count
+    }
+}

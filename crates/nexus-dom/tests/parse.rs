@@ -87,3 +87,21 @@ fn noscript_content_is_markup_because_scripting_is_off() {
     let noscript = doc.find_first("noscript").unwrap();
     assert_eq!(doc.element_children(noscript).count(), 1, "{}", doc.dump());
 }
+
+#[test]
+fn declarative_shadow_roots_are_flattened_with_slotted_children() {
+    let mut doc = parse_html(
+        "<body><my-box id=h><template shadowrootmode=open><b id=s>x</b><div id=d><slot></slot></div><i id=n><slot name=n></slot></i></template>\
+         <span id=l>light</span><u slot=n id=u>named</u><p id=lost slot=zzz>gone</p></my-box>",
+    );
+    assert_eq!(doc.flatten_shadow_roots(), 1);
+    let id = |doc: &nexus_dom::Document, name: &str| doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some(name));
+    let h = id(&doc, "h").unwrap();
+    let kids: Vec<_> = doc.children(h).filter_map(|c| doc.attr(c, "id").map(str::to_owned)).collect();
+    assert_eq!(kids, ["s", "d", "n"]);
+    let d = id(&doc, "d").unwrap();
+    assert_eq!(doc.text_content(d), "light");
+    assert_eq!(doc.text_content(id(&doc, "n").unwrap()), "named");
+    assert!(id(&doc, "lost").is_none() || doc.node(id(&doc, "lost").unwrap()).parent.is_none());
+    assert!(doc.find_first("template").is_none());
+}
