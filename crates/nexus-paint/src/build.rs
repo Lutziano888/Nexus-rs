@@ -470,7 +470,8 @@ impl Builder<'_> {
         if let BoxKind::Replaced { natural_w, natural_h, image: Some(key), .. } = &b.kind {
             let content = b.geo.content_box();
             let inner = inset(radii, std::array::from_fn(|s| b.geo.border[s] + b.geo.padding[s]));
-            let nat = (*natural_w, *natural_h);
+            // No natural size (an `<svg>` with a ratio only): the picture fills the box.
+            let nat = if *natural_w > 0.0 && *natural_h > 0.0 { (*natural_w, *natural_h) } else { (content.width, content.height) };
             let (w, h) = object_size(style.reset.object_fit, nat, (content.width, content.height));
             let (x, y) = place(style.reset.object_position, (content.x, content.y, content.width, content.height), (w, h));
             let tile = Rect { x, y, width: w, height: h };

@@ -102,7 +102,13 @@ pub(crate) fn natural_size(
         "svg" => doc.attr(node, "viewBox").and_then(view_box_ratio),
         _ => None,
     };
-    (w, h, ratio.filter(|r| r.is_finite() && *r > 0.0))
+    let ratio = ratio.filter(|r| r.is_finite() && *r > 0.0);
+    // An `<svg>` with a `viewBox` but no size of its own has a ratio and no natural size: it fills the width it
+    // gets (CSS 2.1 §10.3.2), the height follows from the ratio. 0 stands for "none" (see `replaced_size`).
+    if name == "svg" && ratio.is_some() {
+        return (0.0, 0.0, ratio);
+    }
+    (w, h, ratio)
 }
 
 /// Width / height of SVG `viewBox` value `v`: four numbers separated by whitespace and/or a
@@ -315,7 +321,8 @@ impl Layouter<'_> {
         let (w, h) = match (width, height, ratio) {
             (Some(w), Some(h), _) => (limit_w(w), limit_h(h)),
             (_, None, Some(ratio)) => {
-                let w = limit_w(width.unwrap_or(natural_w));
+                let natural = if natural_w > 0.0 { natural_w } else { cb_w.unwrap_or(300.0) };
+                let w = limit_w(width.unwrap_or(natural));
                 (w, limit_h(w / ratio))
             }
             (None, Some(h), Some(ratio)) => {
