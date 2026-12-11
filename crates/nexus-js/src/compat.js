@@ -25,6 +25,7 @@
     Object.defineProperty(Object.prototype, '__lookupSetter__', { configurable: true, writable: true, value: function (n) { var d = Object.getOwnPropertyDescriptor(this, n); return d && d.set; } });
   }
 
+  g.__brokenScripts = g.__brokenScripts || {};
   // ---- scripts inserted by the page (webpack chunks, tag loaders): run them like a browser
   function hookScripts(list, parent) {
     list.forEach(function (n) {
@@ -38,10 +39,19 @@
         var prev = doc.currentScript;
         Object.defineProperty(doc, 'currentScript', { value: n, configurable: true, writable: true });
         var err = g.__runScript(String(text));
-        if (err) console.error('script error: ' + err);
+        if (err) console.error('script error: ' + err.slice(0, 300));
         Object.defineProperty(doc, 'currentScript', { value: prev || null, configurable: true, writable: true });
+        return /engine failed/.test(err);
       };
-      if (src) g.__loadScriptText(src, function (ok, text) { if (ok) { exec(text); fire('load'); } else fire('error'); });
+      if (src) {
+        // A script the engine cannot run is not tried again (loaders retry in a loop, which would only burn time).
+        var abs = (function () { try { return new g.URL(src, g.location.href).href; } catch (e) { return src; } })();
+        if (g.__brokenScripts[abs]) return;
+        g.__loadScriptText(src, function (ok, text) {
+          if (!ok) return fire('error');
+          if (exec(text)) g.__brokenScripts[abs] = true; else fire('load');
+        });
+      }
       else exec(n.textContent);
     });
   }
@@ -426,6 +436,9 @@
     if (!('clipboard' in nav)) nav.clipboard = { writeText: function () { return Promise.reject(new g.DOMException('Not allowed', 'NotAllowedError')); }, readText: function () { return Promise.reject(new g.DOMException('Not allowed', 'NotAllowedError')); } };
     if (!('permissions' in nav)) nav.permissions = { query: function () { return Promise.resolve({ state: 'denied', addEventListener: noop }); } };
   }
+  ['top', 'parent', 'frames'].forEach(function (n) { if (!(n in g)) g[n] = g; });
+  if (!('opener' in g)) g.opener = null; if (!('frameElement' in g)) g.frameElement = null;
+  if (!('name' in g)) g.name = ''; if (!('length' in g)) g.length = 0; if (!('closed' in g)) g.closed = false;
   g.Worker = g.Worker || function () { throw new Error('Workers are not supported'); };
   g.WebSocket = g.WebSocket || function () { throw new Error('WebSockets are not supported'); };
   g.EventSource = g.EventSource || function () { throw new Error('EventSource is not supported'); };
