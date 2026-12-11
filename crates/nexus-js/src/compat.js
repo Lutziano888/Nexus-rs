@@ -6,6 +6,25 @@
   function frag(list) { var f = doc.createDocumentFragment(); list.forEach(function (x) { f.appendChild(toNode(x)); }); return f; }
   var noop = function () {};
 
+  // ---- Annex B leftovers that Boa lacks but old and bundled code uses
+  if (!String.prototype.substr) Object.defineProperty(String.prototype, 'substr', { configurable: true, writable: true, value: function (start, length) {
+    var s = String(this), n = s.length; start = Math.trunc(start) || 0; if (start < 0) start = Math.max(n + start, 0); if (start > n) start = n;
+    var l = length === undefined ? n - start : Math.trunc(length) || 0; l = Math.min(Math.max(l, 0), n - start);
+    return s.slice(start, start + l);
+  } });
+  if (!String.prototype.trimLeft) String.prototype.trimLeft = String.prototype.trimStart;
+  if (!String.prototype.trimRight) String.prototype.trimRight = String.prototype.trimEnd;
+  if (!g.escape) g.escape = function (s) { return String(s).replace(/[^A-Za-z0-9@*_+\-.\/]/g, function (c) { var n = c.charCodeAt(0); return n < 256 ? '%' + (n < 16 ? '0' : '') + n.toString(16).toUpperCase() : '%u' + ('000' + n.toString(16).toUpperCase()).slice(-4); }); };
+  if (!g.unescape) g.unescape = function (s) { return String(s).replace(/%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})/g, function (m, a, b) { return String.fromCharCode(parseInt(a || b, 16)); }); };
+  if (!Date.prototype.getYear) Date.prototype.getYear = function () { return this.getFullYear() - 1900; };
+  if (!Date.prototype.toGMTString) Date.prototype.toGMTString = Date.prototype.toUTCString;
+  if (!Object.prototype.__defineGetter__) {
+    Object.defineProperty(Object.prototype, '__defineGetter__', { configurable: true, writable: true, value: function (n, f) { Object.defineProperty(this, n, { get: f, configurable: true, enumerable: true }); } });
+    Object.defineProperty(Object.prototype, '__defineSetter__', { configurable: true, writable: true, value: function (n, f) { Object.defineProperty(this, n, { set: f, configurable: true, enumerable: true }); } });
+    Object.defineProperty(Object.prototype, '__lookupGetter__', { configurable: true, writable: true, value: function (n) { var d = Object.getOwnPropertyDescriptor(this, n); return d && d.get; } });
+    Object.defineProperty(Object.prototype, '__lookupSetter__', { configurable: true, writable: true, value: function (n) { var d = Object.getOwnPropertyDescriptor(this, n); return d && d.set; } });
+  }
+
   // ---- tree helpers
   def(P, 'append', function () { this.appendChild(frag([].slice.call(arguments))); });
   def(P, 'prepend', function () { this.insertBefore(frag([].slice.call(arguments)), this.firstChild); });
@@ -330,6 +349,48 @@
     Object.defineProperty(DE.prototype, 'constructor', { value: DE, writable: true, configurable: true });
     Object.keys(CODES).forEach(function (n) { var c = n.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase().replace(/_ERROR$/, '_ERR'); DE[c] = CODES[n]; });
     g.DOMException = DE;
+  }
+  if (!Error.captureStackTrace) Error.captureStackTrace = function (o) { if (o && typeof o === 'object' && !('stack' in o)) o.stack = String(o.name || 'Error') + ': ' + String(o.message || ''); };
+  g.reportError = g.reportError || function (e) { console.error(String(e)); };
+  g.setImmediate = g.setImmediate || function (f) { var a = [].slice.call(arguments, 1); return setTimeout(function () { f.apply(null, a); }, 0); };
+  g.clearImmediate = g.clearImmediate || g.clearTimeout;
+  g.MessageChannel = g.MessageChannel || function () {
+    function port() {
+      return { onmessage: null, _l: [], _peer: null,
+        postMessage: function (d) { var p = this._peer; setTimeout(function () { var e = { data: d, target: p, ports: [] }; if (typeof p.onmessage === 'function') p.onmessage(e); p._l.slice().forEach(function (f) { f(e); }); }, 0); },
+        addEventListener: function (t, f) { if (t === 'message') this._l.push(f); }, removeEventListener: noop, start: noop, close: noop };
+    }
+    this.port1 = port(); this.port2 = port(); this.port1._peer = this.port2; this.port2._peer = this.port1;
+  };
+  g.BroadcastChannel = g.BroadcastChannel || function (n) { this.name = n; this.postMessage = noop; this.close = noop; this.addEventListener = noop; this.removeEventListener = noop; this.onmessage = null; };
+  g.PerformanceObserver = g.PerformanceObserver || function () { this.observe = noop; this.disconnect = noop; this.takeRecords = function () { return []; }; };
+  g.PerformanceObserver.supportedEntryTypes = g.PerformanceObserver.supportedEntryTypes || [];
+  var perf = g.performance || (g.performance = { now: function () { return Date.now(); } });
+  perf.timeOrigin = perf.timeOrigin || Date.now();
+  perf.timing = perf.timing || { navigationStart: perf.timeOrigin, fetchStart: perf.timeOrigin, domLoading: perf.timeOrigin, domInteractive: perf.timeOrigin, domContentLoadedEventEnd: perf.timeOrigin, loadEventEnd: perf.timeOrigin, responseStart: perf.timeOrigin, requestStart: perf.timeOrigin };
+  perf.mark = perf.mark || function (n) { return { name: n, entryType: 'mark', startTime: perf.now(), duration: 0 }; };
+  perf.measure = perf.measure || function (n) { return { name: n, entryType: 'measure', startTime: 0, duration: 0 }; };
+  ['getEntries', 'getEntriesByType', 'getEntriesByName'].forEach(function (n) { perf[n] = perf[n] || function () { return []; }; });
+  perf.clearMarks = perf.clearMarks || noop; perf.clearMeasures = perf.clearMeasures || noop;
+  if (!g.AbortSignal) {
+    var AS = function AbortSignal() { this.aborted = false; this.reason = undefined; this.onabort = null; this._l = []; };
+    AS.prototype.addEventListener = function (t, f) { if (t === 'abort') this._l.push(f); };
+    AS.prototype.removeEventListener = function (t, f) { this._l = this._l.filter(function (x) { return x !== f; }); };
+    AS.prototype.throwIfAborted = function () { if (this.aborted) throw this.reason; };
+    AS.prototype._abort = function (r) { if (this.aborted) return; this.aborted = true; this.reason = r === undefined ? new g.DOMException('This operation was aborted', 'AbortError') : r; var e = { type: 'abort', target: this }; if (typeof this.onabort === 'function') this.onabort(e); this._l.slice().forEach(function (f) { f(e); }); };
+    AS.abort = function (r) { var s = new AS(); s._abort(r); return s; };
+    AS.timeout = function (ms) { var s = new AS(); setTimeout(function () { s._abort(new g.DOMException('The operation timed out', 'TimeoutError')); }, ms); return s; };
+    g.AbortSignal = AS;
+    g.AbortController = function AbortController() { this.signal = new AS(); };
+    g.AbortController.prototype.abort = function (r) { this.signal._abort(r); };
+  }
+  var nav = g.navigator;
+  if (nav) {
+    if (!('hardwareConcurrency' in nav)) nav.hardwareConcurrency = 4;
+    if (!('maxTouchPoints' in nav)) nav.maxTouchPoints = 0;
+    if (!('sendBeacon' in nav)) nav.sendBeacon = function (u, d) { try { g.fetch(u, { method: 'POST', body: d }); } catch (e) { return false; } return true; };
+    if (!('clipboard' in nav)) nav.clipboard = { writeText: function () { return Promise.reject(new g.DOMException('Not allowed', 'NotAllowedError')); }, readText: function () { return Promise.reject(new g.DOMException('Not allowed', 'NotAllowedError')); } };
+    if (!('permissions' in nav)) nav.permissions = { query: function () { return Promise.resolve({ state: 'denied', addEventListener: noop }); } };
   }
   g.Worker = g.Worker || function () { throw new Error('Workers are not supported'); };
   g.WebSocket = g.WebSocket || function () { throw new Error('WebSockets are not supported'); };

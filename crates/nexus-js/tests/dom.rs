@@ -251,3 +251,13 @@ fn dom_exception_exists_like_in_a_browser() {
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(s.console(), ["NotFoundError boom 8 true true true"]);
 }
+
+#[test]
+fn annex_b_leftovers_exist() {
+    let (_, s, r) = run(
+        "console.log('abcdef'.substr(2, 3), 'abcdef'.substr(-2), 'abc'.substr(1), escape('a b\\u00e4'), unescape('%41%u0042'), '  x '.trimLeft() + '|',
+                     typeof Object.prototype.__defineGetter__);",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["cde ef bc a%20b%E4 AB x | function"]);
+}
