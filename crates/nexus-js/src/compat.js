@@ -317,6 +317,20 @@
       getCanonicalLocales: function (l) { return [].concat(l || []); }
     };
   }
+  if (!g.DOMException) {
+    var CODES = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
+    var DE = function DOMException(message, name) {
+      var e = new Error(message === undefined ? '' : String(message));
+      Object.defineProperty(this, 'message', { value: e.message, writable: true, configurable: true });
+      Object.defineProperty(this, 'name', { value: name === undefined ? 'Error' : String(name), writable: true, configurable: true });
+      Object.defineProperty(this, 'code', { value: CODES[this.name] || 0, configurable: true });
+      Object.defineProperty(this, 'stack', { value: e.stack || '', writable: true, configurable: true });
+    };
+    DE.prototype = Object.create(Error.prototype);
+    Object.defineProperty(DE.prototype, 'constructor', { value: DE, writable: true, configurable: true });
+    Object.keys(CODES).forEach(function (n) { var c = n.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase().replace(/_ERROR$/, '_ERR'); DE[c] = CODES[n]; });
+    g.DOMException = DE;
+  }
   g.Worker = g.Worker || function () { throw new Error('Workers are not supported'); };
   g.WebSocket = g.WebSocket || function () { throw new Error('WebSockets are not supported'); };
   g.EventSource = g.EventSource || function () { throw new Error('EventSource is not supported'); };

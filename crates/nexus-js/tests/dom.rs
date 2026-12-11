@@ -241,3 +241,13 @@ fn script_errors_show_the_source_near_the_position() {
     let log = s.console().join("\n");
     assert!(log.contains("⟦HERE⟧") && log.contains("b.x"), "{log}");
 }
+
+#[test]
+fn dom_exception_exists_like_in_a_browser() {
+    let (_, s, r) = run(
+        "var e = new DOMException('boom', 'NotFoundError'), f = new DOMException(1, 2);
+         console.log(e.name, e.message, e.code, e instanceof Error, 'stack' in f, DOMException.prototype === Object.getPrototypeOf(e));",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["NotFoundError boom 8 true true true"]);
+}
