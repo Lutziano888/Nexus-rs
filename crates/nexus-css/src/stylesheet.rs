@@ -70,7 +70,13 @@ impl Stylesheet {
                         }
                         for d in &mut Arc::make_mut(&mut r.block).decls {
                             if let PropertyDeclaration::BackgroundImage(list) | PropertyDeclaration::MaskImage(list) = &mut d.decl {
-                                *list = list.iter().map(|u| u.as_deref().and_then(resolve)).collect();
+                                *list = list
+                                    .iter()
+                                    .map(|u| match u.as_deref() {
+                                        Some(g) if g.starts_with(crate::GRADIENT_MARK) => u.clone(),
+                                        other => other.and_then(resolve),
+                                    })
+                                    .collect();
                             }
                         }
                     }

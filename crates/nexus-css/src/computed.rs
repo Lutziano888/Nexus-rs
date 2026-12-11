@@ -190,6 +190,8 @@ pub struct ResetStyle {
     /// Background layer lists; an empty list is the initial value (see [`bg_layer`]).
     /// The image URL is kept as written; layers without an image (`none`, gradients) are `None`.
     pub background_image: Arc<[Option<Arc<str>>]>,
+    /// Gradient layers, parallel to `background_image` (whose entry is `None` for them).
+    pub background_gradient: Arc<[Option<Arc<crate::Gradient>>]>,
     pub background_position: Arc<[[LP; 2]]>,
     pub background_size: Arc<[BgSizeC]>,
     /// (x, y) repeats.
@@ -307,6 +309,7 @@ impl ResetStyle {
             border_radius: [LP::ZERO; 4],
             background_color: Rgba::TRANSPARENT,
             background_image: empty_list(),
+            background_gradient: empty_list(),
             background_position: empty_list(),
             background_size: empty_list(),
             background_repeat: empty_list(),

@@ -1680,6 +1680,7 @@ fn parse_image_layer<'i>(input: &mut Parser<'i>) -> Result<Option<Arc<str>>, PEr
     if try_ident(input, "none") {
         return Ok(None);
     }
+    let start = input.state();
     let tok = input.next()?.clone();
     match tok {
         Token::UnquotedUrl(u) => Ok(Some(Arc::from(&*u))),
@@ -1703,6 +1704,10 @@ fn parse_image_layer<'i>(input: &mut Parser<'i>) -> Result<Option<Arc<str>>, PEr
                 while i.next().is_ok() {}
                 Ok::<_, PErr>(())
             })?;
+            // A gradient is kept as its text behind a marker; the cascade turns it into a `Gradient`.
+            if matches!(f.trim_start_matches("-webkit-").trim_start_matches("repeating-"), "linear-gradient" | "radial-gradient" | "conic-gradient") {
+                return Ok(Some(Arc::from(format!("{GRADIENT_MARK}{}", input.slice_from(start.position())).as_str())));
+            }
             Ok(None)
         }
         _ => Err(err(input)),
@@ -1989,3 +1994,6 @@ fn parse_box_shadow<'i>(input: &mut Parser<'i>) -> Result<Arc<[ShadowSpec]>, PEr
     })?;
     Ok(list.into())
 }
+
+/// Starts the text of a gradient inside an image layer list (a URL never starts with it).
+pub const GRADIENT_MARK: char = '\u{0}';

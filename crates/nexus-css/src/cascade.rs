@@ -1115,7 +1115,18 @@ fn set_value(
         P::BorderBottomRightRadius(v) => reset.border_radius[2] = lp(v),
         P::BorderBottomLeftRadius(v) => reset.border_radius[3] = lp(v),
         P::BackgroundColor(c) => reset.background_color = c.resolve(color),
-        P::BackgroundImage(v) => reset.background_image = v.clone(),
+        P::BackgroundImage(v) => {
+            reset.background_image = v.iter().map(|l| l.clone().filter(|u| !u.starts_with(crate::GRADIENT_MARK))).collect();
+            reset.background_gradient = v
+                .iter()
+                .map(|l| {
+                    l.as_deref()
+                        .and_then(|u| u.strip_prefix(crate::GRADIENT_MARK))
+                        .and_then(|text| crate::parse_gradient_text(text, ctx, color))
+                        .map(Arc::new)
+                })
+                .collect();
+        }
         P::BackgroundPosition(v) => reset.background_position = v.iter().map(|p| bg_pos(p)).collect(),
         P::BackgroundSize(v) => {
             reset.background_size = v
@@ -1295,7 +1306,10 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::BorderBottomRightRadius => dr.border_radius[2] = sr.border_radius[2],
         L::BorderBottomLeftRadius => dr.border_radius[3] = sr.border_radius[3],
         L::BackgroundColor => dr.background_color = sr.background_color,
-        L::BackgroundImage => dr.background_image = sr.background_image.clone(),
+        L::BackgroundImage => {
+            dr.background_image = sr.background_image.clone();
+            dr.background_gradient = sr.background_gradient.clone();
+        }
         L::BackgroundPosition => dr.background_position = sr.background_position.clone(),
         L::BackgroundSize => dr.background_size = sr.background_size.clone(),
         L::BackgroundRepeat => dr.background_repeat = sr.background_repeat.clone(),

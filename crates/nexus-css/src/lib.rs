@@ -1,6 +1,7 @@
 //! Nexus CSS: values, properties, selectors, cascade.
 
 mod cascade;
+mod gradient;
 mod computed;
 mod declarations;
 mod hints;
@@ -12,13 +13,14 @@ mod stylesheet;
 mod ua;
 mod values;
 
+pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
 pub use cascade::{compute_styles, StyleMap};
 pub use computed::{ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, BgSizeC, ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
 };
 pub use declarations::{parse_declaration_block, Declaration, DeclarationBlock};
 pub use hints::parse_legacy_color;
-pub use properties::{
+pub use properties::{GRADIENT_MARK, 
     text_decoration, BgPos, BgSize, BorderCollapse, BorderStyle, BoxSizing, Clear, Content, ContentItem, CssWideKeyword, Display, Float, FontFamily,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,
     ObjectFit, Overflow, Position, PropertyDeclaration, ShadowSpec, ShorthandId, Size, TextAlign, TextTransform, UnparsedValue, VerticalAlign,

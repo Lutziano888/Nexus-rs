@@ -212,7 +212,7 @@ fn pos(x: BgPos, y: BgPos) -> PropertyDeclaration {
 
 #[test]
 fn background_image_layers() {
-    let want: Arc<[Option<Arc<str>>]> = vec![Some("a.png".into()), None, None, Some("b c.png".into())].into();
+    let want: Arc<[Option<Arc<str>>]> = vec![Some("a.png".into()), Some("\0linear-gradient(red,blue)".into()), None, Some("b c.png".into())].into();
     assert_eq!(
         only("background-image: url(a.png), linear-gradient(red,blue), none, url(\"b c.png\")"),
         PropertyDeclaration::BackgroundImage(want)

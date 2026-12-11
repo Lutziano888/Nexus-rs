@@ -590,3 +590,29 @@ fn text_shadow_is_inherited() {
     assert_eq!(c.len(), 1);
     assert_eq!((c[0].x.0, c[0].y.0, c[0].blur.0, c[0].color.r), (1.0, 2.0, 3.0, 255));
 }
+
+#[test]
+fn gradients_are_parsed_into_layers() {
+    use nexus_css::{GradientKind, LinearDir, RadialSize};
+    let (d, m) = style(
+        "<p id=a><p id=b><p id=c><p id=e>",
+        "#a{color:#00f;background-image:linear-gradient(to right, red 10%, currentcolor 20px 50%, #00ff00), url(x.png)}
+         #b{background:radial-gradient(circle closest-side at 20% 30%, #fff, #000)}
+         #c{background-image:repeating-linear-gradient(45deg, red, blue 10px)}
+         #e{background-image:conic-gradient(from 90deg at center, red, blue)}",
+    );
+    let a = s(&d, &m, "a").reset.clone();
+    assert_eq!(a.background_image.len(), 2);
+    assert!(a.background_image[0].is_none() && a.background_image[1].as_deref() == Some("x.png"));
+    let g = a.background_gradient[0].as_ref().expect("gradient");
+    assert_eq!(g.kind, GradientKind::Linear(LinearDir::Angle(nexus_css::F32(90.0))));
+    assert_eq!(g.stops.len(), 4);
+    assert_eq!(g.stops[1].color.b, 255, "currentcolor");
+    assert!(g.stops[1].pos.is_some() && g.stops[2].pos.is_some() && g.stops[3].pos.is_none());
+    assert!(a.background_gradient[1].is_none());
+    let b = s(&d, &m, "b").reset.background_gradient[0].clone().expect("radial");
+    assert!(matches!(b.kind, GradientKind::Radial { circle: true, size: RadialSize::ClosestSide, .. }));
+    let c = s(&d, &m, "c").reset.background_gradient[0].clone().expect("repeating");
+    assert!(c.repeating);
+    assert!(matches!(s(&d, &m, "e").reset.background_gradient[0].as_ref().unwrap().kind, GradientKind::Conic { .. }));
+}
