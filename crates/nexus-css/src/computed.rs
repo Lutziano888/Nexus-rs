@@ -124,6 +124,17 @@ pub enum TrackEntryC {
 
 /// Non-inherited properties. Box arrays are top, right, bottom, left
 /// (radii: top-left, top-right, bottom-right, bottom-left).
+/// A computed `box-shadow` layer (px).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ShadowC {
+    pub inset: bool,
+    pub x: F32,
+    pub y: F32,
+    pub blur: F32,
+    pub spread: F32,
+    pub color: Rgba,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ResetStyle {
     pub display: Display,
@@ -184,6 +195,8 @@ pub struct ResetStyle {
     /// `mask-image` and its layer lists, like the background ones: the alpha of the image masks the box's
     /// background color.
     pub mask_image: Arc<[Option<Arc<str>>]>,
+    /// `box-shadow` layers, first on top.
+    pub box_shadow: Arc<[ShadowC]>,
     pub mask_position: Arc<[[LP; 2]]>,
     pub mask_size: Arc<[BgSizeC]>,
     pub mask_repeat: Arc<[[bool; 2]]>,
@@ -295,6 +308,7 @@ impl ResetStyle {
             background_size: empty_list(),
             background_repeat: empty_list(),
             mask_image: empty_list(),
+            box_shadow: empty_list(),
             mask_position: empty_list(),
             mask_size: empty_list(),
             mask_repeat: empty_list(),

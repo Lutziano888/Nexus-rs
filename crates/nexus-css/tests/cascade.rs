@@ -566,3 +566,19 @@ fn width_intrinsic_keywords() {
     assert_eq!((k("a"), k("b"), k("c"), k("e")), (2, 1, 3, 0));
     assert_eq!(s(&d, &m, "a").reset.width, SizeC::Auto);
 }
+
+#[test]
+fn box_shadow_layers() {
+    let (d, m) = style(
+        "<p id=a><p id=b><p id=c>",
+        "#a{color:#00f;box-shadow:2px 3px 4px 5px red, inset 0 0 1em currentcolor} #b{box-shadow:none} #c{box-shadow:1px 2px rgba(0,0,0,.5)}",
+    );
+    let a = &s(&d, &m, "a").reset.box_shadow;
+    assert_eq!(a.len(), 2);
+    assert_eq!((a[0].x.0, a[0].y.0, a[0].blur.0, a[0].spread.0, a[0].inset), (2.0, 3.0, 4.0, 5.0, false));
+    assert_eq!((a[0].color.r, a[0].color.g), (255, 0));
+    assert!(a[1].inset && a[1].blur.0 == 16.0 && a[1].color.b == 255);
+    assert!(s(&d, &m, "b").reset.box_shadow.is_empty());
+    let c = &s(&d, &m, "c").reset.box_shadow;
+    assert_eq!((c[0].blur.0, c[0].spread.0, c[0].color.a), (0.0, 0.0, 128));
+}

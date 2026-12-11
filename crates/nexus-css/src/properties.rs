@@ -442,6 +442,7 @@ longhands! {
     BackgroundPosition: "background-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
     BackgroundSize: "background-size", Vec<BgSize>, inherited = false, parse_background_size;
     BackgroundRepeat: "background-repeat", Vec<[bool; 2]>, inherited = false, parse_background_repeat;
+    BoxShadow: "box-shadow", Arc<[ShadowSpec]>, inherited = false, parse_box_shadow;
     MaskImage: "mask-image", Arc<[Option<Arc<str>>]>, inherited = false, parse_background_image;
     MaskPosition: "mask-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
     MaskSize: "mask-size", Vec<BgSize>, inherited = false, parse_background_size;
@@ -1948,4 +1949,42 @@ fn parse_font_shorthand(input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaratio
         P::FontFamily(family),
     ]);
     Ok(())
+}
+
+/// One `box-shadow` as written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowSpec {
+    pub inset: bool,
+    pub x: Length,
+    pub y: Length,
+    pub blur: Length,
+    pub spread: Length,
+    /// `None`: `currentcolor`.
+    pub color: Option<Color>,
+}
+
+fn parse_box_shadow<'i>(input: &mut Parser<'i>) -> Result<Arc<[ShadowSpec]>, PErr> {
+    if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
+        return Ok(Arc::from(Vec::new()));
+    }
+    let list = input.parse_comma_separated(|i| {
+        let (mut inset, mut lens, mut color) = (false, Vec::<Length>::new(), None);
+        loop {
+            if !inset && i.try_parse(|i| i.expect_ident_matching("inset")).is_ok() {
+                inset = true;
+            } else if lens.len() < 4 && let Ok(l) = i.try_parse(parse_length) {
+                lens.push(l);
+            } else if color.is_none() && let Ok(c) = i.try_parse(parse_color) {
+                color = Some(c);
+            } else {
+                break;
+            }
+        }
+        if lens.len() < 2 {
+            return Err(err(i));
+        }
+        let zero = Length::Px(0.0);
+        Ok(ShadowSpec { inset, x: lens[0], y: lens[1], blur: *lens.get(2).unwrap_or(&zero), spread: *lens.get(3).unwrap_or(&zero), color })
+    })?;
+    Ok(list.into())
 }

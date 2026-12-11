@@ -9,6 +9,7 @@ use std::sync::Arc;
 use cssparser::{Parser, Token};
 use nexus_dom::{Document, NodeId};
 
+use crate::ShadowC;
 use crate::computed::{
     BgSizeC, ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
     FONT_SIZE_TABLE, MEDIUM,
@@ -1117,6 +1118,19 @@ fn set_value(
                 .collect()
         }
         P::BackgroundRepeat(v) => reset.background_repeat = v.iter().copied().collect(),
+        P::BoxShadow(v) => {
+            reset.box_shadow = v
+                .iter()
+                .map(|sh| ShadowC {
+                    inset: sh.inset,
+                    x: F32(sh.x.to_px(ctx)),
+                    y: F32(sh.y.to_px(ctx)),
+                    blur: F32(sh.blur.to_px(ctx).max(0.0)),
+                    spread: F32(sh.spread.to_px(ctx)),
+                    color: sh.color.map_or(color, |c| c.resolve(color)),
+                })
+                .collect()
+        }
         P::MaskImage(v) => reset.mask_image = v.clone(),
         P::MaskPosition(v) => reset.mask_position = v.iter().map(|p| bg_pos(p)).collect(),
         P::MaskSize(v) => {
@@ -1271,6 +1285,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::BackgroundPosition => dr.background_position = sr.background_position.clone(),
         L::BackgroundSize => dr.background_size = sr.background_size.clone(),
         L::BackgroundRepeat => dr.background_repeat = sr.background_repeat.clone(),
+        L::BoxShadow => dr.box_shadow = sr.box_shadow.clone(),
         L::MaskImage => dr.mask_image = sr.mask_image.clone(),
         L::MaskPosition => dr.mask_position = sr.mask_position.clone(),
         L::MaskSize => dr.mask_size = sr.mask_size.clone(),

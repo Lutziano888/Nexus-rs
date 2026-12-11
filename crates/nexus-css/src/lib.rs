@@ -13,7 +13,7 @@ mod ua;
 mod values;
 
 pub use cascade::{compute_styles, StyleMap};
-pub use computed::{TrackBoundC, TrackEntryC, TrackSizeC, 
+pub use computed::{ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, BgSizeC, ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
 };
 pub use declarations::{parse_declaration_block, Declaration, DeclarationBlock};
@@ -21,7 +21,7 @@ pub use hints::parse_legacy_color;
 pub use properties::{
     text_decoration, BgPos, BgSize, BorderCollapse, BorderStyle, BoxSizing, Clear, Content, ContentItem, CssWideKeyword, Display, Float, FontFamily,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,
-    ObjectFit, Overflow, Position, PropertyDeclaration, ShorthandId, Size, TextAlign, TextTransform, UnparsedValue, VerticalAlign,
+    ObjectFit, Overflow, Position, PropertyDeclaration, ShadowSpec, ShorthandId, Size, TextAlign, TextTransform, UnparsedValue, VerticalAlign,
     GridAutoFlow, GridLine, RepeatCount, TrackBound, TrackEntry, TrackSize, AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent, TableLayout, TextOverflow, Visibility, WhiteSpace, ZIndex,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};
