@@ -557,7 +557,7 @@ fn text_shadow_adds_text_items_before_the_text() {
 
 #[test]
 fn gradient_backgrounds_become_gradient_items_between_the_color_and_the_border() {
-    let d = lines("<div style=\"width:20px;height:10px;background:#00f linear-gradient(red, blue), radial-gradient(circle, #fff, #000);border:1px solid #000\"></div>");
+    let d = lines("<div style=\"width:20px;height:10px;background-color:#00f;background-image:linear-gradient(red, blue), radial-gradient(circle, #fff, #000);border:1px solid #000\"></div>");
     let at = |p: &str| d.iter().position(|l| l.starts_with(p)).unwrap_or_else(|| panic!("{p}: {d:#?}"));
     let (rect, border) = (at("rect"), at("border"));
     let grads: Vec<usize> = d.iter().enumerate().filter(|(_, l)| l.starts_with("gradient")).map(|(i, _)| i).collect();
