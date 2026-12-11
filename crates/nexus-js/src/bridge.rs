@@ -622,6 +622,7 @@ impl Scripting {
         st(&cx).borrow_mut().wrappers.insert(0, doc.clone());
         cx.register_global_property(js_string!("document"), doc, attr).ok();
         crate::events::install(&mut cx);
+        cx.register_global_builtin_callable(js_string!("__runScript"), 1, NativeFunction::from_fn_ptr(d2::run_script)).ok();
         cx.register_global_builtin_callable(js_string!("__attrNames"), 1, NativeFunction::from_fn_ptr(d2::attr_names)).ok();
         cx.register_global_builtin_callable(js_string!("__netSend"), 5, NativeFunction::from_fn_ptr(crate::net::net_send)).ok();
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("compat.js"))) {
@@ -649,8 +650,9 @@ impl Scripting {
             return Err(e);
         }
         let prev = lend(doc);
-        let result = self.cx.eval(Source::from_bytes(source));
-        let _ = self.cx.run_jobs();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.cx.eval(Source::from_bytes(source))))
+            .unwrap_or_else(|_| Err(JsNativeError::error().with_message("the script engine failed on this script").into()));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.cx.run_jobs()));
         unlend(prev);
         match result {
             Ok(_) => Ok(()),
@@ -757,4 +759,9 @@ fn error_context(source: &str, trace: &str) -> Option<String> {
         out.push((pos.to_string(), format!("{before}⟦HERE⟧{after}")));
     }
     (!out.is_empty()).then(|| out.iter().map(|(p, t)| format!("\n  [{p}] {t}")).collect())
+}
+
+/// Runs `f`; a panic of the script engine (Boa has some on odd scripts) is caught and gives `None`.
+pub(crate) fn guarded<R>(f: impl FnOnce() -> R) -> Option<R> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
 }

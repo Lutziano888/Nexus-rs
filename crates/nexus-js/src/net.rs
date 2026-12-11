@@ -57,7 +57,7 @@ impl Scripting {
     /// Hands the answer (or the failure) of request `id` to the script that waits for it.
     pub fn net_done(&mut self, doc: &mut Document, id: u32, reply: Result<NetReply, ()>) {
         let prev = lend(doc);
-        let result = (|| -> JsResult<()> {
+        let result = crate::bridge::guarded(|| (|| -> JsResult<()> {
             let f = self.cx.global_object().get(js_string!("__netDone"), &mut self.cx)?;
             let f = f.as_callable().ok_or_else(|| JsNativeError::typ().with_message("no __netDone"))?;
             let args = match reply {
@@ -83,8 +83,8 @@ impl Scripting {
             };
             f.call(&JsValue::undefined(), &args, &mut self.cx)?;
             Ok(())
-        })();
-        let _ = self.cx.run_jobs();
+        })()).unwrap_or(Ok(()));
+        let _ = crate::bridge::guarded(|| self.cx.run_jobs());
         unlend(prev);
         if let Err(e) = result {
             log(&self.cx, format!("error: {e}"));

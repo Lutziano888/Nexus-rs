@@ -382,7 +382,7 @@ impl Scripting {
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch_ex(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)], texts: &[(&str, &str)]) -> bool {
         let prev = crate::bridge::lend(doc);
-        let result = (|| -> JsResult<bool> {
+        let result = crate::bridge::guarded(|| (|| -> JsResult<bool> {
             let global = self.cx.global_object();
             let mk = global.get(js_string!("__ev"), &mut self.cx)?;
             let mk = mk.as_callable().ok_or_else(|| JsNativeError::typ().with_message("no __ev"))?;
@@ -397,8 +397,8 @@ impl Scripting {
             let evt = mk.call(&JsValue::undefined(), &[JsString::from(ty).into(), bubbles.into(), p.into()], &mut self.cx)?;
             let evt = evt.as_object().ok_or_else(|| JsNativeError::typ().with_message("no event"))?;
             run_dispatch(&mut self.cx, target.map_or(WINDOW, NodeId::index), &evt)
-        })();
-        let _ = self.cx.run_jobs();
+        })()).unwrap_or(Ok(true));
+        let _ = crate::bridge::guarded(|| self.cx.run_jobs());
         crate::bridge::unlend(prev);
         result.unwrap_or_else(|e| {
             log(&self.cx, format!("error: {e}"));
@@ -444,10 +444,10 @@ impl Scripting {
             if raf {
                 args = vec![(st(&self.cx).borrow().events.start.elapsed().as_secs_f64() * 1000.0).into()];
             }
-            call(&mut self.cx, &f, &JsValue::undefined(), &args);
+            let _ = crate::bridge::guarded(|| call(&mut self.cx, &f, &JsValue::undefined(), &args));
             ran += 1;
         }
-        let _ = self.cx.run_jobs();
+        let _ = crate::bridge::guarded(|| self.cx.run_jobs());
         crate::bridge::unlend(prev);
         ran
     }

@@ -36,10 +36,9 @@
       var fire = function (t) { try { n.dispatchEvent(new Event(t)); } catch (e) { console.error(String(e)); } };
       var exec = function (text) {
         var prev = doc.currentScript;
-        try {
-          Object.defineProperty(doc, 'currentScript', { value: n, configurable: true, writable: true });
-          (0, g.eval)(text);
-        } catch (e) { console.error('script error: ' + String((e && e.stack) || e)); }
+        Object.defineProperty(doc, 'currentScript', { value: n, configurable: true, writable: true });
+        var err = g.__runScript(String(text));
+        if (err) console.error('script error: ' + err);
         Object.defineProperty(doc, 'currentScript', { value: prev || null, configurable: true, writable: true });
       };
       if (src) g.__loadScriptText(src, function (ok, text) { if (ok) { exec(text); fire('load'); } else fire('error'); });

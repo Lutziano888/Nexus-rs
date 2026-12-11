@@ -243,3 +243,18 @@ pub(crate) fn create_comment(_: &JsValue, args: &[JsValue], cx: &mut Context) ->
     let id = with_doc(|d| d.create(NodeData::Comment(text)))?;
     wrap(id, cx)
 }
+
+/// `__runScript(text)`: runs `text` as a classic script in the global scope (like the page's own scripts, not as
+/// `eval`); returns `''` or the error text. A panic of the engine on a script is caught and reported.
+pub(crate) fn run_script(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let text = arg_str(args, 0, cx)?;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cx.eval(boa_engine::Source::from_bytes(text.as_str())).map(|_| ())
+    }));
+    let msg = match result {
+        Ok(Ok(())) => String::new(),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "the script engine failed on this script".to_string(),
+    };
+    Ok(s(msg))
+}
