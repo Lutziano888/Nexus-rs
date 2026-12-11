@@ -204,6 +204,14 @@ impl TextPainter {
             }
             let Some(section) = content.glyphs.get(lo as usize..hi as usize) else { continue };
             let width = self.place(&content.text, section, run.rtl, spacing);
+            for sh in style.inherited.text_shadow.iter().rev() {
+                let (sx, sy, sc) = (clamp_len(x + pen + sh.x.0), clamp_len(baseline + sh.y.0), fade(sh.color, alpha));
+                if sh.blur.0 > 0.0 {
+                    list.push_text_shadow(sx, sy, run.face, size, sc, sh.blur.0, &self.glyphs);
+                } else {
+                    list.push_text(sx, sy, run.face, size, sc, &self.glyphs);
+                }
+            }
             list.push_text(clamp_len(x + pen), baseline, run.face, size, color, &self.glyphs);
             pen = clamp_len(pen + width);
         }

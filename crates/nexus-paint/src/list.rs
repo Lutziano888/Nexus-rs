@@ -48,6 +48,9 @@ pub enum Item {
     Border { rect: Rect, widths: [f32; 4], styles: [BorderStyle; 4], colors: [Rgba; 4], radii: Radii },
     /// Glyphs `glyphs` of [`DisplayList::glyphs`]; (x, y) is the origin on the baseline.
     Text { x: f32, y: f32, face: FaceId, size: f32, color: Rgba, glyphs: Range<u32> },
+    /// A blurred shadow of the text run `glyphs` (see [`Item::Text`]), `blur` as in [`Item::Shadow`]; sharp ones are
+    /// plain [`Item::Text`] items moved by the offset.
+    TextShadow { x: f32, y: f32, face: FaceId, size: f32, color: Rgba, glyphs: Range<u32>, blur: f32 },
     /// A decoration line of a text run from x to x + width.
     Decoration { kind: Deco, x: f32, width: f32, baseline: f32, ascent: f32, font_size: f32, color: Rgba },
     /// An image: tile `tile` (document px; its size is one copy of the image), repeated per `repeat` (x, y) over
@@ -200,6 +203,22 @@ impl DisplayList {
                 let b = ltrb(x + x0 - 2.0 * size, y + y0 - 2.0 * size, x + x1 + 2.0 * size, y + y1 + size);
                 (Item::Text { x, y, face, size, color, glyphs }, clamp_rect(b))
             }
+            Item::TextShadow { x, y, face, size, color, glyphs, blur } => {
+                let Some(placed) = self.glyphs.get(glyphs.start as usize..glyphs.end as usize) else { return };
+                if placed.is_empty() || color.a == 0 {
+                    return;
+                }
+                let (x, y, size) = (clamp_len(x), clamp_len(y), clamp_len(size).max(0.0));
+                let blur = if blur.is_finite() { blur.clamp(0.0, 500.0) } else { 0.0 };
+                let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                for g in placed {
+                    (x0, x1) = (x0.min(g.x), x1.max(g.x));
+                    (y0, y1) = (y0.min(g.y), y1.max(g.y));
+                }
+                let reach = 2.0 * size + blur * 1.5;
+                let b = ltrb(x + x0 - reach, y + y0 - reach, x + x1 + reach, y + y1 + reach);
+                (Item::TextShadow { x, y, face, size, color, glyphs, blur }, clamp_rect(b))
+            }
             Item::Decoration { kind, x, width, baseline, ascent, font_size, color } => {
                 let (x, width, baseline) = (clamp_len(x), clamp_len(width), clamp_len(baseline));
                 let (ascent, font_size) = (clamp_len(ascent), clamp_len(font_size).max(0.0));
@@ -244,6 +263,22 @@ impl DisplayList {
         let range = start as u32..self.glyphs.len() as u32;
         let n = self.items.len();
         self.push(Item::Text { x, y, face, size, color, glyphs: range });
+        if self.items.len() == n {
+            self.glyphs.truncate(start);
+        }
+    }
+
+    /// Appends a blurred text shadow of `glyphs` (see [`Item::TextShadow`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_text_shadow(&mut self, x: f32, y: f32, face: FaceId, size: f32, color: Rgba, blur: f32, glyphs: &[PlacedGlyph]) {
+        let start = self.glyphs.len();
+        if glyphs.is_empty() || color.a == 0 || start + glyphs.len() > u32::MAX as usize {
+            return;
+        }
+        self.glyphs.extend(glyphs.iter().map(|g| PlacedGlyph { id: g.id, x: clamp_len(g.x), y: clamp_len(g.y) }));
+        let range = start as u32..self.glyphs.len() as u32;
+        let n = self.items.len();
+        self.push(Item::TextShadow { x, y, face, size, color, glyphs: range, blur });
         if self.items.len() == n {
             self.glyphs.truncate(start);
         }
@@ -352,6 +387,9 @@ impl DisplayList {
                     write!(out, "{c0},{c1},{c2},{c3}")?;
                 }
                 write!(out, "{}", Rad(radii))
+            }
+            Item::TextShadow { x, y, face, size, color, glyphs, blur } => {
+                write!(out, "textshadow {},{} {} {} blur={} {} [{} glyphs]", N(*x), N(*y), fonts.face_name(*face), N(*size), N(*blur), Hex(*color), glyphs.len())
             }
             Item::Text { x, y, face, size, color, glyphs } => {
                 write!(out, "text {},{} {} {} {} [", N(*x), N(*y), fonts.face_name(*face), N(*size), Hex(*color))?;

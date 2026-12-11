@@ -582,3 +582,11 @@ fn box_shadow_layers() {
     let c = &s(&d, &m, "c").reset.box_shadow;
     assert_eq!((c[0].blur.0, c[0].spread.0, c[0].color.a), (0.0, 0.0, 128));
 }
+
+#[test]
+fn text_shadow_is_inherited() {
+    let (d, m) = style("<div id=p><span id=c>", "#p{text-shadow:1px 2px 3px #f00}");
+    let c = &s(&d, &m, "c").inherited.text_shadow;
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].x.0, c[0].y.0, c[0].blur.0, c[0].color.r), (1.0, 2.0, 3.0, 255));
+}

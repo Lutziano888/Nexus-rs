@@ -1059,6 +1059,19 @@ fn set_value(
         P::TextTransform(v) => inh.text_transform = *v,
         P::WhiteSpace(v) => inh.white_space = *v,
         P::LetterSpacing(v) => inh.letter_spacing = spacing(v),
+        P::TextShadow(v) => {
+            inh.text_shadow = v
+                .iter()
+                .map(|sh| ShadowC {
+                    inset: false,
+                    x: F32(sh.x.to_px(ctx)),
+                    y: F32(sh.y.to_px(ctx)),
+                    blur: F32(sh.blur.to_px(ctx).max(0.0)),
+                    spread: F32(0.0),
+                    color: sh.color.map_or(color, |c| c.resolve(color)),
+                })
+                .collect()
+        }
         P::WordSpacing(v) => inh.word_spacing = spacing(v),
         P::ListStyleType(v) => inh.list_style_type = *v,
         P::ListStylePosition(v) => inh.list_style_position = *v,
@@ -1238,6 +1251,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::TextTransform => di.text_transform = si.text_transform,
         L::WhiteSpace => di.white_space = si.white_space,
         L::LetterSpacing => di.letter_spacing = si.letter_spacing,
+        L::TextShadow => di.text_shadow = si.text_shadow.clone(),
         L::WordSpacing => di.word_spacing = si.word_spacing,
         L::ListStyleType => di.list_style_type = si.list_style_type,
         L::ListStylePosition => di.list_style_position = si.list_style_position,

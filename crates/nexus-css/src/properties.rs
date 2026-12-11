@@ -442,6 +442,7 @@ longhands! {
     BackgroundPosition: "background-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
     BackgroundSize: "background-size", Vec<BgSize>, inherited = false, parse_background_size;
     BackgroundRepeat: "background-repeat", Vec<[bool; 2]>, inherited = false, parse_background_repeat;
+    TextShadow: "text-shadow", Arc<[ShadowSpec]>, inherited = true, parse_box_shadow;
     BoxShadow: "box-shadow", Arc<[ShadowSpec]>, inherited = false, parse_box_shadow;
     MaskImage: "mask-image", Arc<[Option<Arc<str>>]>, inherited = false, parse_background_image;
     MaskPosition: "mask-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;

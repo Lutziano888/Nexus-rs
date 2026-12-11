@@ -545,3 +545,12 @@ fn box_shadow_becomes_a_shadow_item_below_the_background() {
     assert!(d[shadow].contains("2,3") && d[shadow].contains("blur=4") && d[shadow].contains("spread=1") && d[shadow].contains("#ff0000ff"), "{}", d[shadow]);
     assert_eq!(d.iter().filter(|l| l.starts_with("shadow")).count(), 1, "inset shadows are not painted yet: {d:#?}");
 }
+
+#[test]
+fn text_shadow_adds_text_items_before_the_text() {
+    let d = lines("<p style=\"margin:0;color:#00f;text-shadow:2px 2px #f00, 0 0 4px #0f0\">Hi</p>");
+    let first_text = d.iter().position(|l| l.starts_with("text ") && l.contains("#0000ffff")).expect("text");
+    let sharp = d.iter().position(|l| l.starts_with("text ") && l.contains("#ff0000ff")).expect("sharp shadow");
+    let blurred = d.iter().position(|l| l.starts_with("textshadow") && l.contains("blur=4")).expect("blurred shadow");
+    assert!(blurred < sharp && sharp < first_text, "{d:#?}");
+}

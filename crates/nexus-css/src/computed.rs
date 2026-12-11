@@ -69,6 +69,8 @@ pub struct InheritedStyle {
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
     pub letter_spacing: F32,
+    /// `text-shadow` layers (the `inset` and `spread` of a [`ShadowC`] are not used), first on top.
+    pub text_shadow: Arc<[ShadowC]>,
     pub word_spacing: F32,
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
@@ -240,6 +242,7 @@ impl InheritedStyle {
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
             letter_spacing: F32(0.0),
+            text_shadow: empty_list(),
             word_spacing: F32(0.0),
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,

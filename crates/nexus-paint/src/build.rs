@@ -289,7 +289,7 @@ impl Builder<'_> {
                     }
                 }
                 // A shadow is not content: it does not grow the extent of the group.
-                Item::Shadow { .. } | Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
+                Item::Shadow { .. } | Item::TextShadow { .. } | Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
             }
         }
         e

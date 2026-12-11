@@ -157,6 +157,12 @@ pub(crate) fn render_range(
                 r.text(&mut sf.target(), (*x, *y), *face, *size, tint(mul, *color), placed, fonts, glyphs, mul);
                 stats.items += 1;
             }
+            Item::TextShadow { x, y, face, size, color, glyphs: range, blur } if visible => {
+                let placed = list.glyphs.get(range.start as usize..range.end as usize).unwrap_or_default();
+                let color = tint(sf.mul, *color);
+                r.text_shadow(&mut sf.target(), (*x, *y), *face, *size, color, placed, *blur, fonts, glyphs);
+                stats.items += 1;
+            }
             Item::Decoration { kind, x, width, baseline, ascent, font_size, color } if visible => {
                 let color = tint(sf.mul, *color);
                 r.decoration(&mut sf.target(), *kind, (*x, *width), (*baseline, *ascent, *font_size), color);
@@ -594,6 +600,82 @@ impl Raster {
                     continue;
                 }
                 let i = (prow + x as usize) * 4;
+                if let Some(px) = pm.data_mut().get_mut(i..i + 4) {
+                    blend(px, color, (cover * color.a as u32 + 127) / 255);
+                }
+            }
+        }
+    }
+
+    /// The blurred shadow of a text run: the glyphs are drawn into a buffer, blurred (see [`Raster::shadow`]) and
+    /// laid onto the target in `color`.
+    #[allow(clippy::too_many_arguments)]
+    fn text_shadow(
+        &mut self,
+        pm: &mut PixmapMut<'_>,
+        (x, y): (f32, f32),
+        face: FaceId,
+        size: f32,
+        color: Rgba,
+        placed: &[PlacedGlyph],
+        blur: f32,
+        fonts: &Fonts,
+        cache: &mut GlyphCache,
+    ) {
+        let s = self.scale as f64;
+        let size_px = size as f64 * s;
+        let bl = (blur as f64 * s).clamp(0.0, 600.0);
+        if color.a == 0 || placed.is_empty() || !(size_px > 0.0 && size_px.is_finite()) {
+            return;
+        }
+        let pad = (bl * 1.5).ceil() as i64;
+        let (pw, ph) = (pm.width() as i64, pm.height() as i64);
+        let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for g in placed {
+            let gx = (x as f64 + g.x as f64) * s;
+            let base = ((y as f64 + g.y as f64) * s + 0.5).floor() - self.top as f64;
+            (x0, x1) = (x0.min(gx), x1.max(gx));
+            (y0, y1) = (y0.min(base), y1.max(base));
+        }
+        // The region of the target the shadow can reach, and the buffer around it for the blur.
+        let reg = [
+            int(x0 - size_px).max(-pad).max(0),
+            int(y0 - size_px).max(0),
+            int(x1 + 2.0 * size_px + pad as f64).min(pw),
+            int(y1 + size_px * 0.6 + pad as f64).min(ph),
+        ];
+        let reg = [reg[0], reg[1].max(-pad), reg[2], reg[3]];
+        if reg[2] <= reg[0] || reg[3] <= reg[1] {
+            return;
+        }
+        let (bx, by) = (reg[0] - pad, reg[1] - pad);
+        let (bw, bh) = ((reg[2] - reg[0] + 2 * pad) as usize, (reg[3] - reg[1] + 2 * pad) as usize);
+        if bw.saturating_mul(bh) > 16_000_000 {
+            return;
+        }
+        let Some(mut buf) = Pixmap::new(bw as u32, bh as u32) else { return };
+        let saved_top = self.top;
+        self.top += by as i32;
+        let black = Rgba { r: 0, g: 0, b: 0, a: 255 };
+        self.text(&mut buf.as_mut(), (x - (bx as f64 / s) as f32, y), face, size, black, placed, fonts, cache, 1.0);
+        self.top = saved_top;
+        let mut a: Vec<u8> = buf.data().chunks_exact(4).map(|p| p[3]).collect();
+        if bl > 0.0 {
+            let mut tmp = vec![0u8; a.len()];
+            for size in boxes_for_gauss(bl / 2.0, 3) {
+                let r = ((size - 1) / 2).max(0) as usize;
+                box_pass(&a, &mut tmp, bw, bh, r, true);
+                box_pass(&tmp, &mut a, bw, bh, r, false);
+            }
+        }
+        for ty in reg[1]..reg[3] {
+            let row = (ty - by) as usize * bw;
+            for tx in reg[0]..reg[2] {
+                let cover = a[row + (tx - bx) as usize] as u32;
+                if cover == 0 {
+                    continue;
+                }
+                let i = (ty as usize * pm.width() as usize + tx as usize) * 4;
                 if let Some(px) = pm.data_mut().get_mut(i..i + 4) {
                     blend(px, color, (cover * color.a as u32 + 127) / 255);
                 }
