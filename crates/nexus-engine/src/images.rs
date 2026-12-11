@@ -356,10 +356,13 @@ impl PageImages {
             if d.is_finite() && d > 0.0 { d.min(u32::MAX as f32) as u32 } else { 0 }
         };
         let mut wanted: HashMap<&Arc<str>, (u32, u32, u32, u32)> = HashMap::new();
-        for item in &display.items {
+        // The overlays (`fixed` and `sticky` boxes) are on screen wherever the page is scrolled to.
+        let page = display.items.iter().map(|i| (i, false));
+        let overlays = display.overlays.iter().flat_map(|o| o.list.items.iter()).map(|i| (i, true));
+        for (item, overlay) in page.chain(overlays) {
             let Item::Image { key, tile, clip, .. } = item else { continue };
             // The painted area is the clip (never empty in a list).
-            if clip.y >= bottom || clip.y + clip.height <= top {
+            if !overlay && (clip.y >= bottom || clip.y + clip.height <= top) {
                 continue;
             }
             let Some((key, &State::Ready { width, height })) = self.entries.get_key_value(&**key) else { continue };
@@ -374,7 +377,9 @@ impl PageImages {
         let mut out: Vec<(Arc<str>, u32, u32)> = wanted
             .into_iter()
             .map(|(key, (w, h, pw, ph))| {
-                let (w, h) = nexus_image::cap_bitmap(w.min(pw), h.min(ph));
+                // A vector image can be drawn sharp at any size; a bitmap is never made larger than it is.
+                let vector = key.starts_with("data:image/svg") || key.ends_with(".svg");
+                let (w, h) = if vector { nexus_image::cap_bitmap(w, h) } else { nexus_image::cap_bitmap(w.min(pw), h.min(ph)) };
                 (key.clone(), w, h)
             })
             .collect();
