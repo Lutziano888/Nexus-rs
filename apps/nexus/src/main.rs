@@ -811,6 +811,19 @@ impl App {
     /// A key press: Alt+←/→ step through the history; Ctrl+L selects the address; otherwise the key edits the field
     /// when that has the focus, else scrolls. Holding Enter or Alt+←/→ acts once.
     fn key(&mut self, event: &KeyEvent) {
+        // Debugging: F9 runs the script in `NEXUS_JS_EVAL` on the shown page and prints its result (and the console).
+        if event.logical_key == Key::Named(NamedKey::F9) && !event.repeat {
+            if let (Some(code), Some(s)) = (std::env::var_os("NEXUS_JS_EVAL"), &mut self.shown) {
+                if let Some(js) = &mut s.js {
+                    let code = code.to_string_lossy().into_owned();
+                    let _ = js.run(&mut s.page.doc, &format!("console.log('eval:', String((function () {{ return {code}; }})()))"));
+                    for line in js.take_console() {
+                        eprintln!("js: {line}");
+                    }
+                }
+            }
+            return;
+        }
         let (alt, ctrl) = (self.modifiers.alt_key(), self.modifiers.control_key());
         if event.repeat && ignores_repeat(&event.logical_key, alt, ctrl) {
             return;
