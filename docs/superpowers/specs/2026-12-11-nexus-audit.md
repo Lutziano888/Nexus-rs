@@ -14,7 +14,7 @@ Formularelemente als Boxen mit Standardgröße, `<noscript>`, `[hidden]`, `<base
 | Formularelemente **malen** (`input`, `button`, `select`, `textarea`, `checkbox`, `radio`, `progress`, `meter`): sie haben Größe, aber kein Aussehen | Suchfelder, Einstellungen unsichtbar [Erfahrung] |
 | `<iframe>`, `<embed>`, `<object>`: Box ohne Inhalt | Einbettungen leer |
 | `<video>`, `<audio>`, `<canvas>`: Box ohne Inhalt | keine Medien/Grafiken |
-| `<noscript>`: Inhalt wird gezeigt, obwohl Skripte laufen [Code: ua.css, Parser mit `scripting_enabled:false`] | „JavaScript aktivieren“-Hinweise erscheinen zusätzlich |
+| `<noscript>` nur auf Seiten **ohne** Skript sichtbar (mit Skript wird er ausgeblendet, `script.rs`) [Code] | harmlos |
 | `<dialog>` modal / `popover` / Top-Layer | Dialoge, Popups [Code: nur `display:none`/Position] |
 | `contenteditable`, Textauswahl, Kopieren | nicht bearbeitbar [Code: 0 Treffer] |
 | `<math>` (MathML) | Formeln fehlen [Code: 0 Treffer] |
@@ -75,7 +75,7 @@ Layout-Werte, `getComputedStyle` (22 Eigenschaften), nachgeladene Skripte.
 ## Empfohlene Reihenfolge zum Einbauen (alles erste, dann Rest)
 
 1. **Sichtbar und häufig** (je S–M): Formularelemente malen, `box-shadow`/`text-shadow`/`outline`, Verläufe,
-   `aspect-ratio`, `<noscript>` ausblenden (Skripte sind an), `::placeholder`/`::selection`, `cursor`/`pointer-events`/`user-select`
+   `aspect-ratio`, `::placeholder`/`::selection`, `cursor`/`pointer-events`/`user-select`
 2. **Schriften und Text:** `@font-face` (WOFF2), `word-break`/`overflow-wrap`, `line-clamp`, `text-decoration-*`, `columns`, `counter()`
 3. **Verwandlung:** `transform` komplett, `transition`, `@keyframes`/`animation`, `filter`/`clip-path`
 4. **Eingabe und Navigation:** Fokus, Tippen, `input`/`change`, Formular absenden, `history`/Seitenwechsel, Textauswahl/Kopieren
