@@ -578,6 +578,7 @@ impl Scripting {
             .function(NativeFunction::from_fn_ptr(create_element), js_string!("createElement"), 1)
             .function(NativeFunction::from_fn_ptr(create_text_node), js_string!("createTextNode"), 1)
             .function(NativeFunction::from_fn_ptr(d2::create_fragment), js_string!("createDocumentFragment"), 0)
+            .function(NativeFunction::from_fn_ptr(d2::create_comment), js_string!("createComment"), 1)
             .property(js_string!("__id"), 0.0, Attribute::empty());
         let doc = doc.build();
         doc.set_prototype(doc_proto);
@@ -621,7 +622,11 @@ impl Scripting {
         st(&cx).borrow_mut().wrappers.insert(0, doc.clone());
         cx.register_global_property(js_string!("document"), doc, attr).ok();
         crate::events::install(&mut cx);
+        cx.register_global_builtin_callable(js_string!("__attrNames"), 1, NativeFunction::from_fn_ptr(d2::attr_names)).ok();
         cx.register_global_builtin_callable(js_string!("__netSend"), 5, NativeFunction::from_fn_ptr(crate::net::net_send)).ok();
+        if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("compat.js"))) {
+            log(&cx, format!("compat: {e}"));
+        }
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("net.js"))) {
             log(&cx, format!("net: {e}"));
         }

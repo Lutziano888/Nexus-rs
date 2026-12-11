@@ -227,3 +227,19 @@ pub(crate) fn computed_value(_: &JsValue, args: &[JsValue], cx: &mut Context) ->
     let v = state.styles.get(&id.index()).and_then(|l| l.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()));
     Ok(s(v.unwrap_or_default()))
 }
+
+/// `__attrNames(el)`: the attribute names of an element as an array.
+pub(crate) fn attr_names(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(args.first().unwrap_or(&JsValue::undefined()), cx)?;
+    let names: Vec<String> = with_doc(|d| {
+        d.element(id).map(|e| e.attrs.iter().map(|a| a.name.local.to_string()).collect()).unwrap_or_default()
+    })?;
+    let items: Vec<JsValue> = names.iter().map(|n| JsString::from(n.as_str()).into()).collect();
+    Ok(boa_engine::object::builtins::JsArray::from_iter(items, cx).into())
+}
+
+pub(crate) fn create_comment(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let text = arg_str(args, 0, cx)?;
+    let id = with_doc(|d| d.create(NodeData::Comment(text)))?;
+    wrap(id, cx)
+}

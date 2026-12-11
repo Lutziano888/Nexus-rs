@@ -204,3 +204,32 @@ fn form_properties() {
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(s.console(), ["v text hi false /s", "new v true password"]);
 }
+
+#[test]
+fn compat_layer_covers_common_dom_and_web_apis() {
+    let (_, s, r) = run(
+        "var a = document.getElementById('a'), p = a.querySelector('p');
+         a.append('x', document.createElement('b')); a.prepend(document.createElement('i'));
+         p.before('B'); p.after(document.createElement('u'));
+         console.log(a.children.length, a.lastElementChild.tagName, p.nextElementSibling.tagName, p.previousElementSibling === null, a.isConnected, p.ownerDocument === document);
+         a.toggleAttribute('data-x'); console.log(a.getAttributeNames().join(), a.attributes.length, a.hasAttributes());
+         var clicks = 0; a.addEventListener('click', function () { clicks++; }); a.click(); a.focus(); console.log(clicks, document.activeElement === a);
+         var u = new URL('../x/y?q=1#h', 'https://e.com/a/b/c.html'); console.log(u.href, u.origin, u.searchParams.get('q'));
+         var sp = new URLSearchParams('a=1&b=%C3%A4'); sp.append('c', 'x y'); console.log(sp.toString(), sp.get('b'));
+         console.log(btoa('hello!'), atob('aGVsbG8h'), new TextEncoder().encode('ä').length, new TextDecoder().decode(new TextEncoder().encode('äö')));
+         console.log(a instanceof HTMLElement, a instanceof Node, document.createComment('c').nodeType, typeof history.pushState, typeof crypto.randomUUID());",
+    );
+    assert!(r.is_ok(), "{r:?} {:?}", s.console());
+    assert_eq!(
+        s.console(),
+        [
+            "5 B U false true true",
+            "id,class,data-x 3 true",
+            "1 true",
+            "https://e.com/a/x/y?q=1#h https://e.com 1",
+            "a=1&b=%C3%A4&c=x+y ä",
+            "aGVsbG8h hello! 2 äö",
+            "true true 8 function string"
+        ]
+    );
+}

@@ -104,6 +104,6 @@
     }
   });
   var C = { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 };
-  globalThis.Node = function Node() {};
+  globalThis.Node = globalThis.Node || function Node() {};
   Object.keys(C).forEach(function (k) { globalThis.Node[k] = C[k]; P[k] = C[k]; });
 })();
