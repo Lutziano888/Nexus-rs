@@ -288,7 +288,8 @@ impl Builder<'_> {
                         add(x + x0, y - size, x + x1 + size, y + size * 0.4);
                     }
                 }
-                Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
+                // A shadow is not content: it does not grow the extent of the group.
+                Item::Shadow { .. } | Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
             }
         }
         e
@@ -458,6 +459,9 @@ impl Builder<'_> {
         let rect = b.geo.border_box();
         let radii = radii(style, rect.width, rect.height, [true; 4]);
         let masked = has_mask(style);
+        for sh in style.reset.box_shadow.iter().rev().filter(|sh| !sh.inset) {
+            self.list.push(Item::Shadow { rect, radii, dx: sh.x.0, dy: sh.y.0, blur: sh.blur.0, spread: sh.spread.0, color: sh.color });
+        }
         if self.donor != Some(id) && !masked {
             self.list.push(Item::Rect { rect, color: style.reset.background_color, radii });
         }

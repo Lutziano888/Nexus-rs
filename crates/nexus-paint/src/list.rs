@@ -41,6 +41,9 @@ pub enum Deco {
 pub enum Item {
     /// A filled border box, clipped to its radii.
     Rect { rect: Rect, color: Rgba, radii: Radii },
+    /// The outer shadow of the border box `rect` (rounded by `radii`): the box shape moved by (`dx`, `dy`), grown by
+    /// `spread`, blurred with a Gaussian of deviation `blur / 2`, painted only outside the box itself.
+    Shadow { rect: Rect, radii: Radii, dx: f32, dy: f32, blur: f32, spread: f32, color: Rgba },
     /// The border of `rect`: widths, styles and colors per side (top, right, bottom, left).
     Border { rect: Rect, widths: [f32; 4], styles: [BorderStyle; 4], colors: [Rgba; 4], radii: Radii },
     /// Glyphs `glyphs` of [`DisplayList::glyphs`]; (x, y) is the origin on the baseline.
@@ -161,6 +164,17 @@ impl DisplayList {
                     return;
                 }
                 (Item::Rect { rect, color, radii: clamp_radii(radii) }, rect)
+            }
+            Item::Shadow { rect, radii, dx, dy, blur, spread, color } => {
+                let rect = clamp_rect(rect);
+                if rect.width <= 0.0 || rect.height <= 0.0 || color.a == 0 {
+                    return;
+                }
+                let fin = |v: f32| if v.is_finite() { v.clamp(-1e5, 1e5) } else { 0.0 };
+                let (dx, dy, blur, spread) = (fin(dx), fin(dy), fin(blur).clamp(0.0, 500.0), fin(spread));
+                let reach = blur * 1.5 + spread.abs() + 2.0;
+                let b = clamp_rect(Rect { x: rect.x + dx - reach, y: rect.y + dy - reach, width: rect.width + 2.0 * reach, height: rect.height + 2.0 * reach });
+                (Item::Shadow { rect, radii: clamp_radii(radii), dx, dy, blur, spread, color }, b)
             }
             Item::Border { rect, widths, styles, colors, radii } => {
                 let rect = clamp_rect(rect);
@@ -320,6 +334,9 @@ impl DisplayList {
         match item {
             Item::Rect { rect, color, radii } => {
                 write!(out, "rect {} {}{}", Geo(rect), Hex(*color), Rad(radii))
+            }
+            Item::Shadow { rect, radii, dx, dy, blur, spread, color } => {
+                write!(out, "shadow {} {},{} blur={} spread={} {}{}", Geo(rect), N(*dx), N(*dy), N(*blur), N(*spread), Hex(*color), Rad(radii))
             }
             Item::Border { rect, widths, styles, colors, radii } => {
                 write!(out, "border {} ", Geo(rect))?;

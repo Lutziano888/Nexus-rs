@@ -140,6 +140,11 @@ pub(crate) fn render_range(
                 r.rect(&mut sf.target(), rect, color, radii);
                 stats.items += 1;
             }
+            Item::Shadow { rect, radii, dx, dy, blur, spread, color } if visible => {
+                let color = tint(sf.mul, *color);
+                r.shadow(&mut sf.target(), rect, radii, (*dx, *dy), *blur, *spread, color);
+                stats.items += 1;
+            }
             Item::Border { rect, widths, styles, colors, radii } if visible => {
                 let e = r.local(rect);
                 let colors = colors.map(|c| tint(sf.mul, c));
@@ -204,6 +209,38 @@ fn tint_mask(bm: &Bitmap, color: Rgba) -> Option<Bitmap> {
         data.push(a as u8);
     }
     Bitmap::new(bm.width(), bm.height(), data.into())
+}
+
+/// Widths of the three box blurs that approximate a Gaussian of deviation `sigma`.
+fn boxes_for_gauss(sigma: f64, n: usize) -> Vec<i64> {
+    let ideal = (12.0 * sigma * sigma / n as f64 + 1.0).sqrt();
+    let mut lo = ideal.floor() as i64;
+    if lo % 2 == 0 {
+        lo -= 1;
+    }
+    let lo = lo.max(1);
+    let m = ((12.0 * sigma * sigma - (n as i64 * lo * lo) as f64 - 4.0 * (n as i64 * lo) as f64 - 3.0 * n as f64) / (-4.0 * lo as f64 - 4.0)).round().max(0.0) as usize;
+    (0..n).map(|i| if i < m { lo } else { lo + 2 }).collect()
+}
+
+/// One box blur pass with radius `r` over `w` × `h` single-channel pixels, along rows or columns; outside is 0.
+fn box_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, rows: bool) {
+    let (lines, len, stride, step) = if rows { (h, w, w, 1) } else { (w, h, 1, w) };
+    let div = (2 * r + 1) as u32;
+    for line in 0..lines {
+        let base = line * stride;
+        let at = |i: usize| src[base + i * step] as u32;
+        let mut sum: u32 = (0..=r.min(len.saturating_sub(1))).map(at).sum();
+        for i in 0..len {
+            dst[base + i * step] = ((sum + div / 2) / div) as u8;
+            if i + r + 1 < len {
+                sum += at(i + r + 1);
+            }
+            if i >= r {
+                sum -= at(i - r);
+            }
+        }
+    }
 }
 
 /// `c` with its alpha times `mul` (the alpha of the groups without a layer).
@@ -489,6 +526,79 @@ impl Raster {
         self.scratch.shape.clear();
         self.scratch.shape.rounded_rect(r, &c, false);
         self.scratch.fill_shape(pm, color, false);
+    }
+
+    /// The outer shadow of `rect`: its shape moved by `off`, grown by `spread`, blurred (Gaussian of deviation
+    /// `blur / 2`, as three box blurs), painted in `color` and only where the box itself is not.
+    #[allow(clippy::too_many_arguments)]
+    fn shadow(&mut self, pm: &mut PixmapMut<'_>, rect: &Rect, radii: &Radii, off: (f32, f32), blur: f32, spread: f32, color: Rgba) {
+        let e = self.local(rect);
+        let oy = self.scratch.oy;
+        let s = self.scale as f64;
+        let (w, h) = (e[2] - e[0], e[3] - e[1]);
+        if w <= 0 || h <= 0 || color.a == 0 {
+            return;
+        }
+        let (dx, dy) = ((off.0 as f64 * s).round() as i64, (off.1 as f64 * s).round() as i64);
+        let (sp, bl) = ((spread as f64 * s).round() as i64, (blur as f64 * s).clamp(0.0, 600.0));
+        let sh = [e[0] + dx - sp, e[1] + dy - sp, e[2] + dx + sp, e[3] + dy + sp];
+        if sh[2] <= sh[0] || sh[3] <= sh[1] {
+            return;
+        }
+        let pad = (bl * 1.5).ceil() as i64;
+        let (pw, ph) = (pm.width() as i64, pm.height() as i64);
+        // The part of the shadow that is on the target (rows relative to the box top), and the buffer around it.
+        let vis = [(sh[0] - pad).max(0), (sh[1] - pad).max(-oy), (sh[2] + pad).min(pw), (sh[3] + pad).min(ph - oy)];
+        if vis[2] <= vis[0] || vis[3] <= vis[1] {
+            return;
+        }
+        let (bx, by) = (vis[0] - pad, vis[1] - pad);
+        let (bw, bh) = ((vis[2] - vis[0] + 2 * pad) as usize, (vis[3] - vis[1] + 2 * pad) as usize);
+        if bw.saturating_mul(bh) > 16_000_000 {
+            return;
+        }
+        let corners = device_radii(&radii.0, s, w as f64, h as f64);
+        let grown = corners.map(|[rx, ry]| if rx > 0.0 && ry > 0.0 { [(rx + sp as f64).max(0.0), (ry + sp as f64).max(0.0)] } else { [0.0; 2] });
+        let mut a = vec![0u8; bw * bh];
+        let rr = grown.iter().fold([0.0f64; 2], |m, c| [m[0].max(c[0]), m[1].max(c[1])]);
+        let (rrx, rry) = (rr[0].ceil() as i64 + 1, rr[1].ceil() as i64 + 1);
+        for y in sh[1].max(by)..sh[3].min(by + bh as i64) {
+            let row = (y - by) as usize * bw;
+            let (x0, x1) = (sh[0].max(bx), sh[2].min(bx + bw as i64));
+            let corner_row = y < sh[1] + rry || y >= sh[3] - rry;
+            for x in x0..x1 {
+                let c = if corner_row && (x < sh[0] + rrx || x >= sh[2] - rrx) { corner_cover(x, y, sh, &grown) } else { 255 };
+                a[row + (x - bx) as usize] = c as u8;
+            }
+        }
+        if bl > 0.0 {
+            let mut tmp = vec![0u8; a.len()];
+            for size in boxes_for_gauss(bl / 2.0, 3) {
+                let r = ((size - 1) / 2).max(0) as usize;
+                box_pass(&a, &mut tmp, bw, bh, r, true);
+                box_pass(&tmp, &mut a, bw, bh, r, false);
+            }
+        }
+        for y in vis[1]..vis[3] {
+            let prow = (oy + y) as usize * pm.width() as usize;
+            for x in vis[0]..vis[2] {
+                let mut cover = a[(y - by) as usize * bw + (x - bx) as usize] as u32;
+                if cover == 0 {
+                    continue;
+                }
+                // Not under the box itself.
+                if x >= e[0] && x < e[2] && y >= e[1] && y < e[3] {
+                    cover = cover * (255 - corner_cover(x, y, e, &corners)) / 255;
+                }
+                if cover == 0 {
+                    continue;
+                }
+                let i = (prow + x as usize) * 4;
+                if let Some(px) = pm.data_mut().get_mut(i..i + 4) {
+                    blend(px, color, (cover * color.a as u32 + 127) / 255);
+                }
+            }
+        }
     }
 
     /// Image `bm` in tile `tile`, repeated per `repeat`, in `clip` rounded by `radii`, times `alpha`. Tile and

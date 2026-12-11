@@ -535,3 +535,13 @@ fn what_the_outer_context_paints_after_a_sticky_in_an_inner_one_goes_over_it() {
     let ov = &list.overlays[0];
     assert!(ov.at < ov.until && ov.until == list.items.len(), "{} {} {}", ov.at, ov.until, list.items.len());
 }
+
+#[test]
+fn box_shadow_becomes_a_shadow_item_below_the_background() {
+    let d = lines("<div style=\"width:10px;height:10px;background:#00f;box-shadow:2px 3px 4px 1px red, inset 0 0 3px #000\"></div>");
+    let at = |p: &str| d.iter().position(|l| l.starts_with(p));
+    let (shadow, rect) = (at("shadow").expect("shadow"), d.iter().position(|l| l.starts_with("rect") && l.contains("#0000ffff")).unwrap());
+    assert!(shadow < rect, "{d:#?}");
+    assert!(d[shadow].contains("2,3") && d[shadow].contains("blur=4") && d[shadow].contains("spread=1") && d[shadow].contains("#ff0000ff"), "{}", d[shadow]);
+    assert_eq!(d.iter().filter(|l| l.starts_with("shadow")).count(), 1, "inset shadows are not painted yet: {d:#?}");
+}

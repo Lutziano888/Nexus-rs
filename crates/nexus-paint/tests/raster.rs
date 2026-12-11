@@ -852,3 +852,23 @@ fn mask_image_paints_its_color_where_the_mask_is_opaque() {
     assert!(near4(px(&p, 0, 0), [0, 0, 255, 255], 1), "{:?}", px(&p, 0, 0));
     assert!(near4(px(&p, 1, 0), [255, 255, 255, 255], 1), "{:?}", px(&p, 1, 0));
 }
+
+#[test]
+fn shadow_is_blurred_outside_the_box_and_absent_under_it() {
+    let mut l = DisplayList::new();
+    let r = rect(20.0, 20.0, 20.0, 20.0);
+    l.push(Item::Shadow { rect: r, radii: Radii::default(), dx: 0.0, dy: 0.0, blur: 10.0, spread: 0.0, color: nexus_css::Rgba { r: 0, g: 0, b: 0, a: 255 } });
+    let p = draw_with(&l, 60, 60, 0, 1.0, &bitmaps(1, 1, &[R]));
+    // Under the box nothing, at its edge about half, far away nothing.
+    assert_eq!(px(&p, 30, 30), [255, 255, 255, 255]);
+    let edge = px(&p, 41, 30)[0];
+    assert!((90..200).contains(&edge), "edge {edge}");
+    assert!(px(&p, 41, 30)[0] < px(&p, 50, 30)[0] && px(&p, 50, 30)[0] < px(&p, 59, 30)[0] || px(&p, 59, 30)[0] == 255, "falls off");
+    // Spread without blur is a sharp ring.
+    let mut l = DisplayList::new();
+    l.push(Item::Shadow { rect: r, radii: Radii::default(), dx: 0.0, dy: 0.0, blur: 0.0, spread: 5.0, color: nexus_css::Rgba { r: 255, g: 0, b: 0, a: 255 } });
+    let p = draw_with(&l, 60, 60, 0, 1.0, &bitmaps(1, 1, &[R]));
+    assert_eq!(px(&p, 17, 30), [255, 0, 0, 255]);
+    assert_eq!(px(&p, 14, 30), [255, 255, 255, 255]);
+    assert_eq!(px(&p, 30, 30), [255, 255, 255, 255]);
+}
