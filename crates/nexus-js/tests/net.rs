@@ -38,3 +38,29 @@ fn fetch_resolves_json_and_xhr_loads() {
     s.net_done(&mut doc, reqs[3].id, reply(200, &[("Access-Control-Allow-Origin", "*")], "ok"));
     assert_eq!(s.console(), ["fetch 200 true yes", "json 5", "xhr 4 200 text z", "blocked TypeError", "open 200"]);
 }
+
+#[test]
+fn inserted_scripts_are_fetched_and_run_and_fire_load() {
+    let mut doc = parse_html("<head></head><body></body>");
+    let mut s = Scripting::new();
+    s.set_location("https://a.test/dir/page.html");
+    s.run(
+        &mut doc,
+        "var el = document.createElement('script'); el.src = '/chunks/1.js';
+         el.onload = function () { console.log('load', typeof window.__chunk, document.currentScript); };
+         el.onerror = function () { console.log('error'); };
+         document.head.appendChild(el);
+         var inl = document.createElement('script'); inl.textContent = 'window.__inline = 7'; document.body.appendChild(inl);
+         var f = document.createDocumentFragment(), e2 = document.createElement('script'); e2.src = 'bad.js'; e2.onerror = function () { console.log('error2'); };
+         f.appendChild(e2); document.body.appendChild(f);
+         console.log('inline', window.__inline);",
+    )
+    .unwrap();
+    let reqs = s.take_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].url, "https://a.test/chunks/1.js");
+    assert_eq!(reqs[1].url, "https://a.test/dir/bad.js");
+    s.net_done(&mut doc, reqs[0].id, reply(200, &[], "window.__chunk = 1;"));
+    s.net_done(&mut doc, reqs[1].id, reply(404, &[], "nope"));
+    assert_eq!(s.console(), ["inline 7", "load number null", "error2"]);
+}

@@ -24,12 +24,12 @@
     var a = r.headers['access-control-allow-origin'];
     return a === '*' || (a !== undefined && a.toLowerCase() === here);
   }
-  function send(method, url, headers, body, done) {
+  function send(method, url, headers, body, done, noCors) {
     var id = next++, text = '';
     for (var k in headers) text += k + ':' + headers[k] + '\n';
     var abs = __netSend(id, method, String(url), text, body === null || body === undefined ? '' : String(body));
     if (!abs) { setTimeout(function () { done(false); }, 0); return; }
-    pending[id] = { done: done, abs: abs };
+    pending[id] = { done: done, abs: abs, noCors: !!noCors };
   }
   g.__netDone = function (id, ok, status, url, hdrs, body) {
     var p = pending[id];
@@ -42,7 +42,7 @@
       if (i > 0) h[l.slice(0, i).trim().toLowerCase()] = l.slice(i + 1).trim();
     });
     var r = { status: status, url: url, headers: h, body: body };
-    p.done(corsOk(p.abs, r), r);
+    p.done(p.noCors || corsOk(p.abs, r), r);
   };
 
   function Response(body, init) {
@@ -62,6 +62,11 @@
   Response.prototype.clone = function () { return new Response(this._body, this); };
   g.Response = Response;
   if (!g.AbortController) g.AbortController = function () { this.signal = { aborted: false, addEventListener: function () {}, removeEventListener: function () {} }; this.abort = function () { this.signal.aborted = true; }; };
+
+  // Scripts that the page inserts (`<script src>`) are fetched like a browser does it: no CORS check.
+  g.__loadScriptText = function (url, done) {
+    send('GET', url, {}, null, function (ok, r) { done(ok && r.status < 400, r && r.body); }, true);
+  };
 
   g.fetch = function (input, init) {
     init = init || {};

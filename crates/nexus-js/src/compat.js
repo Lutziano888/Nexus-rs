@@ -25,6 +25,41 @@
     Object.defineProperty(Object.prototype, '__lookupSetter__', { configurable: true, writable: true, value: function (n) { var d = Object.getOwnPropertyDescriptor(this, n); return d && d.set; } });
   }
 
+  // ---- scripts inserted by the page (webpack chunks, tag loaders): run them like a browser
+  function hookScripts(list, parent) {
+    list.forEach(function (n) {
+      if (!n || n.__ran || !(parent === doc || parent.isConnected)) return;
+      var type = String(n.getAttribute('type') || '').toLowerCase();
+      if (type && !/^(text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript)$/.test(type)) return;
+      Object.defineProperty(n, '__ran', { value: true });
+      var src = n.getAttribute('src');
+      var fire = function (t) { try { n.dispatchEvent(new Event(t)); } catch (e) { console.error(String(e)); } };
+      var exec = function (text) {
+        var prev = doc.currentScript;
+        try {
+          Object.defineProperty(doc, 'currentScript', { value: n, configurable: true, writable: true });
+          (0, g.eval)(text);
+        } catch (e) { console.error('script error: ' + String((e && e.stack) || e)); }
+        Object.defineProperty(doc, 'currentScript', { value: prev || null, configurable: true, writable: true });
+      };
+      if (src) g.__loadScriptText(src, function (ok, text) { if (ok) { exec(text); fire('load'); } else fire('error'); });
+      else exec(n.textContent);
+    });
+  }
+  function scriptsIn(c) {
+    if (!c || c.nodeType === undefined) return [];
+    if (c.nodeType === 1 && c.localName === 'script') return [c];
+    return c.nodeType === 11 ? [].slice.call(c.querySelectorAll('script')) : [];
+  }
+  ['appendChild', 'insertBefore'].forEach(function (name) {
+    var orig = P[name];
+    P[name] = function (c) {
+      var list = scriptsIn(c), r = orig.apply(this, arguments);
+      if (list.length) hookScripts(list, this);
+      return r;
+    };
+  });
+
   // ---- tree helpers
   def(P, 'append', function () { this.appendChild(frag([].slice.call(arguments))); });
   def(P, 'prepend', function () { this.insertBefore(frag([].slice.call(arguments)), this.firstChild); });
