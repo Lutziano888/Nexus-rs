@@ -233,3 +233,11 @@ fn compat_layer_covers_common_dom_and_web_apis() {
         ]
     );
 }
+
+#[test]
+fn script_errors_show_the_source_near_the_position() {
+    let (_, s, r) = run("var a = 1;\nvar b = null; function f() { return b.x.y; } f();");
+    assert!(r.is_err());
+    let log = s.console().join("\n");
+    assert!(log.contains("⟦HERE⟧") && log.contains("b.x"), "{log}");
+}

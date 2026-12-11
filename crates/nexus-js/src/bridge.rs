@@ -657,6 +657,9 @@ impl Scripting {
             Err(e) => {
                 let text = e.to_string();
                 log(&self.cx, format!("error: {text}"));
+                if let Some(ctx) = error_context(source, &text) {
+                    log(&self.cx, format!("  source near the innermost position: {ctx}"));
+                }
                 Err(text)
             }
         }
@@ -730,4 +733,20 @@ impl Scripting {
     pub fn console(&self) -> Vec<String> {
         st(&self.cx).borrow().log.clone()
     }
+}
+
+/// The source text around the first `:line:column` position of an error trace (for minified scripts).
+fn error_context(source: &str, trace: &str) -> Option<String> {
+    let at = trace.find("(unknown at :")? + "(unknown at :".len();
+    let rest = &trace[at..];
+    let end = rest.find(')')?;
+    let (line, col) = rest[..end].split_once(':')?;
+    let (line, col): (usize, usize) = (line.parse().ok()?, col.parse().ok()?);
+    let text = source.lines().nth(line.checked_sub(1)?)?;
+    let chars: Vec<char> = text.chars().collect();
+    let c = col.saturating_sub(1).min(chars.len());
+    let from = c.saturating_sub(120);
+    let to = (c + 80).min(chars.len());
+    let (before, after) = (chars[from..c].iter().collect::<String>(), chars[c..to].iter().collect::<String>());
+    Some(format!("{before}⟦HERE⟧{after}"))
 }
