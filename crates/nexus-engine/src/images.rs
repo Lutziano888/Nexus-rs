@@ -109,16 +109,22 @@ pub struct PageImages {
 impl PageImages {
     /// The table of `doc` loaded from `page_url`, with document base `base`, with the sources of its `<img>`s
     /// chosen for `device`.
-    pub(crate) fn new(doc: &Document, page_url: Option<&Url>, base: Option<&Url>, device: &Device) -> PageImages {
+    pub(crate) fn new(
+        doc: &Document,
+        page_url: Option<&Url>,
+        base: Option<&Url>,
+        device: &Device,
+        styles: &StyleMap,
+    ) -> PageImages {
         let order = doc.descendants(doc.root()).enumerate().map(|(i, n)| (n, u32::try_from(i).unwrap_or(u32::MAX)));
         let file_page = page_url.is_some_and(|u| u.scheme() == "file");
         let mut images = PageImages { base: base.cloned(), file_page, order: order.collect(), ..PageImages::default() };
-        images.select(doc, device);
+        images.select(doc, device, styles);
         images
     }
 
     /// Chooses the source of every `<img>` for `device` again.
-    pub(crate) fn select(&mut self, doc: &Document, device: &Device) {
+    pub(crate) fn select(&mut self, doc: &Document, device: &Device, styles: &StyleMap) {
         let imgs: Vec<NodeId> = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("img")).collect();
         self.selected = imgs
             .into_iter()
@@ -130,6 +136,15 @@ impl PageImages {
                 (n, sel)
             })
             .collect();
+        // Inline `<svg>`s are pictures too: their markup travels as a `data:` URL.
+        for n in doc.descendants(doc.root()).filter(|&n| is_outer_svg(doc, n)) {
+            let color = styles.get(n).map(|s| s.inherited.color);
+            let sel = svg_data_url(doc, n, color).and_then(|written| {
+                let (url, key) = self.resolve(&written)?;
+                Some(Selected { url, key, density: 1.0 })
+            });
+            self.selected.insert(n, sel);
+        }
         self.uses = None;
     }
 
@@ -397,4 +412,59 @@ impl ImageLookup for PageImages {
 fn fixed_size(style: &ComputedStyle) -> bool {
     let r = &style.reset;
     matches!(r.width, SizeC::Lp(_)) && matches!(r.height, SizeC::Lp(lp) if lp.pct.0 == 0.0)
+}
+
+
+/// An `<svg>` element that is not inside another one.
+fn is_outer_svg(doc: &Document, n: NodeId) -> bool {
+    if doc.local_name(n) != Some("svg") {
+        return false;
+    }
+    let mut cur = doc.node(n).parent;
+    while let Some(p) = cur {
+        if doc.local_name(p) == Some("svg") {
+            return false;
+        }
+        cur = doc.node(p).parent;
+    }
+    true
+}
+
+/// The `data:image/svg+xml` URL of inline `<svg>` `n`: its markup with the XML namespace, and `currentColor` replaced
+/// by `color` (the element's text color; black without one). Page style sheets do not reach into it.
+fn svg_data_url(doc: &Document, n: NodeId, color: Option<nexus_css::Rgba>) -> Option<String> {
+    let mut markup = doc.outer_html(n);
+    if markup.len() > 256 * 1024 {
+        return None;
+    }
+    if !markup.contains("xmlns=") {
+        markup = markup.replacen("<svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"", 1);
+    }
+    if markup.contains("href=") && !markup.contains("xmlns:xlink") {
+        markup = markup.replacen("<svg", "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\"", 1);
+    }
+    let c = color.unwrap_or(nexus_css::Rgba { r: 0, g: 0, b: 0, a: 255 });
+    let hex = format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+    let lower = markup.to_ascii_lowercase();
+    if lower.contains("currentcolor") {
+        let mut out = String::with_capacity(markup.len());
+        let mut at = 0;
+        while let Some(i) = lower[at..].find("currentcolor") {
+            out.push_str(&markup[at..at + i]);
+            out.push_str(&hex);
+            at += i + "currentcolor".len();
+        }
+        out.push_str(&markup[at..]);
+        markup = out;
+    }
+    let mut url = String::with_capacity(markup.len() + 24);
+    url.push_str("data:image/svg+xml,");
+    for b in markup.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~/:=".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(url)
 }

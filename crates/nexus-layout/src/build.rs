@@ -263,7 +263,7 @@ impl<'a> Builder<'a, '_> {
         }
         let kind = if replaced {
             let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
-            let state = self.images.get(&n).filter(|_| self.doc.local_name(n) == Some("img"));
+            let state = self.images.get(&n).filter(|_| matches!(self.doc.local_name(n), Some("img" | "svg")));
             let (natural_w, natural_h, ratio) = natural_size(self.doc, n, style, &metrics, self.fonts, state);
             let image = match state {
                 Some(ImageState::Ready { key, .. }) => Some(key.clone()),

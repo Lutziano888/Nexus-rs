@@ -315,6 +315,8 @@ pub(crate) fn presentational_hints(doc: &Document, el: NodeId, out: &mut Vec<P>)
             }
         }
         // Not canvas: its width and height are the bitmap size, its natural size (HTML §15.4.3).
+        // `svg` takes its `width` and `height` as presentation attributes too.
+        "svg" => dimensions(attr("width"), attr("height"), false, out),
         "img" | "iframe" | "video" | "embed" | "object" => {
             dimensions(attr("width"), attr("height"), false, out);
             if local != "video" {

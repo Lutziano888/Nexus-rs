@@ -179,7 +179,7 @@ impl Page {
         let t = Instant::now();
         let styles = styles_for(&doc, &stylesheets, device);
         let style_ms = ms_since(t);
-        let images = PageImages::new(&doc, base_url, base.as_ref(), device);
+        let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
 
         Page {
             doc,
@@ -242,7 +242,7 @@ impl Page {
         let t = Instant::now();
         self.styles = styles_for(&self.doc, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
-        self.images.select(&self.doc, &self.device);
+        self.images.select(&self.doc, &self.device, &self.styles);
     }
 
     /// Border boxes `(node index, [x, y, width, height])` of the last layout, for the script realm.
@@ -285,7 +285,7 @@ impl Page {
         let t = Instant::now();
         self.styles = styles_for(&self.doc, &self.stylesheets, device);
         self.timings.style_ms = ms_since(t);
-        self.images.select(&self.doc, device);
+        self.images.select(&self.doc, device, &self.styles);
         self.layout(fonts);
         self.paint(fonts);
         true
