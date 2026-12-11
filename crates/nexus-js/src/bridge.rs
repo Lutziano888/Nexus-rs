@@ -658,7 +658,7 @@ impl Scripting {
                 let text = e.to_string();
                 log(&self.cx, format!("error: {text}"));
                 if let Some(ctx) = error_context(source, &text) {
-                    log(&self.cx, format!("  source near the innermost position: {ctx}"));
+                    log(&self.cx, format!("  source near the trace positions:{ctx}"));
                 }
                 Err(text)
             }
@@ -735,18 +735,26 @@ impl Scripting {
     }
 }
 
-/// The source text around the first `:line:column` position of an error trace (for minified scripts).
+/// The source text around each `:line:column` position of an error trace (for minified scripts), innermost frame
+/// first; positions beyond this source (other scripts) are skipped.
 fn error_context(source: &str, trace: &str) -> Option<String> {
-    let at = trace.find("(unknown at :")? + "(unknown at :".len();
-    let rest = &trace[at..];
-    let end = rest.find(')')?;
-    let (line, col) = rest[..end].split_once(':')?;
-    let (line, col): (usize, usize) = (line.parse().ok()?, col.parse().ok()?);
-    let text = source.lines().nth(line.checked_sub(1)?)?;
-    let chars: Vec<char> = text.chars().collect();
-    let c = col.saturating_sub(1).min(chars.len());
-    let from = c.saturating_sub(120);
-    let to = (c + 80).min(chars.len());
-    let (before, after) = (chars[from..c].iter().collect::<String>(), chars[c..to].iter().collect::<String>());
-    Some(format!("{before}⟦HERE⟧{after}"))
+    let mut out = Vec::new();
+    let mut rest = trace;
+    while let Some(i) = rest.find("(unknown at :") {
+        rest = &rest[i + "(unknown at :".len()..];
+        let Some(end) = rest.find(')') else { break };
+        let pos = &rest[..end];
+        if out.iter().any(|(p, _): &(String, String)| p == pos) || out.len() >= 6 {
+            continue;
+        }
+        let Some((line, col)) = pos.split_once(':') else { continue };
+        let (Ok(line), Ok(col)) = (line.parse::<usize>(), col.parse::<usize>()) else { continue };
+        let Some(text) = line.checked_sub(1).and_then(|l| source.lines().nth(l)) else { continue };
+        let chars: Vec<char> = text.chars().collect();
+        let c = col.saturating_sub(1).min(chars.len());
+        let (from, to) = (c.saturating_sub(100), (c + 60).min(chars.len()));
+        let (before, after) = (chars[from..c].iter().collect::<String>(), chars[c..to].iter().collect::<String>());
+        out.push((pos.to_string(), format!("{before}⟦HERE⟧{after}")));
+    }
+    (!out.is_empty()).then(|| out.iter().map(|(p, t)| format!("\n  [{p}] {t}")).collect())
 }
