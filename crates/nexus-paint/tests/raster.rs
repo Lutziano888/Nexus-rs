@@ -872,3 +872,20 @@ fn shadow_is_blurred_outside_the_box_and_absent_under_it() {
     assert_eq!(px(&p, 14, 30), [255, 255, 255, 255]);
     assert_eq!(px(&p, 30, 30), [255, 255, 255, 255]);
 }
+
+#[test]
+fn linear_gradient_runs_from_one_color_to_the_other() {
+    let g = nexus_css::parse_gradient_text(
+        "linear-gradient(to right, #f00, #00f)",
+        &nexus_css::Context { font_size: 16.0, root_font_size: 16.0, viewport_w: 100.0, viewport_h: 100.0 },
+        nexus_css::Rgba { r: 0, g: 0, b: 0, a: 255 },
+    )
+    .expect("gradient");
+    let r = rect(0.0, 0.0, 100.0, 10.0);
+    let mut l = DisplayList::new();
+    l.push(Item::Gradient { gradient: std::sync::Arc::new(g), tile: r, repeat: [true; 2], clip: r, radii: Radii::default(), alpha: 1.0 });
+    let p = draw_with(&l, 100, 10, 0, 1.0, &bitmaps(1, 1, &[R]));
+    assert!(px(&p, 1, 5)[0] > 240 && px(&p, 1, 5)[2] < 15, "{:?}", px(&p, 1, 5));
+    assert!(near4(px(&p, 50, 5), [128, 0, 128, 255], 4), "{:?}", px(&p, 50, 5));
+    assert!(px(&p, 98, 5)[2] > 240 && px(&p, 98, 5)[0] < 15, "{:?}", px(&p, 98, 5));
+}

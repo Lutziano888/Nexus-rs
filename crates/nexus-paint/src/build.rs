@@ -274,7 +274,7 @@ impl Builder<'_> {
         for item in list.items.get(push + 1..)? {
             match item {
                 Item::Rect { rect, .. } | Item::Border { rect, .. } => add(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
-                Item::Image { clip, .. } => add(clip.x, clip.y, clip.x + clip.width, clip.y + clip.height),
+                Item::Image { clip, .. } | Item::Gradient { clip, .. } => add(clip.x, clip.y, clip.x + clip.width, clip.y + clip.height),
                 Item::Decoration { x, width, baseline, ascent, font_size, .. } => {
                     add(*x, baseline - ascent.max(*font_size), x + width, baseline + font_size * 0.2 + 2.0)
                 }
@@ -491,6 +491,16 @@ impl Builder<'_> {
         let [t, r, b, l] = widths.map(|w| clamp_len(w).max(0.0));
         let pad = (rect.x + l, rect.y + t, rect.width - l - r, rect.height - t - b);
         for (i, url) in reset.background_image.iter().enumerate().rev() {
+            if let Some(Some(g)) = reset.background_gradient.get(i) {
+                let size = bg_layer(&reset.background_size, i, BgSizeC::Explicit(None, None));
+                let tile = tile_size(size, (pad.2, pad.3), (pad.2, pad.3));
+                let pos = bg_layer(&reset.background_position, i, [LP::ZERO; 2]);
+                let (x, y) = place(pos, pad, tile);
+                let repeat = bg_layer(&reset.background_repeat, i, [true; 2]);
+                let tile = Rect { x, y, width: tile.0, height: tile.1 };
+                self.list.push(Item::Gradient { gradient: g.clone(), tile, repeat, clip: rect, radii, alpha });
+                continue;
+            }
             let Some((key, w, h)) = url.as_deref().and_then(|u| self.images.background(u)) else { continue };
             let size = bg_layer(&reset.background_size, i, BgSizeC::Explicit(None, None));
             let tile = tile_size(size, (w as f32, h as f32), (pad.2, pad.3));

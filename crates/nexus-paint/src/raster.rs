@@ -168,6 +168,11 @@ pub(crate) fn render_range(
                 r.decoration(&mut sf.target(), *kind, (*x, *width), (*baseline, *ascent, *font_size), color);
                 stats.items += 1;
             }
+            Item::Gradient { gradient, tile, repeat, clip, radii, alpha } if visible => {
+                let alpha = alpha * sf.mul;
+                r.gradient(&mut sf.target(), gradient, tile, *repeat, clip, radii, alpha);
+                stats.items += 1;
+            }
             Item::Image { key, tile, repeat, clip, radii, alpha, mask } if visible => {
                 if let Some(bm) = images.bitmap(key) {
                     let alpha = alpha * sf.mul;
@@ -215,6 +220,152 @@ fn tint_mask(bm: &Bitmap, color: Rgba) -> Option<Bitmap> {
         data.push(a as u8);
     }
     Bitmap::new(bm.width(), bm.height(), data.into())
+}
+
+/// A gradient for a tile of `w` × `h` device px: where each pixel center falls on the gradient line, and the stops.
+struct GradientEval {
+    kind: nexus_css::GradientKind,
+    w: f64,
+    h: f64,
+    /// Linear: the unit direction and the length of the gradient line. Radial: the two radii. Conic: unused.
+    a: f64,
+    b: f64,
+    len: f64,
+    center: (f64, f64),
+    from: f64,
+    repeating: bool,
+    /// Position along the line (0..1 of its length) and the premultiplied color (0..255) of each stop.
+    stops: Vec<(f64, [f32; 4])>,
+}
+
+impl GradientEval {
+    fn new(g: &nexus_css::Gradient, w: f64, h: f64, s: f64) -> GradientEval {
+        use nexus_css::{GradientKind, LinearDir, RadialSize};
+        let lp = |v: nexus_css::LP, basis: f64| v.px.0 as f64 * s + v.pct.0 as f64 * basis / 100.0;
+        let (mut a, mut b, mut len, mut center, mut from) = (0.0, 0.0, 1.0, (w / 2.0, h / 2.0), 0.0);
+        match &g.kind {
+            GradientKind::Linear(dir) => {
+                (a, b) = match *dir {
+                    LinearDir::Angle(deg) => {
+                        let t = (deg.0 as f64).to_radians();
+                        (t.sin(), -t.cos())
+                    }
+                    LinearDir::Corner(sx, sy) => {
+                        let (dx, dy) = (h * sx as f64, w * sy as f64);
+                        let n = (dx * dx + dy * dy).sqrt().max(1e-9);
+                        (dx / n, dy / n)
+                    }
+                };
+                len = ((w * a).abs() + (h * b).abs()).max(1e-9);
+            }
+            GradientKind::Radial { circle, size, at } => {
+                center = (lp(at[0], w), lp(at[1], h));
+                let (cx, cy) = center;
+                let (l, r, t, bt) = (cx, w - cx, cy, h - cy);
+                let (near_x, near_y, far_x, far_y) = (l.min(r).abs(), t.min(bt).abs(), l.max(r).abs(), t.max(bt).abs());
+                let corner = |fx: f64, fy: f64| (fx * fx + fy * fy).sqrt();
+                let (rx, ry) = match *size {
+                    RadialSize::Explicit(x, y) => {
+                        let rx = lp(x, w).abs();
+                        (rx, y.map_or(rx, |y| lp(y, h).abs()))
+                    }
+                    RadialSize::ClosestSide if *circle => (near_x.min(near_y), near_x.min(near_y)),
+                    RadialSize::FarthestSide if *circle => (far_x.max(far_y), far_x.max(far_y)),
+                    RadialSize::ClosestCorner if *circle => {
+                        let d = corner(near_x, near_y);
+                        (d, d)
+                    }
+                    RadialSize::FarthestCorner if *circle => {
+                        let d = corner(far_x, far_y);
+                        (d, d)
+                    }
+                    RadialSize::ClosestSide => (near_x, near_y),
+                    RadialSize::FarthestSide => (far_x, far_y),
+                    RadialSize::ClosestCorner => (near_x * std::f64::consts::SQRT_2, near_y * std::f64::consts::SQRT_2),
+                    RadialSize::FarthestCorner => (far_x * std::f64::consts::SQRT_2, far_y * std::f64::consts::SQRT_2),
+                };
+                (a, b) = (rx.max(1e-9), ry.max(1e-9));
+                len = a;
+            }
+            GradientKind::Conic { from: f, at } => {
+                center = (lp(at[0], w), lp(at[1], h));
+                from = f.0 as f64;
+            }
+        }
+        // Stop positions as fractions; missing ones spread evenly (first 0, last 1), never going backwards.
+        let n = g.stops.len();
+        let basis = |v: nexus_css::LP| match g.kind {
+            GradientKind::Conic { .. } => v.pct.0 as f64 / 100.0,
+            _ => lp(v, len) / len,
+        };
+        let mut pos: Vec<Option<f64>> = g.stops.iter().map(|st| st.pos.map(basis)).collect();
+        if pos[0].is_none() {
+            pos[0] = Some(0.0);
+        }
+        if pos[n - 1].is_none() {
+            pos[n - 1] = Some(1.0);
+        }
+        let mut hi = f64::MIN;
+        for p in pos.iter_mut().flatten() {
+            hi = hi.max(*p);
+            *p = hi;
+        }
+        let mut i = 0;
+        while i < n {
+            if pos[i].is_some() {
+                i += 1;
+                continue;
+            }
+            let start = i - 1;
+            let mut end = i;
+            while pos[end].is_none() {
+                end += 1;
+            }
+            let (p0, p1) = (pos[start].unwrap_or(0.0), pos[end].unwrap_or(1.0));
+            for k in start + 1..end {
+                pos[k] = Some(p0 + (p1 - p0) * (k - start) as f64 / (end - start) as f64);
+            }
+            i = end;
+        }
+        let stops = g
+            .stops
+            .iter()
+            .zip(pos)
+            .map(|(st, p)| {
+                let a = st.color.a as f32 / 255.0;
+                (p.unwrap_or(0.0), [st.color.r as f32 * a, st.color.g as f32 * a, st.color.b as f32 * a, st.color.a as f32])
+            })
+            .collect();
+        GradientEval { kind: g.kind.clone(), w, h, a, b, len, center, from, repeating: g.repeating, stops }
+    }
+
+    /// The premultiplied color of the pixel whose center is (`u`, `v`) in the tile.
+    fn color(&self, u: f64, v: f64) -> [u8; 4] {
+        use nexus_css::GradientKind;
+        let mut t = match self.kind {
+            GradientKind::Linear(_) => ((u - self.w / 2.0) * self.a + (v - self.h / 2.0) * self.b) / self.len + 0.5,
+            GradientKind::Radial { .. } => {
+                let (dx, dy) = ((u - self.center.0) / self.a, (v - self.center.1) / self.b);
+                (dx * dx + dy * dy).sqrt()
+            }
+            GradientKind::Conic { .. } => {
+                let ang = (u - self.center.0).atan2(-(v - self.center.1)).to_degrees();
+                ((ang - self.from).rem_euclid(360.0)) / 360.0
+            }
+        };
+        let (first, last) = (self.stops[0].0, self.stops[self.stops.len() - 1].0);
+        if self.repeating && last > first {
+            t = first + (t - first).rem_euclid(last - first);
+        }
+        let t = t.clamp(first, last);
+        let k = self.stops.partition_point(|s| s.0 <= t).clamp(1, self.stops.len() - 1);
+        let ((p0, c0), (p1, c1)) = (self.stops[k - 1], self.stops[k]);
+        let f = if p1 > p0 { ((t - p0) / (p1 - p0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
+        let mix = |i: usize| (c0[i] + (c1[i] - c0[i]) * f).round().clamp(0.0, 255.0) as u8;
+        let a = mix(3);
+        // Premultiplied channels never exceed the alpha.
+        [mix(0).min(a), mix(1).min(a), mix(2).min(a), a]
+    }
 }
 
 /// Widths of the three box blurs that approximate a Gaussian of deviation `sigma`.
@@ -775,6 +926,64 @@ impl Raster {
             }
         }
         self.cols = cols;
+    }
+
+    /// Gradient `g` in tile `tile`, repeated per `repeat` over `clip` rounded by `radii`, times `alpha`; every pixel
+    /// is computed from its center (colors are interpolated premultiplied, like browsers do).
+    #[allow(clippy::too_many_arguments)]
+    fn gradient(&mut self, pm: &mut PixmapMut<'_>, g: &nexus_css::Gradient, tile: &Rect, repeat: [bool; 2], clip: &Rect, radii: &Radii, alpha: f32) {
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(alpha > 0.0) {
+            return;
+        }
+        let m = (alpha.min(1.0) * 255.0).round() as u32;
+        let e = self.local(clip);
+        let (s, top, oy) = (self.scale, self.top as i64, self.scratch.oy);
+        if e[2] <= e[0] || e[3] <= e[1] || m == 0 {
+            return;
+        }
+        let (x, y) = (clamp_len(tile.x), clamp_len(tile.y));
+        let (x1, y1) = (clamp_len(x + clamp_len(tile.width)), clamp_len(y + clamp_len(tile.height)));
+        let (tx0, ty0) = (snap(x, s) as i64, snap(y, s) as i64 - top);
+        let (tw, th) = (snap(x1, s) as i64 - tx0, snap(y1, s) as i64 - top - ty0);
+        if tw <= 0 || th <= 0 {
+            return;
+        }
+        let (w, h) = (pm.width() as i64, pm.height() as i64);
+        let (mut x0, mut y0, mut x1, mut y1) = (e[0].max(0), oy.max(0), e[2].min(w), oy.saturating_add(e[3]).min(h));
+        if !repeat[0] {
+            (x0, x1) = (x0.max(tx0), x1.min(tx0 + tw));
+        }
+        if !repeat[1] {
+            (y0, y1) = (y0.max(ty0), y1.min(ty0 + th));
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let eval = GradientEval::new(g, tw as f64, th as f64, s as f64);
+        let at = |px: i64, py: i64| -> [u8; 4] {
+            let (u, v) = ((px - tx0).rem_euclid(tw), (py - ty0).rem_euclid(th));
+            fade(eval.color(u as f64 + 0.5, v as f64 + 0.5), m)
+        };
+        let c = device_radii(&radii.0, s as f64, (e[2] - e[0]) as f64, (e[3] - e[1]) as f64);
+        if is_square(&c) {
+            let stride = w as usize * 4;
+            let dst = pm.data_mut();
+            for yy in y0..y1 {
+                let start = yy as usize * stride;
+                let row = &mut dst[start + x0 as usize * 4..start + x1 as usize * 4];
+                for (i, d) in row.chunks_exact_mut(4).enumerate() {
+                    over(d, at(x0 + i as i64, yy));
+                }
+            }
+        } else {
+            let r = DRect::from_edges(e);
+            if r.intersects(&window(pm, oy)) {
+                self.scratch.shape.clear();
+                self.scratch.shape.rounded_rect(r, &c, false);
+                self.scratch.fill_shape_by(pm, &mut |x, y| if x < x0 || x >= x1 || y < y0 || y >= y1 { [0; 4] } else { at(x, y) });
+            }
+        }
     }
 
     /// A decoration line from x to x + width: rows in device px from the formulas of Blink, with

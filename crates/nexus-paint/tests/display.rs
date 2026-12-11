@@ -554,3 +554,15 @@ fn text_shadow_adds_text_items_before_the_text() {
     let blurred = d.iter().position(|l| l.starts_with("textshadow") && l.contains("blur=4")).expect("blurred shadow");
     assert!(blurred < sharp && sharp < first_text, "{d:#?}");
 }
+
+#[test]
+fn gradient_backgrounds_become_gradient_items_between_the_color_and_the_border() {
+    let d = lines("<div style=\"width:20px;height:10px;background:#00f linear-gradient(red, blue), radial-gradient(circle, #fff, #000);border:1px solid #000\"></div>");
+    let at = |p: &str| d.iter().position(|l| l.starts_with(p)).unwrap_or_else(|| panic!("{p}: {d:#?}"));
+    let (rect, border) = (at("rect"), at("border"));
+    let grads: Vec<usize> = d.iter().enumerate().filter(|(_, l)| l.starts_with("gradient")).map(|(i, _)| i).collect();
+    assert_eq!(grads.len(), 2, "{d:#?}");
+    assert!(rect < grads[0] && grads[1] < border, "{d:#?}");
+    // The last layer is painted first.
+    assert!(d[grads[0]].starts_with("gradient radial") && d[grads[1]].starts_with("gradient linear"), "{d:#?}");
+}

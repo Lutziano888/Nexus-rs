@@ -58,6 +58,9 @@ pub enum Item {
     /// inline boxes it belongs to; 1 for block boxes and `<img>`). With `mask` the image is only a mask: it
     /// paints that color where it is opaque (`mask-image`).
     Image { key: Arc<str>, tile: Rect, repeat: [bool; 2], clip: Rect, radii: Radii, alpha: f32, mask: Option<Rgba> },
+    /// A gradient drawn like an [`Item::Image`] whose tile is `tile` (repeated per `repeat` over `clip`, rounded by
+    /// `radii`, times `alpha`).
+    Gradient { gradient: Arc<nexus_css::Gradient>, tile: Rect, repeat: [bool; 2], clip: Rect, radii: Radii, alpha: f32 },
     /// Start of a group composited with `alpha`; `end` is the index of its [`Item::PopOpacity`].
     PushOpacity { alpha: f32, end: u32 },
     PopOpacity,
@@ -241,6 +244,14 @@ impl DisplayList {
                 }
                 (Item::Image { key, tile, repeat, clip, radii: clamp_radii(radii), alpha, mask }, clip)
             }
+            Item::Gradient { gradient, tile, repeat, clip, radii, alpha } => {
+                let (clip, tile) = (clamp_rect(clip), clamp_rect(tile));
+                let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
+                if clip.width <= 0.0 || clip.height <= 0.0 || tile.width <= 0.0 || tile.height <= 0.0 || alpha <= 0.0 {
+                    return;
+                }
+                (Item::Gradient { gradient, tile, repeat, clip, radii: clamp_radii(radii), alpha }, clip)
+            }
             Item::PushOpacity { alpha, end } => (Item::PushOpacity { alpha: clamp_alpha(alpha), end }, EVERYWHERE),
             Item::PopOpacity => (Item::PopOpacity, EVERYWHERE),
             Item::PushClip { rect, radii, end } => {
@@ -412,6 +423,24 @@ impl DisplayList {
                 };
                 let (x, b, w, a, fs) = (N(*x), N(*baseline), N(*width), N(*ascent), N(*font_size));
                 write!(out, "{name} {x},{b} {w} asc={a} fs={fs} {}", Hex(*color))
+            }
+            Item::Gradient { gradient, tile, repeat, clip, radii, alpha } => {
+                let kind = match gradient.kind {
+                    nexus_css::GradientKind::Linear(_) => "linear",
+                    nexus_css::GradientKind::Radial { .. } => "radial",
+                    nexus_css::GradientKind::Conic { .. } => "conic",
+                };
+                let rep = match repeat {
+                    [true, true] => "repeat",
+                    [true, false] => "repeat-x",
+                    [false, true] => "repeat-y",
+                    [false, false] => "no-repeat",
+                };
+                write!(out, "gradient {kind} {} stops {} {rep} clip {}{}", Geo(tile), gradient.stops.len(), Geo(clip), Rad(radii))?;
+                if *alpha < 1.0 {
+                    write!(out, " alpha={}", N(*alpha))?;
+                }
+                Ok(())
             }
             Item::Image { key, tile, repeat, clip, radii, alpha, mask } => {
                 let rep = match repeat {
