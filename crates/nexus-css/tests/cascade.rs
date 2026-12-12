@@ -616,3 +616,71 @@ fn gradients_are_parsed_into_layers() {
     assert!(c.repeating);
     assert!(matches!(s(&d, &m, "e").reset.background_gradient[0].as_ref().unwrap().kind, GradientKind::Conic { .. }));
 }
+
+#[test]
+fn outline_longhands_and_shorthand() {
+    use nexus_css::{BorderStyle, Color, Rgba};
+    let (d, m) = style(
+        "<p id=a><p id=b><p id=c><p id=e>",
+        "#a{color:#00f;outline:2px dashed} #b{outline:none} #c{outline:1px solid red;outline-offset:-3px} #e{outline:auto}",
+    );
+    let a = &s(&d, &m, "a").reset;
+    assert_eq!((a.outline_width.0, a.outline_style), (2.0, BorderStyle::Dashed));
+    assert_eq!(s(&d, &m, "a").outline_color(), Rgba { r: 0, g: 0, b: 255, a: 255 }, "currentcolor");
+    let b = &s(&d, &m, "b").reset;
+    assert_eq!(b.outline_style, BorderStyle::None);
+    let c = &s(&d, &m, "c").reset;
+    assert_eq!((c.outline_width.0, c.outline_offset.0), (1.0, -3.0));
+    assert_eq!(s(&d, &m, "c").outline_color(), Rgba { r: 255, g: 0, b: 0, a: 255 });
+    // `auto` is a solid ring; the default width is medium (3px).
+    let e = &s(&d, &m, "e").reset;
+    assert_eq!((e.outline_width.0, e.outline_style), (3.0, BorderStyle::Solid));
+    assert_eq!(e.outline_color, Color::CurrentColor);
+}
+
+#[test]
+fn outline_is_not_inherited() {
+    let (d, m) = style("<div id=p><span id=c>", "#p{outline:1px solid red}");
+    assert_eq!(s(&d, &m, "c").reset.outline_style, nexus_css::BorderStyle::None);
+}
+
+#[test]
+fn aspect_ratio_values() {
+    use nexus_css::AspectRatio;
+    let (d, m) = style(
+        "<p id=a><p id=b><p id=c><p id=e>",
+        "#a{aspect-ratio:16/9} #b{aspect-ratio:1.5} #c{aspect-ratio:auto} #e{aspect-ratio:auto 4/3}",
+    );
+    assert_eq!(s(&d, &m, "a").reset.aspect_ratio.map(|r| r.0), Some(16.0 / 9.0));
+    assert_eq!(s(&d, &m, "b").reset.aspect_ratio.map(|r| r.0), Some(1.5));
+    assert_eq!(s(&d, &m, "c").reset.aspect_ratio, None);
+    assert_eq!(s(&d, &m, "e").reset.aspect_ratio, None, "auto <ratio>");
+    assert_eq!(AspectRatio::Ratio(2.0), AspectRatio::Ratio(2.0));
+    assert_eq!(parse_declaration_block("aspect-ratio:0").decls.len(), 0);
+}
+
+#[test]
+fn cursor_and_inherited_flags() {
+    use nexus_css::{Cursor, PointerEvents, UserSelect};
+    let (d, m) = style(
+        "<p id=a><p id=b><p id=c><p id=e><p id=f>",
+        "#a{cursor:pointer} #b{cursor:url(x.cur) 4 12, grab} #c{pointer-events:none} #e{pointer-events:painted} #f{user-select:none}",
+    );
+    assert_eq!(s(&d, &m, "a").inherited.cursor, Cursor::Pointer);
+    assert_eq!(s(&d, &m, "b").inherited.cursor, Cursor::Grab);
+    assert_eq!(s(&d, &m, "c").inherited.pointer_events, PointerEvents::None);
+    assert_eq!(s(&d, &m, "e").inherited.pointer_events, PointerEvents::Auto);
+    assert_eq!(s(&d, &m, "f").inherited.user_select, UserSelect::None);
+    // All three are inherited.
+    let (d, m) = style("<div id=p><span id=c>", "#p{cursor:move;pointer-events:none;user-select:text}");
+    let c = &s(&d, &m, "c").inherited;
+    assert_eq!((c.cursor, c.pointer_events, c.user_select), (Cursor::Move, PointerEvents::None, UserSelect::Text));
+}
+
+#[test]
+fn cursor_defaults_to_auto() {
+    let (d, m) = style("<p id=a>", "");
+    use nexus_css::{Cursor, PointerEvents, UserSelect};
+    let i = &s(&d, &m, "a").inherited;
+    assert_eq!((i.cursor, i.pointer_events, i.user_select), (Cursor::Auto, PointerEvents::Auto, UserSelect::Auto));
+}

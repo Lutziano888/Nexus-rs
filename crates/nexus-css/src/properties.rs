@@ -98,6 +98,49 @@ keywords!(BorderStyle {
     Outset = "outset"
 });
 keywords!(BorderCollapse { Separate = "separate", Collapse = "collapse" });
+keywords!(PointerEvents {
+    Auto = "auto" | "all" | "painted" | "fill" | "stroke" | "visiblepainted" | "visiblefill" | "visiblestroke",
+    None = "none"
+});
+keywords!(UserSelect { Auto = "auto", None = "none", Text = "text", All = "all", Contain = "contain" | "element" });
+keywords!(Cursor {
+    Auto = "auto",
+    Default = "default",
+    None = "none",
+    ContextMenu = "context-menu",
+    Help = "help",
+    Pointer = "pointer",
+    Progress = "progress",
+    Wait = "wait",
+    Cell = "cell",
+    Crosshair = "crosshair",
+    Text = "text",
+    VerticalText = "vertical-text",
+    Alias = "alias",
+    Copy = "copy",
+    Move = "move",
+    NoDrop = "no-drop",
+    NotAllowed = "not-allowed",
+    Grab = "grab",
+    Grabbing = "grabbing",
+    EResize = "e-resize",
+    NResize = "n-resize",
+    NeResize = "ne-resize",
+    NwResize = "nw-resize",
+    SResize = "s-resize",
+    SeResize = "se-resize",
+    SwResize = "sw-resize",
+    WResize = "w-resize",
+    EwResize = "ew-resize",
+    NsResize = "ns-resize",
+    NeswResize = "nesw-resize",
+    NwseResize = "nwse-resize",
+    ColResize = "col-resize",
+    RowResize = "row-resize",
+    AllScroll = "all-scroll",
+    ZoomIn = "zoom-in",
+    ZoomOut = "zoom-out"
+});
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
 keywords!(FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" });
 keywords!(FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" });
@@ -444,6 +487,14 @@ longhands! {
     BackgroundRepeat: "background-repeat", Vec<[bool; 2]>, inherited = false, parse_background_repeat;
     TextShadow: "text-shadow", Arc<[ShadowSpec]>, inherited = true, parse_box_shadow;
     BoxShadow: "box-shadow", Arc<[ShadowSpec]>, inherited = false, parse_box_shadow;
+    OutlineWidth: "outline-width", Length, inherited = false, parse_border_width;
+    OutlineStyle: "outline-style", BorderStyle, inherited = false, parse_outline_style;
+    OutlineColor: "outline-color", Color, inherited = false, parse_outline_color;
+    OutlineOffset: "outline-offset", Length, inherited = false, parse_length;
+    AspectRatio: "aspect-ratio", AspectRatio, inherited = false, parse_aspect_ratio;
+    Cursor: "cursor", Cursor, inherited = true, parse_cursor;
+    PointerEvents: "pointer-events", PointerEvents, inherited = true, PointerEvents::parse;
+    UserSelect: "user-select", UserSelect, inherited = true, UserSelect::parse;
     MaskImage: "mask-image", Arc<[Option<Arc<str>>]>, inherited = false, parse_background_image;
     MaskPosition: "mask-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
     MaskSize: "mask-size", Vec<BgSize>, inherited = false, parse_background_size;
@@ -486,6 +537,7 @@ pub enum ShorthandId {
     ListStyle,
     Overflow,
     TextDecoration,
+    Outline,
     Flex,
     FlexFlow,
     Gap,
@@ -513,6 +565,7 @@ impl ShorthandId {
         ShorthandId::ListStyle,
         ShorthandId::Overflow,
         ShorthandId::TextDecoration,
+        ShorthandId::Outline,
         ShorthandId::Flex,
         ShorthandId::FlexFlow,
         ShorthandId::Gap,
@@ -540,6 +593,7 @@ impl ShorthandId {
             ShorthandId::ListStyle => "list-style",
             ShorthandId::Overflow => "overflow",
             ShorthandId::TextDecoration => "text-decoration",
+            ShorthandId::Outline => "outline",
             ShorthandId::Flex => "flex",
             ShorthandId::FlexFlow => "flex-flow",
             ShorthandId::Gap => "gap",
@@ -596,6 +650,7 @@ impl ShorthandId {
             ShorthandId::ListStyle => &[L::ListStyleType, L::ListStylePosition],
             ShorthandId::Overflow => &[L::OverflowX, L::OverflowY],
             ShorthandId::TextDecoration => &[L::TextDecorationLine],
+            ShorthandId::Outline => &[L::OutlineWidth, L::OutlineStyle, L::OutlineColor],
             ShorthandId::Flex => &[L::FlexGrow, L::FlexShrink, L::FlexBasis],
             ShorthandId::FlexFlow => &[L::FlexDirection, L::FlexWrap],
             ShorthandId::Gap => &[L::RowGap, L::ColumnGap],
@@ -1564,6 +1619,7 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             out.push(P::TextDecorationLine(parse_text_decoration(input)?));
             Ok(())
         }
+        ShorthandId::Outline => parse_outline_shorthand(input, out),
         ShorthandId::GridColumn | ShorthandId::GridRow | ShorthandId::GridArea => {
             // `a / b / c / d`; missing ones are `auto`, except that a missing end is `span 1` when the start is
             // `span`-less is the same as `auto`.
@@ -1954,6 +2010,107 @@ fn parse_font_shorthand(input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaratio
         P::LineHeight(line_height),
         P::FontFamily(family),
     ]);
+    Ok(())
+}
+
+/// `aspect-ratio` as written: `auto` or a width/height ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AspectRatio {
+    Auto,
+    /// Width divided by height, always > 0.
+    Ratio(f32),
+}
+
+fn parse_aspect_ratio<'i>(input: &mut Parser<'i>) -> Result<AspectRatio, PErr> {
+    let auto = try_ident(input, "auto");
+    let num = input.try_parse(|i| match i.next()?.clone() {
+        Token::Number { value, .. } if value > 0.0 && value.is_finite() => Ok(value),
+        _ => Err(err(i)),
+    });
+    let Ok(num) = num else {
+        return if auto { Ok(AspectRatio::Auto) } else { Err(err(input)) };
+    };
+    // `auto <ratio>`: the ratio is only a hint for boxes without a natural one; not used yet.
+    if auto {
+        return Ok(AspectRatio::Auto);
+    }
+    let den = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+        match input.next()?.clone() {
+            Token::Number { value, .. } if value > 0.0 && value.is_finite() => value,
+            _ => return Err(err(input)),
+        }
+    } else {
+        1.0
+    };
+    Ok(AspectRatio::Ratio(num / den))
+}
+
+fn parse_outline_style<'i>(input: &mut Parser<'i>) -> Result<BorderStyle, PErr> {
+    // `auto` is Chrome's focus ring: painted as a solid line in the given color.
+    if try_ident(input, "auto") {
+        return Ok(BorderStyle::Solid);
+    }
+    BorderStyle::parse(input)
+}
+
+fn parse_outline_color<'i>(input: &mut Parser<'i>) -> Result<Color, PErr> {
+    if try_ident(input, "invert") || try_ident(input, "auto") {
+        return Ok(Color::CurrentColor);
+    }
+    parse_color(input)
+}
+
+/// A `cursor` value: keyword layers, custom images (`url(…)`) skipped; the last keyword counts.
+fn parse_cursor<'i>(input: &mut Parser<'i>) -> Result<Cursor, PErr> {
+    let mut found = None;
+    while !input.is_exhausted() {
+        if let Ok(c) = input.try_parse(Cursor::parse) {
+            found = Some(c);
+            continue;
+        }
+        input.try_parse(|i| {
+            let t = i.next()?.clone();
+            match t {
+                Token::UnquotedUrl(_) => Ok(()),
+                // The comma between fallback layers: the next layer follows.
+                Token::Comma => Ok(()),
+                Token::Function(ref f) if f.eq_ignore_ascii_case("url") => {
+                    i.parse_nested_block(|i| {
+                        while i.next().is_ok() {}
+                        Ok::<_, PErr>(())
+                    })
+                }
+                _ => Err(err(i)),
+            }
+        })?;
+        // A number after the URL is the hot spot (`4 12`).
+        while input.try_parse(|i| i.expect_number()).is_ok() {}
+    }
+    found.ok_or_else(|| err(input))
+}
+
+/// `outline: <width> || <style> || <color>`.
+fn parse_outline_shorthand<'i>(input: &mut Parser<'i>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {
+    use PropertyDeclaration as P;
+    let (mut w, mut st, mut c) = (None, None, None);
+    while !input.is_exhausted() {
+        if w.is_none() && let Ok(v) = input.try_parse(parse_border_width) {
+            w = Some(v);
+            continue;
+        }
+        if st.is_none() && let Ok(v) = input.try_parse(parse_outline_style) {
+            st = Some(v);
+            continue;
+        }
+        if c.is_none() && let Ok(v) = input.try_parse(parse_outline_color) {
+            c = Some(v);
+            continue;
+        }
+        return Err(err(input));
+    }
+    out.push(P::OutlineWidth(w.unwrap_or(Length::Px(3.0))));
+    out.push(P::OutlineStyle(st.unwrap_or(BorderStyle::None)));
+    out.push(P::OutlineColor(c.unwrap_or(Color::CurrentColor)));
     Ok(())
 }
 

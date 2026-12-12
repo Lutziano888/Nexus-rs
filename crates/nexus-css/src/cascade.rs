@@ -21,7 +21,7 @@ use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
-    parse_property, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
+    parse_property, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Size, UnparsedValue, VerticalAlign,
 };
 use crate::selectors::{matches_in, MatchContext, PseudoElement, RuleKey, Selector};
@@ -1155,6 +1155,19 @@ fn set_value(
                 })
                 .collect()
         }
+        P::OutlineWidth(v) => reset.outline_width = F32(v.to_px(ctx).max(0.0)),
+        P::OutlineStyle(v) => reset.outline_style = *v,
+        P::OutlineColor(c) => reset.outline_color = *c,
+        P::OutlineOffset(v) => reset.outline_offset = F32(v.to_px(ctx)),
+        P::AspectRatio(v) => {
+            reset.aspect_ratio = match v {
+                AspectRatio::Auto => None,
+                AspectRatio::Ratio(r) => Some(F32(*r)),
+            }
+        }
+        P::Cursor(v) => inh.cursor = *v,
+        P::PointerEvents(v) => inh.pointer_events = *v,
+        P::UserSelect(v) => inh.user_select = *v,
         P::MaskImage(v) => reset.mask_image = v.clone(),
         P::MaskPosition(v) => reset.mask_position = v.iter().map(|p| bg_pos(p)).collect(),
         P::MaskSize(v) => {
@@ -1314,6 +1327,14 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::BackgroundSize => dr.background_size = sr.background_size.clone(),
         L::BackgroundRepeat => dr.background_repeat = sr.background_repeat.clone(),
         L::BoxShadow => dr.box_shadow = sr.box_shadow.clone(),
+        L::OutlineWidth => dr.outline_width = sr.outline_width,
+        L::OutlineStyle => dr.outline_style = sr.outline_style,
+        L::OutlineColor => dr.outline_color = sr.outline_color,
+        L::OutlineOffset => dr.outline_offset = sr.outline_offset,
+        L::AspectRatio => dr.aspect_ratio = sr.aspect_ratio,
+        L::Cursor => di.cursor = si.cursor,
+        L::PointerEvents => di.pointer_events = si.pointer_events,
+        L::UserSelect => di.user_select = si.user_select,
         L::MaskImage => dr.mask_image = sr.mask_image.clone(),
         L::MaskPosition => dr.mask_position = sr.mask_position.clone(),
         L::MaskSize => dr.mask_size = sr.mask_size.clone(),

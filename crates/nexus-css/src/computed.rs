@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::properties::{
     BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
     ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
+    Cursor, PointerEvents, UserSelect,
 };
 use crate::values::{Color, Rgba, F32, LP};
 
@@ -75,6 +76,11 @@ pub struct InheritedStyle {
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
     pub visibility: Visibility,
+    /// `cursor` of the mouse over the element.
+    pub cursor: Cursor,
+    /// `pointer-events`: `none` makes the element and what is in it ignore the mouse.
+    pub pointer_events: PointerEvents,
+    pub user_select: UserSelect,
 }
 
 /// One `background-size` value; `None` sides are `auto`.
@@ -201,6 +207,14 @@ pub struct ResetStyle {
     pub mask_image: Arc<[Option<Arc<str>>]>,
     /// `box-shadow` layers, first on top.
     pub box_shadow: Arc<[ShadowC]>,
+    /// `outline-style`, `outline-width`, `outline-color` (kept as specified) and `outline-offset`: a ring drawn
+    /// outside the border box, over the page, without taking space.
+    pub outline_style: BorderStyle,
+    pub outline_width: F32,
+    pub outline_color: Color,
+    pub outline_offset: F32,
+    /// `aspect-ratio`, width divided by height; `None` for `auto`.
+    pub aspect_ratio: Option<F32>,
     pub mask_position: Arc<[[LP; 2]]>,
     pub mask_size: Arc<[BgSizeC]>,
     pub mask_repeat: Arc<[[bool; 2]]>,
@@ -249,6 +263,9 @@ impl InheritedStyle {
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
             visibility: Visibility::Visible,
+            cursor: Cursor::Auto,
+            pointer_events: PointerEvents::Auto,
+            user_select: UserSelect::Auto,
         }
     }
 
@@ -315,6 +332,11 @@ impl ResetStyle {
             background_repeat: empty_list(),
             mask_image: empty_list(),
             box_shadow: empty_list(),
+            outline_style: BorderStyle::None,
+            outline_width: F32(3.0),
+            outline_color: Color::CurrentColor,
+            outline_offset: F32(0.0),
+            aspect_ratio: None,
             mask_position: empty_list(),
             mask_size: empty_list(),
             mask_repeat: empty_list(),
@@ -438,6 +460,11 @@ impl ComputedStyle {
     /// Used border color of `side` (0 = top, 1 = right, 2 = bottom, 3 = left).
     pub fn border_color(&self, side: usize) -> Rgba {
         self.reset.border_color[side].resolve(self.inherited.color)
+    }
+
+    /// Used `outline-color`.
+    pub fn outline_color(&self) -> Rgba {
+        self.reset.outline_color.resolve(self.inherited.color)
     }
 
     /// Computed value of the CSS property `name` as script-visible text; `None` for properties not covered.
