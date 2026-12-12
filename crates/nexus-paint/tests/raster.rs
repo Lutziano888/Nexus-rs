@@ -77,6 +77,23 @@ fn rect_edges_snap_to_device_pixels() {
 }
 
 #[test]
+fn polygon_fills_its_area() {
+    let tri = Item::Polygon { points: [[10.0, 10.0], [30.0, 10.0], [20.0, 30.0]].into(), color: BLACK };
+    let l = list(vec![tri]);
+    let p = draw(&l, 40, 40, 0, 1.0);
+    for (x, y) in [(20, 15), (12, 12), (27, 12), (20, 26)] {
+        assert_eq!(px(&p, x, y), BLACK_PX, "({x},{y})");
+    }
+    for (x, y) in [(11, 20), (29, 20), (20, 9), (20, 31)] {
+        assert_eq!(px(&p, x, y), WHITE_PX, "({x},{y})");
+    }
+    // The same shape at scale 2 covers twice the device pixels.
+    let p = draw(&l, 80, 80, 0, 2.0);
+    assert_eq!(px(&p, 40, 30), BLACK_PX);
+    assert_eq!(px(&p, 22, 40), WHITE_PX);
+}
+
+#[test]
 fn snap_rounds_half_up_and_saturates() {
     assert_eq!(snap(10.3, 1.25), 13);
     assert_eq!(snap(60.5, 1.0), 61);

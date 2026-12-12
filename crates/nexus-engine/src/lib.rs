@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use nexus_css::{
-    compute_styles, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, Origin, StyleMap,
+    compute_styles_with, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, Origin, StyleMap,
     Stylesheet,
 };
 use nexus_dom::{parse_html_bytes, Document};
@@ -149,6 +149,8 @@ pub struct Page {
     pub images: PageImages,
     /// The text of the page's classic scripts, fetched but not run yet: see [`Page::run_scripts`].
     pub scripts: Vec<String>,
+    /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`); set by the window on a click.
+    pub focus: Option<NodeId>,
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -178,7 +180,7 @@ impl Page {
         let css_ms = ms_since(t);
 
         let t = Instant::now();
-        let styles = styles_for(&doc, &stylesheets, device);
+        let styles = styles_for(&doc, &stylesheets, device, None);
         let style_ms = ms_since(t);
         let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
 
@@ -195,6 +197,7 @@ impl Page {
             base,
             images,
             scripts,
+            focus: None,
         }
     }
 
@@ -241,7 +244,7 @@ impl Page {
     /// [`Page::paint`] next.
     pub fn restyle(&mut self) {
         let t = Instant::now();
-        self.styles = styles_for(&self.doc, &self.stylesheets, &self.device);
+        self.styles = styles_for(&self.doc, &self.stylesheets, &self.device, self.focus);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
     }
@@ -278,6 +281,17 @@ impl Page {
         self.styles.get(node).map_or(Cursor::Auto, |s| s.inherited.cursor)
     }
 
+    /// Gives the focus to `node`, or takes it away with `None`; recomputes the styles (`:focus`, `:focus-visible`,
+    /// `:focus-within`) and returns whether that changed anything. Call [`Page::layout`] and [`Page::paint`] next.
+    pub fn set_focus(&mut self, node: Option<NodeId>) -> bool {
+        if self.focus == node {
+            return false;
+        }
+        self.focus = node;
+        self.restyle();
+        true
+    }
+
     /// Adapts the page to a new window size. A different width or scale factor recomputes the styles (`@media`,
     /// `vw`) from the stored sheets, lays out and paints again and returns true. A different
     /// height only updates the stored height: no new layout, the result is false.
@@ -290,7 +304,7 @@ impl Page {
         }
         self.device = *device;
         let t = Instant::now();
-        self.styles = styles_for(&self.doc, &self.stylesheets, device);
+        self.styles = styles_for(&self.doc, &self.stylesheets, device, self.focus);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, device, &self.styles);
         self.layout(fonts);
@@ -418,14 +432,14 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Computed styles of `doc` with the UA sheet followed by the author sheets.
-fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device) -> StyleMap {
+fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device, focus: Option<NodeId>) -> StyleMap {
     let mut sheets: Vec<&Stylesheet> = Vec::with_capacity(author.len() + 1);
     sheets.push(ua_stylesheet());
     if doc.quirks_mode != nexus_dom::QuirksMode::NoQuirks {
         sheets.push(nexus_css::ua_quirks_stylesheet());
     }
     sheets.extend(author.iter());
-    compute_styles(doc, &sheets, device)
+    compute_styles_with(doc, &sheets, device, focus)
 }
 
 impl ImageLookup for Page {

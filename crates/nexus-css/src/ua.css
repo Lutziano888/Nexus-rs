@@ -96,6 +96,12 @@ input, select { overflow: hidden; white-space: pre; }
 textarea { font-family: monospace; white-space: pre-wrap; overflow: hidden; }
 button, select { border: 1px solid #767676; border-radius: 2px; padding: 1px 6px; background-color: #efefef; }
 input[type=submit i], input[type=reset i], input[type=button i], button { text-align: center; }
+input::placeholder, textarea::placeholder { color: #757575; }
+:disabled { color: #949494; }
+/* The focus ring of a field, as Chrome shows it after a click. */
+input:not([type=checkbox i]):not([type=radio i]):focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid #0075ff; outline-offset: 1px;
+}
 input[type=checkbox i] { padding: 0; border: none; margin: 3px 3px 3px 4px; }
 input[type=radio i] { padding: 0; border: none; margin: 3px 3px 0 5px; }
 fieldset {

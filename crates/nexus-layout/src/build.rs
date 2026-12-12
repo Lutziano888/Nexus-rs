@@ -29,8 +29,9 @@ const REPLACED: [&str; 12] =
 const LIST_OWNERS: [&str; 4] = ["ol", "ul", "menu", "dir"];
 
 /// The text a form control shows inside its box: the value or placeholder of an `input`, the
-/// text of a `textarea`, the chosen option of a `select`. `None` for controls without text.
-fn control_text(doc: &Document, node: NodeId) -> Option<String> {
+/// text of a `textarea`, the chosen option of a `select`; the flag says it is a placeholder.
+/// `None` for controls without text.
+fn control_text(doc: &Document, node: NodeId) -> Option<(String, bool)> {
     let name = doc.local_name(node)?;
     let kind = doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
     let text = match name {
@@ -42,31 +43,32 @@ fn control_text(doc: &Document, node: NodeId) -> Option<String> {
                     "reset" => "Reset",
                     _ => "",
                 };
-                doc.attr(node, "value").unwrap_or(fallback).to_owned()
+                (doc.attr(node, "value").unwrap_or(fallback).to_owned(), false)
             }
             _ => match doc.attr(node, "value").filter(|v| !v.is_empty()) {
-                Some(v) => v.to_owned(),
-                None => doc.attr(node, "placeholder").unwrap_or("").to_owned(),
+                Some(v) => (v.to_owned(), false),
+                None => (doc.attr(node, "placeholder").unwrap_or("").to_owned(), true),
             },
         },
         "textarea" => {
             // The value has its first line break dropped and normalized line ends (HTML §4.10.11).
             let raw = doc.text_content(node);
             let raw = raw.strip_prefix("\r\n").or_else(|| raw.strip_prefix('\n')).unwrap_or(&raw);
-            raw.replace("\r\n", "\n")
+            (raw.replace("\r\n", "\n"), false)
         }
         "select" => {
             let options: Vec<NodeId> =
                 doc.descendants(node).filter(|&n| doc.local_name(n) == Some("option")).collect();
             let chosen = options.iter().copied().find(|&n| doc.attr(n, "selected").is_some()).or_else(|| options.first().copied())?;
-            match doc.attr(chosen, "label") {
+            let label = match doc.attr(chosen, "label") {
                 Some(label) => label.to_owned(),
                 None => doc.text_content(chosen).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
-            }
+            };
+            (label, false)
         }
         _ => return None,
     };
-    (!text.is_empty()).then_some(text)
+    (!text.0.is_empty()).then_some(text)
 }
 
 
@@ -263,8 +265,16 @@ impl<'a> Builder<'a, '_> {
             }
             // A form control paints a value or a label inside its box; a broken image its alt text.
             role if replaced => {
-                let next = control_text(doc, n).map_or(Next::Done, Next::Text);
+                let text = control_text(doc, n);
+                let next = text.as_ref().map_or(Next::Done, |(t, _)| Next::Text(t.clone()));
                 self.generate(Source::Element(n), style, role, true, next);
+                // A placeholder is painted in its own `::placeholder` style.
+                if let Some((_, true)) = text {
+                    let ph = self.styles.placeholder(n);
+                    if let (Some(frame), Some(ph)) = (self.frames.last_mut(), ph) {
+                        frame.style = ph;
+                    }
+                }
             }
             role => self.generate(Source::Element(n), style, role, false, Next::Before),
         }

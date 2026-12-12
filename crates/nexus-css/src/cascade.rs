@@ -50,6 +50,7 @@ pub struct StyleMap {
     styles: Vec<Option<ComputedStyle>>,
     before: HashMap<NodeId, ComputedStyle>,
     after: HashMap<NodeId, ComputedStyle>,
+    placeholder: HashMap<NodeId, ComputedStyle>,
 }
 
 impl StyleMap {
@@ -66,6 +67,11 @@ impl StyleMap {
     /// `::after` style, only present when it generates content.
     pub fn after(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.after.get(&id)
+    }
+
+    /// `::placeholder` style, only present when a rule sets one.
+    pub fn placeholder(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.placeholder.get(&id)
     }
 
     /// Number of distinct (inherited, reset) style structs in use by elements.
@@ -100,11 +106,28 @@ impl StyleMap {
 /// Computes the style of every rendered element of `doc`. `sheets` are in cascade order
 /// (user-agent sheet first, then author sheets in document order).
 pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet], device: &Device) -> StyleMap {
+    compute_styles_with(doc, sheets, device, None)
+}
+
+/// Like [`compute_styles`], with `focused` as the element that has the focus (`:focus`,
+/// `:focus-visible`, `:focus-within`).
+pub fn compute_styles_with(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    device: &Device,
+    focused: Option<NodeId>,
+) -> StyleMap {
     let index = RuleIndex::new(sheets, device);
     let mut styler = Styler::new(doc, device);
-    let mut cx = MatchContext::new();
-    let mut map = StyleMap { styles: vec![None; doc.len()], before: HashMap::new(), after: HashMap::new() };
+    let mut cx = MatchContext::with_focus(focused);
+    let mut map = StyleMap {
+        styles: vec![None; doc.len()],
+        before: HashMap::new(),
+        after: HashMap::new(),
+        placeholder: HashMap::new(),
+    };
     let (mut matched, mut main, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut placeholder = Vec::new();
     let mut hints = Vec::new();
 
     for el in doc.descendants(doc.root()) {
@@ -124,6 +147,7 @@ pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet], device: &Device) -
         main.clear();
         before.clear();
         after.clear();
+        placeholder.clear();
         cx.clear_memo();
         index.collect(doc, el, &mut cx, &mut matched);
         for &r in &matched {
@@ -131,6 +155,7 @@ pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet], device: &Device) -
                 None => main.push(r),
                 Some(PseudoElement::Before) => before.push(r),
                 Some(PseudoElement::After) => after.push(r),
+                Some(PseudoElement::Placeholder) => placeholder.push(r),
                 Some(PseudoElement::Other) => {}
             }
         }
@@ -148,6 +173,10 @@ pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet], device: &Device) -
                 if matches!(pseudo.reset.content, ContentC::Items(_)) && pseudo.reset.display != Display::None {
                     target.insert(el, pseudo);
                 }
+            }
+            if !placeholder.is_empty() {
+                let pseudo = styler.compute(Some(&style), &placeholder, &[], None, el, false);
+                map.placeholder.insert(el, pseudo);
             }
         }
         map.styles[el.index()] = Some(style);

@@ -14,7 +14,7 @@ mod ua;
 mod values;
 
 pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
-pub use cascade::{compute_styles, StyleMap};
+pub use cascade::{compute_styles, compute_styles_with, StyleMap};
 pub use computed::{ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, BgSizeC, ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
 };

@@ -156,6 +156,11 @@ pub(crate) fn render_range(
                 border::draw(&mut sf.target(), &mut r.scratch, e, widths, styles, &colors, &radii.0, s);
                 stats.items += 1;
             }
+            Item::Polygon { points, color } if visible => {
+                let color = tint(sf.mul, *color);
+                r.polygon(&mut sf.target(), points, color);
+                stats.items += 1;
+            }
             Item::Text { x, y, face, size, color, glyphs: range } if visible => {
                 let placed = list.glyphs.get(range.start as usize..range.end as usize).unwrap_or_default();
                 let mul = sf.mul;
@@ -688,6 +693,18 @@ impl Raster {
         self.scratch.shape.clear();
         self.scratch.shape.rounded_rect(r, &c, false);
         self.scratch.fill_shape(pm, color, false);
+    }
+
+    /// Fills polygon `points` (document px).
+    fn polygon(&mut self, pm: &mut PixmapMut<'_>, points: &[[f32; 2]], color: Rgba) {
+        let s = self.scale as f64;
+        let y0 = snap(points[0][1], self.scale) as i64;
+        self.scratch.oy = y0 - self.top as i64;
+        self.scratch.poly.clear();
+        for p in points {
+            self.scratch.poly.push((p[0] as f64 * s, p[1] as f64 * s - y0 as f64));
+        }
+        self.scratch.fill_poly(pm, color, false);
     }
 
     /// The outer shadow of `rect`: its shape moved by `off`, grown by `spread`, blurred (Gaussian of deviation

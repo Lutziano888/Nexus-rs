@@ -1,7 +1,9 @@
 //! The display list of a laid-out box tree: the canvas, block boxes, inline boxes, text and the paint order, a
 //! simplified CSS 2.1 Appendix E (see the M4 plan). Without recursion: a work stack of [`Task`]s.
 
-use nexus_css::{bg_layer, BorderStyle, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
+use std::sync::Arc;
+
+use nexus_css::{bg_layer, Appearance, BorderStyle, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
 use nexus_dom::Document;
 use nexus_layout::{BoxId, BoxKind, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
 use nexus_text::Fonts;
@@ -10,6 +12,28 @@ use crate::clip::{self, clip_of, containing_clips};
 use crate::image::{inset, object_size, place, tile_size, ImageLookup, NoImages};
 use crate::list::{clamp_len, DisplayList, Item, Overlay, Radii};
 use crate::text::{block_inlines, item_boxes, Chain, TextPainter};
+
+/// Chrome's colors for form controls with `appearance: auto`.
+const ACCENT: Rgba = Rgba { r: 0, g: 117, b: 255, a: 255 };
+const CONTROL_BORDER: Rgba = Rgba { r: 118, g: 118, b: 118, a: 255 };
+const CONTROL_WHITE: Rgba = Rgba { r: 255, g: 255, b: 255, a: 255 };
+const CONTROL_ARROW: Rgba = Rgba { r: 95, g: 99, b: 104, a: 255 };
+const CONTROL_TRACK: Rgba = Rgba { r: 230, g: 230, b: 230, a: 255 };
+const CONTROL_DISABLED: Rgba = Rgba { r: 176, g: 176, b: 176, a: 255 };
+const METER_GOOD: Rgba = Rgba { r: 16, g: 124, b: 16, a: 255 };
+const METER_SUBOPTIMAL: Rgba = Rgba { r: 255, g: 185, b: 0, a: 255 };
+const METER_BAD: Rgba = Rgba { r: 209, g: 52, b: 56, a: 255 };
+
+/// The check mark of a checked checkbox, as a polygon inside `r`.
+fn check_mark(r: Rect) -> Arc<[[f32; 2]]> {
+    let p = |fx: f32, fy: f32| [r.x + r.width * fx, r.y + r.height * fy];
+    [p(0.14, 0.44), p(0.42, 0.80), p(0.88, 0.22), p(0.80, 0.14), p(0.42, 0.60), p(0.22, 0.36)].into()
+}
+
+/// `r` shrunk by `by` on every side.
+fn inset_rect(r: Rect, by: f32) -> Rect {
+    Rect { x: r.x + by, y: r.y + by, width: (r.width - 2.0 * by).max(0.0), height: (r.height - 2.0 * by).max(0.0) }
+}
 
 /// The display list of `tree` (laid out) for `doc`. Paint order: the canvas; the backgrounds and borders of the
 /// block boxes in tree order; the inline content in tree order, line by line, each fragment in turn (inline box
@@ -34,6 +58,7 @@ pub fn build_display_list_with(doc: &Document, tree: &BoxTree, _fonts: &Fonts, i
     let inline_alpha = inline_alpha(tree);
     let block_inlines = block_inlines(tree);
     let mut b = Builder {
+        doc,
         tree,
         images,
         list,
@@ -117,6 +142,7 @@ pub(crate) fn sort_by_z<T>(tree: &BoxTree, boxes: &mut [(BoxId, T)]) -> usize {
 }
 
 struct Builder<'a> {
+    doc: &'a Document,
     tree: &'a BoxTree,
     images: &'a dyn ImageLookup,
     list: DisplayList,
@@ -289,7 +315,8 @@ impl Builder<'_> {
                     }
                 }
                 // A shadow is not content: it does not grow the extent of the group.
-                Item::Shadow { .. } | Item::InsetShadow { .. } | Item::TextShadow { .. } | Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
+                Item::Shadow { .. } | Item::InsetShadow { .. } | Item::TextShadow { .. } | Item::Polygon { .. }
+                | Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
             }
         }
         e
@@ -500,6 +527,10 @@ impl Builder<'_> {
         if let Some(item) = outline {
             self.list.push(item);
         }
+        // The browser's own look of a form control, unless the page turned it off.
+        if style.reset.appearance != Appearance::None {
+            self.control(b, rect);
+        }
         if let BoxKind::Replaced { natural_w, natural_h, image: Some(key), .. } = &b.kind {
             let content = b.geo.content_box();
             let inner = inset(radii, std::array::from_fn(|s| b.geo.border[s] + b.geo.padding[s]));
@@ -510,6 +541,103 @@ impl Builder<'_> {
             let tile = Rect { x, y, width: w, height: h };
             let (key, clip) = (key.clone(), content);
             self.list.push(Item::Image { key, tile, repeat: [false; 2], clip, radii: inner, alpha: 1.0, mask: None });
+        }
+    }
+
+    /// The browser's own look of a form control (`appearance: auto`): the box of a checkbox or radio, the arrow
+    /// of a select, the bar of a progress or meter. Background, border and text are painted as usual.
+    fn control(&mut self, b: &LayoutBox, rect: Rect) {
+        let Source::Element(node) = b.source else { return };
+        let doc = self.doc;
+        let name = doc.local_name(node).unwrap_or("");
+        let accent = b.style.inherited.accent_color.unwrap_or(ACCENT);
+        let disabled = doc.attr(node, "disabled").is_some();
+        let fill = if disabled { CONTROL_DISABLED } else { accent };
+        let number = |name: &str, default: f32| {
+            doc.attr(node, name).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(default)
+        };
+        let ring = |list: &mut DisplayList, rect: Rect, radii: Radii| {
+            list.push(Item::Rect { rect, color: CONTROL_WHITE, radii });
+            list.push(Item::Border {
+                rect,
+                widths: [1.0; 4],
+                styles: [BorderStyle::Solid; 4],
+                colors: [CONTROL_BORDER; 4],
+                radii,
+            });
+        };
+        match name {
+            "input" => {
+                let kind = doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
+                let checked = doc.attr(node, "checked").is_some();
+                match kind.as_str() {
+                    "checkbox" => {
+                        let radii = Radii([[2.0, 2.0]; 4]);
+                        if checked {
+                            self.list.push(Item::Rect { rect, color: fill, radii });
+                            self.list.push(Item::Polygon { points: check_mark(rect), color: CONTROL_WHITE });
+                        } else {
+                            ring(&mut self.list, rect, radii);
+                        }
+                    }
+                    "radio" => {
+                        let radii = Radii([[rect.height / 2.0, rect.height / 2.0]; 4]);
+                        if checked {
+                            self.list.push(Item::Rect { rect, color: fill, radii });
+                            let dot = inset_rect(rect, rect.width.min(rect.height) * 0.3);
+                            let dot_radii = Radii([[dot.height / 2.0, dot.height / 2.0]; 4]);
+                            self.list.push(Item::Rect { rect: dot, color: CONTROL_WHITE, radii: dot_radii });
+                        } else {
+                            ring(&mut self.list, rect, radii);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "select" => {
+                let (w, h) = (8.0, 4.0);
+                let x = rect.x + rect.width - 12.0;
+                let y = rect.y + (rect.height - h) / 2.0;
+                let points: Arc<[[f32; 2]]> = [[x, y], [x + w, y], [x + w / 2.0, y + h]].into();
+                self.list.push(Item::Polygon { points, color: CONTROL_ARROW });
+            }
+            "progress" => {
+                let max = number("max", 1.0).max(0.0);
+                let ratio = match doc.attr(node, "value") {
+                    Some(_) => (number("value", 0.0) / max).clamp(0.0, 1.0),
+                    // Without a value the bar is indeterminate: Chrome slides it; here it rests at a third.
+                    None => 1.0 / 3.0,
+                };
+                let radii = Radii([[rect.height / 2.0, rect.height / 2.0]; 4]);
+                self.list.push(Item::Rect { rect, color: CONTROL_TRACK, radii });
+                self.list.push(Item::Rect { rect: Rect { width: rect.width * ratio, ..rect }, color: fill, radii });
+            }
+            "meter" => {
+                let (min, max) = (number("min", 0.0), number("max", 1.0));
+                let value = number("value", 0.0);
+                let (low, high) = (number("low", min), number("high", max));
+                let optimum = number("optimum", min);
+                let good = if optimum < low {
+                    value <= low
+                } else if optimum > high {
+                    value >= high
+                } else {
+                    value >= low && value <= high
+                };
+                let bad = if optimum < low {
+                    value > high
+                } else if optimum > high {
+                    value < low
+                } else {
+                    value < low || value > high
+                };
+                let color = if good { METER_GOOD } else if bad { METER_BAD } else { METER_SUBOPTIMAL };
+                let ratio = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+                let radii = Radii([[rect.height / 2.0, rect.height / 2.0]; 4]);
+                self.list.push(Item::Rect { rect, color: CONTROL_TRACK, radii });
+                self.list.push(Item::Rect { rect: Rect { width: rect.width * ratio, ..rect }, color, radii });
+            }
+            _ => {}
         }
     }
 

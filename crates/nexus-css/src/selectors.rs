@@ -17,6 +17,8 @@ pub struct SelectorList(pub Vec<Selector>);
 pub enum PseudoElement {
     Before,
     After,
+    /// `::placeholder` (also the `-webkit-`/`-moz-`/`-ms-` spellings).
+    Placeholder,
     Other,
 }
 
@@ -65,6 +67,9 @@ enum Simple {
     Disabled,
     Enabled,
     Defined,
+    Focus,
+    FocusVisible,
+    FocusWithin,
     Never,
 }
 
@@ -367,6 +372,9 @@ fn parse_pseudo<'i>(input: &mut Parser<'i>) -> Result<(Simple, Option<PseudoElem
                 "disabled" => Simple::Disabled,
                 "enabled" => Simple::Enabled,
                 "defined" => Simple::Defined,
+                "focus" => Simple::Focus,
+                "focus-visible" => Simple::FocusVisible,
+                "focus-within" => Simple::FocusWithin,
                 n if NEVER_PSEUDO_CLASSES.contains(&n) => Simple::Never,
                 _ => return Err(err(input)),
             };
@@ -415,6 +423,9 @@ fn pseudo_element_from(name: &str) -> Option<PseudoElement> {
     match lower.as_str() {
         "before" => Some(PseudoElement::Before),
         "after" => Some(PseudoElement::After),
+        "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" | "-ms-input-placeholder" => {
+            Some(PseudoElement::Placeholder)
+        }
         n if OTHER_PSEUDO_ELEMENTS.contains(&n) || n.starts_with("-webkit-") => Some(PseudoElement::Other),
         _ => None,
     }
@@ -446,11 +457,18 @@ pub struct MatchContext {
     /// 1-based position among element siblings, per (element, kind); kind bit 0 = from the
     /// end, bit 1 = of the same type. Filled for all siblings at once, so `:nth-*` is linear.
     nth: HashMap<(NodeId, u8), i32>,
+    /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`).
+    focused: Option<NodeId>,
 }
 
 impl MatchContext {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A context in which `focused` has the focus.
+    pub fn with_focus(focused: Option<NodeId>) -> Self {
+        Self { focused, ..Self::default() }
     }
 
     /// Forgets the `:is()`/`:not()` results (bounds memory; call between elements).
@@ -601,6 +619,18 @@ fn simple_matches(s: &Simple, doc: &Document, el: NodeId, cx: &mut MatchContext)
         Simple::Disabled => is_form_control(local) && doc.attr(el, "disabled").is_some(),
         Simple::Enabled => is_form_control(local) && doc.attr(el, "disabled").is_none(),
         Simple::Defined => !local.contains('-'),
+        Simple::Focus | Simple::FocusVisible => cx.focused == Some(el),
+        // `el` is the focused element or one of its ancestors.
+        Simple::FocusWithin => {
+            let mut cur = cx.focused;
+            while let Some(n) = cur {
+                if n == el {
+                    return true;
+                }
+                cur = doc.parent_element(n);
+            }
+            false
+        }
         Simple::Never => false,
     }
 }

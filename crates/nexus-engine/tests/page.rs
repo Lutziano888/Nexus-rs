@@ -14,10 +14,29 @@ fn load(html: &str, files: &[(&str, &str)]) -> Page {
     p
 }
 
-fn color(p: &Page, id: &str) -> Rgba {
+fn node(p: &Page, id: &str) -> NodeId {
     let d = &p.doc;
-    let n = d.descendants(d.root()).find(|&n| d.attr(n, "id") == Some(id)).expect("element with id");
-    p.styles.get(n).expect("styled").inherited.color
+    d.descendants(d.root()).find(|&n| d.attr(n, "id") == Some(id)).expect("element with id")
+}
+
+fn color(p: &Page, id: &str) -> Rgba {
+    p.styles.get(node(p, id)).expect("styled").inherited.color
+}
+
+#[test]
+fn focus_is_matched_and_restyled() {
+    let mut p = load("<style>#a:focus{color:red} #b:focus-visible{color:blue}</style><input id=a><input id=b>", &[]);
+    assert_eq!(color(&p, "a"), Rgba::BLACK);
+    assert!(p.set_focus(Some(node(&p, "a"))));
+    assert_eq!(color(&p, "a"), RED);
+    // The same focus again changes nothing.
+    assert!(!p.set_focus(Some(node(&p, "a"))));
+    // Moving the focus restyles both elements.
+    assert!(p.set_focus(Some(node(&p, "b"))));
+    assert_eq!(color(&p, "a"), Rgba::BLACK);
+    assert_eq!(color(&p, "b"), BLUE);
+    assert!(p.set_focus(None));
+    assert_eq!(color(&p, "b"), Rgba::BLACK);
 }
 
 #[test]

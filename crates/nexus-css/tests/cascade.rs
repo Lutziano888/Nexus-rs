@@ -701,3 +701,32 @@ fn appearance_and_accent_color() {
     assert_eq!(c.inherited.accent_color, Some(RED));
     assert_eq!(c.reset.appearance, Appearance::Auto);
 }
+
+#[test]
+fn placeholder_style() {
+    let (d, m) = style("<input id=a placeholder=x>", "#a::placeholder{color:red}");
+    let ph = m.placeholder(id(&d, "a")).expect("placeholder style");
+    assert_eq!(ph.inherited.color, RED);
+    // The element itself keeps its own color.
+    assert_ne!(s(&d, &m, "a").inherited.color, RED);
+    // Without a rule there is no placeholder style.
+    let (d, m) = style("<input id=a placeholder=x>", "");
+    assert!(m.placeholder(id(&d, "a")).is_none());
+}
+
+#[test]
+fn focus_matches_the_focused_element() {
+    let doc = parse_html("<div id=p><input id=a><input id=b></div>");
+    let sheet = parse_stylesheet(
+        "#a:focus{color:red} #b:focus{color:blue} #p:focus-within{background-color:red}",
+        Origin::Author,
+    );
+    let map = compute_styles_with(&doc, &[&sheet], &Device::DESKTOP, Some(id(&doc, "a")));
+    assert_eq!(map.get(id(&doc, "a")).unwrap().inherited.color, RED);
+    assert_eq!(map.get(id(&doc, "b")).unwrap().inherited.color, Rgba::BLACK);
+    // `:focus-within` matches the ancestor of the focused element.
+    assert_eq!(map.get(id(&doc, "p")).unwrap().reset.background_color, RED);
+    // Without a focused element nothing matches.
+    let map = compute_styles(&doc, &[&sheet], &Device::DESKTOP);
+    assert_eq!(map.get(id(&doc, "a")).unwrap().inherited.color, Rgba::BLACK);
+}

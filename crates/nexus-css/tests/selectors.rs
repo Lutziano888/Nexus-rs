@@ -125,7 +125,11 @@ fn specificity_values() {
 fn pseudo_elements() {
     assert_eq!(parse_selector_list("p::before").unwrap().0[0].pseudo_element(), Some(PseudoElement::Before));
     assert_eq!(parse_selector_list("p:after").unwrap().0[0].pseudo_element(), Some(PseudoElement::After));
-    assert_eq!(parse_selector_list("input::placeholder").unwrap().0[0].pseudo_element(), Some(PseudoElement::Other));
+    assert_eq!(parse_selector_list("input::placeholder").unwrap().0[0].pseudo_element(), Some(PseudoElement::Placeholder));
+    assert_eq!(
+        parse_selector_list("input::-webkit-input-placeholder").unwrap().0[0].pseudo_element(),
+        Some(PseudoElement::Placeholder)
+    );
     assert_eq!(parse_selector_list("p").unwrap().0[0].pseudo_element(), None);
 }
 

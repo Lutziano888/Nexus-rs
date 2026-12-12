@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M12: Formularelemente</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 24px; background: #f4f4f4; color: #222; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+  label { font-size: 14px; }
+  .custom { appearance: none; -webkit-appearance: none; width: 18px; height: 18px; border: 2px solid #06c; border-radius: 3px; background: #fff; }
+  .custom:checked { background: #06c; }
+</style>
+</head>
+<body>
+<h1>M12: Formularelemente</h1>
+
+<h2>input (Text)</h2>
+<div class="row">
+  <input id=t1 value="Hallo Welt">
+  <input id=t2 placeholder="Platzhalter">
+  <input id=t3 value="gesperrt" disabled>
+  <input id=t4 type=search value="Suche">
+  <input id=t5 type=password value="geheim">
+  <input id=t6 type=email value="a@b.de">
+  <input id=t7 type=number value="42">
+</div>
+
+<h2>textarea</h2>
+<div class="row">
+  <textarea id=ta1 rows=3 cols=24>Zeile 1
+Zeile 2</textarea>
+  <textarea id=ta2 rows=2 cols=16 disabled>gesperrt</textarea>
+</div>
+
+<h2>button, submit, reset</h2>
+<div class="row">
+  <button id=b1>Knopf</button>
+  <button id=b2 disabled>gesperrt</button>
+  <input id=s1 type=submit value="Senden">
+  <input id=s2 type=reset>
+  <input id=s3 type=button value="Einfach">
+</div>
+
+<h2>select</h2>
+<div class="row">
+  <select id=se1>
+    <option>Erste</option>
+    <option selected>Gewählt</option>
+    <option>Dritte</option>
+  </select>
+  <select id=se2 disabled><option>gesperrt</option></select>
+</div>
+
+<h2>checkbox, radio</h2>
+<div class="row">
+  <label><input id=c1 type=checkbox> aus</label>
+  <label><input id=c2 type=checkbox checked> an</label>
+  <label><input id=c3 type=checkbox disabled> gesperrt</label>
+  <label><input id=c4 type=checkbox checked disabled> an, gesperrt</label>
+  <label><input id=r1 type=radio name=g> aus</label>
+  <label><input id=r2 type=radio name=g checked> an</label>
+  <label><input id=r3 type=radio name=h disabled> gesperrt</label>
+</div>
+
+<h2>progress, meter</h2>
+<div class="row">
+  <progress id=p1 value=30 max=100></progress>
+  <progress id=p2></progress>
+  <meter id=m1 value=0.7></meter>
+  <meter id=m2 value=0.2 low=0.3 high=0.8 optimum=1></meter>
+  <meter id=m3 value=0.9 low=0.3 high=0.8 optimum=1></meter>
+</div>
+
+<h2>appearance: none</h2>
+<div class="row">
+  <input id=ac1 type=checkbox class=custom checked>
+  <input id=ac2 type=checkbox class=custom>
+  <input id=ac3 value="eigener Rahmen" style="appearance:none;border:2px solid #06c;border-radius:6px;padding:4px 8px">
+</div>
+</body>
+</html>

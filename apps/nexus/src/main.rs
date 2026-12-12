@@ -946,6 +946,7 @@ impl App {
         if !in_bar(self.cursor.1, scale) {
             self.focused = false;
             let mut prevented = false;
+            let mut focused = false;
             if let Some((node, px, py, cx, cy)) = self.element_under_mouse() {
                 let props = [("clientX", cx as f64), ("clientY", cy as f64), ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0)];
                 if let Some(s) = &mut self.shown {
@@ -957,14 +958,22 @@ impl App {
                     }
                 }
                 self.after_script();
+                // The clicked element takes the focus (`:focus`); a field then shows its ring.
+                if let Some(s) = &mut self.shown {
+                    focused = s.page.set_focus(Some(node));
+                }
+            } else if let Some(s) = &mut self.shown {
+                focused = s.page.set_focus(None);
             }
             if !prevented {
                 let changed = self.default_action();
-                if changed {
+                if changed || focused {
                     self.relayout_now();
                 } else if let Some(url) = self.link_under_mouse() {
                     self.follow(&url);
                 }
+            } else if focused {
+                self.relayout_now();
             }
         } else {
             let part = bar_hit(x, y, width);

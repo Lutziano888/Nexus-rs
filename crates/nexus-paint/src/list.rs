@@ -49,6 +49,9 @@ pub enum Item {
     InsetShadow { rect: Rect, radii: Radii, dx: f32, dy: f32, blur: f32, spread: f32, color: Rgba },
     /// The border of `rect`: widths, styles and colors per side (top, right, bottom, left).
     Border { rect: Rect, widths: [f32; 4], styles: [BorderStyle; 4], colors: [Rgba; 4], radii: Radii },
+    /// A filled polygon `points` (document px, at least three): the check mark of a checkbox, the arrow of a
+    /// select.
+    Polygon { points: Arc<[[f32; 2]]>, color: Rgba },
     /// Glyphs `glyphs` of [`DisplayList::glyphs`]; (x, y) is the origin on the baseline.
     Text { x: f32, y: f32, face: FaceId, size: f32, color: Rgba, glyphs: Range<u32> },
     /// A blurred shadow of the text run `glyphs` (see [`Item::Text`]), `blur` as in [`Item::Shadow`]; sharp ones are
@@ -203,6 +206,18 @@ impl DisplayList {
                     return;
                 }
                 (Item::Border { rect, widths, styles, colors, radii: clamp_radii(radii) }, rect)
+            }
+            Item::Polygon { points, color } => {
+                if points.len() < 3 || color.a == 0 {
+                    return;
+                }
+                let points: Arc<[[f32; 2]]> = points.iter().map(|p| [clamp_len(p[0]), clamp_len(p[1])]).collect();
+                let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for p in points.iter() {
+                    (x0, y0) = (x0.min(p[0]), y0.min(p[1]));
+                    (x1, y1) = (x1.max(p[0]), y1.max(p[1]));
+                }
+                (Item::Polygon { points, color }, clamp_rect(ltrb(x0, y0, x1, y1)))
             }
             Item::Text { x, y, face, size, color, glyphs } => {
                 let Some(placed) = self.glyphs.get(glyphs.start as usize..glyphs.end as usize) else { return };
@@ -415,6 +430,7 @@ impl DisplayList {
                 }
                 write!(out, "{}", Rad(radii))
             }
+            Item::Polygon { points, color } => write!(out, "polygon n={} {}", points.len(), Hex(*color)),
             Item::TextShadow { x, y, face, size, color, glyphs, blur } => {
                 write!(out, "textshadow {},{} {} {} blur={} {} [{} glyphs]", N(*x), N(*y), fonts.face_name(*face), N(*size), N(*blur), Hex(*color), glyphs.len())
             }
