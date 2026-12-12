@@ -21,7 +21,9 @@ Grenzen: `outline` nur an Block-Boxen, `aspect-ratio` nicht an Flex-/Grid-Items,
 Textauswahl nur in Formularfeldern (keine auf der Seite); `color-scheme: dark` färbt Formularfelder dunkel, die Seite
 bleibt hell; `border-image` fehlt; unbestimmter `progress` steht still; `tabindex>0` sortiert nicht vor; der
 `submit`-Event der Seite fehlt.
-`nexus-shot` stürzt auf Windows bei Seiten mit Skript ab (Haupt-Thread-Stapel); das Fenster nicht.
+Beide Windows-Programme reservieren 64 MB für den Stapel des Haupt-Threads (`apps/nexus/build.rs`, `apps/nexus-shot/build.rs`):
+Boa braucht im Debug-Build mehr als die 1 MB, die Windows dem ersten Thread gibt. Vorher stürzte jede Seite mit Skript ab
+(`thread 'main' has overflowed its stack`), auch im Fenster.
 Messwerte und Abnahmen stehen in `corpus/BASELINE.md`.
 
 ## Regeln

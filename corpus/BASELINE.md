@@ -525,6 +525,11 @@ Tests: `nexus-engine/tests/edit.rs` (Auswahl, Ersetzen, `SelectAll`),
 gedrückter Knopf, Aktion mit alter Query), `tests/load.rs::a_file_url_with_a_form_query_opens_the_file`. Probe:
 `corpus/probe/forms-send.html` sendet an `forms-sent.html`, das die Query zeigt.
 
+Windows (2026-12-12): der Klick auf „Senden“ beendete das Fenster mit `thread 'main' has overflowed its stack`. Die
+Ursache war nicht das Senden: jede Seite mit Skript stürzte im Debug-Build ab, weil Boa mehr als die 1 MB Stapel des
+Haupt-Threads braucht. Behoben mit 64 MB Reserve (`apps/nexus/build.rs`, `apps/nexus-shot/build.rs`);
+`nexus-shot corpus/probe/forms-sent.html` läuft wieder. Abnahme im Fenster steht aus.
+
 Grenzen (M13.2): `::selection` ändert nur den Hintergrund, nicht die Textfarbe; eine Auswahl über mehrere Zeilen
 bekommt einen Balken je Zeile, ein Zeilenumbruch nur einen kleinen Block; kein Doppelklick für ein Wort; kein
 `tabindex>0` zuerst; kein `formaction`/`formmethod`/`enctype=multipart`; ein gesperrtes `fieldset` sperrt seine Felder
