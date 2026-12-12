@@ -430,8 +430,12 @@ fehlende Achse aus dem Verhältnis), **`cursor`** (36 Keywords, gewinnt gegen de
 Cloud-Test: `cargo test --workspace` grün außer dem bekannten `nexus`-Test
 `existing_relative_path_on_the_command_line_opens_the_file`, siehe unten.
 
-Windows-Abnahme durch den Nutzer: **offen** – Probe `corpus/probe/effects.html` (Umrisse, Innenschatten,
-Seitenverhältnis, Zeiger, `pointer-events`) mit Brave vergleichen, Werte hier eintragen.
+Windows-Abnahme (Nutzer, 2026-12-12): Probe `corpus/probe/effects.html` im Fenster und mit Brave verglichen –
+**bestanden**. Gesehen: Umrisse (fest, gestrichelt mit 4 px Abstand, `0`, doppelt mit runder Ecke, `currentcolor`),
+Innenschatten (weich, versetzt, außen+innen, harter 3-px-Ring, Text über dem Schatten), Seitenverhältnisse 160×90,
+120×120, 160×120, Zeiger (Hand, Greifhand, Textbalken, Eieruhr, Verbot). `#a3` bleibt schmaler als Brave (Lücke
+unten); `pointer-events: none` zeigt kein Bild, nur die Tests decken es ab. Die Seitenverhältnis-Reihe der Probe hat
+`align-items: start` (`4d19dad`), weil `stretch` in der Reihe die Höhe vorgibt und das Verhältnis verbirgt.
 
 Bekannte Lücken (M11): `border-image` ganz; `outline` an Inline-Fragmenten (nur Block-/inline-block-Boxen);
 `aspect-ratio` leitet keine Breite aus einer festen Höhe ab (außer bei ersetzten Elementen) und wirkt nicht an
