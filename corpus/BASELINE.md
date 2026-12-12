@@ -602,12 +602,13 @@ bleibt; `overflow-wrap: break-word` schiebt das Wort erst auf die nächste Zeile
 breiter als die Zeile ist, `overflow-wrap: anywhere` bricht wie `break-all` (`corpus/probe/wrap.html`). `quotes` setzt die Zeichen für
 `content: open-quote`/`close-quote` an `<q>` (`corpus/probe/quotes.html`). `line-clamp`/`-webkit-line-clamp` kürzt
 einen Block nach n Zeilen mit „…“ (`corpus/probe/clamp.html`), `text-wrap: balance` verteilt die Zeilen kurzer
-Blöcke gleichmäßig (`corpus/probe/balance.html`), `text-decoration-color` färbt die Linie allein
-(`corpus/probe/deco.html`).
+Blöcke gleichmäßig (`corpus/probe/balance.html`), `text-decoration-color` färbt die Linie allein, `text-decoration-style` zeichnet sie
+`solid`/`double`/`dotted`/`dashed`/`wavy`, `text-decoration-thickness` und `text-underline-offset` setzen Dicke und
+Lage (`corpus/probe/deco.html`).
 
 Grenzen (M14, Stand jetzt): Schriften laden beim Seitenaufbau, nicht nebenher; eine Datei je Familie/Gewicht;
 `font-display` ohne Wirkung (die Schrift liegt vor dem ersten Bild vor); die Datei bleibt im Speicher der Seite;
 `tab-size` nur als Zahl, nicht als Länge; `word-break: keep-all` wirkt wie `normal` bei lateinischer Schrift; der
 Alias `word-wrap` fehlt; verschachtelte Zitate nehmen immer das erste Zeichenpaar; `text-wrap: pretty` wirkt wie
 `wrap`; `hyphens`, `text-decoration-style`/`-thickness`/`text-underline-offset`, `columns`, `counter()` und
-`font-variant*` fehlen noch.
+`font-variant*` fehlen noch; die Kurzschrift `text-decoration` übernimmt nur die Linie, nicht Stil, Farbe und Dicke.
