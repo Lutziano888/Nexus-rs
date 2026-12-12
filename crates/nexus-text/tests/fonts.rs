@@ -49,6 +49,23 @@ fn a_page_face_is_used_for_its_family_and_falls_back_when_missing() {
 }
 
 #[test]
+fn a_woff2_file_is_decoded_and_used() {
+    let data = std::fs::read("../../corpus/probe/fonts/roboto-subset.woff2").expect("probe font");
+    assert_eq!(&data[..4], b"wOF2");
+    let mut f = statics();
+    assert!(f.add_face("Roboto Probe", 400, false, data));
+    let g = f.group(&[Family::Name("Roboto Probe")], 400, false);
+    let face = f.primary(g);
+    assert!(f.face_name(face).starts_with("Roboto"), "{}", f.face_name(face));
+    // The loaded face is the sfnt the decoder produced, not the WOFF2 wrapper.
+    let (sfnt, _) = f.face_data(face).expect("loaded");
+    assert_eq!(&sfnt[..4], &[0, 1, 0, 0]);
+    // A broken web font registers nothing.
+    assert!(!f.add_face("Kaputt", 400, false, b"wOF2kaputt".to_vec()));
+    assert!(!f.add_face("Kaputt", 400, false, b"wOFFkaputt".to_vec()));
+}
+
+#[test]
 fn families_resolve_case_insensitive() {
     let mut f = statics();
     let name = |f: &mut Fonts, fam: &[Family], w: u16| {

@@ -25,6 +25,7 @@ url = "2"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "gzip", "brotli", "cookies"] }
 fontdb = { version = "0.24.0", default-features = false, features = ["std", "fs", "memmap"] }
 rustybuzz = "0.20.1"
+wuff = "0.2.10"
 unicode-script = "0.5.9"
 unicode-linebreak = "0.1.5"
 nexus-text = { path = "crates/nexus-text" }

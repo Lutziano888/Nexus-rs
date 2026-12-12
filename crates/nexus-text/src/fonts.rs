@@ -138,6 +138,18 @@ enum Key {
 /// The last [`Fonts::id`] handed out.
 static FONTS_ID: AtomicU64 = AtomicU64::new(0);
 
+/// The sfnt font inside a WOFF or WOFF2 file; `data` itself for anything else. `None` when the file is a broken
+/// web font.
+fn webfont_sfnt(data: Vec<u8>) -> Option<Vec<u8>> {
+    if data.starts_with(b"wOFF") {
+        wuff::decompress_woff1(&data).ok()
+    } else if data.starts_with(b"wOF2") {
+        wuff::decompress_woff2(&data).ok()
+    } else {
+        Some(data)
+    }
+}
+
 /// One face a page brought: its database id and the `@font-face` descriptors it stands for.
 #[derive(Clone, Copy, Debug)]
 struct PageFace {
@@ -324,9 +336,11 @@ impl Fonts {
     }
 
     /// Registers a face a page brought with `@font-face` under its CSS family; false when `data` is no font.
-    /// A later face of the same family and weight replaces the earlier one for new groups.
+    /// WOFF and WOFF2 become the sfnt font they package first. A later face of the same family and weight
+    /// replaces the earlier one for new groups.
     pub fn add_face(&mut self, family: &str, weight: u16, italic: bool, data: Vec<u8>) -> bool {
         self.ready();
+        let Some(data) = webfont_sfnt(data) else { return false };
         let ids = self.db.load_font_source(Source::Binary(Arc::new(data)));
         let mut added = false;
         for id in ids {

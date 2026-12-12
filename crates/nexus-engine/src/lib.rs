@@ -811,9 +811,9 @@ fn font_face_rules<'a>(rules: &'a [CssRule], device: &Device, out: &mut Vec<&'a 
     }
 }
 
-/// Whether the font database reads this `format()`; `None` (no `format()`) is tried.
+/// Whether Nexus reads this `format()`; `None` (no `format()`) is tried.
 fn readable_format(format: Option<&str>) -> bool {
-    matches!(format, None | Some("truetype" | "opentype" | "ttf" | "otf" | "sfnt"))
+    matches!(format, None | Some("truetype" | "opentype" | "ttf" | "otf" | "sfnt" | "woff" | "woff2"))
 }
 
 /// `href` against `base`; an absolute `href` stays as it is.

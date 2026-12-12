@@ -48,11 +48,25 @@ fn a_new_fonts_instance_gets_the_faces_on_its_first_layout() {
 }
 
 #[test]
-fn an_unsupported_format_is_not_fetched() {
+fn a_woff2_source_is_loaded_and_decoded() {
+    let data = std::fs::read("../../corpus/probe/fonts/roboto-subset.woff2").expect("probe font");
     let mut loader = MapLoader(HashMap::new());
-    loader.0.insert("https://x.test/f.woff2".to_owned(), testfont::fallback().to_vec());
+    loader.0.insert("https://x.test/f.woff2".to_owned(), data);
     let base = Url::parse("https://x.test/").unwrap();
     let html = "<style>@font-face{font-family:Page;src:url(f.woff2) format('woff2')}</style><p>x</p>";
+    let mut page = Page::load(html.as_bytes(), None, Some(&base), &loader, &Device::DESKTOP);
+    let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
+    page.layout(&mut fonts);
+    let group = fonts.group(&[Family::Name("Page")], 400, false);
+    assert!(fonts.face_name(fonts.primary(group)).starts_with("Roboto"));
+}
+
+#[test]
+fn an_unsupported_format_is_not_fetched() {
+    let mut loader = MapLoader(HashMap::new());
+    loader.0.insert("https://x.test/f.eot".to_owned(), testfont::fallback().to_vec());
+    let base = Url::parse("https://x.test/").unwrap();
+    let html = "<style>@font-face{font-family:Page;src:url(f.eot) format('embedded-opentype')}</style><p>x</p>";
     let mut page = Page::load(html.as_bytes(), None, Some(&base), &loader, &Device::DESKTOP);
     let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
     assert_eq!(primary_name(&mut page, &mut fonts), "Test-Regular");
