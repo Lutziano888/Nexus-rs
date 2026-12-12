@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::properties::{
     BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
     ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
-    Cursor, PointerEvents, UserSelect, Appearance,
+    Cursor, PointerEvents, UserSelect, Appearance, ColorScheme,
 };
 use crate::values::{Color, Rgba, F32, LP};
 
@@ -83,6 +83,10 @@ pub struct InheritedStyle {
     pub user_select: UserSelect,
     /// `accent-color`; `None` is `auto` (the browser's color).
     pub accent_color: Option<Rgba>,
+    /// `caret-color`; `None` is `auto` (the text color).
+    pub caret_color: Option<Rgba>,
+    /// `color-scheme`: which schemes the element supports.
+    pub color_scheme: ColorScheme,
 }
 
 /// One `background-size` value; `None` sides are `auto`.
@@ -271,6 +275,8 @@ impl InheritedStyle {
             pointer_events: PointerEvents::Auto,
             user_select: UserSelect::Auto,
             accent_color: None,
+            caret_color: None,
+            color_scheme: ColorScheme { light: true, dark: false },
         }
     }
 

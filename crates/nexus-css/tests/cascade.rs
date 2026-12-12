@@ -730,3 +730,20 @@ fn focus_matches_the_focused_element() {
     let map = compute_styles(&doc, &[&sheet], &Device::DESKTOP);
     assert_eq!(map.get(id(&doc, "a")).unwrap().inherited.color, Rgba::BLACK);
 }
+
+#[test]
+fn selection_caret_color_and_scheme() {
+    use nexus_css::ColorScheme;
+    let (d, m) = style(
+        "<input id=a><input id=b>",
+        "::selection{background:#c00} #a{caret-color:#0a0;color-scheme:dark} #b{color-scheme:light dark}",
+    );
+    let a = s(&d, &m, "a");
+    assert_eq!(a.inherited.caret_color, Some(Rgba { r: 0, g: 170, b: 0, a: 255 }));
+    assert!(a.inherited.color_scheme.is_dark());
+    let sel = m.selection(id(&d, "a")).expect("selection style");
+    assert_eq!(sel.reset.background_color, Rgba { r: 204, g: 0, b: 0, a: 255 });
+    // `light dark` keeps light: the browser prefers light.
+    assert!(!s(&d, &m, "b").inherited.color_scheme.is_dark());
+    assert_eq!(ColorScheme { light: true, dark: false }.is_dark(), false);
+}

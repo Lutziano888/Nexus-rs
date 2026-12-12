@@ -355,6 +355,55 @@ fn parse_accent_color<'i>(input: &mut Parser<'i>) -> Result<AccentColor, PErr> {
     parse_color(input).map(AccentColor::Color)
 }
 
+/// `caret-color`: `auto` (the text color) or a color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CaretColor {
+    Auto,
+    Color(Color),
+}
+
+fn parse_caret_color<'i>(input: &mut Parser<'i>) -> Result<CaretColor, PErr> {
+    if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+        return Ok(CaretColor::Auto);
+    }
+    parse_color(input).map(CaretColor::Color)
+}
+
+/// `color-scheme`: the schemes the element supports. `light dark` keeps the browser's preference, which is light
+/// here, so only a bare `dark` makes the used scheme dark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ColorScheme {
+    pub light: bool,
+    pub dark: bool,
+}
+
+impl ColorScheme {
+    pub fn is_dark(self) -> bool {
+        self.dark && !self.light
+    }
+
+    pub fn parse<'i>(input: &mut Parser<'i>) -> Result<Self, PErr> {
+        // `only light` and `only dark` forbid the other scheme: the flags say the same, so `only` is dropped.
+        let _ = input.try_parse(|i| i.expect_ident_matching("only"));
+        let (mut light, mut dark) = (false, false);
+        loop {
+            if input.try_parse(|i| i.expect_ident_matching("normal")).is_ok() {
+                light = true;
+            } else if input.try_parse(|i| i.expect_ident_matching("light")).is_ok() {
+                light = true;
+            } else if input.try_parse(|i| i.expect_ident_matching("dark")).is_ok() {
+                dark = true;
+            } else {
+                return Err(err(input));
+            }
+            if input.is_exhausted() {
+                break;
+            }
+        }
+        Ok(ColorScheme { light, dark })
+    }
+}
+
 /// A value containing `var()`, kept as text until computed-value time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnparsedValue {
@@ -513,6 +562,8 @@ longhands! {
     UserSelect: "user-select", UserSelect, inherited = true, UserSelect::parse;
     Appearance: "appearance", Appearance, inherited = false, Appearance::parse;
     AccentColor: "accent-color", AccentColor, inherited = true, parse_accent_color;
+    CaretColor: "caret-color", CaretColor, inherited = true, parse_caret_color;
+    ColorScheme: "color-scheme", ColorScheme, inherited = true, ColorScheme::parse;
     MaskImage: "mask-image", Arc<[Option<Arc<str>>]>, inherited = false, parse_background_image;
     MaskPosition: "mask-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
     MaskSize: "mask-size", Vec<BgSize>, inherited = false, parse_background_size;

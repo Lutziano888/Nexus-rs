@@ -21,7 +21,7 @@ use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
-    parse_property, AccentColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
+    parse_property, AccentColor, CaretColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Size, UnparsedValue, VerticalAlign,
 };
 use crate::selectors::{matches_in, MatchContext, PseudoElement, RuleKey, Selector};
@@ -51,6 +51,8 @@ pub struct StyleMap {
     before: HashMap<NodeId, ComputedStyle>,
     after: HashMap<NodeId, ComputedStyle>,
     placeholder: HashMap<NodeId, ComputedStyle>,
+    /// `::selection` styles, only present when a rule sets one.
+    selection: HashMap<NodeId, ComputedStyle>,
 }
 
 impl StyleMap {
@@ -72,6 +74,11 @@ impl StyleMap {
     /// `::placeholder` style, only present when a rule sets one.
     pub fn placeholder(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.placeholder.get(&id)
+    }
+
+    /// `::selection` style, only present when a rule sets one. It becomes visible with text selection.
+    pub fn selection(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.selection.get(&id)
     }
 
     /// Number of distinct (inherited, reset) style structs in use by elements.
@@ -125,9 +132,11 @@ pub fn compute_styles_with(
         before: HashMap::new(),
         after: HashMap::new(),
         placeholder: HashMap::new(),
+        selection: HashMap::new(),
     };
     let (mut matched, mut main, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut placeholder = Vec::new();
+    let mut selection = Vec::new();
     let mut hints = Vec::new();
 
     for el in doc.descendants(doc.root()) {
@@ -148,6 +157,7 @@ pub fn compute_styles_with(
         before.clear();
         after.clear();
         placeholder.clear();
+        selection.clear();
         cx.clear_memo();
         index.collect(doc, el, &mut cx, &mut matched);
         for &r in &matched {
@@ -156,6 +166,7 @@ pub fn compute_styles_with(
                 Some(PseudoElement::Before) => before.push(r),
                 Some(PseudoElement::After) => after.push(r),
                 Some(PseudoElement::Placeholder) => placeholder.push(r),
+                Some(PseudoElement::Selection) => selection.push(r),
                 Some(PseudoElement::Other) => {}
             }
         }
@@ -177,6 +188,10 @@ pub fn compute_styles_with(
             if !placeholder.is_empty() {
                 let pseudo = styler.compute(Some(&style), &placeholder, &[], None, el, false);
                 map.placeholder.insert(el, pseudo);
+            }
+            if !selection.is_empty() {
+                let pseudo = styler.compute(Some(&style), &selection, &[], None, el, false);
+                map.selection.insert(el, pseudo);
             }
         }
         map.styles[el.index()] = Some(style);
@@ -1204,6 +1219,13 @@ fn set_value(
                 AccentColor::Color(c) => Some(c.resolve(color)),
             }
         }
+        P::CaretColor(v) => {
+            inh.caret_color = match v {
+                CaretColor::Auto => None,
+                CaretColor::Color(c) => Some(c.resolve(color)),
+            }
+        }
+        P::ColorScheme(v) => inh.color_scheme = *v,
         P::MaskImage(v) => reset.mask_image = v.clone(),
         P::MaskPosition(v) => reset.mask_position = v.iter().map(|p| bg_pos(p)).collect(),
         P::MaskSize(v) => {
@@ -1373,6 +1395,8 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::UserSelect => di.user_select = si.user_select,
         L::Appearance => dr.appearance = sr.appearance,
         L::AccentColor => di.accent_color = si.accent_color,
+        L::CaretColor => di.caret_color = si.caret_color,
+        L::ColorScheme => di.color_scheme = si.color_scheme,
         L::MaskImage => dr.mask_image = sr.mask_image.clone(),
         L::MaskPosition => dr.mask_position = sr.mask_position.clone(),
         L::MaskSize => dr.mask_size = sr.mask_size.clone(),

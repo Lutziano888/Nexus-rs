@@ -19,6 +19,8 @@ pub enum PseudoElement {
     After,
     /// `::placeholder` (also the `-webkit-`/`-moz-`/`-ms-` spellings).
     Placeholder,
+    /// `::selection`: the style of selected text, visible once text can be selected.
+    Selection,
     Other,
 }
 
@@ -426,6 +428,7 @@ fn pseudo_element_from(name: &str) -> Option<PseudoElement> {
         "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" | "-ms-input-placeholder" => {
             Some(PseudoElement::Placeholder)
         }
+        "selection" => Some(PseudoElement::Selection),
         n if OTHER_PSEUDO_ELEMENTS.contains(&n) || n.starts_with("-webkit-") => Some(PseudoElement::Other),
         _ => None,
     }
