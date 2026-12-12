@@ -138,6 +138,14 @@ enum Key {
 /// The last [`Fonts::id`] handed out.
 static FONTS_ID: AtomicU64 = AtomicU64::new(0);
 
+/// One face a page brought: its database id and the `@font-face` descriptors it stands for.
+#[derive(Clone, Copy, Debug)]
+struct PageFace {
+    id: fontdb::ID,
+    weight: u16,
+    italic: bool,
+}
+
 /// Fonts of the system (or a fixed set for tests), with cached family groups and faces.
 ///
 /// A [`FaceId`] (and a [`GroupId`]) is an index into the `Fonts` that gave it out: use it only with that
@@ -154,6 +162,8 @@ pub struct Fonts {
     by_id: HashMap<fontdb::ID, FaceId>,
     pub(crate) groups: Vec<Group>,
     group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
+    /// Faces a page brought with `@font-face`: lowercase CSS family → its faces, in load order.
+    css_faces: HashMap<String, Vec<PageFace>>,
     /// Families for characters a group does not cover, in order.
     fallback_names: Vec<String>,
     /// Resolved fallback faces per (weight, italic).
@@ -174,6 +184,7 @@ impl Fonts {
             by_id: HashMap::new(),
             groups: Vec::new(),
             group_cache: HashMap::new(),
+            css_faces: HashMap::new(),
             fallback_names,
             fallback_faces: HashMap::new(),
             char_cache: HashMap::new(),
@@ -283,7 +294,13 @@ impl Fonts {
 
         let mut faces = Vec::new();
         for family in families {
-            if let Some(face) = self.canonical(family).and_then(|name| self.query(&name, weight, italic)) {
+            let face = match *family {
+                Family::Name(name) => self
+                    .page_face(name, weight, italic)
+                    .or_else(|| self.canonical(family).and_then(|name| self.query(&name, weight, italic))),
+                _ => self.canonical(family).and_then(|name| self.query(&name, weight, italic)),
+            };
+            if let Some(face) = face {
                 if !faces.contains(&face) {
                     faces.push(face);
                 }
@@ -304,6 +321,41 @@ impl Fonts {
         self.groups.push(Group { faces, weight, italic });
         self.group_cache.insert(cache_key, g);
         g
+    }
+
+    /// Registers a face a page brought with `@font-face` under its CSS family; false when `data` is no font.
+    /// A later face of the same family and weight replaces the earlier one for new groups.
+    pub fn add_face(&mut self, family: &str, weight: u16, italic: bool, data: Vec<u8>) -> bool {
+        self.ready();
+        let ids = self.db.load_font_source(Source::Binary(Arc::new(data)));
+        let mut added = false;
+        for id in ids {
+            if self.db.face(id).is_none() {
+                continue;
+            }
+            self.css_faces
+                .entry(family.trim().to_lowercase())
+                .or_default()
+                .push(PageFace { id, weight: weight.clamp(1, 1000), italic });
+            added = true;
+        }
+        if added {
+            self.group_cache.clear();
+            self.char_cache.clear();
+        }
+        added
+    }
+
+    /// The closest face a page registered for `family`: same style first, then the nearest weight.
+    fn page_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<FaceId> {
+        let id = {
+            let list = self.css_faces.get(&family.trim().to_lowercase())?;
+            list.iter()
+                .rev()
+                .min_by_key(|f| (f.italic != italic, u32::from(f.weight.abs_diff(weight))))
+                .map(|f| f.id)?
+        };
+        self.load(id)
     }
 
     fn query(&mut self, family: &str, weight: u16, italic: bool) -> Option<FaceId> {

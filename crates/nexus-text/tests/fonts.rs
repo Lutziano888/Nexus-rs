@@ -26,6 +26,29 @@ fn testfont_parses() {
 }
 
 #[test]
+fn a_page_face_is_used_for_its_family_and_falls_back_when_missing() {
+    let mut f = statics();
+    let name = |f: &mut Fonts, fam: &[Family], w: u16| {
+        let g = f.group(fam, w, false);
+        f.face_name(f.primary(g)).to_owned()
+    };
+    // Before the page brings its own face, the family is unknown and the fallback draws.
+    assert_eq!(name(&mut f, &[Family::Name("Page Face")], 400), "Test-Regular");
+    assert!(f.add_face("Page Face", 400, false, testfont::fallback().to_vec()));
+    // The same family list now resolves to the page face (and the cached group is gone).
+    assert_eq!(name(&mut f, &[Family::Name("page face")], 400), "Fallback-Regular");
+    // A second face of the family: weight picks the matching one.
+    assert!(f.add_face("Page Face", 700, false, testfont::test_bold().to_vec()));
+    assert_eq!(name(&mut f, &[Family::Name("Page Face")], 700), "Test-Bold");
+    assert_eq!(name(&mut f, &[Family::Name("Page Face")], 400), "Fallback-Regular");
+    // Bytes that are no font register nothing; the family keeps its fallback.
+    assert!(!f.add_face("Broken", 400, false, vec![0, 1, 2, 3]));
+    assert_eq!(name(&mut f, &[Family::Name("Broken")], 400), "Test-Regular");
+    // An unknown family beside a known one: the known one wins.
+    assert_eq!(name(&mut f, &[Family::Name("Nope"), Family::Name("Test")], 400), "Test-Regular");
+}
+
+#[test]
 fn families_resolve_case_insensitive() {
     let mut f = statics();
     let name = |f: &mut Fonts, fam: &[Family], w: u16| {
