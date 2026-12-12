@@ -34,15 +34,15 @@ fn a_page_face_is_used_for_its_family_and_falls_back_when_missing() {
     };
     // Before the page brings its own face, the family is unknown and the fallback draws.
     assert_eq!(name(&mut f, &[Family::Name("Page Face")], 400), "Test-Regular");
-    assert!(f.add_face("Page Face", 400, false, testfont::fallback().to_vec()));
+    assert!(f.add_face("Page Face", 400, false, Vec::new(), testfont::fallback().to_vec()));
     // The same family list now resolves to the page face (and the cached group is gone).
     assert_eq!(name(&mut f, &[Family::Name("page face")], 400), "Fallback-Regular");
     // A second face of the family: weight picks the matching one.
-    assert!(f.add_face("Page Face", 700, false, testfont::test_bold().to_vec()));
+    assert!(f.add_face("Page Face", 700, false, Vec::new(), testfont::test_bold().to_vec()));
     assert_eq!(name(&mut f, &[Family::Name("Page Face")], 700), "Test-Bold");
     assert_eq!(name(&mut f, &[Family::Name("Page Face")], 400), "Fallback-Regular");
     // Bytes that are no font register nothing; the family keeps its fallback.
-    assert!(!f.add_face("Broken", 400, false, vec![0, 1, 2, 3]));
+    assert!(!f.add_face("Broken", 400, false, Vec::new(), vec![0, 1, 2, 3]));
     assert_eq!(name(&mut f, &[Family::Name("Broken")], 400), "Test-Regular");
     // An unknown family beside a known one: the known one wins.
     assert_eq!(name(&mut f, &[Family::Name("Nope"), Family::Name("Test")], 400), "Test-Regular");
@@ -53,7 +53,7 @@ fn a_woff2_file_is_decoded_and_used() {
     let data = std::fs::read("../../corpus/probe/fonts/roboto-subset.woff2").expect("probe font");
     assert_eq!(&data[..4], b"wOF2");
     let mut f = statics();
-    assert!(f.add_face("Roboto Probe", 400, false, data));
+    assert!(f.add_face("Roboto Probe", 400, false, Vec::new(), data));
     let g = f.group(&[Family::Name("Roboto Probe")], 400, false);
     let face = f.primary(g);
     assert!(f.face_name(face).starts_with("Roboto"), "{}", f.face_name(face));
@@ -61,8 +61,8 @@ fn a_woff2_file_is_decoded_and_used() {
     let (sfnt, _) = f.face_data(face).expect("loaded");
     assert_eq!(&sfnt[..4], &[0, 1, 0, 0]);
     // A broken web font registers nothing.
-    assert!(!f.add_face("Kaputt", 400, false, b"wOF2kaputt".to_vec()));
-    assert!(!f.add_face("Kaputt", 400, false, b"wOFFkaputt".to_vec()));
+    assert!(!f.add_face("Kaputt", 400, false, Vec::new(), b"wOF2kaputt".to_vec()));
+    assert!(!f.add_face("Kaputt", 400, false, Vec::new(), b"wOFFkaputt".to_vec()));
 }
 
 #[test]

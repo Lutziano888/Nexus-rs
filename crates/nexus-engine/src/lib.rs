@@ -153,6 +153,8 @@ pub struct PageFont {
     pub family: Arc<str>,
     pub weight: u16,
     pub italic: bool,
+    /// The rule's `unicode-range`; empty for every code point.
+    pub ranges: Vec<(u32, u32)>,
     pub data: Vec<u8>,
 }
 
@@ -265,7 +267,7 @@ impl Page {
     pub fn layout(&mut self, fonts: &mut Fonts) {
         if self.fonts_for != Some(fonts.id()) {
             for f in &self.page_fonts {
-                fonts.add_face(&f.family, f.weight, f.italic, f.data.clone());
+                fonts.add_face(&f.family, f.weight, f.italic, f.ranges.clone(), f.data.clone());
             }
             self.fonts_for = Some(fonts.id());
         }
@@ -796,7 +798,13 @@ fn load_fonts(sheets: &[Stylesheet], base: Option<&Url>, loader: &dyn ResourceLo
         let Some(source) = face.sources.iter().find(|s| readable_format(s.format.as_deref())) else { continue };
         let Some(url) = absolute(base, &source.url) else { continue };
         let Some(data) = loader.load(&url) else { continue };
-        out.push(PageFont { family: face.family.clone(), weight: face.weight, italic: face.italic, data });
+        out.push(PageFont {
+            family: face.family.clone(),
+            weight: face.weight,
+            italic: face.italic,
+            ranges: face.unicode_range.clone(),
+            data,
+        });
     }
     out
 }

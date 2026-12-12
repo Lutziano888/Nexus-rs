@@ -151,11 +151,13 @@ fn webfont_sfnt(data: Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// One face a page brought: its database id and the `@font-face` descriptors it stands for.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct PageFace {
     id: fontdb::ID,
     weight: u16,
     italic: bool,
+    /// Inclusive code point ranges from `unicode-range`; empty means every code point.
+    ranges: Vec<(u32, u32)>,
 }
 
 /// Fonts of the system (or a fixed set for tests), with cached family groups and faces.
@@ -176,6 +178,8 @@ pub struct Fonts {
     group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
     /// Faces a page brought with `@font-face`: lowercase CSS family → its faces, in load order.
     css_faces: HashMap<String, Vec<PageFace>>,
+    /// The `unicode-range` of the page faces that have one, by [`FaceId`].
+    page_ranges: HashMap<FaceId, Vec<(u32, u32)>>,
     /// Families for characters a group does not cover, in order.
     fallback_names: Vec<String>,
     /// Resolved fallback faces per (weight, italic).
@@ -197,6 +201,7 @@ impl Fonts {
             groups: Vec::new(),
             group_cache: HashMap::new(),
             css_faces: HashMap::new(),
+            page_ranges: HashMap::new(),
             fallback_names,
             fallback_faces: HashMap::new(),
             char_cache: HashMap::new(),
@@ -306,13 +311,16 @@ impl Fonts {
 
         let mut faces = Vec::new();
         for family in families {
-            let face = match *family {
-                Family::Name(name) => self
-                    .page_face(name, weight, italic)
-                    .or_else(|| self.canonical(family).and_then(|name| self.query(&name, weight, italic))),
-                _ => self.canonical(family).and_then(|name| self.query(&name, weight, italic)),
+            let mut found = match *family {
+                Family::Name(name) => self.page_faces(name, weight, italic),
+                _ => Vec::new(),
             };
-            if let Some(face) = face {
+            if found.is_empty() {
+                if let Some(face) = self.canonical(family).and_then(|name| self.query(&name, weight, italic)) {
+                    found.push(face);
+                }
+            }
+            for face in found {
                 if !faces.contains(&face) {
                     faces.push(face);
                 }
@@ -336,9 +344,9 @@ impl Fonts {
     }
 
     /// Registers a face a page brought with `@font-face` under its CSS family; false when `data` is no font.
-    /// WOFF and WOFF2 become the sfnt font they package first. A later face of the same family and weight
-    /// replaces the earlier one for new groups.
-    pub fn add_face(&mut self, family: &str, weight: u16, italic: bool, data: Vec<u8>) -> bool {
+    /// WOFF and WOFF2 become the sfnt font they package first. `ranges` is the rule's `unicode-range` (empty for
+    /// every code point). A later face of the same family and weight replaces the earlier one for new groups.
+    pub fn add_face(&mut self, family: &str, weight: u16, italic: bool, ranges: Vec<(u32, u32)>, data: Vec<u8>) -> bool {
         self.ready();
         let Some(data) = webfont_sfnt(data) else { return false };
         let ids = self.db.load_font_source(Source::Binary(Arc::new(data)));
@@ -350,7 +358,7 @@ impl Fonts {
             self.css_faces
                 .entry(family.trim().to_lowercase())
                 .or_default()
-                .push(PageFace { id, weight: weight.clamp(1, 1000), italic });
+                .push(PageFace { id, weight: weight.clamp(1, 1000), italic, ranges: ranges.clone() });
             added = true;
         }
         if added {
@@ -360,16 +368,22 @@ impl Fonts {
         added
     }
 
-    /// The closest face a page registered for `family`: same style first, then the nearest weight.
-    fn page_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<FaceId> {
-        let id = {
-            let list = self.css_faces.get(&family.trim().to_lowercase())?;
-            list.iter()
-                .rev()
-                .min_by_key(|f| (f.italic != italic, u32::from(f.weight.abs_diff(weight))))
-                .map(|f| f.id)?
-        };
-        self.load(id)
+    /// The faces a page registered for `family`, best first: same style, then the nearest weight, newest first.
+    /// All of them stay in the group, so a face whose `unicode-range` excludes a character leaves it to the next.
+    fn page_faces(&mut self, family: &str, weight: u16, italic: bool) -> Vec<FaceId> {
+        let Some(list) = self.css_faces.get(&family.trim().to_lowercase()) else { return Vec::new() };
+        let mut list = list.clone();
+        list.reverse();
+        list.sort_by_key(|f| (f.italic != italic, u32::from(f.weight.abs_diff(weight))));
+        let mut out = Vec::new();
+        for f in list {
+            let Some(face) = self.load(f.id) else { continue };
+            if !f.ranges.is_empty() {
+                self.page_ranges.insert(face, f.ranges);
+            }
+            out.push(face);
+        }
+        out
     }
 
     fn query(&mut self, family: &str, weight: u16, italic: bool) -> Option<FaceId> {
@@ -423,6 +437,12 @@ impl Fonts {
     }
 
     fn covers(&self, face: FaceId, ch: char) -> bool {
+        if let Some(ranges) = self.page_ranges.get(&face) {
+            let cp = ch as u32;
+            if !ranges.iter().any(|&(a, b)| (a..=b).contains(&cp)) {
+                return false;
+            }
+        }
         self.faces[face.0 as usize].face.glyph_index(ch).is_some()
     }
 
@@ -495,5 +515,27 @@ impl Fonts {
     /// Number of faces loaded so far.
     pub fn loaded_faces(&self) -> usize {
         self.faces.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_unicode_range_limits_where_a_page_face_draws() {
+        let mut f = Fonts::from_static(&[testfont::test(), testfont::fallback()], "Test");
+        // Two subsets of one family: capitals from the bold face, small letters from the regular one.
+        assert!(f.add_face("Range", 400, false, vec![(0x41, 0x5A)], testfont::test_bold().to_vec()));
+        assert!(f.add_face("Range", 400, false, vec![(0x61, 0x7A)], testfont::test().to_vec()));
+        let g = f.group(&[Family::Name("Range")], 400, false);
+        let name = |f: &mut Fonts, ch: char| {
+            let face = f.face_for_char(g, ch);
+            f.face_name(face).to_owned()
+        };
+        assert_eq!(name(&mut f, 'A'), "Test-Bold");
+        assert_eq!(name(&mut f, 'a'), "Test-Regular");
+        // Outside both ranges the installed faces draw.
+        assert_eq!(name(&mut f, '0'), "Test-Regular");
     }
 }
