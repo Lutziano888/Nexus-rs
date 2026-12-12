@@ -1,6 +1,7 @@
 //! Pure decisions of the window's input handling: which history step a key or button stands for, the mouse cursor
 //! icon, and where the mouse is on the page. No window, no session.
 
+use nexus_css::Cursor;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::CursorIcon;
 
@@ -48,9 +49,55 @@ pub fn bar_cursor(part: BarPart, can_back: bool, can_forward: bool) -> CursorIco
     }
 }
 
-/// The cursor over the page: a hand over a link.
-pub fn page_cursor(over_link: bool) -> CursorIcon {
-    if over_link { CursorIcon::Pointer } else { CursorIcon::Default }
+/// The window's icon for the CSS `cursor` value of the element under the mouse; `None` for `auto`, where the page
+/// decides (a hand over a link). Every keyword has a Windows icon; `none` and `auto` cannot hide the mouse.
+pub fn cursor_icon(cursor: Cursor) -> Option<CursorIcon> {
+    Some(match cursor {
+        Cursor::Auto => return None,
+        Cursor::Default | Cursor::None => CursorIcon::Default,
+        Cursor::ContextMenu => CursorIcon::ContextMenu,
+        Cursor::Help => CursorIcon::Help,
+        Cursor::Pointer => CursorIcon::Pointer,
+        Cursor::Progress => CursorIcon::Progress,
+        Cursor::Wait => CursorIcon::Wait,
+        Cursor::Cell => CursorIcon::Cell,
+        Cursor::Crosshair => CursorIcon::Crosshair,
+        Cursor::Text => CursorIcon::Text,
+        Cursor::VerticalText => CursorIcon::VerticalText,
+        Cursor::Alias => CursorIcon::Alias,
+        Cursor::Copy => CursorIcon::Copy,
+        Cursor::Move => CursorIcon::Move,
+        Cursor::NoDrop => CursorIcon::NoDrop,
+        Cursor::NotAllowed => CursorIcon::NotAllowed,
+        Cursor::Grab => CursorIcon::Grab,
+        Cursor::Grabbing => CursorIcon::Grabbing,
+        Cursor::EResize => CursorIcon::EResize,
+        Cursor::NResize => CursorIcon::NResize,
+        Cursor::NeResize => CursorIcon::NeResize,
+        Cursor::NwResize => CursorIcon::NwResize,
+        Cursor::SResize => CursorIcon::SResize,
+        Cursor::SeResize => CursorIcon::SeResize,
+        Cursor::SwResize => CursorIcon::SwResize,
+        Cursor::WResize => CursorIcon::WResize,
+        Cursor::EwResize => CursorIcon::EwResize,
+        Cursor::NsResize => CursorIcon::NsResize,
+        Cursor::NeswResize => CursorIcon::NeswResize,
+        Cursor::NwseResize => CursorIcon::NwseResize,
+        Cursor::ColResize => CursorIcon::ColResize,
+        Cursor::RowResize => CursorIcon::RowResize,
+        Cursor::AllScroll => CursorIcon::AllScroll,
+        Cursor::ZoomIn => CursorIcon::ZoomIn,
+        Cursor::ZoomOut => CursorIcon::ZoomOut,
+    })
+}
+
+/// The cursor over the page: the `cursor` of the element under the mouse, else a hand over a link, else the arrow.
+pub fn page_cursor(cursor: Cursor, over_link: bool) -> CursorIcon {
+    match cursor_icon(cursor) {
+        Some(icon) => icon,
+        None if over_link => CursorIcon::Pointer,
+        None => CursorIcon::Default,
+    }
 }
 
 /// The mouse position (device px, window) as a point of the page in CSS px: below the bar, plus the scroll.
@@ -108,8 +155,59 @@ mod tests {
         assert_eq!(bar_cursor(BarPart::Forward, true, false), CursorIcon::Default);
         assert_eq!(bar_cursor(BarPart::Field, false, false), CursorIcon::Text);
         assert_eq!(bar_cursor(BarPart::None, true, true), CursorIcon::Default);
-        assert_eq!(page_cursor(true), CursorIcon::Pointer);
-        assert_eq!(page_cursor(false), CursorIcon::Default);
+        assert_eq!(page_cursor(Cursor::Auto, true), CursorIcon::Pointer);
+        assert_eq!(page_cursor(Cursor::Auto, false), CursorIcon::Default);
+    }
+
+    #[test]
+    fn the_page_cursor_lists_every_keyword() {
+        // `auto` leaves the choice to the page; `none` cannot hide the mouse, it becomes the arrow.
+        assert_eq!(cursor_icon(Cursor::Auto), None);
+        assert_eq!(cursor_icon(Cursor::None), Some(CursorIcon::Default));
+        for c in [
+            Cursor::Default,
+            Cursor::ContextMenu,
+            Cursor::Help,
+            Cursor::Pointer,
+            Cursor::Progress,
+            Cursor::Wait,
+            Cursor::Cell,
+            Cursor::Crosshair,
+            Cursor::Text,
+            Cursor::VerticalText,
+            Cursor::Alias,
+            Cursor::Copy,
+            Cursor::Move,
+            Cursor::NoDrop,
+            Cursor::NotAllowed,
+            Cursor::Grab,
+            Cursor::Grabbing,
+            Cursor::EResize,
+            Cursor::NResize,
+            Cursor::NeResize,
+            Cursor::NwResize,
+            Cursor::SResize,
+            Cursor::SeResize,
+            Cursor::SwResize,
+            Cursor::WResize,
+            Cursor::EwResize,
+            Cursor::NsResize,
+            Cursor::NeswResize,
+            Cursor::NwseResize,
+            Cursor::ColResize,
+            Cursor::RowResize,
+            Cursor::AllScroll,
+            Cursor::ZoomIn,
+            Cursor::ZoomOut,
+        ] {
+            assert!(cursor_icon(c).is_some(), "{c:?}");
+        }
+        // The element's own `cursor` wins over the hand for a link.
+        assert_eq!(page_cursor(Cursor::Text, true), CursorIcon::Text);
+        assert_eq!(page_cursor(Cursor::NotAllowed, false), CursorIcon::NotAllowed);
+        assert_eq!(page_cursor(Cursor::Grab, false), CursorIcon::Grab);
+        assert_eq!(page_cursor(Cursor::ColResize, false), CursorIcon::ColResize);
+        assert_eq!(page_cursor(Cursor::ZoomIn, false), CursorIcon::ZoomIn);
     }
 
     #[test]

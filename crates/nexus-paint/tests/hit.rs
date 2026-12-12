@@ -81,6 +81,20 @@ fn hidden_boxes_are_not_hit() {
 }
 
 #[test]
+fn pointer_events_none_falls_through() {
+    // The link ignores the mouse: the point counts for the box below it.
+    let html = "<div id=o style=\"height:40px\"><a id=l href=#x style=\"pointer-events:none\">ab</a></div>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("o"));
+    // A child that sets `pointer-events:auto` again is hit.
+    let html = "<div id=o style=\"pointer-events:none;height:40px\"><a id=l href=#x style=\"pointer-events:auto\">ab</a></div>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("l"));
+    // The property is inherited: plain text in such a box is not hit either, the box itself is (its own value is
+    // `auto` there, so it stays).
+    let html = "<div id=o style=\"height:40px\"><p id=p style=\"margin:0;pointer-events:none\">ab</p></div>";
+    assert_eq!(hit(html, 5.0, 5.0).as_deref(), Some("o"));
+}
+
+#[test]
 fn points_outside_hit_nothing() {
     let html = "<div style=\"height:20px\">x</div>";
     assert_eq!(hit(html, -5.0, -5.0), None);

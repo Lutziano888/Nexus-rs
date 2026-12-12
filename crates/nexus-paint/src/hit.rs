@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use nexus_css::Visibility;
+use nexus_css::{PointerEvents, Visibility};
 use nexus_dom::NodeId;
 use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
 
@@ -141,7 +141,7 @@ impl Hit<'_> {
         waiting.reverse();
         // The box itself first.
         let b = self.tree.get(id);
-        if b.style.inherited.visibility == Visibility::Visible && self.contains(b.geo.border_box()) && self.outside == 0 {
+        if self.hits(&b.style, b.geo.border_box()) {
             self.found = elem;
         }
         self.contexts.push(HitContext { id, elem, waiting });
@@ -203,7 +203,7 @@ impl Hit<'_> {
 
     fn backgrounds(&mut self, id: BoxId, elem: Elem) {
         let b = self.tree.get(id);
-        if b.style.inherited.visibility == Visibility::Visible && self.contains(b.geo.border_box()) && self.outside == 0 {
+        if self.hits(&b.style, b.geo.border_box()) {
             self.found = elem;
         }
         self.backgrounds_inner(id, elem);
@@ -265,17 +265,17 @@ impl Hit<'_> {
             match f.kind {
                 FragKind::Box { ib, .. } => {
                     let style = tree.inline_boxes.get(ib as usize).map(|b| &b.style);
-                    let visible = style.is_some_and(|s| s.inherited.visibility == Visibility::Visible);
-                    if visible && self.contains(rect) && self.outside == 0 {
+                    let visible = style.is_some_and(|s| self.hits(s, rect));
+                    if visible {
                         self.found = self.inline_elem(Some(ib), elem);
                     }
                 }
                 FragKind::Text { item, .. } => {
                     let visible = match content.items.get(item as usize).map(|i| &i.kind) {
-                        Some(ItemKind::Text { style, .. }) => style.inherited.visibility == Visibility::Visible,
+                        Some(ItemKind::Text { style, .. }) => self.hits(style, rect),
                         _ => false,
                     };
-                    if visible && self.contains(rect) && self.outside == 0 {
+                    if visible {
                         let ib = self.item_box(ifc, item);
                         self.found = self.inline_elem(ib, elem);
                     }
@@ -314,6 +314,16 @@ impl Hit<'_> {
     /// The point is in `r` (left and top edges included). NaN never is.
     fn contains(&self, r: Rect) -> bool {
         self.x >= r.x && self.x < r.x + r.width && self.y >= r.y && self.y < r.y + r.height
+    }
+
+    /// A box (or a part of one) with `style` at `r` is hit here: visible, `pointer-events` not `none`, and the
+    /// point is in `r` and inside every open clip. A child that sets `pointer-events: auto` again is hit though
+    /// its parent is `none`: the walk does not stop at such a parent.
+    fn hits(&self, style: &nexus_css::ComputedStyle, r: Rect) -> bool {
+        style.inherited.visibility == Visibility::Visible
+            && style.inherited.pointer_events != PointerEvents::None
+            && self.outside == 0
+            && self.contains(r)
     }
 
     /// The element of box `id` in a box with element `outer`.

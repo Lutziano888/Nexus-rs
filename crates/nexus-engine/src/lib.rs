@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use nexus_css::{
-    compute_styles, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Device, Origin, StyleMap,
+    compute_styles, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, Origin, StyleMap,
     Stylesheet,
 };
 use nexus_dom::{parse_html_bytes, Document};
@@ -270,6 +270,12 @@ impl Page {
     /// The element at (`x`, `y`) like [`Page::link_at_scrolled`].
     pub fn element_at_scrolled(&self, x: f32, y: f32, scroll: f32, view_h: f32) -> Option<NodeId> {
         hit_test_scrolled(self.boxes.as_ref()?, x, y, scroll, view_h)
+    }
+
+    /// The computed `cursor` of `node` (inherited from its ancestors); [`Cursor::Auto`] for a node without a
+    /// style or on a page not styled yet. The window asks this for the element under the mouse.
+    pub fn cursor_of(&self, node: NodeId) -> Cursor {
+        self.styles.get(node).map_or(Cursor::Auto, |s| s.inherited.cursor)
     }
 
     /// Adapts the page to a new window size. A different width or scale factor recomputes the styles (`@media`,

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nexus_css::Device;
+use nexus_css::{Cursor, Device};
 use nexus_engine::{error_page, interpret_input, load_target, Action, LoadError, Loaded, Page, Scroll, Session};
 use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Scripting, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
@@ -767,6 +767,12 @@ impl App {
         self.shown.as_ref()?.js.as_ref()?.next_timer_due()
     }
 
+    /// The `cursor` of the element under the mouse on the shown page; `auto` without one.
+    fn cursor_under_mouse(&self) -> Cursor {
+        let Some((node, ..)) = self.element_under_mouse() else { return Cursor::Auto };
+        self.shown.as_ref().map_or(Cursor::Auto, |s| s.page.cursor_of(node))
+    }
+
     /// Sets the mouse cursor icon for the mouse position; the window is only touched when the icon changes. While a
     /// load is pending the page still shown answers.
     fn update_cursor(&mut self) {
@@ -777,7 +783,7 @@ impl App {
             let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width);
             bar_cursor(part, self.session.can_back(), self.session.can_forward())
         } else {
-            page_cursor(self.link_under_mouse().is_some() || self.clickable_under_mouse())
+            page_cursor(self.cursor_under_mouse(), self.link_under_mouse().is_some() || self.clickable_under_mouse())
         };
         if icon != self.icon {
             self.icon = icon;
