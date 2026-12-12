@@ -1,8 +1,35 @@
+use nexus_css::Device;
 use nexus_dom::{parse_html, Document, NodeId};
-use nexus_engine::{control_value, edit, is_text_control, Edit, Move};
+use nexus_engine::{control_value, edit, is_text_control, Edit, Move, NoLoader, Page, Url};
+
+fn test_fonts() -> nexus_text::Fonts {
+    nexus_text::Fonts::from_static(
+        &[nexus_text::testfont::test(), nexus_text::testfont::test_bold(), nexus_text::testfont::fallback()],
+        "Test",
+    )
+}
 
 fn id(doc: &Document, name: &str) -> NodeId {
     doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some(name)).expect("element with id")
+}
+
+#[test]
+fn a_click_past_the_text_puts_the_caret_after_the_last_character() {
+    let base = Url::parse("https://x.test/").unwrap();
+    let html = "<body style=margin:0><input id=t value=nexus>";
+    let mut page = Page::load(html.as_bytes(), None, Some(&base), &NoLoader, &Device::DESKTOP);
+    let mut fonts = test_fonts();
+    page.layout(&mut fonts);
+    let t = id(&page.doc, "t");
+    let content = {
+        let tree = page.boxes.as_ref().expect("laid out");
+        tree.get(tree.box_of(t).expect("field box")).geo.content_box()
+    };
+    // Beside the end of "nexus" (5 × 16 px) but inside the field: the caret goes after the last character.
+    let x = content.x + 5.0 * 16.0 + 20.0;
+    assert_eq!(page.caret_at(t, x, content.y + 3.0, &mut fonts), 5);
+    // Before the text the caret stays at its start.
+    assert_eq!(page.caret_at(t, content.x, content.y + 3.0, &mut fonts), 0);
 }
 
 #[test]

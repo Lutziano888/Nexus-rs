@@ -249,5 +249,10 @@ pub fn caret_at(doc: &Document, tree: Option<&BoxTree>, node: NodeId, x: f32, y:
             break;
         }
     }
+    // A click past the last character puts the caret after it, so the last character can be selected too.
+    let line = shown(doc, node, &value[start..end]);
+    if nexus_layout::text_width(fonts, style, &line) <= local {
+        at = end;
+    }
     at
 }
