@@ -443,6 +443,8 @@ macro_rules! longhands {
                     _ => name,
                 };
                 let name = if name.eq_ignore_ascii_case("-webkit-appearance") { "appearance" } else { name };
+                // `-webkit-line-clamp` is an alias of `line-clamp`.
+                let name = if name.eq_ignore_ascii_case("-webkit-line-clamp") { "line-clamp" } else { name };
                 Self::ALL.iter().copied().find(|id| id.name().eq_ignore_ascii_case(name))
             }
 
@@ -592,6 +594,7 @@ longhands! {
     VerticalAlign: "vertical-align", VerticalAlign, inherited = false, parse_vertical_align;
     TextDecorationLine: "text-decoration-line", u8, inherited = false, parse_text_decoration_line;
     Quotes: "quotes", Quotes, inherited = true, parse_quotes;
+    LineClamp: "line-clamp", u16, inherited = false, parse_line_clamp;
     Content: "content", Content, inherited = false, parse_content;
     Transform: "transform", Vec<[LengthPercentage; 2]>, inherited = false, parse_transform;
 }
@@ -1455,6 +1458,17 @@ fn parse_text_decoration_line<'i>(input: &mut Parser<'i>) -> Result<u8, PErr> {
         any = true;
     }
     if any { Ok(bits) } else { Err(err(input)) }
+}
+
+fn parse_line_clamp<'i>(input: &mut Parser<'i>) -> Result<u16, PErr> {
+    if try_ident(input, "none") {
+        return Ok(0);
+    }
+    let n = input.expect_integer()?;
+    if n < 1 {
+        return Err(err(input));
+    }
+    Ok(n.min(1000) as u16)
 }
 
 fn parse_quotes<'i>(input: &mut Parser<'i>) -> Result<Quotes, PErr> {

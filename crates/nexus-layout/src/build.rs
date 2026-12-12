@@ -502,9 +502,9 @@ impl<'a> Builder<'a, '_> {
         let mut content = ifc.finish(self.fonts, &mut self.cache, strut)?;
         let owner_style = &self.tree.get(owner).style;
         let r = &owner_style.reset;
-        if r.text_overflow == nexus_css::TextOverflow::Ellipsis
+        if r.line_clamp > 0 || (r.text_overflow == nexus_css::TextOverflow::Ellipsis
             && r.overflow_x != nexus_css::Overflow::Visible
-            && inherited.white_space == WhiteSpace::Nowrap
+            && inherited.white_space == WhiteSpace::Nowrap)
         {
             let (group, _) = self.cache.get(self.fonts, &inherited);
             let shape = nexus_text::ShapeStyle {

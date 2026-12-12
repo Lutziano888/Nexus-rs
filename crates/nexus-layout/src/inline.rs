@@ -88,10 +88,17 @@ impl Layouter<'_> {
         let Live { b, floats, .. } = live;
         let Builder { lines, frags, placed, y, .. } = b;
 
+        let clamp = self.tree.get(container).style.reset.line_clamp as usize;
         let content = &mut self.tree.inlines[i];
         content.lines = lines;
         content.frags = frags;
         ellipsize(content, avail_w);
+        let mut y = y;
+        if clamp > 0 {
+            if let Some(bottom) = clamp_lines(content, avail_w, clamp) {
+                y = bottom;
+            }
+        }
         for (id, x, top) in placed.into_iter().chain(floats) {
             let g = &mut self.tree.get_mut(id).geo;
             g.x = x;
@@ -232,16 +239,35 @@ impl LineSource for Live<'_, '_> {
 
 /// Cuts the only line of `content` to `avail` px and ends it with the ellipsis if it is wider (`text-overflow`).
 fn ellipsize(content: &mut InlineContent, avail: f32) {
-    let Some(e) = content.ellipsis.clone() else { return };
-    let [line] = &content.lines[..] else { return };
-    let line = line.clone();
-    if line.x + line.width <= avail + 0.01 {
-        return;
+    if content.lines.len() == 1 {
+        ellipsize_line(content, 0, avail, false);
+    }
+}
+
+/// Keeps the first `count` lines of `content` and ends the last one with the ellipsis (`line-clamp`).
+/// Returns the bottom of the last kept line.
+fn clamp_lines(content: &mut InlineContent, avail: f32, count: usize) -> Option<f32> {
+    if count == 0 || content.lines.len() <= count {
+        return None;
+    }
+    content.lines.truncate(count);
+    ellipsize_line(content, count - 1, avail, true);
+    let line = &content.lines[count - 1];
+    Some(line.y + line.height)
+}
+
+/// Cuts line `index` to `avail` px and ends it with the ellipsis; with `always`, also when the line fits.
+fn ellipsize_line(content: &mut InlineContent, index: usize, avail: f32, always: bool) -> bool {
+    let Some(e) = content.ellipsis.clone() else { return false };
+    let line = content.lines[index].clone();
+    if !always && line.x + line.width <= avail + 0.01 {
+        return false;
     }
     let limit = (avail - e.width).max(0.0);
-    let mut kept: Vec<Fragment> = Vec::new();
+    let start = line.frags.start as usize;
+    let mut kept: Vec<Fragment> = content.frags[..start].to_vec();
     let mut end_x = line.x;
-    for f in &content.frags[line.frags.start as usize..line.frags.end as usize] {
+    for f in &content.frags[start..line.frags.end as usize] {
         if f.x >= limit {
             break;
         }
@@ -298,9 +324,10 @@ fn ellipsize(content: &mut InlineContent, avail: f32) {
         width: e.width,
         height: e.metrics.ascent + e.metrics.descent,
     });
-    content.lines[0].frags = 0..kept.len() as u32;
-    content.lines[0].width = end_x - line.x + e.width;
+    content.lines[index].frags = start as u32..kept.len() as u32;
+    content.lines[index].width = end_x - line.x + e.width;
     content.frags = kept;
+    true
 }
 
 /// Whether text with this `white-space` may wrap after a character.

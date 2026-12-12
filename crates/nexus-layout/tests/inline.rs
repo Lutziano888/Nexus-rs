@@ -87,6 +87,20 @@ fn overflow_wrap_break_word_only_breaks_words_that_do_not_fit() {
 }
 
 #[test]
+fn line_clamp_keeps_n_lines() {
+    let l = lay("<div id=a style=\"width:50px;line-clamp:2\">aaaaaaaaaa bbb ccc</div>");
+    assert_eq!(line_boxes(&l, "a").len(), 2);
+    assert_eq!(rect(&l, "a").3, 20.0);
+    // Without it the block keeps all three lines.
+    let l = lay("<div id=a style=\"width:50px\">aaaaaaaaaa bbb ccc</div>");
+    assert_eq!(line_boxes(&l, "a").len(), 3);
+    // `-webkit-line-clamp` is the same property.
+    let l = lay("<div id=a style=\"width:50px;-webkit-line-clamp:1\">aaaaaaaaaa bbb</div>");
+    assert_eq!(line_boxes(&l, "a").len(), 1);
+    assert_eq!(rect(&l, "a").3, 10.0);
+}
+
+#[test]
 fn br_lines() {
     let l = lay("<div id=a>a<br><br>b</div><div id=b><br></div><div id=c>a<br> b</div><div id=d>a<br></div>");
     assert_eq!(line_texts(&l, "a").len(), 3);

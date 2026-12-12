@@ -243,6 +243,8 @@ pub struct ResetStyle {
     pub opacity: F32,
     pub vertical_align: VerticalAlignC,
     pub text_decoration_line: u8,
+    /// `line-clamp`: 0 = none, else the number of lines the block shows.
+    pub line_clamp: u16,
     pub content: ContentC,
     /// `transform: translate…` as (x, y); other transforms are not applied.
     pub translate: [LP; 2],
@@ -346,6 +348,7 @@ impl ResetStyle {
             border_color: [Color::CurrentColor; 4],
             border_radius: [LP::ZERO; 4],
             background_color: Rgba::TRANSPARENT,
+            line_clamp: 0,
             appearance: Appearance::Auto,
             background_image: empty_list(),
             background_gradient: empty_list(),

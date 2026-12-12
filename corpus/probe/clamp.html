@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M14: line-clamp</title>
+<style>
+body { margin: 24px; font: 16px/1.5 Georgia, "DejaVu Serif", serif; }
+h1 { font-size: 20px; }
+.cards { display: flex; gap: 14px; }
+.card { width: 180px; border: 1px solid #bbb; border-radius: 6px; padding: 10px; background: #fafafa; }
+.card h2 { font-size: 15px; margin: 0 0 6px; }
+.card p { margin: 0; line-clamp: 3; }
+</style>
+</head>
+<body>
+<h1>M14: line-clamp</h1>
+<p>Drei Karten, Text je auf drei Zeilen gekürzt:</p>
+<div class="cards">
+<div class="card"><h2>Kurz</h2><p>Ein kurzer Text.</p></div>
+<div class="card"><h2>Lang</h2><p>Dieser Text ist deutlich länger als drei Zeilen und muss daher nach der dritten Zeile mit einem Auslassungszeichen enden.</p></div>
+<div class="card"><h2>Sehr lang</h2><p>Noch mehr Text, damit die Kürzung an der richtigen Stelle sichtbar wird und der Rest verschwindet.</p></div>
+</div>
+<p style="margin-top:18px">Ohne Kürzung läuft der Text weiter:</p>
+<div class="card" style="width:260px"><p style="line-clamp:none">Dieser Text ist deutlich länger als drei Zeilen und läuft hier ohne Kürzung weiter, bis er von selbst endet.</p></div>
+</body>
+</html>
