@@ -1,12 +1,12 @@
 //! Text in the display list: one text item per shaped run a fragment touches, and the text decorations that apply
 //! to it, which come from the element that declares them and go to its descendants in flow.
 
-use nexus_css::{text_decoration, ComputedStyle, Rgba, Visibility};
+use nexus_css::{text_decoration, ComputedStyle, DecoThicknessC, Rgba, TextDecorationStyle, UnderlineOffsetC, Visibility};
 use nexus_layout::{BoxTree, Children, FragKind, Fragment, InlineContent, ItemKind, LayoutBox, Level, Rect, Source};
 use nexus_text::{Glyph, MAX_FONT_SIZE};
 
 use crate::build::fade;
-use crate::list::{clamp_len, Deco, DisplayList, Item, PlacedGlyph};
+use crate::list::{clamp_len, Deco, DecoStyle, DisplayList, Item, PlacedGlyph};
 
 /// At most this many decoration lines on one chain; lines declared further in are left out. Nested elements with
 /// many different colors would otherwise give every fragment hundreds of lines.
@@ -15,10 +15,19 @@ const MAX_LINES: u16 = 16;
 /// A chain of decoration lines: the index of its innermost line in [`Decorations`], `None` without lines.
 pub(crate) type Chain = Option<u32>;
 
+/// A decoration line: kind, style, thickness and offset for an underline or overline, and its color.
+#[derive(Clone, Copy, PartialEq)]
+struct DecoLine {
+    kind: Deco,
+    style: DecoStyle,
+    thickness: f32,
+    offset: f32,
+    color: Rgba,
+}
+
 /// A decoration line and the lines declared further out.
 struct Line {
-    kind: Deco,
-    color: Rgba,
+    line: DecoLine,
     outer: Chain,
     /// Number of lines on the chain up to this one.
     len: u16,
@@ -41,13 +50,30 @@ impl Decorations {
             return chain;
         }
         let color = style.reset.text_decoration_color.resolve(style.inherited.color);
+        let fs = style.inherited.font_size.0;
+        let thickness = match style.reset.text_decoration_thickness {
+            DecoThicknessC::Auto => (fs / 10.0).max(1.0),
+            DecoThicknessC::FromFont => (fs / 14.0).max(1.0),
+            DecoThicknessC::Lp(l) => (l.px.0 + l.pct.0 / 100.0 * fs).max(1.0),
+        };
+        let offset = match style.reset.text_underline_offset {
+            UnderlineOffsetC::Auto => 0.0,
+            UnderlineOffsetC::Lp(l) => l.px.0 + l.pct.0 / 100.0 * fs,
+        };
+        let style_kind = match style.reset.text_decoration_style {
+            TextDecorationStyle::Solid => DecoStyle::Solid,
+            TextDecorationStyle::Double => DecoStyle::Double,
+            TextDecorationStyle::Dotted => DecoStyle::Dotted,
+            TextDecorationStyle::Dashed => DecoStyle::Dashed,
+            TextDecorationStyle::Wavy => DecoStyle::Wavy,
+        };
         let kinds = [
             (text_decoration::UNDERLINE, Deco::Underline),
             (text_decoration::OVERLINE, Deco::Overline),
             (text_decoration::LINE_THROUGH, Deco::LineThrough),
         ];
         for (bit, kind) in kinds {
-            if bits & bit == 0 || self.iter(chain).any(|l| l.kind == kind && l.color == color) {
+            if bits & bit == 0 || self.iter(chain).any(|l| l.line.kind == kind && l.line.color == color) {
                 continue;
             }
             let len = chain.and_then(|i| self.lines.get(i as usize)).map_or(0, |l| l.len);
@@ -55,7 +81,8 @@ impl Decorations {
             if len >= MAX_LINES {
                 break;
             }
-            self.lines.push(Line { kind, color, outer: chain, len: len + 1 });
+            let line = DecoLine { kind, style: style_kind, thickness, offset, color };
+            self.lines.push(Line { line, outer: chain, len: len + 1 });
             chain = Some(index);
         }
         chain
@@ -154,7 +181,7 @@ pub(crate) fn block_inlines(tree: &BoxTree) -> Vec<Option<u32>> {
 pub(crate) struct TextPainter {
     pub(crate) decos: Decorations,
     glyphs: Vec<PlacedGlyph>,
-    lines: Vec<(Deco, Rgba)>,
+    lines: Vec<DecoLine>,
 }
 
 impl TextPainter {
@@ -182,13 +209,24 @@ impl TextPainter {
             return bottom;
         }
         let (baseline, ascent) = (clamp_len(top + metrics.ascent), metrics.ascent);
-        let deco = |kind, color| Item::Decoration { kind, x, width: f.width, baseline, ascent, font_size: size, color };
+        let deco = |d: &DecoLine| Item::Decoration {
+            kind: d.kind,
+            style: d.style,
+            x,
+            width: f.width,
+            baseline,
+            ascent,
+            font_size: size,
+            thickness: d.thickness,
+            offset: d.offset,
+            color: fade(d.color, alpha),
+        };
         self.collect(chains);
-        for &(kind, color) in self.lines.iter().filter(|l| l.0 != Deco::LineThrough) {
+        for d in self.lines.iter().filter(|d| d.kind != Deco::LineThrough) {
             let n = list.items.len();
-            list.push(deco(kind, fade(color, alpha)));
-            if kind == Deco::Underline && list.items.len() > n {
-                bottom = bottom.max(underline_bottom(baseline, size));
+            list.push(deco(d));
+            if d.kind == Deco::Underline && list.items.len() > n {
+                bottom = bottom.max(clamp_len(baseline + d.offset + 2.0 * d.thickness + 1.0));
             }
         }
 
@@ -216,8 +254,8 @@ impl TextPainter {
             pen = clamp_len(pen + width);
         }
 
-        for &(kind, color) in self.lines.iter().filter(|l| l.0 == Deco::LineThrough) {
-            list.push(deco(kind, fade(color, alpha)));
+        for d in self.lines.iter().filter(|d| d.kind == Deco::LineThrough) {
+            list.push(deco(d));
         }
         bottom
     }
@@ -244,12 +282,12 @@ impl TextPainter {
         pen
     }
 
-    /// Sets `self.lines` to the lines of `chains`, each chain outermost first, every (line, color) once.
+    /// Sets `self.lines` to the lines of `chains`, each chain outermost first, every line once.
     fn collect(&mut self, chains: [Chain; 2]) {
         self.lines.clear();
         for chain in chains {
             let start = self.lines.len();
-            self.lines.extend(self.decos.iter(chain).map(|l| (l.kind, l.color)));
+            self.lines.extend(self.decos.iter(chain).map(|l| l.line));
             self.lines[start..].reverse();
         }
         let mut i = 0;
@@ -268,8 +306,3 @@ fn font_size(v: f32) -> f32 {
     if v.is_finite() && v > 0.0 { v.min(MAX_FONT_SIZE) } else { 0.0 }
 }
 
-/// The bottom of an underline at `baseline` for font size `fs`, in px at scale 1 (the rasterizer's rule).
-fn underline_bottom(baseline: f32, fs: f32) -> f32 {
-    let t = (fs as f64 / 10.0).max(1.0);
-    clamp_len((baseline as f64 + (t / 2.0).ceil().max(1.0) + t.floor().max(1.0)) as f32)
-}

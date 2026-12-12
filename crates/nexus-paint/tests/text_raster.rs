@@ -29,6 +29,33 @@ fn v(p: &Pixmap, x: u32, y: u32) -> u8 {
 }
 
 #[test]
+fn dotted_decoration_has_gaps() {
+    use nexus_paint::DecoStyle;
+    let list = |style| {
+        let mut l = DisplayList::new();
+        l.push(Item::Decoration {
+            kind: Deco::Underline,
+            style,
+            thickness: 4.0,
+            offset: 0.0,
+            x: 0.0,
+            width: 40.0,
+            baseline: 20.0,
+            ascent: 8.0,
+            font_size: 10.0,
+            color: BLACK,
+        });
+        l
+    };
+    let covered = |p: &Pixmap| (0..40).filter(|&x| px(p, x, 23) != WHITE_PX).count();
+    let p = draw(&list(DecoStyle::Dotted), 60, 40, 0, 1.0);
+    let dotted = covered(&p);
+    let p = draw(&list(DecoStyle::Solid), 60, 40, 0, 1.0);
+    let solid = covered(&p);
+    assert!(dotted < solid / 2, "dotted {dotted}, solid {solid}");
+}
+
+#[test]
 fn glyphs_land_on_their_boxes() {
     let p = draw(&text_list(10.0, BLACK), 60, 30, 0, 1.0);
     for (x, y) in [(11, 13), (18, 19), (21, 15)] {
@@ -67,7 +94,19 @@ fn text_color_alpha_blends() {
 
 fn deco(kind: Deco, baseline: f32, ascent: f32, font_size: f32) -> DisplayList {
     let mut l = DisplayList::new();
-    l.push(Item::Decoration { kind, x: 0.0, width: 30.0, baseline, ascent, font_size, color: BLACK });
+    let d = Item::Decoration {
+        kind,
+        style: nexus_paint::DecoStyle::Solid,
+        thickness: (font_size / 10.0).max(1.0),
+        offset: 0.0,
+        x: 0.0,
+        width: 30.0,
+        baseline,
+        ascent,
+        font_size,
+        color: BLACK,
+    };
+    l.push(d);
     l
 }
 
@@ -189,7 +228,19 @@ fn sample() -> DisplayList {
     l.push_text(8.0, 90.0, f, 600.0, Rgba { r: 0, g: 0, b: 255, a: 128 }, &[glyph(66, 0.0)]);
     for (i, kind) in [Deco::Underline, Deco::Overline, Deco::LineThrough].into_iter().enumerate() {
         let y = 60.0 + i as f32 * 12.3;
-        l.push(Item::Decoration { kind, x: 3.3, width: 40.4, baseline: y, ascent: 8.0, font_size: 11.0, color: GREEN });
+        let d = Item::Decoration {
+            kind,
+            style: nexus_paint::DecoStyle::Solid,
+            thickness: 1.1,
+            offset: 0.0,
+            x: 3.3,
+            width: 40.4,
+            baseline: y,
+            ascent: 8.0,
+            font_size: 11.0,
+            color: GREEN,
+        };
+        l.push(d);
     }
     let g = l.push_opacity(0.4);
     l.push(fill(rect(20.0, 30.0, 60.0, 50.0), BLACK));
@@ -198,6 +249,9 @@ fn sample() -> DisplayList {
     l.push(fill(rect(50.5, 40.0, 40.0, 60.0), RED));
     l.push(Item::Decoration {
         kind: Deco::Underline,
+        style: nexus_paint::DecoStyle::Solid,
+        thickness: 1.0,
+        offset: 0.0,
         x: 30.0,
         width: 50.0,
         baseline: 95.0,

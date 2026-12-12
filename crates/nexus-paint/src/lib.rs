@@ -16,5 +16,5 @@ pub use build::{build_display_list, build_display_list_with};
 pub use frame::{device_scroll, Frame, FrameStats};
 pub use hit::{element_top, hit_test, hit_test_scrolled};
 pub use image::{Bitmaps, ImageLookup, NoImages};
-pub use list::{Deco, DisplayList, Item, Overlay, PlacedGlyph, Radii};
+pub use list::{Deco, DecoStyle, DisplayList, Item, Overlay, PlacedGlyph, Radii};
 pub use raster::{render, render_with, snap, RenderStats};

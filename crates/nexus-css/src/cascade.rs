@@ -16,13 +16,14 @@ use crate::computed::{
 };
 use crate::declarations::{parse_declaration_block, DeclarationBlock};
 use crate::hints::presentational_hints;
-use crate::computed::{TrackBoundC, TrackEntryC, TrackSizeC};
+use crate::computed::{DecoThicknessC, TrackBoundC, TrackEntryC, TrackSizeC, UnderlineOffsetC};
 use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
     parse_property, AccentColor, Appearance, CaretColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
-    LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Quotes, Size, UnparsedValue, VerticalAlign,
+    LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Quotes, Size, TextDecorationThickness,
+    TextUnderlineOffset, UnparsedValue, VerticalAlign,
 };
 use crate::selectors::{matches_in, MatchContext, PseudoElement, RuleKey, Selector};
 use crate::stylesheet::{CssRule, Origin, Stylesheet};
@@ -1300,6 +1301,20 @@ fn set_value(
         }
         P::TextDecorationLine(v) => reset.text_decoration_line = *v,
         P::TextDecorationColor(v) => reset.text_decoration_color = *v,
+        P::TextDecorationStyle(v) => reset.text_decoration_style = *v,
+        P::TextDecorationThickness(v) => {
+            reset.text_decoration_thickness = match v {
+                TextDecorationThickness::Auto => DecoThicknessC::Auto,
+                TextDecorationThickness::FromFont => DecoThicknessC::FromFont,
+                TextDecorationThickness::Lp(l) => DecoThicknessC::Lp(lp(l)),
+            }
+        }
+        P::TextUnderlineOffset(v) => {
+            reset.text_underline_offset = match v {
+                TextUnderlineOffset::Auto => UnderlineOffsetC::Auto,
+                TextUnderlineOffset::Lp(l) => UnderlineOffsetC::Lp(lp(l)),
+            }
+        }
         P::Content(c) => reset.content = compute_content(c, doc, el, &parent.quotes),
         P::LineClamp(n) => reset.line_clamp = *n,
         P::Quotes(q) => match q {
@@ -1345,6 +1360,9 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::TableLayout => dr.table_layout = sr.table_layout,
         L::TextOverflow => dr.text_overflow = sr.text_overflow,
         L::TextDecorationColor => dr.text_decoration_color = sr.text_decoration_color,
+        L::TextDecorationStyle => dr.text_decoration_style = sr.text_decoration_style,
+        L::TextDecorationThickness => dr.text_decoration_thickness = sr.text_decoration_thickness,
+        L::TextUnderlineOffset => dr.text_underline_offset = sr.text_underline_offset,
         L::LineClamp => dr.line_clamp = sr.line_clamp,
         L::GridTemplateColumns => dr.grid_template_columns = sr.grid_template_columns.clone(),
         L::GridTemplateRows => dr.grid_template_rows = sr.grid_template_rows.clone(),

@@ -173,9 +173,10 @@ pub(crate) fn render_range(
                 r.text_shadow(&mut sf.target(), (*x, *y), *face, *size, color, placed, *blur, fonts, glyphs);
                 stats.items += 1;
             }
-            Item::Decoration { kind, x, width, baseline, ascent, font_size, color } if visible => {
+            Item::Decoration { kind, style, x, width, baseline, ascent, font_size, thickness, offset, color } if visible => {
                 let color = tint(sf.mul, *color);
-                r.decoration(&mut sf.target(), *kind, (*x, *width), (*baseline, *ascent, *font_size), color);
+                let m = (*baseline, *ascent, *font_size, *thickness, *offset);
+                r.decoration(&mut sf.target(), *kind, *style, (*x, *width), m, color);
                 stats.items += 1;
             }
             Item::Gradient { gradient, tile, repeat, clip, radii, alpha } if visible => {
@@ -1086,24 +1087,73 @@ impl Raster {
     /// fs = font size · scale, B = the snapped baseline, C = B − ascent · scale: thickness
     /// T = max(1, fs/10) painted floor(T) rows (at least 1) thick; an underline starts at
     /// B + max(1, ceil(T/2)), an overline at C − thickness, a line-through at round(C + 2A/3 − T/2).
-    fn decoration(&mut self, pm: &mut PixmapMut<'_>, kind: Deco, (x, width): (f32, f32), m: (f32, f32, f32), c: Rgba) {
-        let (baseline, ascent, font_size) = m;
+    fn decoration(
+        &mut self,
+        pm: &mut PixmapMut<'_>,
+        kind: Deco,
+        style: crate::list::DecoStyle,
+        (x, width): (f32, f32),
+        m: (f32, f32, f32, f32, f32),
+        c: Rgba,
+    ) {
+        use crate::list::DecoStyle;
+        let (baseline, ascent, _font_size, thickness, offset) = m;
         let s = self.scale as f64;
-        let fs = font_size as f64 * s;
         let a = ascent as f64 * s;
         let b = snap(baseline, self.scale) as f64;
-        let t = (fs / 10.0).max(1.0);
-        let thick = t.floor().max(1.0);
+        let t = (thickness.max(1.0) as f64 * s).max(1.0);
+        let o = offset as f64 * s;
         let cc = b - a;
+        let thick = t.floor().max(1.0);
         let start = match kind {
-            Deco::Underline => b + (t / 2.0).ceil().max(1.0),
-            Deco::Overline => (cc - thick + 0.5).floor(),
+            Deco::Underline => b + (t / 2.0).ceil().max(1.0) + o.round(),
+            Deco::Overline => (cc - thick + 0.5).floor() - o.round(),
             Deco::LineThrough => (cc + 2.0 * a / 3.0 - t / 2.0 + 0.5).floor(),
         };
         let (x0, x1) = (snap(x, self.scale) as i64, snap(clamp_len(x + clamp_len(width)), self.scale) as i64);
-        let y0 = int(start) - self.top as i64;
-        let y1 = y0.saturating_add(int(thick));
-        fill_irect(pm, [x0, y0, x1, y1], c);
+        let top = self.top as i64;
+        let bar = |pm: &mut PixmapMut<'_>, y0: f64, h: f64, xa: i64, xb: i64| {
+            if xb <= xa {
+                return;
+            }
+            let y = int(y0) - top;
+            let y1 = y.saturating_add(int(h.max(1.0)));
+            fill_irect(pm, [xa, y, xb, y1], c);
+        };
+        match style {
+            DecoStyle::Solid => bar(pm, start, thick, x0, x1),
+            DecoStyle::Double => {
+                let h = (t / 3.0).floor().max(1.0);
+                bar(pm, start, h, x0, x1);
+                bar(pm, start + 2.0 * h, h, x0, x1);
+            }
+            DecoStyle::Dotted => {
+                let step = (2.0 * t).max(2.0);
+                let mut xx = x0 as f64;
+                while xx < x1 as f64 {
+                    bar(pm, start, thick, xx as i64, (xx + t) as i64);
+                    xx += step;
+                }
+            }
+            DecoStyle::Dashed => {
+                let dash = (3.0 * t).max(1.0);
+                let step = dash + (2.0 * t).max(1.0);
+                let mut xx = x0 as f64;
+                while xx < x1 as f64 {
+                    bar(pm, start, thick, xx as i64, (xx + dash) as i64);
+                    xx += step;
+                }
+            }
+            DecoStyle::Wavy => {
+                let mut xx = x0;
+                while xx < x1 {
+                    let phase = (xx - x0) as f64 / (2.0 * t).max(1.0);
+                    let y = start + (phase * std::f64::consts::TAU).sin() * t;
+                    bar(pm, y, thick, xx, xx + 1);
+                    xx += 1;
+                }
+            }
+        }
     }
 
     /// The glyphs `placed` of a text item at (x, y) on the baseline. Masks are blended pixel by

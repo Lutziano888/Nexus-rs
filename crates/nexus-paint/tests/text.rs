@@ -95,6 +95,15 @@ fn decorations_and_order() {
 }
 
 #[test]
+fn decoration_style_thickness_and_offset() {
+    let d = lines("<div style=\"text-decoration:underline;text-decoration-style:dotted;text-decoration-thickness:3px;text-underline-offset:2px\">ab</div>");
+    assert!(has_line(&d, "underline 0,8 20 asc=8 fs=10 #000000ff style=dotted t=3 o=2"), "{d:#?}");
+    // Defaults keep the old line format.
+    let d = lines("<div style=\"text-decoration:underline\">ab</div>");
+    assert!(has_line(&d, "underline 0,8 20 asc=8 fs=10 #000000ff"), "{d:#?}");
+}
+
+#[test]
 fn text_decoration_color_sets_the_line_color() {
     let d = lines("<div style=\"text-decoration:underline;text-decoration-color:#00f\">ab</div>");
     assert!(has_line(&d, "underline 0,8 20 asc=8 fs=10 #0000ffff"), "{d:#?}");

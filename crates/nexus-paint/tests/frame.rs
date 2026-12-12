@@ -31,11 +31,14 @@ fn sample_list() -> DisplayList {
         l.push_text(10.0, y + 12.0, face, 13.3, BLACK, &[glyph(66, 0.0), glyph(67, 14.0)]);
         l.push(Item::Decoration {
             kind: nexus_paint::Deco::Underline,
+            style: nexus_paint::DecoStyle::Solid,
             x: 10.0,
             width: 30.0,
             baseline: y + 12.0,
             ascent: 10.0,
             font_size: 13.3,
+            thickness: 1.0,
+            offset: 0.0,
             color: BLACK,
         });
         // An opacity group with a rounded rect and a decoration whose ascent is above the font size.
@@ -43,11 +46,14 @@ fn sample_list() -> DisplayList {
         l.push(Item::Rect { rect: rect(150.0, y + 1.0, 30.5, 14.0), color: BLUE, radii: Radii([[5.0, 5.0]; 4]) });
         l.push(Item::Decoration {
             kind: nexus_paint::Deco::Overline,
+            style: nexus_paint::DecoStyle::Solid,
             x: 150.0,
             width: 30.0,
             baseline: y + 30.0,
             ascent: 35.0,
             font_size: 32.0,
+            thickness: 3.0,
+            offset: 0.0,
             color: RED,
         });
         l.pop_opacity(g);

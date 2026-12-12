@@ -7,10 +7,24 @@ use std::sync::Arc;
 
 use crate::properties::{
     BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
-    ListStyleType, ObjectFit, Overflow, OverflowWrap, Position, TextAlign, TextWrap, TextTransform, Visibility, WhiteSpace, WordBreak, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
+    ListStyleType, ObjectFit, Overflow, OverflowWrap, Position, TextAlign, TextDecorationStyle, TextWrap, TextTransform, Visibility,
+    WhiteSpace, WordBreak, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
     Cursor, PointerEvents, UserSelect, Appearance, ColorScheme,
 };
 use crate::values::{Color, Rgba, F32, LP};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DecoThicknessC {
+    Auto,
+    FromFont,
+    Lp(LP),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnderlineOffsetC {
+    Auto,
+    Lp(LP),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SizeC {
@@ -245,6 +259,9 @@ pub struct ResetStyle {
     pub vertical_align: VerticalAlignC,
     pub text_decoration_line: u8,
     pub text_decoration_color: Color,
+    pub text_decoration_style: TextDecorationStyle,
+    pub text_decoration_thickness: DecoThicknessC,
+    pub text_underline_offset: UnderlineOffsetC,
     /// `line-clamp`: 0 = none, else the number of lines the block shows.
     pub line_clamp: u16,
     pub content: ContentC,
@@ -353,6 +370,9 @@ impl ResetStyle {
             background_color: Rgba::TRANSPARENT,
             line_clamp: 0,
             text_decoration_color: Color::CurrentColor,
+            text_decoration_style: TextDecorationStyle::Solid,
+            text_decoration_thickness: DecoThicknessC::Auto,
+            text_underline_offset: UnderlineOffsetC::Auto,
             appearance: Appearance::Auto,
             background_image: empty_list(),
             background_gradient: empty_list(),

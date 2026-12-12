@@ -37,6 +37,28 @@ pub enum Deco {
     LineThrough,
 }
 
+/// The line style of a text decoration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecoStyle {
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    Wavy,
+}
+
+impl DecoStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DecoStyle::Solid => "solid",
+            DecoStyle::Double => "double",
+            DecoStyle::Dotted => "dotted",
+            DecoStyle::Dashed => "dashed",
+            DecoStyle::Wavy => "wavy",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     /// A filled border box, clipped to its radii.
@@ -58,7 +80,19 @@ pub enum Item {
     /// plain [`Item::Text`] items moved by the offset.
     TextShadow { x: f32, y: f32, face: FaceId, size: f32, color: Rgba, glyphs: Range<u32>, blur: f32 },
     /// A decoration line of a text run from x to x + width.
-    Decoration { kind: Deco, x: f32, width: f32, baseline: f32, ascent: f32, font_size: f32, color: Rgba },
+    Decoration {
+        kind: Deco,
+        style: DecoStyle,
+        x: f32,
+        width: f32,
+        baseline: f32,
+        ascent: f32,
+        font_size: f32,
+        /// Line thickness in px; `offset` moves an underline down and an overline up.
+        thickness: f32,
+        offset: f32,
+        color: Rgba,
+    },
     /// An image: tile `tile` (document px; its size is one copy of the image), repeated per `repeat` (x, y) over
     /// `clip`, painted only inside `clip` rounded by `radii`, with its alpha times `alpha` (the opacity of the
     /// inline boxes it belongs to; 1 for block boxes and `<img>`). With `mask` the image is only a mask: it
@@ -252,18 +286,20 @@ impl DisplayList {
                 let b = ltrb(x + x0 - reach, y + y0 - reach, x + x1 + reach, y + y1 + reach);
                 (Item::TextShadow { x, y, face, size, color, glyphs, blur }, clamp_rect(b))
             }
-            Item::Decoration { kind, x, width, baseline, ascent, font_size, color } => {
+            Item::Decoration { kind, style, x, width, baseline, ascent, font_size, thickness, offset, color } => {
                 let (x, width, baseline) = (clamp_len(x), clamp_len(width), clamp_len(baseline));
                 let (ascent, font_size) = (clamp_len(ascent), clamp_len(font_size).max(0.0));
+                let thickness = clamp_len(thickness).max(0.0);
+                let offset = clamp_len(offset);
                 if width <= 0.0 || color.a == 0 {
                     return;
                 }
-                // The overline starts at baseline - ascent - thickness, thickness <= max(1, font_size / 10):
-                // above `baseline - font_size` for an ascent above the font size. The underline ends
-                // below the baseline by at most font_size / 5 + 2.
-                let top = baseline - (font_size.max(ascent) + font_size / 10.0 + 2.0);
-                let b = clamp_rect(ltrb(x, top, x + width, baseline + font_size + 2.0));
-                (Item::Decoration { kind, x, width, baseline, ascent, font_size, color }, b)
+                // Room for the line, its thickness and its offset above and below the baseline.
+                let pad = thickness.max(1.0) * 2.0 + offset.abs() + 4.0;
+                let top = baseline - (font_size.max(ascent) + font_size / 10.0 + pad);
+                let b = clamp_rect(ltrb(x, top, x + width, baseline + font_size + pad));
+                let item = Item::Decoration { kind, style, x, width, baseline, ascent, font_size, thickness, offset, color };
+                (item, b)
             }
             Item::Image { key, tile, repeat, clip, radii, alpha, mask } => {
                 let (clip, tile) = (clamp_rect(clip), clamp_rect(tile));
@@ -468,14 +504,27 @@ impl DisplayList {
                 out.push(']');
                 Ok(())
             }
-            Item::Decoration { kind, x, width, baseline, ascent, font_size, color } => {
+            Item::Decoration { kind, style, x, width, baseline, ascent, font_size, thickness, offset, color } => {
                 let name = match kind {
                     Deco::Underline => "underline",
                     Deco::Overline => "overline",
                     Deco::LineThrough => "line-through",
                 };
                 let (x, b, w, a, fs) = (N(*x), N(*baseline), N(*width), N(*ascent), N(*font_size));
-                write!(out, "{name} {x},{b} {w} asc={a} fs={fs} {}", Hex(*color))
+                write!(out, "{name} {x},{b} {w} asc={a} fs={fs} {}", Hex(*color))?;
+                // Only what differs from the defaults, so the common line stays short.
+                let mut extra = String::new();
+                if *style != DecoStyle::Solid {
+                    extra.push_str(&format!(" style={}", style.as_str()));
+                }
+                if (*thickness - (*font_size / 10.0).max(1.0)).abs() > 0.5 {
+                    extra.push_str(&format!(" t={}", N(*thickness)));
+                }
+                if *offset != 0.0 {
+                    extra.push_str(&format!(" o={}", N(*offset)));
+                }
+                write!(out, "{extra}")?;
+                Ok(())
             }
             Item::Gradient { gradient, tile, repeat, clip, radii, alpha } => {
                 let kind = match gradient.kind {

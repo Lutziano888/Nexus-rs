@@ -156,7 +156,19 @@ fn decorations_stay_in_bounds() {
         for scale in [0.5f32, 1.0, 1.5, 2.0, 4.0] {
             for kind in kinds {
                 let mut l = DisplayList::new();
-                l.push(Item::Decoration { kind, x: 20.3, width: 40.0, baseline: 100.4, ascent, font_size: size, color: BLACK });
+                let deco = Item::Decoration {
+                    kind,
+                    style: nexus_paint::DecoStyle::Solid,
+                    thickness: (size / 10.0).max(1.0),
+                    offset: 0.0,
+                    x: 20.3,
+                    width: 40.0,
+                    baseline: 100.4,
+                    ascent,
+                    font_size: size,
+                    color: BLACK,
+                };
+                l.push(deco);
                 let (w, h) = (90.0 * scale, 160.0 * scale);
                 // The line may lie above the pixmap for a negative ascent; the check needs something painted.
                 if ascent < 0.0 && kind == Deco::Overline {
@@ -171,7 +183,18 @@ fn decorations_stay_in_bounds() {
 // The three probe scenarios of the review: an overline above `baseline - font_size`.
 
 fn overline(baseline: f32, ascent: f32, size: f32) -> Item {
-    Item::Decoration { kind: Deco::Overline, x: 0.0, width: 30.0, baseline, ascent, font_size: size, color: BLACK }
+    Item::Decoration {
+        kind: Deco::Overline,
+        style: nexus_paint::DecoStyle::Solid,
+        thickness: (size / 10.0).max(1.0),
+        offset: 0.0,
+        x: 0.0,
+        width: 30.0,
+        baseline,
+        ascent,
+        font_size: size,
+        color: BLACK,
+    }
 }
 
 fn rows_of(p: &Pixmap, x: u32) -> Vec<u32> {

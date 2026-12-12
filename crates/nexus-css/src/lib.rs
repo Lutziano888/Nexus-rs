@@ -16,7 +16,8 @@ mod values;
 pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
 pub use cascade::{compute_styles, compute_styles_with, StyleMap};
 pub use computed::{ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
-    bg_layer, BgSizeC, ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
+    bg_layer, BgSizeC, ComputedStyle, ContentC, CustomProps, DecoThicknessC, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle,
+    SizeC, UnderlineOffsetC, VerticalAlignC,
 };
 pub use declarations::{parse_declaration_block, Declaration, DeclarationBlock};
 pub use hints::parse_legacy_color;
@@ -24,7 +25,7 @@ pub use properties::{GRADIENT_MARK,
     text_decoration, BgPos, BgSize, BorderCollapse, BorderStyle, BoxSizing, Clear, Content, ContentItem, CssWideKeyword, Display, Float, FontFamily,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,
     ObjectFit, Overflow, Position, PropertyDeclaration, ShadowSpec, ShorthandId, Size, TextAlign, TextTransform, UnparsedValue, VerticalAlign,
-    GridAutoFlow, GridLine, RepeatCount, TrackBound, TrackEntry, TrackSize, AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent, OverflowWrap, TableLayout, TextOverflow, TextWrap, Visibility, WhiteSpace, WordBreak, ZIndex,
+    GridAutoFlow, GridLine, RepeatCount, TrackBound, TrackEntry, TrackSize, AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent, OverflowWrap, TableLayout, TextDecorationStyle, TextOverflow, TextWrap, Visibility, WhiteSpace, WordBreak, ZIndex,
     AccentColor, Appearance, AspectRatio, CaretColor, ColorScheme, Cursor, PointerEvents, UserSelect,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};

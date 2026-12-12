@@ -301,8 +301,9 @@ impl Builder<'_> {
             match item {
                 Item::Rect { rect, .. } | Item::Border { rect, .. } => add(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
                 Item::Image { clip, .. } | Item::Gradient { clip, .. } => add(clip.x, clip.y, clip.x + clip.width, clip.y + clip.height),
-                Item::Decoration { x, width, baseline, ascent, font_size, .. } => {
-                    add(*x, baseline - ascent.max(*font_size), x + width, baseline + font_size * 0.2 + 2.0)
+                Item::Decoration { x, width, baseline, ascent, font_size, thickness, offset, .. } => {
+                    let pad = thickness.max(0.0) * 2.0 + offset.abs() + 2.0;
+                    add(*x, baseline - ascent.max(*font_size) - pad, x + width, baseline + font_size * 0.2 + pad)
                 }
                 Item::Text { x, y, size, glyphs, .. } => {
                     let placed = list.glyphs.get(glyphs.start as usize..glyphs.end as usize).unwrap_or_default();

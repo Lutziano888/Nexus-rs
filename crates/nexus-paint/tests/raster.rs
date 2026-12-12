@@ -425,6 +425,9 @@ fn list_discards_and_bounds() {
     assert_eq!(l.glyphs.len(), 2);
     let deco = Item::Decoration {
         kind: Deco::Underline,
+        style: nexus_paint::DecoStyle::Solid,
+        thickness: 1.0,
+        offset: 0.0,
         x: 3.0,
         width: 20.0,
         baseline: 50.0,
@@ -433,7 +436,7 @@ fn list_discards_and_bounds() {
         color: BLACK,
     };
     l.push(deco);
-    assert_eq!(l.bounds[2], rect(3.0, 37.0, 20.0, 25.0));
+    assert_eq!(l.bounds[2], rect(3.0, 33.0, 20.0, 33.0));
 
     let outer = l.push_opacity(0.5);
     l.push(fill(rect(0.0, 200.0, 10.0, 10.0), BLACK));
@@ -480,6 +483,9 @@ fn dump_format() {
     l.push_text(0.0, 8.0, face, 10.0, BLACK, &glyphs);
     l.push(Item::Decoration {
         kind: Deco::Underline,
+        style: nexus_paint::DecoStyle::Solid,
+        thickness: 1.0,
+        offset: 0.0,
         x: 0.0,
         width: 20.0,
         baseline: 8.0,
@@ -489,6 +495,9 @@ fn dump_format() {
     });
     l.push(Item::Decoration {
         kind: Deco::LineThrough,
+        style: nexus_paint::DecoStyle::Solid,
+        thickness: 1.0,
+        offset: 0.0,
         x: 0.0,
         width: 20.0,
         baseline: 8.0,
@@ -498,6 +507,9 @@ fn dump_format() {
     });
     l.push(Item::Decoration {
         kind: Deco::Overline,
+        style: nexus_paint::DecoStyle::Solid,
+        thickness: 1.0,
+        offset: 0.0,
         x: 1.5,
         width: 20.0,
         baseline: 8.0,

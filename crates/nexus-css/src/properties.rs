@@ -59,6 +59,7 @@ keywords!(WhiteSpace {
 keywords!(WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all" });
 keywords!(OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" });
 keywords!(TextWrap { Wrap = "wrap", Nowrap = "nowrap", Balance = "balance", Pretty = "pretty" });
+keywords!(TextDecorationStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" });
 keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
 keywords!(Display {
@@ -303,6 +304,19 @@ pub enum VerticalAlign {
     Middle,
     Bottom,
     TextBottom,
+    Lp(LengthPercentage),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextDecorationThickness {
+    Auto,
+    FromFont,
+    Lp(LengthPercentage),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextUnderlineOffset {
+    Auto,
     Lp(LengthPercentage),
 }
 
@@ -596,6 +610,9 @@ longhands! {
     VerticalAlign: "vertical-align", VerticalAlign, inherited = false, parse_vertical_align;
     TextDecorationLine: "text-decoration-line", u8, inherited = false, parse_text_decoration_line;
     TextDecorationColor: "text-decoration-color", Color, inherited = false, parse_color;
+    TextDecorationStyle: "text-decoration-style", TextDecorationStyle, inherited = false, TextDecorationStyle::parse;
+    TextDecorationThickness: "text-decoration-thickness", TextDecorationThickness, inherited = false, parse_decoration_thickness;
+    TextUnderlineOffset: "text-underline-offset", TextUnderlineOffset, inherited = false, parse_underline_offset;
     Quotes: "quotes", Quotes, inherited = true, parse_quotes;
     LineClamp: "line-clamp", u16, inherited = false, parse_line_clamp;
     Content: "content", Content, inherited = false, parse_content;
@@ -1461,6 +1478,23 @@ fn parse_text_decoration_line<'i>(input: &mut Parser<'i>) -> Result<u8, PErr> {
         any = true;
     }
     if any { Ok(bits) } else { Err(err(input)) }
+}
+
+fn parse_decoration_thickness<'i>(input: &mut Parser<'i>) -> Result<TextDecorationThickness, PErr> {
+    if try_ident(input, "auto") {
+        return Ok(TextDecorationThickness::Auto);
+    }
+    if try_ident(input, "from-font") {
+        return Ok(TextDecorationThickness::FromFont);
+    }
+    Ok(TextDecorationThickness::Lp(parse_lp_nonneg(input)?))
+}
+
+fn parse_underline_offset<'i>(input: &mut Parser<'i>) -> Result<TextUnderlineOffset, PErr> {
+    if try_ident(input, "auto") {
+        return Ok(TextUnderlineOffset::Auto);
+    }
+    Ok(TextUnderlineOffset::Lp(parse_lp_any(input)?))
 }
 
 fn parse_line_clamp<'i>(input: &mut Parser<'i>) -> Result<u16, PErr> {
