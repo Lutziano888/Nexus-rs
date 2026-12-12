@@ -689,8 +689,9 @@ impl App {
         true
     }
 
-    /// Styles, layout and paint again after the document changed.
+    /// Styles, layout and paint again after the document changed or the caret moved.
     fn relayout_now(&mut self) {
+        self.take_pending_selection();
         let Some(s) = &mut self.shown else { return };
         s.page.restyle();
         s.page.layout(&mut self.fonts);
@@ -703,9 +704,31 @@ impl App {
         }
         s.scroll.set_extent(s.page.content_height(), self.device.height);
         s.frame = None;
+        self.sync_selection();
         self.request_images();
         self.request_redraw();
         self.update_cursor();
+    }
+
+    /// Applies a selection a script asked for (`setSelectionRange`, `select`, `selectionStart =`) to the caret.
+    fn take_pending_selection(&mut self) -> bool {
+        let Some(s) = &mut self.shown else { return false };
+        let Some((node, start, end)) = s.js.as_mut().and_then(Scripting::take_selection) else { return false };
+        let Some(value) = control_value(&s.page.doc, node) else { return false };
+        let (start, end) = (start.min(value.len()), end.min(value.len()));
+        s.page.caret = Some(Caret { node, anchor: start, head: end });
+        true
+    }
+
+    /// Tells the page's scripts where the caret and the selection of the focused field are.
+    fn sync_selection(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        let caret = s.page.caret;
+        let Some(js) = &mut s.js else { return };
+        match caret {
+            Some(c) => js.set_selection(Some(c.node), c.anchor, c.head),
+            None => js.set_selection(None, 0, 0),
+        }
     }
 
     /// Whether a click at the mouse position does something (see [`nexus_engine::is_clickable`], or a script
@@ -727,9 +750,11 @@ impl App {
         false
     }
 
-    /// After a script ran: when it changed the document, styles, layout and paint are made again.
+    /// After a script ran: when it changed the document, styles, layout and paint are made again; a selection the
+    /// script asked for goes to the caret.
     fn after_script(&mut self) {
         self.pump_net();
+        let selected = self.take_pending_selection();
         let Some(s) = &mut self.shown else { return };
         let dirty = s.js.as_mut().is_some_and(Scripting::take_dirty);
         if !dirty {
@@ -739,6 +764,13 @@ impl App {
                     j.set_styles(s.page.style_snapshot());
                 }
             }
+            if !selected {
+                return;
+            }
+            s.page.layout(&mut self.fonts);
+            s.page.paint(&self.fonts);
+            self.sync_selection();
+            self.request_redraw();
             return;
         }
         s.page.restyle();
@@ -897,8 +929,9 @@ impl App {
         self.request_redraw();
     }
 
-    /// A key press: Alt+←/→ step through the history; Ctrl+L selects the address; otherwise the key edits the field
-    /// when that has the focus, else scrolls. Holding Enter or Alt+←/→ acts once.
+    /// A key press: Alt+←/→ step through the history; Ctrl+L selects the address; otherwise the page's scripts see
+    /// `keydown`, `keypress` (printable keys) and `keyup` when the page has the focus, and the key does its default
+    /// action unless a handler called `preventDefault`. Holding Enter or Alt+←/→ acts once.
     fn key(&mut self, event: &KeyEvent) {
         // Debugging: F9 runs the script in `NEXUS_JS_EVAL` on the shown page and prints its result (and the console).
         if event.logical_key == Key::Named(NamedKey::F9) && !event.repeat {
@@ -913,6 +946,35 @@ impl App {
             }
             return;
         }
+        let (alt, ctrl) = (self.modifiers.alt_key(), self.modifiers.control_key());
+        if event.repeat && ignores_repeat(&event.logical_key, alt, ctrl) {
+            return;
+        }
+        if self.focused {
+            let logical = match &event.logical_key {
+                Key::Character(c) => Some(c.as_str()),
+                _ => None,
+            };
+            let text = event.text.as_ref().map(|t| t.as_str());
+            self.field_key(&event.logical_key, classify_key(ctrl, alt, logical, text));
+            return;
+        }
+        let allowed = self.page_key("keydown", event);
+        if allows_keypress(&event.logical_key, ctrl, alt) {
+            self.page_key("keypress", event);
+        }
+        if allowed {
+            self.key_default(event);
+        }
+        // Ctrl+L moves the focus into the address bar; the release belongs to the bar then.
+        if !self.focused {
+            self.page_key("keyup", event);
+        }
+    }
+
+    /// The default action of a key press on the page: close a select, step the focus or the history, edit a field,
+    /// activate the focused control, or scroll.
+    fn key_default(&mut self, event: &KeyEvent) {
         if event.logical_key == Key::Named(NamedKey::Escape) && self.close_select() {
             return;
         }
@@ -921,9 +983,6 @@ impl App {
             return;
         }
         let (alt, ctrl) = (self.modifiers.alt_key(), self.modifiers.control_key());
-        if event.repeat && ignores_repeat(&event.logical_key, alt, ctrl) {
-            return;
-        }
         if let Some(step) = history_key(&event.logical_key, alt, ctrl) {
             self.step(step);
             return;
@@ -933,31 +992,25 @@ impl App {
             _ => None,
         };
         let text = event.text.as_ref().map(|t| t.as_str());
-        let typed = classify_key(ctrl, alt, logical, text);
-        if typed == FieldKey::Shortcut('l') {
+        if classify_key(ctrl, alt, logical, text) == FieldKey::Shortcut('l') {
             self.focused = true;
             self.field.select_all();
             self.request_redraw();
-        } else if self.focused {
-            self.field_key(&event.logical_key, typed);
-        } else {
-            if self.focused_control_key(event) {
-                return;
-            }
-            if self.page_text_key(event) {
-                return;
-            }
-            if self.key_to_page(event) {
-                return;
-            }
-            self.scroll_key(&event.logical_key);
+            return;
         }
+        if self.focused_control_key(event) {
+            return;
+        }
+        if self.page_text_key(event) {
+            return;
+        }
+        self.scroll_key(&event.logical_key);
     }
 
     /// Tab moves the focus to the next (or previous) element the page lets Tab reach; a text control gets the caret
     /// at the end of its value, as in Chrome.
     fn tab_focus(&mut self, backward: bool) {
-        let Some(s) = &mut self.shown else { return };
+        let Some(s) = &self.shown else { return };
         let Some(tree) = s.page.boxes.as_ref() else { return };
         let order = nexus_engine::focus_order(&s.page.doc, tree);
         if order.is_empty() {
@@ -972,11 +1025,13 @@ impl App {
             None => order[0],
         };
         self.focused = false;
-        s.page.set_focus(Some(next));
-        s.page.set_open_select(None);
-        if is_text_control(&s.page.doc, next) {
-            let len = control_value(&s.page.doc, next).map_or(0, |v| v.len());
-            s.page.caret = Some(Caret { node: next, anchor: len, head: len });
+        self.focus_node(Some(next));
+        if let Some(s) = &mut self.shown {
+            s.page.set_open_select(None);
+            if is_text_control(&s.page.doc, next) {
+                let len = control_value(&s.page.doc, next).map_or(0, |v| v.len());
+                s.page.caret = Some(Caret { node: next, anchor: len, head: len });
+            }
         }
         self.relayout_now();
     }
@@ -1061,6 +1116,8 @@ impl App {
         s.page.caret = Some(out.caret);
         if out.text_changed {
             if let Some(js) = &mut s.js {
+                // A handler reads the new selection, as in a browser.
+                js.set_selection(Some(out.caret.node), out.caret.anchor, out.caret.head);
                 js.dispatch(&mut s.page.doc, Some(node), "input", true, "Event", &[]);
             }
         }
@@ -1104,9 +1161,22 @@ impl App {
         self.apply_edit(Edit::Insert(text))
     }
 
-    /// Sends the form of `control` (a field or a submit button); `pressed` is the button that was clicked, if any.
+    /// Sends the form of `control` (a field or a submit button); `pressed` is the button that was clicked, if any. A
+    /// `required` field without a value takes the focus instead, as in a browser.
     fn submit(&mut self, control: NodeId, pressed: Option<NodeId>) -> bool {
         let scroll = self.scroll_y();
+        let invalid = self.shown.as_ref().and_then(|s| nexus_engine::invalid_control(&s.page, control));
+        if let Some(node) = invalid {
+            self.focus_node(Some(node));
+            if let Some(s) = &mut self.shown {
+                if is_text_control(&s.page.doc, node) {
+                    let len = control_value(&s.page.doc, node).map_or(0, |v| v.len());
+                    s.page.caret = Some(Caret { node, anchor: len, head: len });
+                }
+            }
+            self.relayout_now();
+            return true;
+        }
         let Some(s) = &self.shown else { return false };
         let Some(target) = nexus_engine::submission(&s.page, control, pressed) else { return false };
         let actions = self.session.open(target, None, scroll);
@@ -1135,22 +1205,39 @@ impl App {
         self.relayout_now();
     }
 
-    /// Sends keydown to the shown page's `body`; true when a handler called `preventDefault`.
-    fn key_to_page(&mut self, event: &KeyEvent) -> bool {
+    /// Sends `ty` (`keydown`, `keypress` or `keyup`) to the focused element, or to the body without one; true when
+    /// no handler called `preventDefault`.
+    fn page_key(&mut self, ty: &str, event: &KeyEvent) -> bool {
         let key = match &event.logical_key {
             Key::Character(c) => c.to_string(),
             Key::Named(n) => format!("{n:?}"),
-            _ => return false,
+            _ => return true,
         };
         let key = if key == "Space" { " ".to_string() } else { key };
         let (ctrl, alt, shift) = (self.modifiers.control_key(), self.modifiers.alt_key(), self.modifiers.shift_key());
-        let Some(s) = &mut self.shown else { return false };
-        let Some(js) = &mut s.js else { return false };
-        let body = s.page.doc.find_first("body");
+        let Some(s) = &mut self.shown else { return true };
+        let Some(js) = &mut s.js else { return true };
+        let target = s.page.focus.or_else(|| s.page.doc.find_first("body"));
         let props = [("ctrlKey", f64::from(u8::from(ctrl))), ("altKey", f64::from(u8::from(alt))), ("shiftKey", f64::from(u8::from(shift)))];
-        let ok = js.dispatch_ex(&mut s.page.doc, body, "keydown", true, "KeyboardEvent", &props, &[("key", &key), ("code", &key)]);
+        let ok = js.dispatch_ex(&mut s.page.doc, target, ty, true, "KeyboardEvent", &props, &[("key", &key), ("code", &key)]);
         self.after_script();
         !ok
+    }
+
+    /// Gives the page's focus to `node`, or takes it away with `None`, and tells the page's scripts: `blur`,
+    /// `focusout`, `focusin` and `focus`. True when styles changed.
+    fn focus_node(&mut self, node: Option<NodeId>) -> bool {
+        let Some(s) = &mut self.shown else { return false };
+        let old = s.page.focus;
+        if old == node {
+            return false;
+        }
+        if let Some(js) = &mut s.js {
+            js.focus_change(&mut s.page.doc, old, node);
+        }
+        let changed = s.page.set_focus(node);
+        self.after_script();
+        changed
     }
 
     /// A key press with the focus in the address field.
@@ -1227,15 +1314,15 @@ impl App {
                 return;
             }
             let mut prevented = false;
-            let mut focused = false;
+            let focused;
             let mut caret = false;
             let mut clicked = None;
             if let Some((node, px, py, cx, cy)) = self.element_under_mouse() {
                 clicked = Some(node);
                 if self.is_select(node) {
                     // A click on a select shows its list and takes the focus: no script click, no link.
+                    self.focus_node(Some(node));
                     if let Some(s) = &mut self.shown {
-                        s.page.set_focus(Some(node));
                         s.page.set_open_select(Some(node));
                     }
                     self.relayout_now();
@@ -1253,16 +1340,16 @@ impl App {
                 self.after_script();
                 // The clicked element takes the focus (`:focus`); a field then shows its ring and, for a text
                 // control, the caret at the click.
+                focused = self.focus_node(Some(node));
                 if let Some(s) = &mut self.shown {
-                    focused = s.page.set_focus(Some(node));
                     if is_text_control(&s.page.doc, node) {
                         let at = s.page.caret_at(node, px, py, &mut self.fonts);
                         s.page.caret = Some(Caret { node, anchor: at, head: at });
                         caret = true;
                     }
                 }
-            } else if let Some(s) = &mut self.shown {
-                focused = s.page.set_focus(None);
+            } else {
+                focused = self.focus_node(None);
             }
             if !prevented {
                 let button = clicked
@@ -1287,9 +1374,8 @@ impl App {
                 let at = self.bar.caret_at(x, &self.field, &mut self.fonts);
                 self.field.set_caret(at);
                 // Clicking the address bar takes the focus off the page, as in Chrome.
-                let mut blurred = false;
+                let blurred = self.focus_node(None);
                 if let Some(s) = &mut self.shown {
-                    blurred = s.page.set_focus(None);
                     s.page.set_open_select(None);
                 }
                 if blurred {
@@ -1400,6 +1486,14 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
     }
+}
+
+/// Whether `keypress` fires for the key: printable characters and Enter, without Ctrl or Alt.
+fn allows_keypress(key: &Key, ctrl: bool, alt: bool) -> bool {
+    if ctrl || alt {
+        return false;
+    }
+    matches!(key, Key::Character(_) | Key::Named(NamedKey::Enter))
 }
 
 fn main() {

@@ -37,6 +37,9 @@ pub(crate) struct State {
     pub(crate) net_out: Vec<crate::net::NetRequest>,
     pub(crate) base: String,
     pub(crate) events: crate::events::Events,
+    /// The selection of the focused text control, and one a script asked for (`setSelectionRange`, `select`).
+    pub(crate) selection: Option<(usize, usize, usize)>,
+    pub(crate) pending_selection: Option<(usize, usize, usize)>,
 }
 
 pub(crate) fn st(cx: &Context) -> &RefCell<State> {
@@ -312,6 +315,81 @@ fn set_text(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsVa
     Ok(JsValue::undefined())
 }
 
+// ---------- selection of a text control ----------
+
+/// The selection the host handed over, when it belongs to `node`: (`selectionStart`, `selectionEnd`).
+fn selection_of(cx: &Context, id: NodeId) -> Option<(usize, usize)> {
+    match st(cx).borrow().selection {
+        Some((node, start, end)) if node == id.index() => Some((start, end)),
+        _ => None,
+    }
+}
+
+/// Keeps a selection a script asks for: the getters show it at once, the window applies it after the script.
+fn request_selection(cx: &mut Context, id: NodeId, start: usize, end: usize) {
+    let (start, end) = (start.min(end), start.max(end));
+    let mut s = st(cx).borrow_mut();
+    s.selection = Some((id.index(), start, end));
+    s.pending_selection = Some((id.index(), start, end));
+}
+
+fn selection_start(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    Ok(selection_of(cx, id).map_or(0.0, |(start, _)| start as f64).into())
+}
+
+fn selection_end(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    Ok(selection_of(cx, id).map_or(0.0, |(_, end)| end as f64).into())
+}
+
+/// A number argument; a script may also pass a string.
+fn arg_usize(args: &[JsValue], i: usize, cx: &mut Context) -> JsResult<usize> {
+    Ok(arg_str(args, i, cx)?.trim().parse::<usize>().unwrap_or(0))
+}
+
+fn set_selection_start(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let start = arg_usize(args, 0, cx)?;
+    let end = selection_of(cx, id).map_or(start, |(_, end)| end.max(start));
+    request_selection(cx, id, start, end);
+    Ok(JsValue::undefined())
+}
+
+fn set_selection_end(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let end = arg_usize(args, 0, cx)?;
+    let start = selection_of(cx, id).map_or(end, |(start, _)| start.min(end));
+    request_selection(cx, id, start, end);
+    Ok(JsValue::undefined())
+}
+
+fn set_selection_range(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let start = arg_usize(args, 0, cx)?;
+    let end = if args.len() > 1 { arg_usize(args, 1, cx)? } else { start };
+    request_selection(cx, id, start, end);
+    Ok(JsValue::undefined())
+}
+
+/// The length of a control's value as the DOM holds it: a textarea's text, else the `value` attribute.
+fn value_len(doc: &Document, id: NodeId) -> usize {
+    if doc.local_name(id) == Some("textarea") {
+        let raw = doc.text_content(id);
+        let text = raw.strip_prefix("\r\n").or_else(|| raw.strip_prefix('\n')).unwrap_or(&raw);
+        text.len()
+    } else {
+        doc.attr(id, "value").unwrap_or("").len()
+    }
+}
+
+fn select_control(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    let len = with_doc(|d| value_len(d, id))?;
+    request_selection(cx, id, 0, len);
+    Ok(JsValue::undefined())
+}
+
 fn attr_getter(name: &'static str) -> impl Fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue> + Copy {
     move |this, _, cx| {
         let id = node_of(this, cx)?;
@@ -467,7 +545,7 @@ impl Default for Scripting {
 impl Scripting {
     pub fn new() -> Scripting {
         let mut cx = Context::default();
-        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, rects: HashMap::new(), styles: HashMap::new(), wants_styles: false, net_out: Vec::new(), base: String::new(), events: Default::default() }));
+        cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, rects: HashMap::new(), styles: HashMap::new(), wants_styles: false, net_out: Vec::new(), base: String::new(), events: Default::default(), selection: None, pending_selection: None }));
         {
             let limits = cx.runtime_limits_mut();
             limits.set_loop_iteration_limit(LOOP_LIMIT);
@@ -499,6 +577,10 @@ impl Scripting {
         let oh2_g = func(|t, _, c| d2::rect_part(t, c, 3), &mut cx);
         let ot_g = func(|t, _, c| d2::rect_part(t, c, 1), &mut cx);
         let ol_g = func(|t, _, c| d2::rect_part(t, c, 0), &mut cx);
+        let sel_start_g = func(selection_start, &mut cx);
+        let sel_start_s = func(set_selection_start, &mut cx);
+        let sel_end_g = func(selection_end, &mut cx);
+        let sel_end_s = func(set_selection_end, &mut cx);
         let mut proto = ObjectInitializer::new(&mut cx);
         proto
             .function(NativeFunction::from_fn_ptr(query_selector), js_string!("querySelector"), 1)
@@ -545,7 +627,11 @@ impl Scripting {
             .accessor(js_string!("lastChild"), Some(last_g), None, attr)
             .accessor(js_string!("nextSibling"), Some(next_g), None, attr)
             .accessor(js_string!("previousSibling"), Some(prev_g), None, attr)
-            .accessor(js_string!("firstElementChild"), Some(first_el), None, attr);
+            .accessor(js_string!("firstElementChild"), Some(first_el), None, attr)
+            .accessor(js_string!("selectionStart"), Some(sel_start_g), Some(sel_start_s), attr)
+            .accessor(js_string!("selectionEnd"), Some(sel_end_g), Some(sel_end_s), attr)
+            .function(NativeFunction::from_fn_ptr(set_selection_range), js_string!("setSelectionRange"), 2)
+            .function(NativeFunction::from_fn_ptr(select_control), js_string!("select"), 0);
         let proto = proto.build();
 
         let mut cl = ObjectInitializer::new(&mut cx);
@@ -695,6 +781,17 @@ impl Scripting {
         if let Some(doc) = doc {
             let _ = doc.set(js_string!("location"), loc, false, &mut self.cx);
         }
+    }
+
+    /// Hands the realm the selection of the focused text control: `selectionStart` and `selectionEnd` read it.
+    pub fn set_selection(&mut self, node: Option<NodeId>, anchor: usize, head: usize) {
+        st(&self.cx).borrow_mut().selection = node.map(|n| (n.index(), anchor.min(head), anchor.max(head)));
+    }
+
+    /// The selection a script asked for (`setSelectionRange`, `select`, `selectionStart =`), for the window to apply.
+    pub fn take_selection(&mut self) -> Option<(NodeId, usize, usize)> {
+        let taken = st(&self.cx).borrow_mut().pending_selection.take();
+        taken.map(|(node, start, end)| (NodeId::from_index(node), start, end))
     }
 
     /// Hands the realm the boxes of the last layout (`[x, y, width, height]` per node index) and the viewport size.

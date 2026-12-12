@@ -14,6 +14,13 @@ fn option_value(doc: &Document, option: NodeId) -> String {
     }
 }
 
+/// The value a `select` sends: its chosen option's, else its first option's (empty without options).
+fn select_value(doc: &Document, select: NodeId) -> String {
+    let options: Vec<NodeId> = doc.descendants(select).filter(|&o| doc.local_name(o) == Some("option")).collect();
+    let chosen = options.iter().copied().find(|&o| doc.attr(o, "selected").is_some());
+    chosen.or_else(|| options.first().copied()).map_or(String::new(), |o| option_value(doc, o))
+}
+
 /// The `input`, `button` or element inside one that submits a form, if `node` is one: an `input` of type submit or
 /// image, or a `button` of type submit (the default). Disabled ones do not submit.
 pub fn submitter(doc: &Document, node: NodeId) -> Option<NodeId> {
@@ -57,13 +64,7 @@ fn successful(doc: &Document, form: NodeId, pressed: Option<NodeId>) -> Vec<(Str
                 let value = doc.attr(n, "value").or(default).unwrap_or("");
                 out.push((name.to_owned(), value.to_owned()));
             }
-            Some("select") => {
-                let options: Vec<NodeId> =
-                    doc.descendants(n).filter(|&o| doc.local_name(o) == Some("option")).collect();
-                let chosen = options.iter().copied().find(|&o| doc.attr(o, "selected").is_some());
-                let value = chosen.or_else(|| options.first().copied()).map_or(String::new(), |o| option_value(doc, o));
-                out.push((name.to_owned(), value));
-            }
+            Some("select") => out.push((name.to_owned(), select_value(doc, n))),
             Some("textarea") => out.push((name.to_owned(), control_value(doc, n).unwrap_or_default())),
             Some("button") => {
                 let kind = doc.attr(n, "type").unwrap_or("submit").to_ascii_lowercase();
@@ -75,6 +76,51 @@ fn successful(doc: &Document, form: NodeId, pressed: Option<NodeId>) -> Vec<(Str
         }
     }
     out
+}
+
+/// Whether a radio button of the same group as `node` is checked.
+fn radio_checked(doc: &Document, form: NodeId, node: NodeId) -> bool {
+    let name = doc.attr(node, "name").unwrap_or("");
+    doc.descendants(form).any(|n| {
+        n != node
+            && doc.local_name(n) == Some("input")
+            && doc.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+            && doc.attr(n, "name") == Some(name)
+            && doc.attr(n, "checked").is_some()
+    })
+}
+
+/// Whether `node` is `required` and has no value: an empty text control, an unchecked checkbox or radio group, a
+/// `select` whose chosen option is empty. Disabled and read-only controls cannot be invalid.
+fn missing_required(doc: &Document, form: NodeId, node: NodeId) -> bool {
+    if doc.attr(node, "required").is_none() || doc.attr(node, "disabled").is_some() {
+        return false;
+    }
+    match doc.local_name(node) {
+        Some("input") => {
+            let kind = doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
+            match kind.as_str() {
+                "hidden" | "submit" | "image" | "reset" | "button" | "range" | "color" | "file" => false,
+                "checkbox" => doc.attr(node, "checked").is_none(),
+                "radio" => doc.attr(node, "checked").is_none() && !radio_checked(doc, form, node),
+                _ => doc.attr(node, "readonly").is_none() && control_value(doc, node).is_some_and(|v| v.is_empty()),
+            }
+        }
+        Some("textarea") => {
+            doc.attr(node, "readonly").is_none() && control_value(doc, node).is_some_and(|v| v.is_empty())
+        }
+        Some("select") => select_value(doc, node).is_empty(),
+        _ => false,
+    }
+}
+
+/// The first control in the form of `control` that is `required` and empty, in document order: a submit waits until
+/// it has a value. `None` when the form is complete or `control` lies outside a form.
+pub fn invalid_control(page: &Page, control: NodeId) -> Option<NodeId> {
+    let doc = &page.doc;
+    let form = std::iter::successors(Some(control), |&n| doc.parent_element(n))
+        .find(|&n| doc.local_name(n) == Some("form"))?;
+    doc.descendants(form).filter(|&n| n != form).find(|&n| missing_required(doc, form, n))
 }
 
 /// What a submit of `control` (a field, or the pressed button) sends: `GET` puts the successful controls into the

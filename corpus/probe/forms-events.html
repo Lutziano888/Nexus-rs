@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M13.3: Tastatur, Fokus, Auswahl, Pflichtfelder</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 24px; background: #f4f4f4; color: #222; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  p { max-width: 640px; }
+  input, button { font-size: 13.333px; }
+  code { background: #e8e8e8; padding: 2px 4px; }
+  #log { font: 13px monospace; background: #fff; border: 1px solid #ccc; padding: 8px; height: 150px; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>M13.3: Tastatur, Fokus, Auswahl, Pflichtfelder</h1>
+
+<h2>Tasten und Auswahl</h2>
+<p>In das Feld tippen. Unter dem Feld stehen die Zähler von <code>keydown</code>, <code>keypress</code>, <code>keyup</code>
+   und <code>input</code> sowie <code>selectionStart</code>/<code>selectionEnd</code>.</p>
+<input id=keys value="nexus" size=30>
+<p id=out>…</p>
+
+<h2>Fokus</h2>
+<p>Zwischen den Feldern mit Tab oder Klick wechseln. Das Protokoll zeigt <code>focus</code>, <code>focusin</code>,
+   <code>blur</code> und <code>focusout</code>.</p>
+<input id=f1 placeholder="Feld 1"> <input id=f2 placeholder="Feld 2">
+<div id=log></div>
+
+<h2>Pflichtfeld</h2>
+<p>Das Feld ist <code>required</code>. „Senden“ ohne Inhalt setzt den Fokus in das Feld und sendet nicht.</p>
+<form action="forms-sent.html" method=get>
+  <input id=must name=must required> <button id=go>Senden</button>
+</form>
+
+<script>
+  var counts = { keydown: 0, keypress: 0, keyup: 0, input: 0 };
+  var out = document.getElementById('out');
+  var keys = document.getElementById('keys');
+  function show() {
+    out.textContent = 'keydown ' + counts.keydown + ' · keypress ' + counts.keypress + ' · keyup ' + counts.keyup +
+      ' · input ' + counts.input + ' · Auswahl ' + keys.selectionStart + '–' + keys.selectionEnd;
+  }
+  ['keydown', 'keypress', 'keyup', 'input'].forEach(function (t) {
+    keys.addEventListener(t, function () { counts[t]++; show(); });
+  });
+  show();
+  var log = document.getElementById('log');
+  function note(text) { log.textContent = text + '\n' + log.textContent; }
+  ['f1', 'f2'].forEach(function (id) {
+    var el = document.getElementById(id);
+    ['focus', 'focusin', 'blur', 'focusout'].forEach(function (t) {
+      el.addEventListener(t, function () { note(t + ' ' + id); });
+    });
+  });
+  document.getElementById('go').addEventListener('click', function () {
+    note('Klick auf Senden, Feld = "' + document.getElementById('must').value + '"');
+  });
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 use nexus_css::Device;
 use nexus_dom::parse_html;
-use nexus_engine::{submission, submitter, NoLoader, Page, Target, Url};
+use nexus_engine::{invalid_control, submission, submitter, NoLoader, Page, Target, Url};
 
 fn load(html: &str) -> Page {
     let base = Url::parse("https://ex.test/dir/page.html").expect("base");
@@ -67,6 +67,35 @@ fn buttons_send_only_the_pressed_one_and_fields_without_names_send_nothing() {
         Target::Url(url) => assert_eq!(url.as_str(), "https://ex.test/x?n=v"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_required_field_without_a_value_stops_the_submission() {
+    let html = "<form action=/s><input id=q name=q required><input id=c type=checkbox required>\
+                <select id=s name=s required><option value=''>Bitte wählen</option>\
+                <option id=one value=1>Eins</option></select></form>";
+    let mut p = load(html);
+    let (q, c, s) = (by_id(&p.doc, "q"), by_id(&p.doc, "c"), by_id(&p.doc, "s"));
+    assert_eq!(invalid_control(&p, q), Some(q), "the text field is empty");
+    p.doc.set_attr(q, "value", "nexus");
+    assert_eq!(invalid_control(&p, q), Some(c), "the checkbox is not checked");
+    p.doc.set_attr(c, "checked", "");
+    assert_eq!(invalid_control(&p, q), Some(s), "the select shows only the empty option");
+    let one = by_id(&p.doc, "one");
+    p.doc.set_attr(one, "selected", "");
+    assert_eq!(invalid_control(&p, q), None, "everything is filled in");
+}
+
+#[test]
+fn disabled_or_readonly_required_fields_count_as_valid() {
+    let html = "<form action=/s><input id=q name=q required disabled>\n\
+                <input id=r name=r required readonly value=''><button id=go>Go</button></form>";
+    let p = load(html);
+    let go = by_id(&p.doc, "go");
+    assert_eq!(invalid_control(&p, go), None);
+    // Outside a form nothing is validated.
+    let p = load("<input id=x required>");
+    assert_eq!(invalid_control(&p, by_id(&p.doc, "x")), None);
 }
 
 #[test]

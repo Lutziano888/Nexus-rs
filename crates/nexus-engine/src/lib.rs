@@ -28,7 +28,7 @@ mod script;
 pub use activate::{activate, is_clickable};
 pub use edit::{control_value, edit, is_text_control, Caret, Edit, Edited, Move};
 pub use focus::focus_order;
-pub use form::{submission, submitter};
+pub use form::{invalid_control, submission, submitter};
 pub use select::OpenSelect;
 pub use nexus_dom::NodeId;
 pub use nexus_js::{NetReply, NetRequest, Scripting};

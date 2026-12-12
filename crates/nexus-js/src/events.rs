@@ -75,6 +75,7 @@ const PRELUDE: &str = r#"
   sub('UIEvent', { detail: 0 });
   sub('MouseEvent', { clientX: 0, clientY: 0, pageX: 0, pageY: 0, button: 0, buttons: 0, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false });
   sub('KeyboardEvent', { key: '', code: '', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false });
+  sub('FocusEvent', {});
   g.__ev = function (type, bubbles, props) {
     var e = new (g[props && props.__class || 'Event'])(type, { bubbles: bubbles, cancelable: true });
     for (var k in props) if (k !== '__class') e[k] = /Key$/.test(k) ? !!props[k] : props[k];
@@ -372,6 +373,17 @@ pub(crate) fn install(cx: &mut Context) {
 }
 
 impl Scripting {
+    /// Tells the page that the focus moves from `old` to `new`: `blur`, `focusout`, `focusin` and `focus`, in that
+    /// order, as `FocusEvent`. A `None` side is skipped.
+    pub fn focus_change(&mut self, doc: &mut Document, old: Option<NodeId>, new: Option<NodeId>) {
+        let steps = [(old, "blur", false), (old, "focusout", true), (new, "focusin", true), (new, "focus", false)];
+        for (node, ty, bubbles) in steps {
+            if let Some(node) = node {
+                self.dispatch(doc, Some(node), ty, bubbles, "FocusEvent", &[]);
+            }
+        }
+    }
+
     /// Sends an event of type `ty` to `target` (`None`: the window), with `props` as extra fields of the event
     /// object (`class`: the constructor, e.g. `MouseEvent`). False when a handler called `preventDefault`.
     pub fn dispatch(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)]) -> bool {

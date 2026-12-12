@@ -254,6 +254,53 @@ fn dom_exception_exists_like_in_a_browser() {
     assert_eq!(s.console(), ["NotFoundError boom 8 true true true"]);
 }
 
+fn by_id(doc: &nexus_dom::Document, id: &str) -> nexus_dom::NodeId {
+    doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some(id)).expect("element with id")
+}
+
+#[test]
+fn a_focus_change_fires_blur_focusout_focusin_and_focus_in_order() {
+    let mut doc = parse_html("<body><input id=a><input id=b></body>");
+    let mut s = Scripting::new();
+    s.run(
+        &mut doc,
+        "var log = []; ['a','b'].forEach(function (id) { var el = document.getElementById(id);\n\
+         ['blur','focusout','focusin','focus'].forEach(function (t) {\n\
+         el.addEventListener(t, function (e) { log.push(t + ':' + id + ':' + (e instanceof FocusEvent)); }); }); });",
+    )
+    .expect("listeners");
+    let (a, b) = (by_id(&doc, "a"), by_id(&doc, "b"));
+    s.focus_change(&mut doc, Some(a), Some(b));
+    s.run(&mut doc, "console.log(log.join(' '))").expect("log");
+    assert_eq!(s.take_console(), ["blur:a:true focusout:a:true focusin:b:true focus:b:true"]);
+    // Leaving the page only blurs the old control.
+    s.run(&mut doc, "log = []").expect("reset");
+    s.focus_change(&mut doc, Some(b), None);
+    s.run(&mut doc, "console.log(log.join(' '))").expect("log");
+    assert_eq!(s.take_console(), ["blur:b:true focusout:b:true"]);
+}
+
+#[test]
+fn selection_start_and_end_read_and_write_the_selection() {
+    let mut doc = parse_html("<body><input id=a value=abcdef><textarea id=t>xy</textarea><input id=b value=z>");
+    let mut s = Scripting::new();
+    let (a, t, b) = (by_id(&doc, "a"), by_id(&doc, "t"), by_id(&doc, "b"));
+    s.set_selection(Some(a), 2, 5);
+    s.run(&mut doc, "var a = document.getElementById('a'), t = document.getElementById('t'), b = document.getElementById('b');\n         console.log(a.selectionStart, a.selectionEnd, b.selectionStart, a.value.length);").expect("read");
+    assert_eq!(s.take_console(), ["2 5 0 6"]);
+    // A script moves the selection; the getters follow at once and the window can take it.
+    s.run(&mut doc, "a.setSelectionRange(4, 1); console.log(a.selectionStart, a.selectionEnd)").expect("set");
+    assert_eq!(s.take_console(), ["1 4"]);
+    assert_eq!(s.take_selection(), Some((a, 1, 4)));
+    assert_eq!(s.take_selection(), None);
+    s.run(&mut doc, "a.selectionStart = 2; console.log(a.selectionStart, a.selectionEnd)").expect("start");
+    assert_eq!(s.take_console(), ["2 4"]);
+    assert_eq!(s.take_selection(), Some((a, 2, 4)));
+    s.run(&mut doc, "t.select(); console.log(t.selectionStart, t.selectionEnd)").expect("select");
+    assert_eq!(s.take_console(), ["0 2"]);
+    assert_eq!(s.take_selection(), Some((t, 0, 2)));
+}
+
 #[test]
 fn annex_b_leftovers_exist() {
     let (_, s, r) = run(
