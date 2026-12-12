@@ -318,6 +318,8 @@ impl Layouter<'_> {
         let max_h = max_size(r.max_height, cb_h).map(|h| content(h, v_edges));
         let limit_w = |w: f32| max_w.map_or(w, |m| w.min(m)).max(min_w);
         let limit_h = |h: f32| max_h.map_or(h, |m| h.min(m)).max(min_h);
+        // A given `aspect-ratio` replaces the natural ratio; `auto` keeps the natural one.
+        let ratio = r.aspect_ratio.map(|f| f.0).filter(|v| v.is_finite() && *v > 0.0).or(ratio);
         let (w, h) = match (width, height, ratio) {
             (Some(w), Some(h), _) => (limit_w(w), limit_h(h)),
             (_, None, Some(ratio)) => {

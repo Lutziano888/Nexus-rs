@@ -232,6 +232,16 @@ impl Layouter<'_> {
             Some((_, h)) => Some(h),
             None => size(r.height, cb_h).map(|h| content(h, v_edges)),
         };
+        // `aspect-ratio` with an `auto` height: the height follows the used width (of the border box with
+        // `box-sizing: border-box`). `min-height` and `max-height` apply afterwards, as for any height.
+        let height = match (height, r.aspect_ratio) {
+            (None, Some(ratio)) if ratio.0.is_finite() && ratio.0 > 0.0 => {
+                let box_w = if border_box { w + h_edges } else { w };
+                let h = box_w / ratio.0;
+                Some(if border_box { (h - v_edges).max(0.0) } else { h })
+            }
+            _ => height,
+        };
         let min_h = size(r.min_height, cb_h).map_or(0.0, |h| content(h, v_edges));
         let max_h = max_size(r.max_height, cb_h).map(|h| content(h, v_edges));
         let limit = |h: f32| max_h.map_or(h, |m| h.min(m)).max(min_h);
