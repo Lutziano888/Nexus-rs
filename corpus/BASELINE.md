@@ -569,6 +569,9 @@ Mit zugestellten Tastendrücken geprüft: Tab setzt den Fokus ins Feld, `a` und 
 Windows-Abnahme (Nutzer, 2026-12-12): passt. Gesehen: Tippen mit `input`, letzter Buchstabe markierbar, Tab zwischen
 den Feldern, `required` stoppt das Senden und setzt den Fokus, Enter sendet.
 
+Praxistest (Nutzer, 2026-12-12): `https://de.wikipedia.org/` geladen, `Rust` in die Seitensuche getippt, Enter öffnet
+`https://de.wikipedia.org/wiki/Rust`. Titelleiste: RAM 117,6 MB, Bild 16,2 ms, erstes Bild 1181 ms, Netz 171 ms.
+
 Grenzen (M13.3): `required` zeigt keine Meldung (nur Fokus), kein `invalid`-Event; `selectionStart/End` zählen Bytes,
 keine UTF-16-Einheiten; kein `selectionDirection`; `focus()`/`blur()` als Methoden fehlen; `keypress` kommt nur für
 Zeichen und Enter.
