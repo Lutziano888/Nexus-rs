@@ -8,10 +8,14 @@ M1–M10 fertig (Layout, Floats, position, overflow, z-index, Tabellen, Flexbox,
 Danach: `mask-image`, SVG (resvg), Inline-SVG, Shadow DOM (flach), `box-shadow`, `text-shadow`, Verläufe,
 `width: min/max/fit-content`, Checkbox/Label/details-Klicks, nachgeladene Skripte, große JS-Kompatibilitätsschicht.
 **Plan:** `docs/superpowers/specs/2026-12-11-nexus-plan-m11-m20.md`. **Lücken genau:** `docs/superpowers/specs/2026-12-11-nexus-audit.md`.
-**Nächster Schritt:** M12 (Formularelemente malen). **M11 ist fertig:** `outline`/`outline-offset`, `aspect-ratio`,
-`cursor`, `pointer-events`, `user-select`, `box-shadow: inset`; Probe `corpus/probe/effects.html`.
+**Nächster Schritt:** M12.2/M12.3 (`::selection`, `caret-color`, `color-scheme`; `value`/`checked` nach Skript und Klick).
+**M12.1 ist fertig:** Formularelemente malen (`input`, `textarea`, `button`, `select`, Checkbox, Radio, `progress`,
+`meter`), Platzhalter, `disabled`, Fokusring per Klick; dazu `appearance`/`accent-color` und `::placeholder`;
+Probe `corpus/probe/forms.html`. **M11 ist fertig:** `outline`/`outline-offset`, `aspect-ratio`, `cursor`,
+`pointer-events`, `user-select`, `box-shadow: inset`; Probe `corpus/probe/effects.html`.
 Grenzen: `outline` nur an Block-Boxen (nicht an Inline-Fragmenten), `aspect-ratio` nicht an Flex-/Grid-Items,
-`user-select` wird nur berechnet (Textauswahl gibt es noch nicht), `border-image` fehlt.
+`user-select` wird nur berechnet (Textauswahl gibt es noch nicht), `border-image` fehlt; `select` öffnet keine Liste,
+unbestimmter `progress` steht still, Fokus nur per Klick (kein Tab, kein Tippen bis M13).
 Messwerte und Abnahmen stehen in `corpus/BASELINE.md`.
 
 ## Regeln

@@ -440,3 +440,28 @@ unten); `pointer-events: none` zeigt kein Bild, nur die Tests decken es ab. Die 
 Bekannte Lücken (M11): `border-image` ganz; `outline` an Inline-Fragmenten (nur Block-/inline-block-Boxen);
 `aspect-ratio` leitet keine Breite aus einer festen Höhe ab (außer bei ersetzten Elementen) und wirkt nicht an
 Flex-/Grid-Items; `user-select` ohne Wirkung (keine Textauswahl).
+
+## M12.1 (Formularelemente malen)
+
+Gebaut (Cloud, Linux): `input` zeigt `value` oder `placeholder`, `textarea` seinen Text (Zeilenumbrüche bleiben),
+`select` die gewählte Option, `button` und `input[type=submit|reset|button]` ihre Beschriftung (zentriert). Eigenes
+Aussehen bei `appearance: auto`: Checkbox (weißes Kästchen mit Rand, blauer Haken bei `checked`), Radio (Kreis mit
+Punkt), Pfeil am `select`, `progress` und `meter` als Balken (`accent-color` für den Fortschritt, Grün/Gelb/Rot beim
+`meter` nach `low`/`high`/`optimum`); `appearance: none` und `-webkit-appearance: none` schalten es ab, dann malt nur
+die Seite. `::placeholder` mit eigenem Stil (UA: `#757575`), `:disabled` grau. Fokus: ein Klick setzt `:focus` und
+`:focus-visible` (`Page::set_focus` rechnet die Stile neu); der UA-Ring ist `2px solid #0075ff` an Feldern.
+
+Probe: `corpus/probe/forms.html` (Textfelder, Textarea, Knöpfe, Select, Checkbox, Radio, Progress, Meter,
+`appearance: none`). Linux-Render geprüft: Platzhalter grau, gesperrte Texte grau, Haken und Punkt an der richtigen
+Stelle, `progress` 30 % blau, unbestimmt bei einem Drittel, `meter` grün/rot nach `optimum`.
+
+Cloud-Test: `cargo test --workspace --no-fail-fast` – 70 Suiten grün; offen ist nur `nexus-net`
+`sends_a_script_request_with_method_headers_and_body` (`Connect: Peer disconnected`, auch einzeln; das Netz-Crate
+wurde in M12 nicht geändert).
+
+Windows-Abnahme: **offen** – `corpus/probe/forms.html` mit Brave vergleichen: Kästchen und Radio (Größe, Haken),
+Pfeil am Select, Balken, Platzhalter, gesperrte Elemente, Rahmen nach einem Klick in ein Feld. Werte hier eintragen.
+
+Bekannte Lücken (M12.1): `select` öffnet keine Liste (`multiple`/`size` fehlen); unbestimmter `progress` steht still
+(Chrome animiert); `meter`-Farben vereinfacht; `::selection`, `caret-color`, `color-scheme` fehlen (M12.2); Fokus nur
+per Klick (kein Tab, kein Tippen, kein Textcursor, M13); `value`/`checked` aus Skripten noch nicht geprüft (M12.3).
