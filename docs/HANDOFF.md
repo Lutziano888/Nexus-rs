@@ -13,9 +13,9 @@ Zwischenablage, Tab-Fokus, Absenden (`GET`/`POST`); `keydown`/`keypress`/`keyup`
 `selectionStart/End` (`setSelectionRange`, `select`), `required`. Proben `corpus/probe/forms-send.html` und
 `forms-events.html`.
 **Nächster Schritt:** M14 läuft: `@font-face` mit TTF/OTF/WOFF/WOFF2 und `unicode-range` ist fertig (Probe
-`corpus/probe/font-face.html`); `tab-size` und `word-break: break-all` sind fertig (Proben `tabs.html`,
-`wrap.html`). Als Nächstes `overflow-wrap`, dann `line-clamp`, `text-decoration-*`, `quotes`/`counter()`, Spalten
-und `font-variant*`.
+`corpus/probe/font-face.html`); `tab-size`, `word-break: break-all` und `overflow-wrap` sind fertig (Proben
+`tabs.html`, `wrap.html`). Als Nächstes `line-clamp`, dann `text-decoration-*`, `quotes`/`counter()`, Spalten und
+`font-variant*`.
 **M12 ist fertig:** Formularelemente malen (`input`, `textarea`, `button`, `select`, Checkbox, Radio, `progress`,
 `meter`), Platzhalter, `disabled`, Fokusring per Klick; `appearance`/`accent-color`/`::placeholder`;
 `::selection`/`caret-color`/`color-scheme` berechnet; `value`/`checked` folgen Skript und Klick; Proben

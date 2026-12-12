@@ -598,9 +598,10 @@ Probe: `corpus/probe/font-face.html` (Test-Schrift `corpus/probe/fonts/page-face
 
 Text: `tab-size` (Zahl, höchstens 1000) setzt den Tabulator-Stopp; 0 lässt den Sprung weg
 (`corpus/probe/tabs.html`). `word-break: break-all` bricht an jeder Zeichengrenze, sodass ein langes Wort im Kasten
-bleibt (`corpus/probe/wrap.html`).
+bleibt; `overflow-wrap: break-word` schiebt das Wort erst auf die nächste Zeile und bricht es nur, wenn es allein
+breiter als die Zeile ist, `overflow-wrap: anywhere` bricht wie `break-all` (`corpus/probe/wrap.html`).
 
 Grenzen (M14, Stand jetzt): Schriften laden beim Seitenaufbau, nicht nebenher; eine Datei je Familie/Gewicht;
 `font-display` ohne Wirkung (die Schrift liegt vor dem ersten Bild vor); die Datei bleibt im Speicher der Seite;
-`tab-size` nur als Zahl, nicht als Länge; `word-break: keep-all` wirkt wie `normal` bei lateinischer Schrift;
-`overflow-wrap` fehlt noch.
+`tab-size` nur als Zahl, nicht als Länge; `word-break: keep-all` wirkt wie `normal` bei lateinischer Schrift; der
+Alias `word-wrap` fehlt.
