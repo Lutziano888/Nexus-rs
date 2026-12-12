@@ -202,7 +202,9 @@ fn form_properties() {
          console.log(i.value, i.getAttribute('value'), b.hasAttribute('disabled'), i.getAttribute('type'));",
     );
     assert!(r.is_ok(), "{r:?}");
-    assert_eq!(s.console(), ["v text hi false /s", "new v true password"]);
+    // `value` writes the attribute too, so the picture follows the DOM: `getAttribute('value')` shows the new value
+    // (Chrome keeps the old one here; the box tree needs the new text to paint it).
+    assert_eq!(s.console(), ["v text hi false /s", "new new true password"]);
 }
 
 #[test]

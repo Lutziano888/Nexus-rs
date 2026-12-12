@@ -93,14 +93,16 @@
   Object.defineProperty(P, 'value', {
     configurable: true, enumerable: true,
     get: function () {
-      if (Object.prototype.hasOwnProperty.call(this, '__value')) return this.__value;
       var t = this.tagName;
       if (t === 'TEXTAREA') return this.textContent;
       var v = this.getAttribute('value');
       return v === null ? (t === 'OPTION' ? this.textContent : '') : v;
     },
     set: function (v) {
-      Object.defineProperty(this, '__value', { value: String(v), enumerable: false, configurable: true, writable: true });
+      // The picture follows the DOM: a value written by a script goes into the attribute (a textarea's text),
+      // so the next restyle and layout show it.
+      if (this.tagName === 'TEXTAREA') this.textContent = String(v);
+      else this.setAttribute('value', String(v));
     }
   });
   var C = { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 };

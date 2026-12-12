@@ -24,6 +24,24 @@ fn color(p: &Page, id: &str) -> Rgba {
 }
 
 #[test]
+fn script_sets_value_and_checked_that_layout_shows() {
+    let mut p = load(
+        "<input id=t><input type=checkbox id=c>\
+         <script>document.getElementById('t').value='neu';document.getElementById('c').checked=true</script>",
+        &[],
+    );
+    // The value and the checked state go into the DOM, so a restyle, layout and paint show them.
+    assert_eq!(p.doc.attr(node(&p, "t"), "value"), Some("neu"));
+    assert!(p.doc.attr(node(&p, "c"), "checked").is_some());
+    let mut fonts = test_fonts();
+    p.layout(&mut fonts);
+    let tree = p.boxes.as_ref().expect("laid out");
+    let t = node(&p, "t");
+    let texts: Vec<String> = (0..tree.lines(t).len()).map(|i| tree.line_text(t, i)).collect();
+    assert_eq!(texts, ["neu"], "the field shows the script's value");
+}
+
+#[test]
 fn focus_is_matched_and_restyled() {
     let mut p = load("<style>#a:focus{color:red} #b:focus-visible{color:blue}</style><input id=a><input id=b>", &[]);
     assert_eq!(color(&p, "a"), Rgba::BLACK);
