@@ -123,3 +123,32 @@ fn resolve_urls_rewrites_nested_rules() {
     s.resolve_urls(&|_| None);
     assert_eq!(imgs(&s.rules[1]), vec![None]);
 }
+
+#[test]
+fn font_face_rules_carry_family_sources_and_descriptors() {
+    let css = "@font-face{font-family:'Icon Font';src:url(icons.woff2) format('woff2'), url(\"icons.ttf\");\
+                font-weight:700;font-style:italic;unicode-range:U+0-7F, U+E000-E0FF;font-display:swap} p{color:red}";
+    let s = parse_stylesheet(css, Origin::Author);
+    let CssRule::FontFace(f) = &s.rules[0] else { panic!("{:?}", s.rules[0]) };
+    assert_eq!(f.family.as_ref(), "Icon Font");
+    assert_eq!(f.sources.len(), 2);
+    assert_eq!(f.sources[0].url.as_ref(), "icons.woff2");
+    assert_eq!(f.sources[0].format.as_deref(), Some("woff2"));
+    assert_eq!(f.sources[1].url.as_ref(), "icons.ttf");
+    assert_eq!(f.sources[1].format, None);
+    assert_eq!(f.weight, 700);
+    assert!(f.italic);
+    assert_eq!(f.unicode_range, vec![(0, 0x7F), (0xE000, 0xE0FF)]);
+    assert_eq!(f.display, FontDisplay::Swap);
+    assert_eq!(s.style_rule_count(), 1);
+    // A rule without a family or source is ignored; a wildcard range is expanded.
+    let mut s = parse_stylesheet("@font-face{src:url(x.woff)} @font-face{font-family:a} @font-face{font-family:b;src:url(b.woff);unicode-range:u+4??}", Origin::Author);
+    assert_eq!(s.rules.len(), 1);
+    let CssRule::FontFace(f) = &s.rules[0] else { panic!() };
+    assert_eq!(f.weight, 400);
+    assert_eq!(f.unicode_range, vec![(0x400, 0x4FF)]);
+    // Font URLs resolve like image URLs.
+    s.resolve_urls(&|u| Some(std::sync::Arc::from(format!("https://x/{u}"))));
+    let CssRule::FontFace(f) = &s.rules[0] else { panic!() };
+    assert_eq!(f.sources[0].url.as_ref(), "https://x/b.woff");
+}

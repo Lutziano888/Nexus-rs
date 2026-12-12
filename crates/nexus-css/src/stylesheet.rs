@@ -31,12 +31,43 @@ pub enum CssRule {
     Media(MediaQueryList, Vec<CssRule>),
     /// `@import url media`; resolved by the page loader.
     Import(Arc<str>, MediaQueryList),
+    FontFace(FontFace),
 }
 
 #[derive(Clone, Debug)]
 pub struct StyleRule {
     pub selectors: SelectorList,
     pub block: Arc<DeclarationBlock>,
+}
+
+/// One `@font-face` rule: a face the page brings itself.
+#[derive(Clone, Debug)]
+pub struct FontFace {
+    pub family: Arc<str>,
+    /// Usable sources in the order of the rule; a source without `url()` is dropped.
+    pub sources: Vec<FontSource>,
+    pub weight: u16,
+    pub italic: bool,
+    /// Inclusive code point ranges; empty means every code point.
+    pub unicode_range: Vec<(u32, u32)>,
+    pub display: FontDisplay,
+}
+
+#[derive(Clone, Debug)]
+pub struct FontSource {
+    pub url: Arc<str>,
+    /// `format(...)` of the entry, lowercase (`woff2`, `woff`, `truetype`, ...).
+    pub format: Option<Arc<str>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FontDisplay {
+    #[default]
+    Auto,
+    Block,
+    Swap,
+    Fallback,
+    Optional,
 }
 
 impl Stylesheet {
@@ -48,7 +79,7 @@ impl Stylesheet {
                 .map(|r| match r {
                     CssRule::Style(_) => 1,
                     CssRule::Media(_, inner) => count(inner),
-                    CssRule::Import(..) => 0,
+                    CssRule::Import(..) | CssRule::FontFace(_) => 0,
                 })
                 .sum()
         }
@@ -81,6 +112,9 @@ impl Stylesheet {
                         }
                     }
                     CssRule::Media(_, inner) => walk(inner, resolve),
+                    CssRule::FontFace(f) => {
+                        f.sources = f.sources.iter().filter_map(|s| Some(FontSource { url: resolve(&s.url)?, format: s.format.clone() })).collect();
+                    }
                     CssRule::Import(..) => {}
                 }
             }
@@ -117,6 +151,114 @@ enum AtPrelude {
     Layer,
     Import(Arc<str>, MediaQueryList),
     LayerStatement,
+    FontFace,
+}
+
+/// Reads an `@font-face` block into a face; `None` when the family or every source is missing.
+fn parse_font_face(input: &mut Parser<'_>) -> Result<Option<FontFace>, PErr> {
+    let mut family: Option<Arc<str>> = None;
+    let mut sources: Vec<FontSource> = Vec::new();
+    let (mut weight, mut italic) = (400, false);
+    let (mut unicode_range, mut display) = (Vec::new(), FontDisplay::Auto);
+    {
+        loop {
+            let name = match input.next() {
+                Ok(Token::Ident(name)) => name.to_ascii_lowercase(),
+                Ok(_) => return Err(err(input)),
+                Err(_) => break,
+            };
+            input.expect_colon()?;
+            let value = input.parse_until_before(cssparser::Delimiter::Semicolon, |i| {
+                let start = i.position();
+                while i.next_including_whitespace_and_comments().is_ok() {}
+                Ok::<_, PErr>(i.slice_from(start).trim().to_owned())
+            })?;
+            input.expect_semicolon().ok();
+            let lower = value.to_ascii_lowercase();
+            match name.as_str() {
+                "font-family" => family = Some(Arc::from(unquote(&value))),
+                "src" => sources = parse_font_sources(&value),
+                "font-weight" => weight = parse_font_weight(&lower),
+                "font-style" => italic = lower.starts_with("italic") || lower.starts_with("oblique"),
+                "unicode-range" => unicode_range = parse_unicode_range(&value),
+                "font-display" => {
+                    display = match lower.as_str() {
+                        "block" => FontDisplay::Block,
+                        "swap" => FontDisplay::Swap,
+                        "fallback" => FontDisplay::Fallback,
+                        "optional" => FontDisplay::Optional,
+                        _ => FontDisplay::Auto,
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let Some(family) = family.filter(|f| !f.is_empty()) else { return Ok(None) };
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(FontFace { family, sources, weight, italic, unicode_range, display }))
+}
+
+/// The value without its pair of quotes.
+fn unquote(value: &str) -> &str {
+    let t = value.trim();
+    let b = t.as_bytes();
+    if b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[b.len() - 1] == b[0] { &t[1..t.len() - 1] } else { t }
+}
+
+/// `url(a.woff2) format('woff2'), url("b.ttf")` → its sources.
+fn parse_font_sources(value: &str) -> Vec<FontSource> {
+    let mut out = Vec::new();
+    for entry in value.split(',') {
+        let mut lower = entry.to_owned();
+        lower.make_ascii_lowercase();
+        let Some(at) = lower.find("url(") else { continue };
+        let rest = &entry[at + 4..];
+        let Some(close) = rest.find(')') else { continue };
+        let url = unquote(&rest[..close]);
+        if url.is_empty() {
+            continue;
+        }
+        let after = at + 4 + close;
+        let format = lower[after..].find("format(").map(|f| {
+            let r = &entry[after + f + 7..];
+            let end = r.find(')').unwrap_or(r.len());
+            Arc::from(unquote(&r[..end]).to_ascii_lowercase())
+        });
+        out.push(FontSource { url: Arc::from(url), format });
+    }
+    out
+}
+
+fn parse_font_weight(value: &str) -> u16 {
+    match value.trim() {
+        "normal" => 400,
+        "bold" => 700,
+        w => w.parse::<u16>().map_or(400, |w| w.clamp(1, 1000)),
+    }
+}
+
+/// `U+0-7F, U+E000-E0FF, U+4??` → the inclusive ranges.
+fn parse_unicode_range(value: &str) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        let Some(hex) = part.strip_prefix("U+").or_else(|| part.strip_prefix("u+")) else { continue };
+        let wild = |s: &str, fill: &str| u32::from_str_radix(&s.replace('?', fill), 16).ok();
+        let range = match hex.split_once('-') {
+            Some((a, b)) => wild(a, "0").zip(wild(b, "F")),
+            None if hex.contains('?') => wild(hex, "0").zip(wild(hex, "F")),
+            None => u32::from_str_radix(hex, 16).ok().map(|v| (v, v)),
+        };
+        if let Some((a, b)) = range {
+            if a <= 0x10FFFF && b <= 0x10FFFF {
+                out.push((a.min(b), a.max(b)));
+            }
+        }
+    }
+    out
 }
 
 impl<'i> QualifiedRuleParser<'i> for RuleParser {
@@ -163,6 +305,7 @@ impl<'i> AtRuleParser<'i> for RuleParser {
         match lower.as_str() {
             "media" => Ok(AtPrelude::Media(parse_media_query_list_from(input))),
             "supports" => Ok(AtPrelude::Supports(eval_supports(input).unwrap_or(false))),
+            "font-face" => Ok(AtPrelude::FontFace),
             "layer" => {
                 let mut names = 0;
                 let _ = input.parse_comma_separated(|i| {
@@ -192,6 +335,7 @@ impl<'i> AtRuleParser<'i> for RuleParser {
         }
         match prelude {
             AtPrelude::Media(q) => Ok(vec![CssRule::Media(q, parse_rule_list(input, self.depth + 1, false))]),
+            AtPrelude::FontFace => Ok(parse_font_face(input)?.map(CssRule::FontFace).into_iter().collect()),
             AtPrelude::Supports(true) | AtPrelude::Layer => Ok(parse_rule_list(input, self.depth + 1, false)),
             _ => Err(err(input)),
         }

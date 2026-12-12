@@ -281,7 +281,7 @@ impl<'a> RuleIndex<'a> {
                         self.add(inner, origin, device, order);
                     }
                 }
-                CssRule::Import(..) => {}
+                CssRule::Import(..) | CssRule::FontFace(_) => {}
             }
         }
     }

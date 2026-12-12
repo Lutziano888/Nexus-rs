@@ -29,7 +29,7 @@ pub use properties::{GRADIENT_MARK,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};
 pub use selectors::{matches, matches_in, parse_selector_list, MatchContext, PseudoElement, RuleKey, Selector, SelectorList};
-pub use stylesheet::{parse_stylesheet, CssRule, Origin, StyleRule, Stylesheet};
+pub use stylesheet::{parse_stylesheet, CssRule, FontDisplay, FontFace, FontSource, Origin, StyleRule, Stylesheet};
 pub use ua::{ua_quirks_stylesheet, ua_stylesheet};
 pub use values::{
     parse_color, parse_length, parse_length_percentage, AllowNegative, Calc, CalcSum, Color, Context, Length,
