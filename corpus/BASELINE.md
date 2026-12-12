@@ -471,9 +471,10 @@ Neu: `::selection` (Stil wird berechnet und je Element abgelegt, `StyleMap::sele
 `auto` oder eine Farbe, `InheritedStyle::caret_color`) und `color-scheme` (`normal`, `light`, `dark`, `light dark`,
 `only …`; geerbt, `ColorScheme::is_dark()`). Test: `nexus-css/tests/cascade.rs::selection_caret_color_and_scheme`.
 
-Noch ohne Wirkung im Bild: Textauswahl und Textcursor gibt es nicht (M13), und eine dunkle Seite malt weiter hell
-(`color-scheme: dark` ändert Leinwand und Felder noch nicht). Die Werte liegen bereit, sobald M13 Auswahl und Cursor
-malt.
+Noch ohne Wirkung im Bild: Textauswahl und Textcursor gibt es nicht (M13); eine dunkle Seite malt weiter hell.
+`color-scheme: dark` macht Formularfelder dunkel (Hintergrund `#3b3b3b`, Rand `#626262`, Text `#e8e8e8`, wie in
+Chrome); eine Fläche, die die Seite selbst setzt, bleibt. `input type=password` zeigt einen Punkt je Zeichen (`•`),
+nie den Wert. Test: `nexus-engine/tests/page.rs::password_shows_bullets_and_dark_scheme_darkens_the_field`.
 
 ## M12.3 (Werte aus Skripten)
 

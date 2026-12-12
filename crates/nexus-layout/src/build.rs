@@ -46,6 +46,8 @@ fn control_text(doc: &Document, node: NodeId) -> Option<(String, bool)> {
                 (doc.attr(node, "value").unwrap_or(fallback).to_owned(), false)
             }
             _ => match doc.attr(node, "value").filter(|v| !v.is_empty()) {
+                // A password shows one bullet per character and never its value, as in Chrome.
+                Some(v) if kind == "password" => (v.chars().map(|_| '\u{2022}').collect(), false),
                 Some(v) => (v.to_owned(), false),
                 None => (doc.attr(node, "placeholder").unwrap_or("").to_owned(), true),
             },

@@ -42,6 +42,25 @@ fn script_sets_value_and_checked_that_layout_shows() {
 }
 
 #[test]
+fn password_shows_bullets_and_dark_scheme_darkens_the_field() {
+    let mut p = load(
+        "<input id=p type=password value=abc><input id=d style=\"color-scheme:dark\" value=x>",
+        &[],
+    );
+    let mut fonts = test_fonts();
+    p.layout(&mut fonts);
+    let tree = p.boxes.as_ref().expect("laid out");
+    let pn = node(&p, "p");
+    let texts: Vec<String> = (0..tree.lines(pn).len()).map(|i| tree.line_text(pn, i)).collect();
+    assert_eq!(texts, ["\u{2022}\u{2022}\u{2022}"], "a password shows bullets, never its value");
+    // Chrome's dark field: background #3b3b3b, border #626262, light text.
+    let d = p.styles.get(node(&p, "d")).expect("styled");
+    assert_eq!(d.reset.background_color, Rgba { r: 0x3b, g: 0x3b, b: 0x3b, a: 255 });
+    assert_eq!(d.reset.border_color[0].resolve(Rgba::BLACK), Rgba { r: 0x62, g: 0x62, b: 0x62, a: 255 });
+    assert_eq!(d.inherited.color, Rgba { r: 0xe8, g: 0xe8, b: 0xe8, a: 255 });
+}
+
+#[test]
 fn focus_is_matched_and_restyled() {
     let mut p = load("<style>#a:focus{color:red} #b:focus-visible{color:blue}</style><input id=a><input id=b>", &[]);
     assert_eq!(color(&p, "a"), Rgba::BLACK);

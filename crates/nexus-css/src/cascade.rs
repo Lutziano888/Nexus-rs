@@ -21,12 +21,12 @@ use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
-    parse_property, AccentColor, CaretColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
+    parse_property, AccentColor, Appearance, CaretColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Size, UnparsedValue, VerticalAlign,
 };
 use crate::selectors::{matches_in, MatchContext, PseudoElement, RuleKey, Selector};
 use crate::stylesheet::{CssRule, Origin, Stylesheet};
-use crate::values::{err, Context, Length, LengthPercentage, PErr, F32, LP};
+use crate::values::{err, Color, Context, Length, LengthPercentage, PErr, Rgba, F32, LP};
 
 /// Number of longhands.
 const N: usize = LonghandId::ALL.len();
@@ -174,7 +174,8 @@ pub fn compute_styles_with(
         let inline = doc.attr(el, "style").map(parse_declaration_block);
         hints.clear();
         presentational_hints(doc, el, &mut hints);
-        let style = styler.compute(parent.as_ref(), &main, &hints, inline.as_ref(), el, is_root);
+        let mut style = styler.compute(parent.as_ref(), &main, &hints, inline.as_ref(), el, is_root);
+        dark_control(doc, el, &mut style);
         if style.reset.display != Display::None {
             for (rules, target) in [(&before, &mut map.before), (&after, &mut map.after)] {
                 if rules.is_empty() {
@@ -197,6 +198,34 @@ pub fn compute_styles_with(
         map.styles[el.index()] = Some(style);
     }
     map
+}
+
+/// The browser's dark look of a form control (`color-scheme: dark`): Chrome paints the field dark with
+/// light text. Only the browser's own colors change; a background the page set stays as it is.
+fn dark_control(doc: &Document, el: NodeId, style: &mut ComputedStyle) {
+    const FIELD: Rgba = Rgba { r: 255, g: 255, b: 255, a: 255 };
+    const BUTTON: Rgba = Rgba { r: 0xef, g: 0xef, b: 0xef, a: 255 };
+    const DARK_FIELD: Rgba = Rgba { r: 0x3b, g: 0x3b, b: 0x3b, a: 255 };
+    const DARK_BORDER: Rgba = Rgba { r: 0x62, g: 0x62, b: 0x62, a: 255 };
+    const DARK_TEXT: Rgba = Rgba { r: 0xe8, g: 0xe8, b: 0xe8, a: 255 };
+    if !style.inherited.color_scheme.is_dark() || style.reset.appearance == Appearance::None {
+        return;
+    }
+    if style.reset.background_color != FIELD && style.reset.background_color != BUTTON {
+        return;
+    }
+    let Some(name) = doc.local_name(el) else { return };
+    let input = name == "input" && {
+        let kind = doc.attr(el, "type").unwrap_or("text").to_ascii_lowercase();
+        !matches!(kind.as_str(), "checkbox" | "radio" | "image" | "file" | "range" | "color" | "hidden")
+    };
+    if !input && !matches!(name, "textarea" | "select" | "button") {
+        return;
+    }
+    let reset = Arc::make_mut(&mut style.reset);
+    reset.background_color = DARK_FIELD;
+    reset.border_color = [Color::Rgba(DARK_BORDER); 4];
+    Arc::make_mut(&mut style.inherited).color = DARK_TEXT;
 }
 
 // ---------- rule index ----------

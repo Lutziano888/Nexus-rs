@@ -14,8 +14,9 @@ Danach: `mask-image`, SVG (resvg), Inline-SVG, Shadow DOM (flach), `box-shadow`,
 `::selection`/`caret-color`/`color-scheme` berechnet; `value`/`checked` folgen Skript und Klick; Proben
 `corpus/probe/forms.html` und `forms-script.html`. **M11 ist fertig:** `outline`/`outline-offset`, `aspect-ratio`,
 `cursor`, `pointer-events`, `user-select`, `box-shadow: inset`; Probe `corpus/probe/effects.html`.
-Grenzen: `outline` nur an Block-Boxen, `aspect-ratio` nicht an Flex-/Grid-Items, `user-select`, `::selection`,
-`caret-color` und `color-scheme` nur berechnet (keine Textauswahl, kein Cursor, keine dunkle Seite), `border-image`
+Grenzen: `outline` nur an Block-Boxen, `aspect-ratio` nicht an Flex-/Grid-Items, `user-select`, `::selection` und
+`caret-color` nur berechnet (keine Textauswahl, kein Cursor); `color-scheme: dark` färbt Formularfelder dunkel, die
+Seite bleibt hell; `border-image`
 fehlt; `select` öffnet keine Liste, unbestimmter `progress` steht still, Fokus nur per Klick (kein Tab bis M13).
 `nexus-shot` stürzt auf Windows bei Seiten mit Skript ab (Haupt-Thread-Stapel); das Fenster nicht.
 Messwerte und Abnahmen stehen in `corpus/BASELINE.md`.
