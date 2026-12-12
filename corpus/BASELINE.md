@@ -508,6 +508,29 @@ Tests: `nexus-engine/tests/edit.rs` (Einfügen, Löschen, Pfeile, Home/End je Ze
 Windows-Abnahme (Nutzer, 2026-12-12): Probe `corpus/probe/forms.html` im Fenster – **bestanden**. Gesehen: Tippen
 in Textfelder, Dropdowns öffnen und eine Option wählen.
 
+## M13.2 (Auswahl, Zwischenablage, Tab, Absenden)
+
+Neu: Text in Textfeldern markieren (Maus ziehen, Shift+←/→/Home/End, Ctrl+A), Auswahl ersetzen beim Tippen,
+Ctrl+C/X/V über die Zwischenablage (Passwortfelder kopieren nichts). Die Auswahl liegt als heller Balken unter dem
+Text (`::selection`-Hintergrund, sonst `#b4d5fe`), der Cursor bleibt als Linie. Tab/Shift+Tab wandern durch Links und
+Formularelemente in Dokumentreihenfolge; ein Textfeld bekommt den Cursor am Ende, Enter/Space öffnen ein fokussiertes
+`select`, Enter folgt einem Link. Enter in einem einzeiligen Feld und ein Klick auf `input[type=submit]` oder
+`button[type=submit]` senden das Formular: `GET` hängt die erfolgreichen Felder an die Aktion (deren Query wird
+ersetzt), `POST` schickt sie als `application/x-www-form-urlencoded`-Body. Gesperrte Felder, Felder ohne `name`,
+ungesetzte Checkboxen/Radios, `file`/`reset`/`image` und nicht gedrückte Knöpfe fehlen.
+
+Tests: `nexus-engine/tests/edit.rs` (Auswahl, Ersetzen, `SelectAll`),
+`tests/page.rs::the_selection_is_painted_under_the_field_text`,
+`tests/focus.rs::tab_order_lists_links_and_controls_that_take_focus`, `tests/form.rs` (GET-Query, POST-Body,
+gedrückter Knopf, Aktion mit alter Query), `tests/load.rs::a_file_url_with_a_form_query_opens_the_file`. Probe:
+`corpus/probe/forms-send.html` sendet an `forms-sent.html`, das die Query zeigt.
+
+Grenzen (M13.2): `::selection` ändert nur den Hintergrund, nicht die Textfarbe; eine Auswahl über mehrere Zeilen
+bekommt einen Balken je Zeile, ein Zeilenumbruch nur einen kleinen Block; kein Doppelklick für ein Wort; kein
+`tabindex>0` zuerst; kein `formaction`/`formmethod`/`enctype=multipart`; ein gesperrtes `fieldset` sperrt seine Felder
+nicht; der `submit`-Event der Seite feuert nicht; ein POST-Eintrag wird mit „Zurück“ als GET neu geladen. POST wurde
+mit Tests geprüft, nicht im Fenster.
+
 Grenzen (M13.1): keine Textauswahl (`::selection` bleibt ohne Bild), kein Kopieren/Einfügen in Seitenfelder, kein
 Tab-Fokus, kein Absenden; das Aussehen der Liste ist nachgebaut und liegt in Dokumentkoordinaten (scrollt mit);
 `input type=number` nimmt beliebigen Text; ein `keydown`-Handler der Seite sieht das Tippen nicht.

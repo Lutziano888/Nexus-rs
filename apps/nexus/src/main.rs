@@ -171,7 +171,7 @@ fn command_line_input(arg: &str) -> String {
 /// The URL a load of `target` stands for: the URL itself or the file's `file:` URL (`about:blank` if it has none).
 fn requested_url(target: &Target) -> Url {
     let url = match target {
-        Target::Url(url) => Some(url.clone()),
+        Target::Url(url) | Target::Post { url, .. } => Some(url.clone()),
         Target::File(path) => std::path::absolute(path).ok().and_then(|p| Url::from_file_path(p).ok()),
     };
     url.unwrap_or_else(|| Url::parse("about:blank").expect("constant URL"))
@@ -1020,6 +1020,10 @@ impl App {
         let Some(caret) = self.shown.as_ref().and_then(|s| s.page.caret) else { return false };
         let node = caret.node;
         let multiline = self.shown.as_ref().is_some_and(|s| s.page.doc.local_name(node) == Some("textarea"));
+        // Enter in a one-line field sends its form (implicit submission).
+        if !multiline && event.logical_key == Key::Named(NamedKey::Enter) {
+            return self.submit(node, None);
+        }
         let shift = self.modifiers.shift_key();
         let edit = match &event.logical_key {
             Key::Named(NamedKey::Backspace) => Edit::Backspace,
@@ -1098,6 +1102,16 @@ impl App {
             text.replace(['\r', '\n'], " ")
         };
         self.apply_edit(Edit::Insert(text))
+    }
+
+    /// Sends the form of `control` (a field or a submit button); `pressed` is the button that was clicked, if any.
+    fn submit(&mut self, control: NodeId, pressed: Option<NodeId>) -> bool {
+        let scroll = self.scroll_y();
+        let Some(s) = &self.shown else { return false };
+        let Some(target) = nexus_engine::submission(&s.page, control, pressed) else { return false };
+        let actions = self.session.open(target, None, scroll);
+        self.run(actions);
+        true
     }
 
     /// A drag with the left button in the focused field extends the selection to the mouse.
@@ -1215,7 +1229,9 @@ impl App {
             let mut prevented = false;
             let mut focused = false;
             let mut caret = false;
+            let mut clicked = None;
             if let Some((node, px, py, cx, cy)) = self.element_under_mouse() {
+                clicked = Some(node);
                 if self.is_select(node) {
                     // A click on a select shows its list and takes the focus: no script click, no link.
                     if let Some(s) = &mut self.shown {
@@ -1249,6 +1265,12 @@ impl App {
                 focused = s.page.set_focus(None);
             }
             if !prevented {
+                let button = clicked
+                    .and_then(|n| self.shown.as_ref().and_then(|s| nexus_engine::submitter(&s.page.doc, n)));
+                if let Some(button) = button {
+                    self.submit(button, Some(button));
+                    return;
+                }
                 let changed = self.default_action();
                 if changed || focused || caret {
                     self.relayout_now();

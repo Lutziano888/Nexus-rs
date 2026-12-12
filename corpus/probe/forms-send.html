@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M13.2: Eingabe, Auswahl, Tab, Absenden</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 24px; background: #f4f4f4; color: #222; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  p { max-width: 640px; }
+  form { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  input, select, textarea, button { font-size: 13.333px; }
+</style>
+</head>
+<body>
+<h1>M13.2: Eingabe, Auswahl, Tab, Absenden</h1>
+
+<h2>Text markieren und kopieren</h2>
+<p>In ein Feld klicken und mit gedrückter Maustaste ziehen. Oder Shift mit ← → Home End.
+   Ctrl+A wählt alles, Ctrl+C kopiert, Ctrl+X schneidet aus, Ctrl+V fügt ein.
+   Ein Klick in das Feld setzt den Cursor; Tippen ersetzt eine Auswahl.</p>
+<form action="forms-sent.html" method="get">
+  <input id=q name=q value="nexus test" size=20>
+  <textarea id=t name=t rows=2 cols=18>Zeile 1
+Zeile 2</textarea>
+  <input id=c type=checkbox name=c checked> <label for=c>an</label>
+  <select id=s name=s>
+    <option value=1 selected>Eins</option>
+    <option value=2>Zwei</option>
+    <option value=3>Drei</option>
+  </select>
+  <button id=go name=go value=1>Senden</button>
+</form>
+<p>Tipp: Tab geht zum nächsten Feld, Shift+Tab zurück. Enter in einem einzeiligen Feld sendet das Formular
+   (hier zur Probe <code>forms-sent.html</code>; die Werte stehen danach in der Adresszeile).</p>
+
+<h2>Nur Tastatur</h2>
+<form action="forms-sent.html" method="get">
+  <input name=a value="Feld A">
+  <input name=b value="Feld B">
+  <button name=go2 value=1>Senden</button>
+</form>
+<p>Nach dem Laden Tab drücken: der Ring wandert durch die Felder. Enter im Feld oder auf dem Knopf sendet.</p>
+</body>
+</html>

@@ -42,6 +42,17 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 #[test]
+fn a_file_url_with_a_form_query_opens_the_file() {
+    let dir = temp_dir("file-query");
+    let path = dir.join("index.html");
+    std::fs::write(&path, "<p id=p>datei</p>").unwrap();
+    let mut url = Url::from_file_path(&path).unwrap();
+    url.set_query(Some("q=nexus+test&c=on"));
+    let loaded = load(&Target::Url(url)).expect("loads");
+    assert_eq!(text(&loaded.page), "datei");
+}
+
+#[test]
 fn loads_page_and_css_over_http() {
     let server = TestServer::start(|req| match req.path.as_str() {
         "/" => html(b"<link rel=stylesheet href=a.css><link rel=stylesheet href=b.css><p id=p>x"),

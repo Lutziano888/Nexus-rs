@@ -243,7 +243,7 @@ pub struct Session {
 /// The URL text of a target.
 fn target_text(target: &Target) -> String {
     match target {
-        Target::Url(url) => url.as_str().to_owned(),
+        Target::Url(url) | Target::Post { url, .. } => url.as_str().to_owned(),
         Target::File(path) => std::path::absolute(path)
             .ok()
             .and_then(|p| Url::from_file_path(p).ok())
@@ -318,7 +318,9 @@ impl Session {
         let (load_url, _) = split_fragment(&load_url);
         // After a redirect the entry holds the final URL.
         let target = match pending.target {
-            Target::Url(_) => Target::Url(load_url.clone()),
+            // A `POST` entry is reloaded with `GET`, like a link to the same URL (a browser asks before it repeats
+            // the body; Nexus keeps the simpler way).
+            Target::Url(_) | Target::Post { .. } => Target::Url(load_url.clone()),
             file => file,
         };
         self.shown = Some(Shown { target: target.clone(), load_url, doc_url });

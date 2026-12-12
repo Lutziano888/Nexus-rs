@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use nexus_css::Device;
-use nexus_net::{Client, Kind, NetError, Response};
+use nexus_net::{Client, Kind, NetError, Response, ScriptRequest};
 
 use crate::{looks_binary, ms_since, open_path, FileError, ImageSource, NoLoader, Page, ResourceLoader, Url};
 
@@ -23,6 +23,8 @@ const ERROR_TITLE: &str = "Seite kann nicht geladen werden";
 pub enum Target {
     File(PathBuf),
     Url(Url),
+    /// A page fetched with `POST` (a form submit) and its `application/x-www-form-urlencoded` body.
+    Post { url: Url, body: Vec<u8> },
 }
 
 /// A loaded page (styled, not laid out yet) and where it came from.
@@ -63,7 +65,35 @@ pub fn load_target(target: &Target, device: &Device, client: &Client) -> Result<
             Err(()) => Err(LoadError::new(url.as_str(), FILE_UNREADABLE)),
         },
         Target::Url(url) => load_url(url, device, client),
+        Target::Post { url, body } => load_post(url, body, device, client),
     }
+}
+
+/// Loads `url` with a `POST` of `body`, as a form submit sends it.
+fn load_post(url: &Url, body: &[u8], device: &Device, client: &Client) -> Result<Loaded, LoadError> {
+    let t = Instant::now();
+    let request = ScriptRequest {
+        method: "POST".to_owned(),
+        url: url.clone(),
+        headers: vec![("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned())],
+        body: body.to_vec(),
+    };
+    let res = client.send(&request).map_err(|e| LoadError::new(url.as_str(), e.message()))?;
+    let net_ms = ms_since(t);
+    let content_type = res
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.clone());
+    if !is_page(content_type.as_deref(), &res.body) {
+        return Err(LoadError::new(url.as_str(), NOT_A_PAGE));
+    }
+    let encoding = nexus_dom::decode_html(&res.body, content_type.as_deref()).encoding.name();
+    let loader = NetLoader::new(client);
+    let mut page = Page::load(&res.body, content_type.as_deref(), Some(&res.url), &loader, device);
+    page.timings.net_ms = net_ms;
+    let images = ImageSource { client: Some(client.clone()), ..ImageSource::default() };
+    Ok(Loaded { page, load_url: res.url.clone(), doc_url: res.url, encoding, images })
 }
 
 fn load_file(path: &Path, requested: &str, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
