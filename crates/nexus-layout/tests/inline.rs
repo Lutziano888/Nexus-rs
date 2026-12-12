@@ -72,6 +72,21 @@ fn word_break_break_all_breaks_inside_a_word() {
 }
 
 #[test]
+fn overflow_wrap_break_word_only_breaks_words_that_do_not_fit() {
+    let l = lay("<div id=a style=\"width:50px;overflow-wrap:break-word\">aaa bbbbbbb</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaa", "bbbbb", "bb"]);
+    // Without it the long word overflows on its own line.
+    let l = lay("<div id=a style=\"width:50px\">aaa bbbbbbb</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaa", "bbbbbbb"]);
+    // A word that fits on the next line moves there whole.
+    let l = lay("<div id=a style=\"width:50px;overflow-wrap:break-word\">aaa bbbbb</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaa", "bbbbb"]);
+    // `anywhere` breaks at once, as `word-break: break-all` does.
+    let l = lay("<div id=a style=\"width:50px;overflow-wrap:anywhere\">aaaaaaaaaa</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaaaa", "aaaaa"]);
+}
+
+#[test]
 fn br_lines() {
     let l = lay("<div id=a>a<br><br>b</div><div id=b><br></div><div id=c>a<br> b</div><div id=d>a<br></div>");
     assert_eq!(line_texts(&l, "a").len(), 3);

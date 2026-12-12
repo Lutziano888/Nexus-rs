@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use nexus_css::{ComputedStyle, Float, LineHeightC, TextAlign, VerticalAlignC, WhiteSpace, WordBreak};
+use nexus_css::{ComputedStyle, Float, LineHeightC, OverflowWrap, TextAlign, VerticalAlignC, WhiteSpace, WordBreak};
 
 use crate::block::{edges, floor64, len};
 use crate::float::Exclusions;
@@ -436,6 +436,8 @@ fn break_lines_with(
         empty: true,
         seg_w: 0.0,
         seg_hang: 0.0,
+        seg_glyphs: Vec::new(),
+        break_word: false,
         widest: 0.0,
     };
     let mut next = 0usize;
@@ -463,6 +465,8 @@ fn break_lines_with(
                 let w = style.inherited.white_space;
                 let (wrap, hang) = (wraps(w), hangs(w));
                 let break_all = style.inherited.word_break == WordBreak::BreakAll;
+                b.break_word = style.inherited.overflow_wrap == OverflowWrap::BreakWord;
+                let anywhere = style.inherited.overflow_wrap == OverflowWrap::Anywhere;
                 let mut last = item.start;
                 for g in &ifc.glyphs[glyph_range(ifc, runs)] {
                     while let Some(&(p, _)) = opps.get(next) {
@@ -474,12 +478,14 @@ fn break_lines_with(
                             b.opportunity(Pos { item: k, byte: g.cluster });
                         }
                     }
-                    // `word-break: break-all`: every character boundary may end the line (not before a space).
-                    if wrap && break_all && g.cluster > last && text.get(g.cluster as usize) != Some(&b' ') {
+                    // `word-break: break-all` and `overflow-wrap: anywhere`: every character boundary may end
+                    // the line (not before a space).
+                    if wrap && (break_all || anywhere) && g.cluster > last && text.get(g.cluster as usize) != Some(&b' ') {
                         b.opportunity(Pos { item: k, byte: g.cluster });
                     }
                     last = g.cluster;
                     b.seg_w += g.advance;
+                    b.seg_glyphs.push((Pos { item: k, byte: g.cluster }, g.advance));
                     b.seg_hang = if hang && text.get(g.cluster as usize) == Some(&b' ') { b.seg_hang + g.advance } else { 0.0 };
                 }
                 while let Some(&(p, _)) = opps.get(next) {
@@ -574,6 +580,11 @@ struct Breaker<'s> {
     empty: bool,
     seg_w: f32,
     seg_hang: f32,
+    /// The glyphs since the last opportunity, with their start and advance, so a segment wider than a line
+    /// can be split for `overflow-wrap: break-word`.
+    seg_glyphs: Vec<(Pos, f32)>,
+    /// Whether the current text allows a break inside a word that does not fit.
+    break_word: bool,
     widest: f32,
 }
 
@@ -609,13 +620,45 @@ impl Breaker<'_> {
             let Some(w) = self.src.move_down() else { break };
             self.avail = w;
         }
+        // A word that is wider than a whole line may break inside (`overflow-wrap: break-word`).
+        if self.break_word && self.seg_w > self.room() + SLACK {
+            self.split();
+        }
         // A segment of nothing but hanging spaces adds to the spaces before it.
         self.line_hang = if self.seg_w == self.seg_hang { self.line_hang + self.seg_hang } else { self.seg_hang };
         self.line_w += self.seg_w;
         self.empty = false;
         self.seg_w = 0.0;
         self.seg_hang = 0.0;
+        self.seg_glyphs.clear();
         self.cand = at;
+    }
+
+    /// Splits the current segment at the glyph boundaries that fit: each line takes as many glyphs as its room
+    /// holds, the rest stays the segment. Does nothing when an atomic box inflates the segment's width.
+    fn split(&mut self) {
+        let glyphs = std::mem::take(&mut self.seg_glyphs);
+        let total: f32 = glyphs.iter().map(|g| g.1).sum();
+        if (total - self.seg_w).abs() > 0.01 {
+            self.seg_glyphs = glyphs;
+            return;
+        }
+        let (mut acc, mut line) = (0.0f32, Vec::new());
+        for (pos, advance) in glyphs {
+            if acc > 0.0 && acc + advance > self.room() + SLACK {
+                self.line_w = acc;
+                self.line_hang = 0.0;
+                self.empty = false;
+                self.push(pos, false);
+                acc = 0.0;
+                line.clear();
+            }
+            acc += advance;
+            line.push((pos, advance));
+        }
+        self.seg_w = acc;
+        self.seg_hang = 0.0;
+        self.seg_glyphs = line;
     }
 
     /// The line ends at `at`.

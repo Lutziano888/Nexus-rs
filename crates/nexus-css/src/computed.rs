@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::properties::{
     BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
-    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, WordBreak, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
+    ListStyleType, ObjectFit, Overflow, OverflowWrap, Position, TextAlign, TextTransform, Visibility, WhiteSpace, WordBreak, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
     Cursor, PointerEvents, UserSelect, Appearance, ColorScheme,
 };
 use crate::values::{Color, Rgba, F32, LP};
@@ -72,6 +72,7 @@ pub struct InheritedStyle {
     /// `tab-size` in space widths, 0 or more.
     pub tab_size: F32,
     pub word_break: WordBreak,
+    pub overflow_wrap: OverflowWrap,
     pub letter_spacing: F32,
     /// `text-shadow` layers (the `inset` and `spread` of a [`ShadowC`] are not used), first on top.
     pub text_shadow: Arc<[ShadowC]>,
@@ -270,6 +271,7 @@ impl InheritedStyle {
             white_space: WhiteSpace::Normal,
             tab_size: F32(8.0),
             word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
             letter_spacing: F32(0.0),
             text_shadow: empty_list(),
             word_spacing: F32(0.0),
