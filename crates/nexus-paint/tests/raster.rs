@@ -874,6 +874,35 @@ fn shadow_is_blurred_outside_the_box_and_absent_under_it() {
 }
 
 #[test]
+fn inset_shadow_paints_a_band_inside_the_box() {
+    let r = rect(20.0, 20.0, 20.0, 20.0);
+    let black = nexus_css::Rgba { r: 0, g: 0, b: 0, a: 255 };
+    let mut l = DisplayList::new();
+    l.push(Item::InsetShadow { rect: r, radii: Radii::default(), dx: 0.0, dy: 0.0, blur: 0.0, spread: 5.0, color: black });
+    let p = draw_with(&l, 60, 60, 0, 1.0, &bitmaps(1, 1, &[R]));
+    assert_eq!(px(&p, 20, 30), BLACK_PX, "the band starts at the box edge");
+    assert_eq!(px(&p, 24, 30), BLACK_PX);
+    assert_eq!(px(&p, 26, 30), WHITE_PX, "the hole");
+    assert_eq!(px(&p, 19, 30), WHITE_PX, "outside the box nothing");
+    assert_eq!(px(&p, 30, 39), BLACK_PX, "and at the bottom edge");
+    assert_eq!(px(&p, 30, 40), WHITE_PX);
+    // Moved by (6, 0): the band is wider on the left and thinner on the right.
+    let mut l = DisplayList::new();
+    l.push(Item::InsetShadow { rect: r, radii: Radii::default(), dx: 6.0, dy: 0.0, blur: 0.0, spread: 5.0, color: black });
+    let p = draw_with(&l, 60, 60, 0, 1.0, &bitmaps(1, 1, &[R]));
+    assert_eq!(px(&p, 26, 30), BLACK_PX);
+    assert_eq!(px(&p, 32, 30), WHITE_PX);
+    // Without spread the band is only the blur.
+    let mut l = DisplayList::new();
+    l.push(Item::InsetShadow { rect: r, radii: Radii::default(), dx: 0.0, dy: 0.0, blur: 10.0, spread: 0.0, color: black });
+    let p = draw_with(&l, 60, 60, 0, 1.0, &bitmaps(1, 1, &[R]));
+    let edge = px(&p, 21, 30)[0];
+    assert!((90..200).contains(&edge), "soft edge {edge}");
+    assert!(px(&p, 30, 30)[0] > 220, "almost nothing in the middle: {}", px(&p, 30, 30)[0]);
+    assert_eq!(px(&p, 19, 30), [255, 255, 255, 255]);
+}
+
+#[test]
 fn linear_gradient_runs_from_one_color_to_the_other() {
     let g = nexus_css::parse_gradient_text(
         "linear-gradient(to right, #f00, #00f)",

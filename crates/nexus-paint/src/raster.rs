@@ -145,6 +145,11 @@ pub(crate) fn render_range(
                 r.shadow(&mut sf.target(), rect, radii, (*dx, *dy), *blur, *spread, color);
                 stats.items += 1;
             }
+            Item::InsetShadow { rect, radii, dx, dy, blur, spread, color } if visible => {
+                let color = tint(sf.mul, *color);
+                r.inset_shadow(&mut sf.target(), rect, radii, (*dx, *dy), *blur, *spread, color);
+                stats.items += 1;
+            }
             Item::Border { rect, widths, styles, colors, radii } if visible => {
                 let e = r.local(rect);
                 let colors = colors.map(|c| tint(sf.mul, c));
@@ -747,6 +752,80 @@ impl Raster {
                 if x >= e[0] && x < e[2] && y >= e[1] && y < e[3] {
                     cover = cover * (255 - corner_cover(x, y, e, &corners)) / 255;
                 }
+                if cover == 0 {
+                    continue;
+                }
+                let i = (prow + x as usize) * 4;
+                if let Some(px) = pm.data_mut().get_mut(i..i + 4) {
+                    blend(px, color, (cover * color.a as u32 + 127) / 255);
+                }
+            }
+        }
+    }
+
+    /// The inset shadow of `rect` (a padding box): inside `rect`, where the box shape moved by `off`, shrunk by
+    /// `spread` and blurred (as in [`Raster::shadow`]) does not cover it.
+    #[allow(clippy::too_many_arguments)]
+    fn inset_shadow(&mut self, pm: &mut PixmapMut<'_>, rect: &Rect, radii: &Radii, off: (f32, f32), blur: f32, spread: f32, color: Rgba) {
+        let e = self.local(rect);
+        let oy = self.scratch.oy;
+        let s = self.scale as f64;
+        let (w, h) = (e[2] - e[0], e[3] - e[1]);
+        if w <= 0 || h <= 0 || color.a == 0 {
+            return;
+        }
+        let (dx, dy) = ((off.0 as f64 * s).round() as i64, (off.1 as f64 * s).round() as i64);
+        let (sp, bl) = ((spread as f64 * s).round() as i64, (blur as f64 * s).clamp(0.0, 600.0));
+        // The hole: the box moved by the offset and shrunk by `spread` (a positive spread makes the shadow wider).
+        let sh = [e[0] + dx + sp, e[1] + dy + sp, e[2] + dx - sp, e[3] + dy - sp];
+        let pad = (bl * 1.5).ceil() as i64;
+        let (pw, ph) = (pm.width() as i64, pm.height() as i64);
+        // Only what is inside the box and on the target can be painted.
+        let vis = [e[0].max(0), e[1].max(-oy), e[2].min(pw), e[3].min(ph - oy)];
+        if vis[2] <= vis[0] || vis[3] <= vis[1] {
+            return;
+        }
+        let (bx, by) = (vis[0] - pad, vis[1] - pad);
+        let (bw, bh) = ((vis[2] - vis[0] + 2 * pad) as usize, (vis[3] - vis[1] + 2 * pad) as usize);
+        if bw == 0 || bh == 0 || bw.saturating_mul(bh) > 16_000_000 {
+            return;
+        }
+        let corners = device_radii(&radii.0, s, w as f64, h as f64);
+        let grown = corners.map(|[rx, ry]| if rx > 0.0 && ry > 0.0 { [(rx - sp as f64).max(0.0), (ry - sp as f64).max(0.0)] } else { [0.0; 2] });
+        // The coverage of the shape, blurred afterwards.
+        let mut a = vec![0u8; bw * bh];
+        let rr = grown.iter().fold([0.0f64; 2], |m, c| [m[0].max(c[0]), m[1].max(c[1])]);
+        let (rrx, rry) = (rr[0].ceil() as i64 + 1, rr[1].ceil() as i64 + 1);
+        for y in sh[1].max(by)..sh[3].min(by + bh as i64) {
+            let row = (y - by) as usize * bw;
+            let (x0, x1) = (sh[0].max(bx), sh[2].min(bx + bw as i64));
+            let corner_row = y < sh[1] + rry || y >= sh[3] - rry;
+            for x in x0..x1 {
+                let c = if corner_row && (x < sh[0] + rrx || x >= sh[2] - rrx) { corner_cover(x, y, sh, &grown) } else { 255 };
+                a[row + (x - bx) as usize] = c as u8;
+            }
+        }
+        if bl > 0.0 {
+            let mut tmp = vec![0u8; a.len()];
+            for size in boxes_for_gauss(bl / 2.0, 3) {
+                let r = ((size - 1) / 2).max(0) as usize;
+                box_pass(&a, &mut tmp, bw, bh, r, true);
+                box_pass(&tmp, &mut a, bw, bh, r, false);
+            }
+        }
+        let rr = corners.iter().fold([0.0f64; 2], |m, c| [m[0].max(c[0]), m[1].max(c[1])]);
+        let (rrx, rry) = (rr[0].ceil() as i64 + 1, rr[1].ceil() as i64 + 1);
+        for y in vis[1]..vis[3] {
+            let prow = (oy + y) as usize * pm.width() as usize;
+            let corner_row = y < e[1] + rry || y >= e[3] - rry;
+            for x in vis[0]..vis[2] {
+                let cover = 255 - a[(y - by) as usize * bw + (x - bx) as usize] as u32;
+                if cover == 0 {
+                    continue;
+                }
+                // Only inside the box, cut by its rounded corners.
+                let inside = if corner_row && (x < e[0] + rrx || x >= e[2] - rrx) { corner_cover(x, y, e, &corners) } else { 255 };
+                let cover = cover * inside / 255;
                 if cover == 0 {
                     continue;
                 }

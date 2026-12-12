@@ -537,13 +537,48 @@ fn what_the_outer_context_paints_after_a_sticky_in_an_inner_one_goes_over_it() {
 }
 
 #[test]
-fn box_shadow_becomes_a_shadow_item_below_the_background() {
+fn box_shadow_becomes_shadow_items_around_the_background() {
     let d = lines("<div style=\"width:10px;height:10px;background:#00f;box-shadow:2px 3px 4px 1px red, inset 0 0 3px #000\"></div>");
     let at = |p: &str| d.iter().position(|l| l.starts_with(p));
     let (shadow, rect) = (at("shadow").expect("shadow"), d.iter().position(|l| l.starts_with("rect") && l.contains("#0000ffff")).unwrap());
-    assert!(shadow < rect, "{d:#?}");
+    let inset = at("insetshadow").expect("inset shadow");
+    // The outer shadow is under the background, the inset one over it (and under the border).
+    assert!(shadow < rect && rect < inset, "{d:#?}");
     assert!(d[shadow].contains("2,3") && d[shadow].contains("blur=4") && d[shadow].contains("spread=1") && d[shadow].contains("#ff0000ff"), "{}", d[shadow]);
-    assert_eq!(d.iter().filter(|l| l.starts_with("shadow")).count(), 1, "inset shadows are not painted yet: {d:#?}");
+    assert!(d[inset].contains("blur=3") && d[inset].contains("#000000ff"), "{}", d[inset]);
+    assert_eq!(d.iter().filter(|l| l.starts_with("shadow")).count(), 1, "{d:#?}");
+}
+
+#[test]
+fn an_inset_shadow_covers_the_padding_box_not_the_border() {
+    let d = lines("<div style=\"width:10px;height:10px;border:2px solid #0f0;box-shadow:inset 0 1px 2px #000\"></div>");
+    // Border box 14x14 at 0,0: the inner shadow is painted in the padding box, 2 px in.
+    let inset = d.iter().find(|l| l.starts_with("insetshadow")).expect("inset shadow");
+    assert!(inset.contains("2,2 10x10"), "{inset}");
+    assert!(inset.contains("0,1") && inset.contains("blur=2"), "{inset}");
+}
+
+#[test]
+fn outline_becomes_a_border_item_outside_the_box() {
+    let d = lines("<div style=\"width:20px;height:10px;border:2px solid #000;outline:3px solid #f00;outline-offset:2px\"></div>");
+    // Border box 24x14 at 0,0; the ring runs from 2 to 5 px outside it.
+    assert!(has_line(&d, "border -5,-5 34x24 3 solid #ff0000ff"), "{d:#?}");
+    // The outline is painted after the border, so it is not hidden by it.
+    let border = d.iter().rposition(|l| l == "border 0,0 24x14 2 solid #000000ff").expect("border");
+    assert!(border < pos(&d, "#ff0000ff"), "{d:#?}");
+}
+
+#[test]
+fn outline_follows_the_border_radius_and_needs_a_style_and_a_width() {
+    let d = lines("<div style=\"width:40px;height:40px;border-radius:4px;outline:2px solid #f00\"></div>");
+    let ring = d.iter().find(|l| l.starts_with("border -2,-2")).expect("ring");
+    assert!(ring.contains("r=6"), "{ring}");
+    let d = lines("<div style=\"width:40px;height:40px;outline:0 solid #f00\"></div>");
+    assert!(!d.iter().any(|l| l.contains("#ff0000ff")), "no outline at width 0: {d:#?}");
+    let d = lines("<div style=\"width:40px;height:40px;outline:2px none #f00\"></div>");
+    assert!(!d.iter().any(|l| l.contains("#ff0000ff")), "no outline without a style: {d:#?}");
+    let d = lines("<div style=\"width:40px;height:40px;outline:2px solid\"></div>");
+    assert!(d.iter().any(|l| l.starts_with("border -2,-2") && l.contains("#000000ff")), "currentcolor: {d:#?}");
 }
 
 #[test]

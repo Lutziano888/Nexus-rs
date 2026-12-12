@@ -1,7 +1,7 @@
 //! The display list of a laid-out box tree: the canvas, block boxes, inline boxes, text and the paint order, a
 //! simplified CSS 2.1 Appendix E (see the M4 plan). Without recursion: a work stack of [`Task`]s.
 
-use nexus_css::{bg_layer, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
+use nexus_css::{bg_layer, BorderStyle, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
 use nexus_dom::Document;
 use nexus_layout::{BoxId, BoxKind, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
 use nexus_text::Fonts;
@@ -289,7 +289,7 @@ impl Builder<'_> {
                     }
                 }
                 // A shadow is not content: it does not grow the extent of the group.
-                Item::Shadow { .. } | Item::TextShadow { .. } | Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
+                Item::Shadow { .. } | Item::InsetShadow { .. } | Item::TextShadow { .. } | Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
             }
         }
         e
@@ -469,8 +469,37 @@ impl Builder<'_> {
         if masked {
             self.mask_layers(style, rect, b.geo.border, radii, 1.0);
         }
+        // `box-shadow: inset`: inside the padding box, over the background and under the border.
+        if rect.width > 0.0 && rect.height > 0.0 && style.reset.box_shadow.iter().any(|sh| sh.inset) {
+            let [t, r, bo, l] = b.geo.border.map(|w| clamp_len(w).max(0.0));
+            let pad_rect = Rect {
+                x: rect.x + l,
+                y: rect.y + t,
+                width: (rect.width - l - r).max(0.0),
+                height: (rect.height - t - bo).max(0.0),
+            };
+            let pad_radii = inset(radii, b.geo.border);
+            for sh in style.reset.box_shadow.iter().rev().filter(|sh| sh.inset) {
+                let item = Item::InsetShadow {
+                    rect: pad_rect,
+                    radii: pad_radii,
+                    dx: sh.x.0,
+                    dy: sh.y.0,
+                    blur: sh.blur.0,
+                    spread: sh.spread.0,
+                    color: sh.color,
+                };
+                self.list.push(item);
+            }
+        }
         let colors = std::array::from_fn(|s| style.border_color(s));
         self.list.push(Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii });
+        // `outline`: a ring outside the border box, `outline-offset` away from it, over the box; it takes no space
+        // and does not change the document size (a page cut short must still reach its box).
+        let outline = outline_ring(style, rect, radii);
+        if let Some(item) = outline {
+            self.list.push(item);
+        }
         if let BoxKind::Replaced { natural_w, natural_h, image: Some(key), .. } = &b.kind {
             let content = b.geo.content_box();
             let inner = inset(radii, std::array::from_fn(|s| b.geo.border[s] + b.geo.padding[s]));
@@ -563,6 +592,30 @@ impl Builder<'_> {
         let colors = std::array::from_fn(|s| fade(style.border_color(s), alpha));
         self.list.push(Item::Border { rect, widths, styles: style.reset.border_style, colors, radii });
     }
+}
+
+/// The `outline` of a box with border box `rect` and radii `radii` as a border item around it: the ring from
+/// `outline-offset` to `outline-offset + outline-width` outside `rect`. `None` without a visible outline.
+fn outline_ring(style: &ComputedStyle, rect: Rect, radii: Radii) -> Option<Item> {
+    let reset = &style.reset;
+    let width = clamp_len(reset.outline_width.0).max(0.0);
+    if width <= 0.0 || matches!(reset.outline_style, BorderStyle::None | BorderStyle::Hidden) {
+        return None;
+    }
+    let color = style.outline_color();
+    if color.a == 0 {
+        return None;
+    }
+    let off = clamp_len(reset.outline_offset.0);
+    let d = off + width;
+    let outer = Rect { x: rect.x - d, y: rect.y - d, width: rect.width + 2.0 * d, height: rect.height + 2.0 * d };
+    if outer.width <= 0.0 || outer.height <= 0.0 {
+        return None;
+    }
+    // A rounded border box gives a rounded ring offset by the same amount.
+    let grow = |[rx, ry]: [f32; 2]| if rx > 0.0 && ry > 0.0 { [rx + d, ry + d] } else { [0.0; 2] };
+    let radii = Radii(radii.0.map(grow));
+    Some(Item::Border { rect: outer, widths: [width; 4], styles: [reset.outline_style; 4], colors: [color; 4], radii })
 }
 
 /// The box has a `mask-image` (any layer other than `none`).
