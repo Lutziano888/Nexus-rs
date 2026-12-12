@@ -583,15 +583,15 @@ Tab-Fokus, kein Absenden; das Aussehen der Liste ist nachgebaut und liegt in Dok
 ## M14 (Schrift und Text)
 
 Neu (2026-12-12): `@font-face` mit Familie, Quellen samt `format()`, Gewicht, Kursiv, `unicode-range` und
-`font-display`. Beim Laden holt die Seite eine lesbare Quelle je Regel (TTF/OTF; WOFF2 und WOFF noch nicht), beim
-Layout meldet sie die Datei in der Schriftdatenbank an. Eine Seitenfamilie geht der Systemschnitt vor; fehlt die
+`font-display`. Beim Laden holt die Seite eine lesbare Quelle je Regel (TTF/OTF, WOFF und WOFF2; die Web-Formate werden mit
+`wuff` entpackt), beim Layout meldet sie die Datei in der Schriftdatenbank an. Eine Seitenfamilie geht der Systemschnitt vor; fehlt die
 Datei oder ist sie unlesbar, zeichnet der Rückfall. Seiten aus Dateien lesen ihre eigenen Ressourcen (`FileLoader`).
 
 Tests: `nexus-css/tests/stylesheet.rs::font_face_rules_carry_family_sources_and_descriptors`,
 `nexus-text/tests/fonts.rs::a_page_face_is_used_for_its_family_and_falls_back_when_missing`,
 `nexus-engine/tests/fonts.rs` (Anmelden beim Layout, fehlende Datei, neue Fonts-Instanz, unbekanntes Format).
-Probe: `corpus/probe/font-face.html` (Test-Schrift in `corpus/probe/fonts/page-face.ttf`).
+Probe: `corpus/probe/font-face.html` (Test-Schrift `corpus/probe/fonts/page-face.ttf`, Roboto-Teilmenge als WOFF2 in
+`corpus/probe/fonts/roboto-subset.woff2`).
 
-Grenzen (M14, Stand jetzt): WOFF2 und WOFF werden nicht gelesen (nur TTF/OTF; WOFF2 braucht Brotli); Schriften
-laden beim Seitenaufbau, nicht nebenher; eine Datei je Familie/Gewicht; `unicode-range` wird gespeichert, aber
+Grenzen (M14, Stand jetzt): Schriften laden beim Seitenaufbau, nicht nebenher; eine Datei je Familie/Gewicht; `unicode-range` wird gespeichert, aber
 nicht ausgewertet; `font-display` ohne Wirkung; die Datei bleibt im Speicher der Seite.
