@@ -1,0 +1,48 @@
+# Übergabe: Arbeitsregeln für Nexus (für jedes KI-Werkzeug)
+
+Nexus ist ein eigener Browser in Rust (Repo `Lutziano888/Nexus-rs`, Branch `main`). Antworten an den Nutzer: **Deutsch, kurz**.
+Der Nutzer hat ein knappes Wochenlimit: wenig Text, keine unnötigen großen Ausgaben, nach jedem Schritt committen.
+
+## Stand
+M1–M10 fertig (Layout, Floats, position, overflow, z-index, Tabellen, Flexbox, Grid, JavaScript über Boa 0.22).
+Danach: `mask-image`, SVG (resvg), Inline-SVG, Shadow DOM (flach), `box-shadow`, `text-shadow`, Verläufe,
+`width: min/max/fit-content`, Checkbox/Label/details-Klicks, nachgeladene Skripte, große JS-Kompatibilitätsschicht.
+**Plan:** `docs/superpowers/specs/2026-12-11-nexus-plan-m11-m20.md`. **Lücken genau:** `docs/superpowers/specs/2026-12-11-nexus-audit.md`.
+**Nächster Schritt:** M11.4/M11.5 (`outline`, `aspect-ratio`, `cursor`, `pointer-events`, `user-select`, `inset`-Schatten), dann M12
+(Formularelemente malen). Messwerte und Abnahmen stehen in `corpus/BASELINE.md`.
+
+## Regeln
+- **Git:** direkt auf `main`, `git add` nur mit expliziten Pfaden (nie `-A`), kein Stash/Reset/Branchwechsel, nach jedem Commit
+  `git push origin HEAD:main` (Hinweis auf umgezogenes Repo ignorieren). Kein PR. Kleine Commits, ein Thema je Commit.
+- **Test zuerst (TDD).** `cargo test --workspace --no-fail-fast`. Unter Linux schlägt `nexus` bin
+  `tests::existing_relative_path_on_the_command_line_opens_the_file` schon vorher fehl (bekannt, ignorieren).
+- **Stil:** kein `rustfmt`, etwa 120 Spalten. **Zeilenenden je Datei beibehalten**: CRLF u. a. in
+  `nexus-layout/src/{block,build,dump,inline,lib,text,tree}.rs`, `nexus-css/src/cascade.rs`, `nexus-dom/src/{arena,lib}.rs`,
+  `nexus-engine/src/lib.rs`-Teile, `apps/nexus/src/main.rs` (per Python lesen, `\r\n`→`\n`, ändern, zurückschreiben; `file <datei>` prüft).
+- **Datenschutz:** keine Nutzerdaten (E-Mail, Name) an externe Dienste.
+- **Windows-Abnahme macht der Nutzer** (Fenster, `corpus/probe/*.ps1`). Bilder für den Korpus nur nach Rückfrage.
+- **Release-Builds** (Boa, resvg, LTO) dauern 3–4 Minuten: im Hintergrund starten, nicht blockieren.
+- Auf der Cloud-Maschine sind echte Seiten **gesperrt**; getestet wird mit `corpus/<seite>/index.html`, Testseiten in einem
+  Scratch-Ordner und `target/debug/nexus-shot <datei> --png out.png --layout --images` (Pixel mit Python/PIL lesen).
+
+## Bauen und starten (Windows)
+```
+git pull
+cargo build --release -p nexus
+target\release\nexus.exe https://de.wikipedia.org/wiki/Rust_(Programmiersprache)
+```
+PowerShell-Hilfen: `$env:NEXUS_JS_CONSOLE = "1"` gibt Skript-Konsole und Fehler mit Quelltext aus; `$env:NEXUS_JS_EVAL = "<js>"`
+und dann **F9** im Fenster führt den Ausdruck auf der Seite aus.
+
+## Aufbau (Crates)
+`nexus-dom` (Arena-DOM, Parser, Fragmente, Shadow-DOM-Flachung) · `nexus-css` (Parser, Cascade, `computed.rs`, `gradient.rs`) ·
+`nexus-layout` (Boxen, Inline, Flex, Grid, Tabellen) · `nexus-paint` (Anzeigeliste `list.rs`, `build.rs`, Raster `raster.rs`) ·
+`nexus-text` · `nexus-image` (Dekodierer inkl. SVG) · `nexus-net` · `nexus-engine` (Seite, Bilder, Skripte) ·
+`nexus-js` (Boa-Brücke, `compat.js`, `net.js`, `prelude_dom.js`) · `apps/nexus` (Fenster) · `apps/nexus-shot` (Bild/Messung).
+
+## Fallen
+- **Boa** (JS) hat Lücken (RegExp `s`-Flag, `\p{…}`, Module) und Abstürze („binding must exist“); Abstürze werden abgefangen.
+- Neue CSS-Eigenschaft: `properties.rs` (Longhand + Parser) → `computed.rs` (Feld + Anfangswert) → `cascade.rs` (zwei Stellen:
+  `P::…` und `L::…`) → `nexus-paint` (Item in `list.rs`, `build.rs`, `raster.rs`) → Tests (`crates/*/tests`).
+- Neue Anzeigelisten-Elemente (`Item::…`) brauchen Arme in `list.rs` (Normalisierung + Dump) und `build.rs::content_extent`.
+- Bilder in `fixed`/`sticky`-Boxen liegen in `display.overlays` (nicht in `display.items`).
