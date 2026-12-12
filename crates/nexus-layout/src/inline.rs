@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use nexus_css::{ComputedStyle, Float, LineHeightC, OverflowWrap, TextAlign, VerticalAlignC, WhiteSpace, WordBreak};
+use nexus_css::{ComputedStyle, Float, LineHeightC, OverflowWrap, TextAlign, TextWrap, VerticalAlignC, WhiteSpace, WordBreak};
 
 use crate::block::{edges, floor64, len};
 use crate::float::Exclusions;
@@ -37,6 +37,23 @@ impl Layouter<'_> {
     /// the definite height percentages of its atomic inlines refer to. Returns its height.
     /// Lines and fragments are relative to the container's content box.
     pub(crate) fn layout_inline(&mut self, ifc: u32, container: BoxId, avail_w: f32, cb_h: Option<f32>) -> f32 {
+        // `text-wrap: balance`: lines of about the same width, without changing the line count.
+        let (text_wrap, clamp, align, ws, indent) = {
+            let s = &self.tree.get(container).style;
+            (s.inherited.text_wrap, s.reset.line_clamp, s.inherited.text_align, s.inherited.white_space, s.inherited.text_indent)
+        };
+        let first_line = self.tree.inlines[ifc as usize].first_line;
+        if text_wrap == TextWrap::Balance
+            && clamp == 0
+            && matches!(align, TextAlign::Start | TextAlign::Left | TextAlign::Justify)
+            && let Some(w) = balanced_width(&self.tree.inlines[ifc as usize], &self.tree.inline_boxes, ws, avail_w, if first_line { len(indent, avail_w) } else { 0.0 })
+        {
+            return self.layout_inline_at(ifc, container, w, cb_h);
+        }
+        self.layout_inline_at(ifc, container, avail_w, cb_h)
+    }
+
+    fn layout_inline_at(&mut self, ifc: u32, container: BoxId, avail_w: f32, cb_h: Option<f32>) -> f32 {
         let i = ifc as usize;
         // An ellipsis of an earlier layout is not content.
         if let Some(counts) = self.tree.inlines[i].ellipsis.as_ref().map(|e| e.counts) {
@@ -237,6 +254,30 @@ impl LineSource for Live<'_, '_> {
     }
 }
 
+/// The narrowest width that keeps the line count of `avail` (`text-wrap: balance`); `None` for short or long
+/// content and for content with atomic boxes, which need their own layout.
+fn balanced_width(content: &InlineContent, boxes: &[InlineBox], ws: WhiteSpace, avail: f32, indent: f32) -> Option<f32> {
+    let atomic = content.items.iter().any(|i| matches!(i.kind, ItemKind::Atomic(_) | ItemKind::Float(_) | ItemKind::OutOfFlow(_)));
+    if atomic || content.text.chars().count() > 300 {
+        return None;
+    }
+    let count = |w: f32| break_lines(content, boxes, ws, w, avail, indent, &[]).lines;
+    let n = count(avail);
+    if !(2..=6).contains(&n) {
+        return None;
+    }
+    let (mut lo, mut hi) = (0.0f32, avail);
+    for _ in 0..14 {
+        let mid = (lo + hi) / 2.0;
+        if count(mid) <= n {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some(hi)
+}
+
 /// Cuts the only line of `content` to `avail` px and ends it with the ellipsis if it is wider (`text-overflow`).
 fn ellipsize(content: &mut InlineContent, avail: f32) {
     if content.lines.len() == 1 {
@@ -414,6 +455,8 @@ fn own_line_height(style: &ComputedStyle) -> f32 {
 pub(crate) struct Breaks {
     /// Width of the widest line without its hanging spaces, the first line with its indent.
     pub(crate) widest: f32,
+    /// Number of lines.
+    pub(crate) lines: usize,
 }
 
 /// Greedy line breaking: the lines of `ifc` in a width of `avail` (the first one
@@ -579,7 +622,7 @@ fn break_lines_with(
     if b.start.item < end.item {
         b.push(end, false);
     }
-    Breaks { widest: b.widest }
+    Breaks { widest: b.widest, lines: b.spans.len() }
 }
 
 /// How far content may stick out of a line and still fit: widths are sums of floats, and

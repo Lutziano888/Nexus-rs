@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M14: text-wrap balance</title>
+<style>
+body { margin: 24px; font: 16px/1.5 Georgia, "DejaVu Serif", serif; }
+h1 { font-size: 20px; }
+h2 { font-size: 18px; margin: 0 0 4px; width: 420px; border-bottom: 1px dotted #bbb; }
+p { margin: 0 0 20px; width: 420px; }
+.balance { text-wrap: balance; }
+</style>
+</head>
+<body>
+<h1>M14: text-wrap</h1>
+<h2>Greedy: dieser Titel bricht stumpf um</h2>
+<p style="width:420px;margin-bottom:4px">So sieht der Titel ohne Ausgleich aus.</p>
+<h2 class="balance">Ausgeglichen: dieser Titel verteilt sich gleichmäßig</h2>
+<p style="width:420px;margin-bottom:4px">Mit <code>text-wrap: balance</code> werden die Zeilen gleich lang.</p>
+<p>Langer Fließtext bleibt beim Umbruch wie im Browser: <code>balance</code> gilt nur für kurze Blöcke mit wenigen Zeilen.</p>
+</body>
+</html>

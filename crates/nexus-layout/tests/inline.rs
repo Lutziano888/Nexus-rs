@@ -101,6 +101,19 @@ fn line_clamp_keeps_n_lines() {
 }
 
 #[test]
+fn text_wrap_balance_evens_the_lines() {
+    let greedy = lay("<div id=a style=\"width:120px\">aaa bbb ccc ddd eeeeeeeeeeee</div>");
+    assert_eq!(line_boxes(&greedy, "a")[0].width, 110.0);
+    let l = lay("<div id=a style=\"width:120px;text-wrap:balance\">aaa bbb ccc ddd eeeeeeeeeeee</div>");
+    // Same three lines, but the first line is no longer the widest that fits.
+    assert_eq!(line_boxes(&l, "a").len(), 3);
+    assert!(line_boxes(&l, "a")[0].width < 100.0);
+    // A single line stays as it is.
+    let l = lay("<div id=a style=\"width:120px;text-wrap:balance\">aaa bbb</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaa bbb"]);
+}
+
+#[test]
 fn br_lines() {
     let l = lay("<div id=a>a<br><br>b</div><div id=b><br></div><div id=c>a<br> b</div><div id=d>a<br></div>");
     assert_eq!(line_texts(&l, "a").len(), 3);
