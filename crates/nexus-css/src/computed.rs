@@ -69,6 +69,8 @@ pub struct InheritedStyle {
     pub border_spacing: [F32; 2],
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
+    /// `tab-size` in space widths, 0 or more.
+    pub tab_size: F32,
     pub letter_spacing: F32,
     /// `text-shadow` layers (the `inset` and `spread` of a [`ShadowC`] are not used), first on top.
     pub text_shadow: Arc<[ShadowC]>,
@@ -265,6 +267,7 @@ impl InheritedStyle {
             border_spacing: [F32(0.0); 2],
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
+            tab_size: F32(8.0),
             letter_spacing: F32(0.0),
             text_shadow: empty_list(),
             word_spacing: F32(0.0),

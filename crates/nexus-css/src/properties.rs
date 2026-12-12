@@ -505,6 +505,7 @@ longhands! {
     ColumnGap: "column-gap", LengthPercentage, inherited = false, parse_lp_nonneg;
     TextTransform: "text-transform", TextTransform, inherited = true, TextTransform::parse;
     WhiteSpace: "white-space", WhiteSpace, inherited = true, WhiteSpace::parse;
+    TabSize: "tab-size", f32, inherited = true, parse_tab_size;
     LetterSpacing: "letter-spacing", Option<Length>, inherited = true, parse_spacing;
     WordSpacing: "word-spacing", Option<Length>, inherited = true, parse_spacing;
     ListStyleType: "list-style-type", ListStyleType, inherited = true, parse_list_style_type;
@@ -1232,6 +1233,14 @@ fn parse_transform<'i>(input: &mut Parser<'i>) -> Result<Vec<[LengthPercentage; 
         }
     }
     Ok(if only_translate { out } else { vec![[LengthPercentage::ZERO; 2]] })
+}
+
+/// `tab-size`: a number of space widths, 0 or more; larger than 1000 counts as 1000 (as in Chrome).
+fn parse_tab_size<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    match *input.next()? {
+        Token::Number { value, .. } if value >= 0.0 => Ok(value.min(1000.0)),
+        _ => Err(err(input)),
+    }
 }
 
 fn parse_opacity<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {

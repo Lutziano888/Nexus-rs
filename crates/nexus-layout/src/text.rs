@@ -166,7 +166,9 @@ impl IfcBuilder {
                 }
             } else {
                 if c == '\t' {
-                    for _ in 0..8 - self.col % 8 {
+                    let stop = style.inherited.tab_size.0;
+                    let n = if stop <= 0.0 { 0 } else { (stop - (self.col as f32 % stop)).ceil() as u32 };
+                    for _ in 0..n.min(1000) {
                         self.put(' ', style, metrics);
                     }
                 } else {

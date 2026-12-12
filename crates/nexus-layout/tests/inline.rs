@@ -47,6 +47,17 @@ fn pre_pre_wrap_pre_line() {
 }
 
 #[test]
+fn tab_size_sets_the_tab_stop() {
+    let l = lay("<div id=a style=\"white-space:pre\">a\tb</div>");
+    // 8 per default: 'a', 7 spaces, 'b' = 9 chars at 10 px.
+    assert_eq!(line_boxes(&l, "a")[0].width, 90.0);
+    let l = lay("<div id=a style=\"white-space:pre;tab-size:4\">a\tb</div>");
+    assert_eq!(line_boxes(&l, "a")[0].width, 50.0);
+    let l = lay("<div id=a style=\"white-space:pre;tab-size:0\">a\tb</div>");
+    assert_eq!(line_boxes(&l, "a")[0].width, 20.0);
+}
+
+#[test]
 fn br_lines() {
     let l = lay("<div id=a>a<br><br>b</div><div id=b><br></div><div id=c>a<br> b</div><div id=d>a<br></div>");
     assert_eq!(line_texts(&l, "a").len(), 3);
