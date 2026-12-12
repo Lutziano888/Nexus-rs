@@ -684,3 +684,20 @@ fn cursor_defaults_to_auto() {
     let i = &s(&d, &m, "a").inherited;
     assert_eq!((i.cursor, i.pointer_events, i.user_select), (Cursor::Auto, PointerEvents::Auto, UserSelect::Auto));
 }
+
+#[test]
+fn appearance_and_accent_color() {
+    use nexus_css::Appearance;
+    let (d, m) = style("<p id=a>", "#a{appearance:none;accent-color:#c00}");
+    let a = s(&d, &m, "a");
+    assert_eq!(a.reset.appearance, Appearance::None);
+    assert_eq!(a.inherited.accent_color, Some(Rgba { r: 204, g: 0, b: 0, a: 255 }));
+    // `-webkit-appearance` is the same property; `auto` is the initial value.
+    let (d, m) = style("<p id=a>", "#a{-webkit-appearance:none;appearance:auto}");
+    assert_eq!(s(&d, &m, "a").reset.appearance, Appearance::Auto);
+    // `accent-color` is inherited, `appearance` is not.
+    let (d, m) = style("<div id=p><span id=c>", "#p{accent-color:red;appearance:none}");
+    let c = s(&d, &m, "c");
+    assert_eq!(c.inherited.accent_color, Some(RED));
+    assert_eq!(c.reset.appearance, Appearance::Auto);
+}

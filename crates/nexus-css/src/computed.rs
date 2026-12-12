@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::properties::{
     BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
     ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextTransform, Visibility, WhiteSpace, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
-    Cursor, PointerEvents, UserSelect,
+    Cursor, PointerEvents, UserSelect, Appearance,
 };
 use crate::values::{Color, Rgba, F32, LP};
 
@@ -81,6 +81,8 @@ pub struct InheritedStyle {
     /// `pointer-events`: `none` makes the element and what is in it ignore the mouse.
     pub pointer_events: PointerEvents,
     pub user_select: UserSelect,
+    /// `accent-color`; `None` is `auto` (the browser's color).
+    pub accent_color: Option<Rgba>,
 }
 
 /// One `background-size` value; `None` sides are `auto`.
@@ -193,6 +195,8 @@ pub struct ResetStyle {
     pub border_color: [Color; 4],
     pub border_radius: [LP; 4],
     pub background_color: Rgba,
+    /// `appearance`: `none` turns off the browser's own look of a form control.
+    pub appearance: Appearance,
     /// Background layer lists; an empty list is the initial value (see [`bg_layer`]).
     /// The image URL is kept as written; layers without an image (`none`, gradients) are `None`.
     pub background_image: Arc<[Option<Arc<str>>]>,
@@ -266,6 +270,7 @@ impl InheritedStyle {
             cursor: Cursor::Auto,
             pointer_events: PointerEvents::Auto,
             user_select: UserSelect::Auto,
+            accent_color: None,
         }
     }
 
@@ -325,6 +330,7 @@ impl ResetStyle {
             border_color: [Color::CurrentColor; 4],
             border_radius: [LP::ZERO; 4],
             background_color: Rgba::TRANSPARENT,
+            appearance: Appearance::Auto,
             background_image: empty_list(),
             background_gradient: empty_list(),
             background_position: empty_list(),

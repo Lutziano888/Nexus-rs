@@ -103,6 +103,7 @@ keywords!(PointerEvents {
     None = "none"
 });
 keywords!(UserSelect { Auto = "auto", None = "none", Text = "text", All = "all", Contain = "contain" | "element" });
+keywords!(Appearance { Auto = "auto", None = "none" });
 keywords!(Cursor {
     Auto = "auto",
     Default = "default",
@@ -340,6 +341,20 @@ pub mod text_decoration {
     pub const LINE_THROUGH: u8 = 4;
 }
 
+/// `accent-color`: `auto` (the browser's color) or a color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AccentColor {
+    Auto,
+    Color(Color),
+}
+
+fn parse_accent_color<'i>(input: &mut Parser<'i>) -> Result<AccentColor, PErr> {
+    if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+        return Ok(AccentColor::Auto);
+    }
+    parse_color(input).map(AccentColor::Color)
+}
+
 /// A value containing `var()`, kept as text until computed-value time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnparsedValue {
@@ -365,11 +380,12 @@ macro_rules! longhands {
             }
 
             pub fn from_name(name: &str) -> Option<Self> {
-                // `-webkit-mask-*` is an alias of `mask-*`.
+                // `-webkit-mask-*` is an alias of `mask-*`, `-webkit-appearance` of `appearance`.
                 let name = match name.get(..13) {
                     Some(p) if p.eq_ignore_ascii_case("-webkit-mask-") => &name[8..],
                     _ => name,
                 };
+                let name = if name.eq_ignore_ascii_case("-webkit-appearance") { "appearance" } else { name };
                 Self::ALL.iter().copied().find(|id| id.name().eq_ignore_ascii_case(name))
             }
 
@@ -495,6 +511,8 @@ longhands! {
     Cursor: "cursor", Cursor, inherited = true, parse_cursor;
     PointerEvents: "pointer-events", PointerEvents, inherited = true, PointerEvents::parse;
     UserSelect: "user-select", UserSelect, inherited = true, UserSelect::parse;
+    Appearance: "appearance", Appearance, inherited = false, Appearance::parse;
+    AccentColor: "accent-color", AccentColor, inherited = true, parse_accent_color;
     MaskImage: "mask-image", Arc<[Option<Arc<str>>]>, inherited = false, parse_background_image;
     MaskPosition: "mask-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
     MaskSize: "mask-size", Vec<BgSize>, inherited = false, parse_background_size;

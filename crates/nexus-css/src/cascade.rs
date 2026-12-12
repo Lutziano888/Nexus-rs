@@ -21,7 +21,7 @@ use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
-    parse_property, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
+    parse_property, AccentColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Size, UnparsedValue, VerticalAlign,
 };
 use crate::selectors::{matches_in, MatchContext, PseudoElement, RuleKey, Selector};
@@ -1168,6 +1168,13 @@ fn set_value(
         P::Cursor(v) => inh.cursor = *v,
         P::PointerEvents(v) => inh.pointer_events = *v,
         P::UserSelect(v) => inh.user_select = *v,
+        P::Appearance(v) => reset.appearance = *v,
+        P::AccentColor(v) => {
+            inh.accent_color = match v {
+                AccentColor::Auto => None,
+                AccentColor::Color(c) => Some(c.resolve(color)),
+            }
+        }
         P::MaskImage(v) => reset.mask_image = v.clone(),
         P::MaskPosition(v) => reset.mask_position = v.iter().map(|p| bg_pos(p)).collect(),
         P::MaskSize(v) => {
@@ -1335,6 +1342,8 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::Cursor => di.cursor = si.cursor,
         L::PointerEvents => di.pointer_events = si.pointer_events,
         L::UserSelect => di.user_select = si.user_select,
+        L::Appearance => dr.appearance = sr.appearance,
+        L::AccentColor => di.accent_color = si.accent_color,
         L::MaskImage => dr.mask_image = sr.mask_image.clone(),
         L::MaskPosition => dr.mask_position = sr.mask_position.clone(),
         L::MaskSize => dr.mask_size = sr.mask_size.clone(),
