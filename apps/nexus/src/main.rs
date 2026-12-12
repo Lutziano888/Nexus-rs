@@ -916,6 +916,10 @@ impl App {
         if event.logical_key == Key::Named(NamedKey::Escape) && self.close_select() {
             return;
         }
+        if event.logical_key == Key::Named(NamedKey::Tab) {
+            self.tab_focus(self.modifiers.shift_key());
+            return;
+        }
         let (alt, ctrl) = (self.modifiers.alt_key(), self.modifiers.control_key());
         if event.repeat && ignores_repeat(&event.logical_key, alt, ctrl) {
             return;
@@ -937,6 +941,9 @@ impl App {
         } else if self.focused {
             self.field_key(&event.logical_key, typed);
         } else {
+            if self.focused_control_key(event) {
+                return;
+            }
             if self.page_text_key(event) {
                 return;
             }
@@ -944,6 +951,66 @@ impl App {
                 return;
             }
             self.scroll_key(&event.logical_key);
+        }
+    }
+
+    /// Tab moves the focus to the next (or previous) element the page lets Tab reach; a text control gets the caret
+    /// at the end of its value, as in Chrome.
+    fn tab_focus(&mut self, backward: bool) {
+        let Some(s) = &mut self.shown else { return };
+        let Some(tree) = s.page.boxes.as_ref() else { return };
+        let order = nexus_engine::focus_order(&s.page.doc, tree);
+        if order.is_empty() {
+            return;
+        }
+        let current = if self.focused { None } else { s.page.focus };
+        let index = current.and_then(|c| order.iter().position(|&n| n == c));
+        let next = match index {
+            Some(i) if backward => order[(i + order.len() - 1) % order.len()],
+            Some(i) => order[(i + 1) % order.len()],
+            None if backward => order[order.len() - 1],
+            None => order[0],
+        };
+        self.focused = false;
+        s.page.set_focus(Some(next));
+        s.page.set_open_select(None);
+        if is_text_control(&s.page.doc, next) {
+            let len = control_value(&s.page.doc, next).map_or(0, |v| v.len());
+            s.page.caret = Some(Caret { node: next, anchor: len, head: len });
+        }
+        self.relayout_now();
+    }
+
+    /// Enter or Space on the focused element without a caret: a select shows its list, Enter follows a link.
+    fn focused_control_key(&mut self, event: &KeyEvent) -> bool {
+        enum What {
+            None,
+            Select(NodeId),
+            Link(Url),
+        }
+        let what = match &self.shown {
+            Some(s) => match s.page.focus {
+                Some(node) if s.page.doc.local_name(node) == Some("select") => What::Select(node),
+                Some(node) if s.page.doc.local_name(node) == Some("a") => {
+                    s.page.link_of_node(node).map_or(What::None, What::Link)
+                }
+                _ => What::None,
+            },
+            None => What::None,
+        };
+        match (&event.logical_key, what) {
+            (Key::Named(NamedKey::Enter), What::Select(node)) | (Key::Named(NamedKey::Space), What::Select(node)) => {
+                if let Some(s) = &mut self.shown {
+                    s.page.set_open_select(Some(node));
+                }
+                self.relayout_now();
+                true
+            }
+            (Key::Named(NamedKey::Enter), What::Link(url)) => {
+                self.follow(&url);
+                true
+            }
+            _ => false,
         }
     }
 

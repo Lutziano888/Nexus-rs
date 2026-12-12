@@ -32,6 +32,12 @@ impl BoxTree {
         self.by_node.get(&node).copied()
     }
 
+    /// Whether `node` generates a box or an inline box: it is rendered (not `display: none` and not inside such an
+    /// element).
+    pub fn is_rendered(&self, node: NodeId) -> bool {
+        self.by_node.contains_key(&node) || self.inline_boxes.iter().any(|b| b.source == Source::Element(node))
+    }
+
     /// Border boxes of all elements that have a main box, as `(node, rect)` in document coordinates.
     pub fn node_rects(&self) -> impl Iterator<Item = (NodeId, Rect)> + '_ {
         self.by_node.iter().map(|(n, b)| (*n, self.boxes[b.0 as usize].geo.border_box()))

@@ -17,6 +17,7 @@ pub use url::Url;
 
 mod activate;
 mod edit;
+mod focus;
 mod image_service;
 mod select;
 mod images;
@@ -25,6 +26,7 @@ mod script;
 
 pub use activate::{activate, is_clickable};
 pub use edit::{control_value, edit, is_text_control, Caret, Edit, Edited, Move};
+pub use focus::focus_order;
 pub use select::OpenSelect;
 pub use nexus_dom::NodeId;
 pub use nexus_js::{NetReply, NetRequest, Scripting};
@@ -543,6 +545,12 @@ impl Page {
     pub fn link_at_scrolled(&self, x: f32, y: f32, scroll: f32, view_h: f32) -> Option<Url> {
         let hit = hit_test_scrolled(self.boxes.as_ref()?, x, y, scroll, view_h)?;
         self.link_of(hit)
+    }
+
+    /// The target of the link `node` (an `a` or `area` with an `href`, or an element inside one), resolved against
+    /// [`Page::base`].
+    pub fn link_of_node(&self, node: NodeId) -> Option<Url> {
+        self.link_of(node)
     }
 
     /// The link of the first `a` or `area` with an `href` at or above `hit`.
