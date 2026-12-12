@@ -144,8 +144,11 @@ fn replaced_and_atomic() {
         boxes("<div id=a>x<img><span style=\"display:inline-block\">y</span><svg></svg></div>", "a"),
         "block div \"x<img><span><svg>\"\n  atomic replaced img\n  atomic span \"y\"\n  atomic replaced svg"
     );
-    // Children of replaced elements are not boxes.
-    assert_eq!(boxes("<div id=b><select><option>o</option></select></div>", "b"), "block div \"<select>\"\n  atomic replaced select");
+    // Children of replaced elements are not boxes; a select shows its chosen option as text.
+    assert_eq!(
+        boxes("<div id=b><select><option>o</option></select></div>", "b"),
+        "block div \"<select>\"\n  atomic replaced select \"o\""
+    );
 }
 
 #[test]

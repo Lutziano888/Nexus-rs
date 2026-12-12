@@ -331,3 +331,26 @@ fn broken_without_alt_stays_empty() {
     assert_eq!(size(&l, "i"), (80.0, 40.0));
     assert!(line_texts(&l, "i").is_empty());
 }
+
+#[test]
+fn form_control_text() {
+    let l = lay("<div><input id=a value=\"Hallo\"></div>");
+    assert_eq!(line_texts(&l, "a"), ["Hallo"]);
+    let l = lay("<div><input id=a placeholder=\"Suche\"></div>");
+    assert_eq!(line_texts(&l, "a"), ["Suche"]);
+    let l = lay("<div><input id=a type=submit></div>");
+    assert_eq!(line_texts(&l, "a"), ["Submit"]);
+    let l = lay("<div><input id=a type=checkbox value=x></div>");
+    assert!(line_texts(&l, "a").is_empty());
+    let l = lay("<div><textarea id=a>Zeile1\nZeile2</textarea></div>");
+    assert_eq!(line_texts(&l, "a"), ["Zeile1", "Zeile2"]);
+    let l = lay("<div><select id=a><option>x</option><option selected>y</option></select></div>");
+    assert_eq!(line_texts(&l, "a"), ["y"]);
+}
+
+#[test]
+fn form_control_value_keeps_natural_size() {
+    let a = lay("<div><input id=a></div>");
+    let b = lay("<div><input id=a value=\"Ein langer Wert\"></div>");
+    assert_eq!(rect(&a, "a"), rect(&b, "a"));
+}

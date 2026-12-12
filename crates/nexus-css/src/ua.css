@@ -91,8 +91,11 @@ input, select, button, textarea {
   line-height: normal; text-transform: none; text-indent: 0; text-align: start;
 }
 input, textarea { border: 1px solid #767676; padding: 1px 2px; background-color: white; }
-textarea { font-family: monospace; white-space: pre-wrap; }
+/* A value is one line and stays inside the box, as in Chrome; a textarea keeps its line breaks. */
+input, select { overflow: hidden; white-space: pre; }
+textarea { font-family: monospace; white-space: pre-wrap; overflow: hidden; }
 button, select { border: 1px solid #767676; border-radius: 2px; padding: 1px 6px; background-color: #efefef; }
+input[type=submit i], input[type=reset i], input[type=button i], button { text-align: center; }
 input[type=checkbox i] { padding: 0; border: none; margin: 3px 3px 3px 4px; }
 input[type=radio i] { padding: 0; border: none; margin: 3px 3px 0 5px; }
 fieldset {
