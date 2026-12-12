@@ -202,6 +202,25 @@ fn media_rules_respect_device() {
 }
 
 #[test]
+fn quotes_feed_open_and_close_quote() {
+    let texts = |c: &ContentC| match c {
+        ContentC::Items(v) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        _ => panic!("expected items"),
+    };
+    let (d, m) = style(
+        r#"<q id=t></q>"#,
+        r#"q{quotes:'«' '»'} q::before{content:open-quote} q::after{content:close-quote}"#,
+    );
+    let t = id(&d, "t");
+    assert_eq!(texts(&m.before(t).unwrap().reset.content), ["«"]);
+    assert_eq!(texts(&m.after(t).unwrap().reset.content), ["»"]);
+    // `quotes: none` draws no quote marks (an empty string).
+    let (d, m) = style(r#"<q id=t></q>"#, r#"q{quotes:none} q::before{content:open-quote}"#);
+    let t = id(&d, "t");
+    assert_eq!(texts(&m.before(t).unwrap().reset.content), [""]);
+}
+
+#[test]
 fn before_after_only_with_content() {
     let (d, m) = style(r#"<p id=t title="T"></p>"#, r#"p::before{content:"»" attr(title)} p::after{color:red}"#);
     let t = id(&d, "t");

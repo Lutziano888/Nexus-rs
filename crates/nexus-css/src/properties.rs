@@ -306,6 +306,12 @@ pub enum VerticalAlign {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum Quotes {
+    None,
+    Pairs(Arc<[(Arc<str>, Arc<str>)]>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum ContentItem {
     Text(Arc<str>),
     Attr(LocalName),
@@ -585,6 +591,7 @@ longhands! {
     Opacity: "opacity", f32, inherited = false, parse_opacity;
     VerticalAlign: "vertical-align", VerticalAlign, inherited = false, parse_vertical_align;
     TextDecorationLine: "text-decoration-line", u8, inherited = false, parse_text_decoration_line;
+    Quotes: "quotes", Quotes, inherited = true, parse_quotes;
     Content: "content", Content, inherited = false, parse_content;
     Transform: "transform", Vec<[LengthPercentage; 2]>, inherited = false, parse_transform;
 }
@@ -1448,6 +1455,32 @@ fn parse_text_decoration_line<'i>(input: &mut Parser<'i>) -> Result<u8, PErr> {
         any = true;
     }
     if any { Ok(bits) } else { Err(err(input)) }
+}
+
+fn parse_quotes<'i>(input: &mut Parser<'i>) -> Result<Quotes, PErr> {
+    let pair = |a: &str, b: &str| (Arc::<str>::from(a), Arc::<str>::from(b));
+    if try_ident(input, "auto") {
+        return Ok(Quotes::Pairs(vec![pair("\u{201c}", "\u{201d}")].into()));
+    }
+    if try_ident(input, "none") {
+        return Ok(Quotes::None);
+    }
+    let mut pairs = Vec::new();
+    while !input.is_exhausted() {
+        let open = match input.next()? {
+            Token::QuotedString(s) => Arc::<str>::from(s.as_ref()),
+            _ => return Err(err(input)),
+        };
+        let close = match input.next()? {
+            Token::QuotedString(s) => Arc::<str>::from(s.as_ref()),
+            _ => return Err(err(input)),
+        };
+        pairs.push((open, close));
+    }
+    if pairs.is_empty() {
+        return Err(err(input));
+    }
+    Ok(Quotes::Pairs(pairs.into()))
 }
 
 fn parse_content<'i>(input: &mut Parser<'i>) -> Result<Content, PErr> {

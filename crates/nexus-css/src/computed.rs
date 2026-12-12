@@ -73,6 +73,8 @@ pub struct InheritedStyle {
     pub tab_size: F32,
     pub word_break: WordBreak,
     pub overflow_wrap: OverflowWrap,
+    /// Quote pairs for `open-quote` and `close-quote`; `none` is an empty list.
+    pub quotes: Arc<[(Arc<str>, Arc<str>)]>,
     pub letter_spacing: F32,
     /// `text-shadow` layers (the `inset` and `spread` of a [`ShadowC`] are not used), first on top.
     pub text_shadow: Arc<[ShadowC]>,
@@ -272,6 +274,7 @@ impl InheritedStyle {
             tab_size: F32(8.0),
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
+            quotes: vec![(Arc::<str>::from("\u{201c}"), Arc::<str>::from("\u{201d}"))].into(),
             letter_spacing: F32(0.0),
             text_shadow: empty_list(),
             word_spacing: F32(0.0),

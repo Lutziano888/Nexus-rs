@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M14: quotes</title>
+<style>
+body { margin: 24px; font: 17px/1.5 Georgia, serif; }
+h1 { font-size: 20px; }
+q.de { quotes: '„' '“'; }
+q.guillemets { quotes: '«' '»'; }
+p { margin: 12px 0; }
+</style>
+</head>
+<body>
+<h1>M14: quotes</h1>
+<p>Standard („ “): <q>Ein Zitat</q> und noch eins.</p>
+<p>Deutsch (quotes: '„' '“'): <q class="de">Ein Zitat</q>.</p>
+<p>Französisch (quotes: '«' '»'): <q class="guillemets">Un citation</q>.</p>
+<p>Verschachtelt: <q class="de">Außen <q class="de">innen</q> außen</q>.</p>
+</body>
+</html>

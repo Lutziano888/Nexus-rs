@@ -22,7 +22,7 @@ use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
     parse_property, AccentColor, Appearance, CaretColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
-    LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Size, UnparsedValue, VerticalAlign,
+    LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Quotes, Size, UnparsedValue, VerticalAlign,
 };
 use crate::selectors::{matches_in, MatchContext, PseudoElement, RuleKey, Selector};
 use crate::stylesheet::{CssRule, Origin, Stylesheet};
@@ -1007,7 +1007,7 @@ fn snap_border(px: f32) -> F32 {
     })
 }
 
-fn compute_content(c: &Content, doc: &Document, el: NodeId) -> ContentC {
+fn compute_content(c: &Content, doc: &Document, el: NodeId, quotes: &[(Arc<str>, Arc<str>)]) -> ContentC {
     match c {
         Content::Normal => ContentC::Normal,
         Content::None => ContentC::None,
@@ -1017,8 +1017,8 @@ fn compute_content(c: &Content, doc: &Document, el: NodeId) -> ContentC {
                 .map(|item| match item {
                     ContentItem::Text(s) => s.clone(),
                     ContentItem::Attr(name) => Arc::from(doc.attr(el, name).unwrap_or("")),
-                    ContentItem::OpenQuote => Arc::from("\u{201c}"),
-                    ContentItem::CloseQuote => Arc::from("\u{201d}"),
+                    ContentItem::OpenQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.0.clone()),
+                    ContentItem::CloseQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.1.clone()),
                 })
                 .collect(),
         ),
@@ -1298,7 +1298,11 @@ fn set_value(
             }
         }
         P::TextDecorationLine(v) => reset.text_decoration_line = *v,
-        P::Content(c) => reset.content = compute_content(c, doc, el),
+        P::Content(c) => reset.content = compute_content(c, doc, el, &parent.quotes),
+        P::Quotes(q) => match q {
+            Quotes::None => inh.quotes = Arc::from([]),
+            Quotes::Pairs(p) => inh.quotes = p.clone(),
+        },
         P::Transform(v) => {
             let (mut x, mut y) = (LP::ZERO, LP::ZERO);
             for [tx, ty] in v {
@@ -1366,6 +1370,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::WhiteSpace => di.white_space = si.white_space,
         L::TabSize => di.tab_size = si.tab_size,
         L::WordBreak => di.word_break = si.word_break,
+        L::Quotes => di.quotes = si.quotes.clone(),
         L::OverflowWrap => di.overflow_wrap = si.overflow_wrap,
         L::LetterSpacing => di.letter_spacing = si.letter_spacing,
         L::TextShadow => di.text_shadow = si.text_shadow.clone(),
