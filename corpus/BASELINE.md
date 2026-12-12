@@ -540,6 +540,26 @@ bekommt einen Balken je Zeile, ein Zeilenumbruch nur einen kleinen Block; kein D
 nicht; der `submit`-Event der Seite feuert nicht; ein POST-Eintrag wird mit „Zurück“ als GET neu geladen. POST wurde
 mit Tests geprüft, nicht im Fenster.
 
+## M13.3 (Ereignisse, Auswahl, Pflichtfelder)
+
+Neu: Jede Taste erreicht die Seite als `keydown`, bei druckbaren Zeichen und Enter als `keypress`, beim Loslassen als
+`keyup`; das Ziel ist das fokussierte Element, sonst `body`. Ein `preventDefault` im `keydown` unterdrückt die
+Standardaktion (Tippen, Enter sendet, Tab, Scrollen). Ein Fokuswechsel feuert `blur`, `focusout`, `focusin` und
+`focus` als `FocusEvent` in dieser Reihenfolge (Klick, Tab, Wechsel in die Adresszeile). Skripte lesen
+`selectionStart`/`selectionEnd`, schreiben sie oder rufen `setSelectionRange(start, end)` und `select()` auf; das
+Fenster setzt danach Cursor und Auswahl. Ein `required`-Feld ohne Wert (leerer Text, nicht gesetzte Checkbox oder
+Radiogruppe, `select` mit leerer Option) verhindert das Absenden; das erste solche Feld bekommt den Fokus.
+
+Tests: `nexus-js/tests/dom.rs::a_focus_change_fires_blur_focusout_focusin_and_focus_in_order` und
+`::selection_start_and_end_read_and_write_the_selection`; `nexus-engine/tests/form.rs`
+(`a_required_field_without_a_value_stops_the_submission`,
+`disabled_or_readonly_required_fields_count_as_valid`). Probe: `corpus/probe/forms-events.html` (Zähler, Protokoll,
+Pflichtfeld).
+
+Grenzen (M13.3): `required` zeigt keine Meldung (nur Fokus), kein `invalid`-Event; `selectionStart/End` zählen Bytes,
+keine UTF-16-Einheiten; kein `selectionDirection`; `focus()`/`blur()` als Methoden fehlen; `keypress` kommt nur für
+Zeichen und Enter.
+
 Grenzen (M13.1): keine Textauswahl (`::selection` bleibt ohne Bild), kein Kopieren/Einfügen in Seitenfelder, kein
 Tab-Fokus, kein Absenden; das Aussehen der Liste ist nachgebaut und liegt in Dokumentkoordinaten (scrollt mit);
 `input type=number` nimmt beliebigen Text; ein `keydown`-Handler der Seite sieht das Tippen nicht.

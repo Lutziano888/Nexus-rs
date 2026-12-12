@@ -8,10 +8,11 @@ M1–M10 fertig (Layout, Floats, position, overflow, z-index, Tabellen, Flexbox,
 Danach: `mask-image`, SVG (resvg), Inline-SVG, Shadow DOM (flach), `box-shadow`, `text-shadow`, Verläufe,
 `width: min/max/fit-content`, Checkbox/Label/details-Klicks, nachgeladene Skripte, große JS-Kompatibilitätsschicht.
 **Plan:** `docs/superpowers/specs/2026-12-11-nexus-plan-m11-m20.md`. **Lücken genau:** `docs/superpowers/specs/2026-12-11-nexus-audit.md`.
-**M13.1 und M13.2 sind fertig:** Tippen, Textcursor (`caret-color` wirksam), Select-Liste; Auswahl mit Maus/Shift,
-Zwischenablage, Tab-Fokus, Absenden (`GET`/`POST`); Probe `corpus/probe/forms-send.html`.
-**Nächster Schritt:** M13.3 (`input`/`keyup`/`keypress`, `focus`/`blur`/`focusin`/`focusout`, `selectionStart/End`,
-`required`).
+**M13.1 bis M13.3 sind fertig:** Tippen, Textcursor (`caret-color` wirksam), Select-Liste; Auswahl mit Maus/Shift,
+Zwischenablage, Tab-Fokus, Absenden (`GET`/`POST`); `keydown`/`keypress`/`keyup`, `focus`/`blur`/`focusin`/`focusout`,
+`selectionStart/End` (`setSelectionRange`, `select`), `required`. Proben `corpus/probe/forms-send.html` und
+`forms-events.html`.
+**Nächster Schritt:** Abnahme im Fenster (M13.2 und M13.3), dann M14.
 **M12 ist fertig:** Formularelemente malen (`input`, `textarea`, `button`, `select`, Checkbox, Radio, `progress`,
 `meter`), Platzhalter, `disabled`, Fokusring per Klick; `appearance`/`accent-color`/`::placeholder`;
 `::selection`/`caret-color`/`color-scheme` berechnet; `value`/`checked` folgen Skript und Klick; Proben
@@ -20,7 +21,8 @@ Zwischenablage, Tab-Fokus, Absenden (`GET`/`POST`); Probe `corpus/probe/forms-se
 Grenzen: `outline` nur an Block-Boxen, `aspect-ratio` nicht an Flex-/Grid-Items, `user-select` ohne Wirkung,
 Textauswahl nur in Formularfeldern (keine auf der Seite); `color-scheme: dark` färbt Formularfelder dunkel, die Seite
 bleibt hell; `border-image` fehlt; unbestimmter `progress` steht still; `tabindex>0` sortiert nicht vor; der
-`submit`-Event der Seite fehlt.
+`submit`-Event der Seite fehlt; `required` zeigt keine Meldung, sondern setzt nur den Fokus; `selectionStart/End`
+zählen Bytes, nicht UTF-16-Einheiten.
 Beide Windows-Programme reservieren 64 MB für den Stapel des Haupt-Threads (`apps/nexus/build.rs`, `apps/nexus-shot/build.rs`):
 Boa braucht im Debug-Build mehr als die 1 MB, die Windows dem ersten Thread gibt. Vorher stürzte jede Seite mit Skript ab
 (`thread 'main' has overflowed its stack`), auch im Fenster.
