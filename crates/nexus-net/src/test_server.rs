@@ -84,7 +84,9 @@ impl Drop for TestServer {
 fn serve(mut stream: TcpStream, handler: &Handler, stop: &AtomicBool) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let Some(request) = read_head(&mut stream) else { return };
+    let Some((request, body_read)) = read_head(&mut stream) else { return };
+    // Windows answers a close with unread data with a reset, which can eat the response: read the body first.
+    drain_body(&mut stream, &request.headers, body_read);
     match handler(&request) {
         Reply::Normal { status, headers, body } => {
             let mut head = format!("HTTP/1.1 {status} {}\r\n", reason(status));
@@ -129,8 +131,9 @@ fn serve(mut stream: TcpStream, handler: &Handler, stop: &AtomicBool) {
     }
 }
 
-/// Reads the request line and headers; `None` if the client sends something else.
-fn read_head(stream: &mut TcpStream) -> Option<Request> {
+/// Reads the request line and headers; `None` if the client sends something else. Also returns how many bytes
+/// of the body came with them.
+fn read_head(stream: &mut TcpStream) -> Option<(Request, usize)> {
     let mut head = Vec::new();
     let mut buf = [0u8; 1024];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -143,6 +146,8 @@ fn read_head(stream: &mut TcpStream) -> Option<Request> {
         }
         head.extend_from_slice(&buf[..n]);
     }
+    let end = head.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let body_read = head.len() - end;
     let text = String::from_utf8_lossy(&head);
     let mut lines = text.split("\r\n");
     let path = lines.next()?.split(' ').nth(1)?.to_string();
@@ -151,7 +156,27 @@ fn read_head(stream: &mut TcpStream) -> Option<Request> {
         .filter_map(|line| line.split_once(':'))
         .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
         .collect();
-    Some(Request { path, headers })
+    Some((Request { path, headers }, body_read))
+}
+
+/// Reads and drops the body the head announced (minus `already` bytes read with the head): the handler sees the
+/// head only.
+fn drain_body(stream: &mut TcpStream, headers: &[(String, String)], already: usize) {
+    let len = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut left = len.saturating_sub(already);
+    let mut buf = [0u8; 1024];
+    while left > 0 {
+        let want = left.min(buf.len());
+        match stream.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => left -= n,
+            Err(_) => break,
+        }
+    }
 }
 
 fn reason(status: u16) -> &'static str {
