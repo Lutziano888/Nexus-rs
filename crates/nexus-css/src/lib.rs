@@ -24,7 +24,7 @@ pub use properties::{GRADIENT_MARK,
     text_decoration, BgPos, BgSize, BorderCollapse, BorderStyle, BoxSizing, Clear, Content, ContentItem, CssWideKeyword, Display, Float, FontFamily,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,
     ObjectFit, Overflow, Position, PropertyDeclaration, ShadowSpec, ShorthandId, Size, TextAlign, TextTransform, UnparsedValue, VerticalAlign,
-    GridAutoFlow, GridLine, RepeatCount, TrackBound, TrackEntry, TrackSize, AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent, TableLayout, TextOverflow, Visibility, WhiteSpace, ZIndex,
+    GridAutoFlow, GridLine, RepeatCount, TrackBound, TrackEntry, TrackSize, AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent, TableLayout, TextOverflow, Visibility, WhiteSpace, WordBreak, ZIndex,
     AccentColor, Appearance, AspectRatio, CaretColor, ColorScheme, Cursor, PointerEvents, UserSelect,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};

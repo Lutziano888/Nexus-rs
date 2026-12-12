@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M14: word-break</title>
+<style>
+body { margin: 24px; font: 16px/1.4 Consolas, monospace; }
+h1 { font-size: 20px; }
+p { margin: 14px 0 4px; }
+.box { border: 1px solid #999; background: #f4f4f4; padding: 6px; width: 160px; }
+</style>
+</head>
+<body>
+<h1>M14: word-break</h1>
+<p>normal: das lange Wort läuft über den Rahmen hinaus.</p>
+<div class="box">Donaudampfschifffahrtsgesellschaft</div>
+<p>word-break: break-all: bricht an jeder Stelle.</p>
+<div class="box" style="word-break:break-all">Donaudampfschifffahrtsgesellschaft</div>
+<p>word-break: keep-all: hier wie normal (kein Zeichen-Bruch).</p>
+<div class="box" style="word-break:keep-all">Donaudampfschifffahrtsgesellschaft</div>
+</body>
+</html>

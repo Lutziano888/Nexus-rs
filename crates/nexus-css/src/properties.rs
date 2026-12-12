@@ -56,6 +56,7 @@ keywords!(WhiteSpace {
     PreLine = "pre-line",
     BreakSpaces = "break-spaces"
 });
+keywords!(WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all" });
 keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
 keywords!(Display {
@@ -506,6 +507,7 @@ longhands! {
     TextTransform: "text-transform", TextTransform, inherited = true, TextTransform::parse;
     WhiteSpace: "white-space", WhiteSpace, inherited = true, WhiteSpace::parse;
     TabSize: "tab-size", f32, inherited = true, parse_tab_size;
+    WordBreak: "word-break", WordBreak, inherited = true, WordBreak::parse;
     LetterSpacing: "letter-spacing", Option<Length>, inherited = true, parse_spacing;
     WordSpacing: "word-spacing", Option<Length>, inherited = true, parse_spacing;
     ListStyleType: "list-style-type", ListStyleType, inherited = true, parse_list_style_type;

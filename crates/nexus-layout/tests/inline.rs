@@ -58,6 +58,20 @@ fn tab_size_sets_the_tab_stop() {
 }
 
 #[test]
+fn word_break_break_all_breaks_inside_a_word() {
+    let l = lay("<div id=a style=\"width:50px;word-break:break-all\">aaaaaaaaaa</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaaaa", "aaaaa"]);
+    // Without it the word overflows on one line.
+    let l = lay("<div id=a style=\"width:50px\">aaaaaaaaaa</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaaaaaaaaa"]);
+    // Spaces keep their own break; `keep-all` behaves like normal here.
+    let l = lay("<div id=a style=\"width:50px;word-break:break-all\">aaaa aaaa</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaaa", "aaaa"]);
+    let l = lay("<div id=a style=\"width:50px;word-break:keep-all\">aaaaaaaaaa</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaaaaaaaaa"]);
+}
+
+#[test]
 fn br_lines() {
     let l = lay("<div id=a>a<br><br>b</div><div id=b><br></div><div id=c>a<br> b</div><div id=d>a<br></div>");
     assert_eq!(line_texts(&l, "a").len(), 3);

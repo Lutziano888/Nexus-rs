@@ -1132,6 +1132,7 @@ fn set_value(
         P::TextTransform(v) => inh.text_transform = *v,
         P::WhiteSpace(v) => inh.white_space = *v,
         P::TabSize(v) => inh.tab_size = F32(*v),
+        P::WordBreak(v) => inh.word_break = *v,
         P::LetterSpacing(v) => inh.letter_spacing = spacing(v),
         P::TextShadow(v) => {
             inh.text_shadow = v
@@ -1363,6 +1364,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::TextTransform => di.text_transform = si.text_transform,
         L::WhiteSpace => di.white_space = si.white_space,
         L::TabSize => di.tab_size = si.tab_size,
+        L::WordBreak => di.word_break = si.word_break,
         L::LetterSpacing => di.letter_spacing = si.letter_spacing,
         L::TextShadow => di.text_shadow = si.text_shadow.clone(),
         L::WordSpacing => di.word_spacing = si.word_spacing,

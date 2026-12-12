@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use nexus_css::{ComputedStyle, Float, LineHeightC, TextAlign, VerticalAlignC, WhiteSpace};
+use nexus_css::{ComputedStyle, Float, LineHeightC, TextAlign, VerticalAlignC, WhiteSpace, WordBreak};
 
 use crate::block::{edges, floor64, len};
 use crate::float::Exclusions;
@@ -462,6 +462,8 @@ fn break_lines_with(
             ItemKind::Text { style, runs, .. } => {
                 let w = style.inherited.white_space;
                 let (wrap, hang) = (wraps(w), hangs(w));
+                let break_all = style.inherited.word_break == WordBreak::BreakAll;
+                let mut last = item.start;
                 for g in &ifc.glyphs[glyph_range(ifc, runs)] {
                     while let Some(&(p, _)) = opps.get(next) {
                         if p > g.cluster {
@@ -472,6 +474,11 @@ fn break_lines_with(
                             b.opportunity(Pos { item: k, byte: g.cluster });
                         }
                     }
+                    // `word-break: break-all`: every character boundary may end the line (not before a space).
+                    if wrap && break_all && g.cluster > last && text.get(g.cluster as usize) != Some(&b' ') {
+                        b.opportunity(Pos { item: k, byte: g.cluster });
+                    }
+                    last = g.cluster;
                     b.seg_w += g.advance;
                     b.seg_hang = if hang && text.get(g.cluster as usize) == Some(&b' ') { b.seg_hang + g.advance } else { 0.0 };
                 }
