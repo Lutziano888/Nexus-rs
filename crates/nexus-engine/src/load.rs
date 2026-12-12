@@ -59,9 +59,9 @@ impl LoadError {
 /// Loads `target`: a file (with its corpus stylesheets) or an `http(s)` page with its stylesheets over `client`.
 pub fn load_target(target: &Target, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
     match target {
-        Target::File(path) => load_file(path, &path.display().to_string(), device, client),
+        Target::File(path) => load_file(path, &path.display().to_string(), None, device, client),
         Target::Url(url) if url.scheme() == "file" => match url.to_file_path() {
-            Ok(path) => load_file(&path, url.as_str(), device, client),
+            Ok(path) => load_file(&path, url.as_str(), url.query(), device, client),
             Err(()) => Err(LoadError::new(url.as_str(), FILE_UNREADABLE)),
         },
         Target::Url(url) => load_url(url, device, client),
@@ -96,11 +96,15 @@ fn load_post(url: &Url, body: &[u8], device: &Device, client: &Client) -> Result
     Ok(Loaded { page, load_url: res.url.clone(), doc_url: res.url, encoding, images })
 }
 
-fn load_file(path: &Path, requested: &str, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
-    let file_url = std::path::absolute(path)
+fn load_file(path: &Path, requested: &str, query: Option<&str>, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
+    let mut file_url = std::path::absolute(path)
         .ok()
         .and_then(|p| Url::from_file_path(p).ok())
         .ok_or_else(|| LoadError::new(requested, FILE_UNREADABLE))?;
+    // The page keeps the query a form sent (the bar and `location.search` show it), also when it comes from a file.
+    if let Some(query) = query {
+        file_url.set_query(Some(query));
+    }
     match open_path(path, Some(&file_url), device) {
         Ok(p) => {
             let (doc_url, images) = match p.corpus {

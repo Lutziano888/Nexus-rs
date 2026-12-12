@@ -45,11 +45,18 @@ fn temp_dir(name: &str) -> PathBuf {
 fn a_file_url_with_a_form_query_opens_the_file() {
     let dir = temp_dir("file-query");
     let path = dir.join("index.html");
-    std::fs::write(&path, "<p id=p>datei</p>").unwrap();
+    std::fs::write(&path, "<p id=p>datei</p><script>document.getElementById('p').textContent = location.search</script>").unwrap();
     let mut url = Url::from_file_path(&path).unwrap();
     url.set_query(Some("q=nexus+test&c=on"));
-    let loaded = load(&Target::Url(url)).expect("loads");
-    assert_eq!(text(&loaded.page), "datei");
+    let mut loaded = load(&Target::Url(url)).expect("loads");
+    let doc = &loaded.page.doc;
+    let p = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("p")).expect("#p");
+    assert_eq!(doc.text_content(p), "datei");
+    // The query must survive: the address bar and `location.search` show what the form sent.
+    assert_eq!(loaded.load_url.query(), Some("q=nexus+test&c=on"));
+    assert_eq!(loaded.doc_url.query(), Some("q=nexus+test&c=on"));
+    let _ = loaded.page.run_scripts();
+    assert_eq!(loaded.page.doc.text_content(p), "?q=nexus+test&c=on");
 }
 
 #[test]

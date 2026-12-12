@@ -528,7 +528,11 @@ gedrückter Knopf, Aktion mit alter Query), `tests/load.rs::a_file_url_with_a_fo
 Windows (2026-12-12): der Klick auf „Senden“ beendete das Fenster mit `thread 'main' has overflowed its stack`. Die
 Ursache war nicht das Senden: jede Seite mit Skript stürzte im Debug-Build ab, weil Boa mehr als die 1 MB Stapel des
 Haupt-Threads braucht. Behoben mit 64 MB Reserve (`apps/nexus/build.rs`, `apps/nexus-shot/build.rs`);
-`nexus-shot corpus/probe/forms-sent.html` läuft wieder. Abnahme im Fenster steht aus.
+`nexus-shot corpus/probe/forms-sent.html` läuft wieder.
+
+Danach fehlte die Query in der Adresszeile und in `location.search`: `load_file` baute die `file:`-Adresse ohne sie neu.
+Die Query bleibt jetzt erhalten; `tests/load.rs::a_file_url_with_a_form_query_opens_the_file` prüft Adresse und
+`location.search`. Abnahme im Fenster steht aus.
 
 Grenzen (M13.2): `::selection` ändert nur den Hintergrund, nicht die Textfarbe; eine Auswahl über mehrere Zeilen
 bekommt einen Balken je Zeile, ein Zeilenumbruch nur einen kleinen Block; kein Doppelklick für ein Wort; kein
