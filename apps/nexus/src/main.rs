@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nexus_css::{Cursor, Device};
-use nexus_engine::{error_page, interpret_input, is_text_control, load_target, Action, Edit, LoadError, Loaded, Page, Scroll, Session};
+use nexus_engine::{
+    control_value, error_page, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
+    Page, Scroll, Session,
+};
 use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Scripting, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
@@ -101,6 +104,8 @@ struct App {
     modifiers: ModifiersState,
     /// The mouse position in device px.
     cursor: (f64, f64),
+    /// The left mouse button is down (a drag selects text in a field).
+    pressed: bool,
     /// The mouse cursor icon as last set on the window.
     icon: CursorIcon,
     /// Time from [`App::start`] to the first presented frame of the page shown.
@@ -311,6 +316,7 @@ impl App {
             gfx: None,
             modifiers: ModifiersState::empty(),
             cursor: (0.0, 0.0),
+            pressed: false,
             icon: CursorIcon::Default,
             first_frame_ms: None,
             frame_ms: 0.0,
@@ -941,18 +947,20 @@ impl App {
         }
     }
 
-    /// A key press with the focus in a text control of the page: edits its value (and the caret). False for keys
-    /// that do not edit, so that the page and the scroll can take them.
+    /// A key press with the focus in a text control of the page: edits its value, the selection or the caret. False
+    /// for keys that do not edit, so that the page and the scroll can take them.
     fn page_text_key(&mut self, event: &KeyEvent) -> bool {
-        let Some((node, _)) = self.shown.as_ref().and_then(|s| s.page.caret) else { return false };
+        let Some(caret) = self.shown.as_ref().and_then(|s| s.page.caret) else { return false };
+        let node = caret.node;
         let multiline = self.shown.as_ref().is_some_and(|s| s.page.doc.local_name(node) == Some("textarea"));
+        let shift = self.modifiers.shift_key();
         let edit = match &event.logical_key {
             Key::Named(NamedKey::Backspace) => Edit::Backspace,
             Key::Named(NamedKey::Delete) => Edit::Delete,
-            Key::Named(NamedKey::ArrowLeft) => Edit::Left,
-            Key::Named(NamedKey::ArrowRight) => Edit::Right,
-            Key::Named(NamedKey::Home) => Edit::Home,
-            Key::Named(NamedKey::End) => Edit::End,
+            Key::Named(NamedKey::ArrowLeft) => Edit::Move { to: Move::Left, extend: shift },
+            Key::Named(NamedKey::ArrowRight) => Edit::Move { to: Move::Right, extend: shift },
+            Key::Named(NamedKey::Home) => Edit::Move { to: Move::Home, extend: shift },
+            Key::Named(NamedKey::End) => Edit::Move { to: Move::End, extend: shift },
             Key::Named(NamedKey::Enter) if multiline => Edit::Insert("\n".to_owned()),
             _ => {
                 let logical = match &event.logical_key {
@@ -962,6 +970,10 @@ impl App {
                 let text = event.text.as_ref().map(|t| t.as_str());
                 match classify_key(self.modifiers.control_key(), self.modifiers.alt_key(), logical, text) {
                     FieldKey::Insert(t) => Edit::Insert(t),
+                    FieldKey::Shortcut('a') => Edit::SelectAll,
+                    FieldKey::Shortcut('c') => return self.copy_selection(false),
+                    FieldKey::Shortcut('x') => return self.copy_selection(true),
+                    FieldKey::Shortcut('v') => return self.paste(),
                     _ => return false,
                 }
             }
@@ -972,14 +984,74 @@ impl App {
     /// Applies `edit` to the focused text control, tells the page's scripts and shows the result.
     fn apply_edit(&mut self, edit: Edit) -> bool {
         let Some(s) = &mut self.shown else { return false };
-        let Some((node, caret)) = s.page.caret else { return false };
-        let Some(next) = nexus_engine::edit(&mut s.page.doc, node, caret, edit) else { return false };
-        s.page.caret = Some((node, next));
-        if let Some(js) = &mut s.js {
-            js.dispatch(&mut s.page.doc, Some(node), "input", true, "Event", &[]);
+        let Some(caret) = s.page.caret else { return false };
+        let node = caret.node;
+        let Some(out) = nexus_engine::edit(&mut s.page.doc, node, caret.anchor, caret.head, edit) else { return false };
+        s.page.caret = Some(out.caret);
+        if out.text_changed {
+            if let Some(js) = &mut s.js {
+                js.dispatch(&mut s.page.doc, Some(node), "input", true, "Event", &[]);
+            }
         }
         self.relayout_now();
         true
+    }
+
+    /// Copies the selection of the focused field to the clipboard; `cut` also deletes it. A password field copies
+    /// nothing, as in Chrome.
+    fn copy_selection(&mut self, cut: bool) -> bool {
+        let text = {
+            let Some(s) = &self.shown else { return false };
+            let Some(caret) = s.page.caret else { return false };
+            let doc = &s.page.doc;
+            if doc.attr(caret.node, "type").is_some_and(|t| t.eq_ignore_ascii_case("password")) {
+                return false;
+            }
+            let (Some(range), Some(value)) = (caret.selection(), control_value(doc, caret.node)) else { return false };
+            let Some(text) = value.get(range) else { return false };
+            text.to_owned()
+        };
+        if !set_clipboard_text(&text) {
+            return false;
+        }
+        if cut {
+            self.apply_edit(Edit::Delete);
+        }
+        true
+    }
+
+    /// Inserts the clipboard text at the caret; a single-line input turns line breaks into spaces.
+    fn paste(&mut self) -> bool {
+        let Some(text) = clipboard_text() else { return false };
+        let Some(s) = self.shown.as_ref() else { return false };
+        let Some(caret) = s.page.caret else { return false };
+        let text = if s.page.doc.local_name(caret.node) == Some("textarea") {
+            text
+        } else {
+            text.replace(['\r', '\n'], " ")
+        };
+        self.apply_edit(Edit::Insert(text))
+    }
+
+    /// A drag with the left button in the focused field extends the selection to the mouse.
+    fn drag_select(&mut self) {
+        let Some(gfx) = &self.gfx else { return };
+        let scale = sane_scale(gfx.window.scale_factor());
+        if in_bar(self.cursor.1, scale) {
+            return;
+        }
+        let Some((node, px, py, ..)) = self.element_under_mouse() else { return };
+        let Some(s) = &mut self.shown else { return };
+        let Some(caret) = s.page.caret else { return };
+        if caret.node != node {
+            return;
+        }
+        let head = s.page.caret_at(node, px, py, &mut self.fonts);
+        if head == caret.head {
+            return;
+        }
+        s.page.caret = Some(Caret { head, ..caret });
+        self.relayout_now();
     }
 
     /// Sends keydown to the shown page's `body`; true when a handler called `preventDefault`.
@@ -1102,7 +1174,7 @@ impl App {
                     focused = s.page.set_focus(Some(node));
                     if is_text_control(&s.page.doc, node) {
                         let at = s.page.caret_at(node, px, py, &mut self.fonts);
-                        s.page.caret = Some((node, at));
+                        s.page.caret = Some(Caret { node, anchor: at, head: at });
                         caret = true;
                     }
                 }
@@ -1209,13 +1281,21 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
-                self.update_cursor();
+                if self.pressed {
+                    self.drag_select();
+                } else {
+                    self.update_cursor();
+                }
             }
             // Middle and right buttons do nothing (there are no tabs to open a link in).
-            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => match button {
-                MouseButton::Left => self.click(),
-                MouseButton::Back => self.step(Step::Back),
-                MouseButton::Forward => self.step(Step::Forward),
+            WindowEvent::MouseInput { state, button, .. } => match (state, button) {
+                (ElementState::Pressed, MouseButton::Left) => {
+                    self.pressed = true;
+                    self.click();
+                }
+                (ElementState::Pressed, MouseButton::Back) => self.step(Step::Back),
+                (ElementState::Pressed, MouseButton::Forward) => self.step(Step::Forward),
+                (ElementState::Released, MouseButton::Left) => self.pressed = false,
                 _ => {}
             },
             // The wheel scrolls the page even with the focus in the field.

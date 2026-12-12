@@ -68,7 +68,7 @@ fn caret_is_painted_in_the_focused_field_and_takes_caret_color() {
     p.layout(&mut fonts);
     let t = node(&p, "t");
     p.set_focus(Some(t));
-    p.caret = Some((t, 2));
+    p.caret = Some(Caret { node: t, anchor: 2, head: 2 });
     p.layout(&mut fonts);
     p.paint(&fonts);
     let list = p.display.as_ref().expect("painted");
@@ -85,10 +85,43 @@ fn caret_is_painted_in_the_focused_field_and_takes_caret_color() {
     // A caret-color of the page colors the caret.
     let r = node(&p, "r");
     p.set_focus(Some(r));
-    p.caret = Some((r, 1));
+    p.caret = Some(Caret { node: r, anchor: 1, head: 1 });
     p.layout(&mut fonts);
     p.paint(&fonts);
     assert_eq!(caret(p.display.as_ref().expect("painted")).expect("a caret").1, RED);
+}
+
+#[test]
+fn the_selection_is_painted_under_the_field_text() {
+    let mut p = load("<style>#y::selection{background:#ff0}</style><input id=t value=abcd><input id=y value=abcd>", &[]);
+    let mut fonts = test_fonts();
+    p.layout(&mut fonts);
+    let t = node(&p, "t");
+    p.set_focus(Some(t));
+    p.caret = Some(Caret { node: t, anchor: 1, head: 3 });
+    p.layout(&mut fonts);
+    p.paint(&fonts);
+    let list = p.display.as_ref().expect("painted");
+    let default = Rgba { r: 0xb4, g: 0xd5, b: 0xfe, a: 255 };
+    let rect = list
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Rect { rect, color, .. } if *color == default => Some(*rect),
+            _ => None,
+        })
+        .expect("selection");
+    let field = p.boxes.as_ref().expect("laid out").node_rects().find(|(n, _)| *n == t).expect("field").1;
+    assert!(rect.x > field.x && rect.x + rect.width < field.x + field.width, "{rect:?} in {field:?}");
+    assert!(rect.height > 5.0);
+    // A page's own ::selection background wins.
+    let y = node(&p, "y");
+    p.set_focus(Some(y));
+    p.caret = Some(Caret { node: y, anchor: 0, head: 2 });
+    p.layout(&mut fonts);
+    p.paint(&fonts);
+    let yellow = Rgba { r: 255, g: 255, b: 0, a: 255 };
+    assert!(p.display.as_ref().expect("painted").items.iter().any(|i| matches!(i, Item::Rect { color, .. } if *color == yellow)));
 }
 
 #[test]

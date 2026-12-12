@@ -24,7 +24,7 @@ mod load;
 mod script;
 
 pub use activate::{activate, is_clickable};
-pub use edit::{control_value, edit, is_text_control, Edit};
+pub use edit::{control_value, edit, is_text_control, Caret, Edit, Edited, Move};
 pub use select::OpenSelect;
 pub use nexus_dom::NodeId;
 pub use nexus_js::{NetReply, NetRequest, Scripting};
@@ -155,10 +155,12 @@ pub struct Page {
     pub scripts: Vec<String>,
     /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`); set by the window on a click.
     pub focus: Option<NodeId>,
-    /// The focused text control and the caret's byte offset in its value; set by the window.
-    pub caret: Option<(NodeId, usize)>,
+    /// The focused text control with the caret and the selection's anchor; set by the window.
+    pub caret: Option<Caret>,
     /// Where the caret goes in the picture, from the last layout: its rect and color.
     caret_paint: Option<(Rect, Rgba)>,
+    /// Where the selection is painted, from the last layout.
+    selection_paint: Option<SelectionPaint>,
     /// The `select` whose list is open (set by the window); the layout builds the list.
     select_node: Option<NodeId>,
     /// The open list with its rows, from the last layout.
@@ -214,6 +216,7 @@ impl Page {
             focus: None,
             caret: None,
             caret_paint: None,
+            selection_paint: None,
             select_node: None,
             open_select: None,
             select_display: None,
@@ -234,8 +237,9 @@ impl Page {
         self.display = None;
         self.layout_count += 1;
         self.images.invalidate();
-        // The caret and the open select list follow the text and the boxes.
+        // The caret, the selection and the open select list follow the text and the boxes.
         self.caret_paint = self.caret_position(fonts);
+        self.selection_paint = self.selection_rects(fonts);
         self.open_select = None;
         self.select_display = None;
         if let Some(node) = self.select_node {
@@ -253,7 +257,24 @@ impl Page {
         let Some(tree) = &self.boxes else { return };
         let t = Instant::now();
         let mut list = build_display_list_with(&self.doc, tree, fonts, &self.images);
-        // The caret is painted over the field, as thin as a hairline.
+        // The selection lies under the text of its field; the caret is a hairline over it.
+        if let Some(selection) = &self.selection_paint {
+            let at = list.items.iter().position(|item| match item {
+                Item::Text { x, y, .. } => {
+                    *y >= selection.content.y - 1.0
+                        && *y <= selection.content.y + selection.content.height + 1.0
+                        && *x >= selection.content.x - 1.0
+                        && *x <= selection.content.x + selection.content.width + 1.0
+                }
+                _ => false,
+            });
+            if let Some(at) = at {
+                for (i, (rect, color)) in selection.rects.iter().enumerate() {
+                    list.items.insert(at + i, Item::Rect { rect: *rect, color: *color, radii: Radii::default() });
+                    list.bounds.insert(at + i, *rect);
+                }
+            }
+        }
         if let Some((rect, color)) = self.caret_paint {
             list.push(Item::Rect { rect, color, radii: Radii::default() });
         }
@@ -357,7 +378,8 @@ impl Page {
     /// Where the caret goes in the picture: the text color (`caret-color`) at the value's caret on its line.
     /// `None` without a caret or before [`Page::layout`].
     fn caret_position(&self, fonts: &mut Fonts) -> Option<(Rect, Rgba)> {
-        let (node, index) = self.caret?;
+        let caret = self.caret?;
+        let (node, index) = (caret.node, caret.head);
         if !is_text_control(&self.doc, node) {
             return None;
         }
@@ -382,6 +404,63 @@ impl Page {
         let height = (metrics.ascent + metrics.descent).min(content.height).max(1.0);
         let color = style.caret_color.unwrap_or(style.color);
         Some((Rect { x, y, width: 1.0, height }, color))
+    }
+
+    /// The highlight rects of the selection, one per line, in `::selection`'s background color (a light blue as
+    /// in Chrome without such a rule). `None` without a selection or before [`Page::layout`].
+    fn selection_rects(&self, fonts: &mut Fonts) -> Option<SelectionPaint> {
+        let caret = self.caret?;
+        let range = caret.selection()?;
+        let node = caret.node;
+        if !is_text_control(&self.doc, node) {
+            return None;
+        }
+        let tree = self.boxes.as_ref()?;
+        let b = tree.get(tree.box_of(node)?);
+        if !matches!(b.kind, BoxKind::Replaced { .. }) {
+            return None;
+        }
+        let content = b.geo.content_box();
+        let value = control_value(&self.doc, node)?;
+        let end = range.end.min(value.len());
+        if range.start >= end {
+            return None;
+        }
+        let style = &b.style.inherited;
+        let metrics = nexus_layout::line_metrics(fonts, style);
+        let line_height = metrics.line_height.max(metrics.font_size).max(1.0);
+        let color = self
+            .styles
+            .selection(node)
+            .map(|s| s.reset.background_color)
+            .filter(|c| c.a > 0)
+            .unwrap_or(Rgba { r: 0xb4, g: 0xd5, b: 0xfe, a: 255 });
+        let mut rects = Vec::new();
+        let mut pos = range.start;
+        let mut line = value[..pos].matches('\n').count();
+        let mut x = content.x + w(&self.doc, fonts, style, node, &value[..pos]);
+        let mut y = content.y + line as f32 * line_height;
+        while pos < end {
+            let line_end_at = edit::line_end(&value, pos);
+            let take = end.min(line_end_at);
+            let width = if take == pos {
+                // A selected line break: a small block, as wide as a space.
+                4.0
+            } else {
+                w(&self.doc, fonts, style, node, &value[pos..take]).max(1.0)
+            };
+            rects.push((Rect { x, y, width, height: line_height }, color));
+            pos = take;
+            if take == line_end_at && take < end {
+                pos += 1;
+                line += 1;
+                x = content.x;
+                y = content.y + line as f32 * line_height;
+            } else {
+                x += width;
+            }
+        }
+        Some(SelectionPaint { content, rects })
     }
 
     /// Adapts the page to a new window size. A different width or scale factor recomputes the styles (`@media`,
@@ -499,6 +578,17 @@ impl Page {
         }
         (name.is_empty() || name.eq_ignore_ascii_case("top")).then_some(0.0)
     }
+}
+
+/// The width of `value` as `node` shows it (a password in bullets).
+fn w(doc: &Document, fonts: &mut Fonts, style: &nexus_css::InheritedStyle, node: NodeId, value: &str) -> f32 {
+    nexus_layout::text_width(fonts, style, &edit::shown(doc, node, value))
+}
+
+/// The highlight rects of a selection and the content box of its text.
+struct SelectionPaint {
+    content: Rect,
+    rects: Vec<(Rect, Rgba)>,
 }
 
 /// `s` with every `%` and two hex digits replaced by that byte, as UTF-8 (invalid sequences become U+FFFD); a `%`
