@@ -505,6 +505,9 @@ Tests: `nexus-engine/tests/edit.rs` (Einfügen, Löschen, Pfeile, Home/End je Ze
 `::an_open_select_list_has_a_row_for_every_option`. Linux-Bild geprüft (Cursor nach „Hal“ in `t1`, Liste unter
 `se1` mit blauer Zeile „Gewählt“).
 
+Windows-Abnahme (Nutzer, 2026-12-12): Probe `corpus/probe/forms.html` im Fenster – **bestanden**. Gesehen: Tippen
+in Textfelder, Dropdowns öffnen und eine Option wählen.
+
 Grenzen (M13.1): keine Textauswahl (`::selection` bleibt ohne Bild), kein Kopieren/Einfügen in Seitenfelder, kein
 Tab-Fokus, kein Absenden; das Aussehen der Liste ist nachgebaut und liegt in Dokumentkoordinaten (scrollt mit);
 `input type=number` nimmt beliebigen Text; ein `keydown`-Handler der Seite sieht das Tippen nicht.
