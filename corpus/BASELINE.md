@@ -417,3 +417,22 @@ und für `background-image`/`<img>`): Die Hintergrundfarbe wird durch die Alphak
 (Wikipedia-Menü, Inhaltsverzeichnis-Pfeile, MDN-Navigation) ein volles schwarzes Quadrat. Solange die Maske noch lädt, wird
 nichts gemalt. Lücken: die Kurzschreibweise `mask`, `mask-mode`, `mask-composite`, `mask-clip`/`-origin`, Verläufe als Maske,
 SVG-Text und eingebettete Rasterbilder in SVG.
+
+## M11 (Schatten, Verläufe, Umrisse, M11.4/M11.5)
+
+Gebaut (Cloud, Linux): `box-shadow` außen (Versatz, Weichzeichner, Streuung, mehrere) und **`inset`** (in der
+Padding-Box, unter dem Rand), `text-shadow`, Verläufe (`linear`, `radial`, `conic`, `repeating-*` als
+`background-image`), **`outline`/`outline-offset`** (Ring außerhalb der Border-Box, `outline: auto` wird fest),
+**`aspect-ratio`** (Block-Boxen: Höhe aus der benutzten Breite, `box-sizing: border-box` beachtet; ersetzte Elemente:
+fehlende Achse aus dem Verhältnis), **`cursor`** (36 Keywords, gewinnt gegen den Link-Zeiger), **`pointer-events: none`**
+(Trefferprüfung fällt auf das darunter durch, geerbt) und **`user-select`** (nur berechnet).
+
+Cloud-Test: `cargo test --workspace` grün außer dem bekannten `nexus`-Test
+`existing_relative_path_on_the_command_line_opens_the_file`, siehe unten.
+
+Windows-Abnahme durch den Nutzer: **offen** – Probe `corpus/probe/effects.html` (Umrisse, Innenschatten,
+Seitenverhältnis, Zeiger, `pointer-events`) mit Brave vergleichen, Werte hier eintragen.
+
+Bekannte Lücken (M11): `border-image` ganz; `outline` an Inline-Fragmenten (nur Block-/inline-block-Boxen);
+`aspect-ratio` leitet keine Breite aus einer festen Höhe ab (außer bei ersetzten Elementen) und wirkt nicht an
+Flex-/Grid-Items; `user-select` ohne Wirkung (keine Textauswahl).

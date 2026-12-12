@@ -8,8 +8,11 @@ M1–M10 fertig (Layout, Floats, position, overflow, z-index, Tabellen, Flexbox,
 Danach: `mask-image`, SVG (resvg), Inline-SVG, Shadow DOM (flach), `box-shadow`, `text-shadow`, Verläufe,
 `width: min/max/fit-content`, Checkbox/Label/details-Klicks, nachgeladene Skripte, große JS-Kompatibilitätsschicht.
 **Plan:** `docs/superpowers/specs/2026-12-11-nexus-plan-m11-m20.md`. **Lücken genau:** `docs/superpowers/specs/2026-12-11-nexus-audit.md`.
-**Nächster Schritt:** M11.4/M11.5 (`outline`, `aspect-ratio`, `cursor`, `pointer-events`, `user-select`, `inset`-Schatten), dann M12
-(Formularelemente malen). Messwerte und Abnahmen stehen in `corpus/BASELINE.md`.
+**Nächster Schritt:** M12 (Formularelemente malen). **M11 ist fertig:** `outline`/`outline-offset`, `aspect-ratio`,
+`cursor`, `pointer-events`, `user-select`, `box-shadow: inset`; Probe `corpus/probe/effects.html`.
+Grenzen: `outline` nur an Block-Boxen (nicht an Inline-Fragmenten), `aspect-ratio` nicht an Flex-/Grid-Items,
+`user-select` wird nur berechnet (Textauswahl gibt es noch nicht), `border-image` fehlt.
+Messwerte und Abnahmen stehen in `corpus/BASELINE.md`.
 
 ## Regeln
 - **Git:** direkt auf `main`, `git add` nur mit expliziten Pfaden (nie `-A`), kein Stash/Reset/Branchwechsel, nach jedem Commit

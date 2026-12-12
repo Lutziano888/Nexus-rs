@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M11: Umrisse, Innenschatten, Seitenverhältnis, Maus</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 24px; background: #f4f4f4; color: #222; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; }
+  .box { width: 120px; height: 80px; background: #fff; border: 1px solid #ccc; }
+
+  /* Umrisse */
+  #o1 { outline: 3px solid #c00; }
+  #o2 { outline: 2px dashed #06c; outline-offset: 4px; }
+  #o3 { outline: 0; }
+  #o4 { outline: 4px double #080; outline-offset: 2px; border-radius: 8px; }
+  #o5 { outline: 2px solid; color: #a0a; }            /* currentcolor */
+
+  /* Innenschatten */
+  #s1 { box-shadow: inset 0 0 12px #000; }
+  #s2 { box-shadow: inset 6px 6px 0 -2px #d00; }
+  #s3 { box-shadow: 0 2px 8px #0004, inset 0 0 20px #06f8; border-radius: 12px; }
+  #s4 { box-shadow: inset 0 0 0 3px #888; }           /* harter Ring, spread 0 */
+
+  /* Seitenverhältnis */
+  .ratio { background: #eef; border: 1px solid #88a; }
+  #a1 { width: 160px; aspect-ratio: 16 / 9; }
+  #a2 { width: 120px; aspect-ratio: 1; }
+  #a3 { height: 90px; width: auto; aspect-ratio: 3 / 2; }   /* Breite bleibt auto */
+  #a4 { width: 160px; aspect-ratio: 4 / 3; border: 8px solid #88a; box-sizing: border-box; }
+
+  /* Maus */
+  #c1 { cursor: pointer; }
+  #c2 { cursor: grab; }
+  #c3 { cursor: text; }
+  #c4 { cursor: wait; }
+  #c5 { cursor: not-allowed; }
+  #p1 { position: relative; }
+  #p1 .under { position: absolute; inset: 0; background: #cfc; }
+  #p1 .over { position: relative; background: #fcc; pointer-events: none; }
+  #p1 .over b { pointer-events: auto; background: #ffc; }
+  #u1 { user-select: none; }
+</style>
+</head>
+<body>
+<h1>M11: Umrisse, Innenschatten, Seitenverhältnis, Maus</h1>
+
+<h2>outline, outline-offset</h2>
+<div class="row">
+  <div class="box" id="o1">3px solid</div>
+  <div class="box" id="o2">2px dashed, 4px Abstand</div>
+  <div class="box" id="o3">outline: 0</div>
+  <div class="box" id="o4">double, rund</div>
+  <div class="box" id="o5">currentcolor</div>
+</div>
+
+<h2>box-shadow: inset</h2>
+<div class="row">
+  <div class="box" id="s1">weich</div>
+  <div class="box" id="s2">fest, versetzt</div>
+  <div class="box" id="s3">außen + innen, rund</div>
+  <div class="box" id="s4">3px Ring</div>
+</div>
+
+<h2>aspect-ratio</h2>
+<div class="row">
+  <div class="ratio" id="a1">16 / 9</div>
+  <div class="ratio" id="a2">1 / 1</div>
+  <div class="ratio" id="a3">3 / 2, height 90</div>
+  <div class="ratio" id="a4">4 / 3, border-box</div>
+</div>
+
+<h2>cursor</h2>
+<div class="row">
+  <div class="box" id="c1">pointer</div>
+  <div class="box" id="c2">grab</div>
+  <div class="box" id="c3">text</div>
+  <div class="box" id="c4">wait</div>
+  <div class="box" id="c5">not-allowed</div>
+</div>
+
+<h2>pointer-events / user-select</h2>
+<div class="row">
+  <div id="p1" class="box" style="width:240px">
+    <div class="under">unter der Ebene</div>
+    <div class="over">pointer-events: none (Klick geht durch) – <b>aber dieses b nicht</b></div>
+  </div>
+  <div class="box" id="u1">user-select: none</div>
+</div>
+</body>
+</html>
