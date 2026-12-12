@@ -244,6 +244,7 @@ pub struct ResetStyle {
     pub opacity: F32,
     pub vertical_align: VerticalAlignC,
     pub text_decoration_line: u8,
+    pub text_decoration_color: Color,
     /// `line-clamp`: 0 = none, else the number of lines the block shows.
     pub line_clamp: u16,
     pub content: ContentC,
@@ -351,6 +352,7 @@ impl ResetStyle {
             border_radius: [LP::ZERO; 4],
             background_color: Rgba::TRANSPARENT,
             line_clamp: 0,
+            text_decoration_color: Color::CurrentColor,
             appearance: Appearance::Auto,
             background_image: empty_list(),
             background_gradient: empty_list(),

@@ -1299,6 +1299,7 @@ fn set_value(
             }
         }
         P::TextDecorationLine(v) => reset.text_decoration_line = *v,
+        P::TextDecorationColor(v) => reset.text_decoration_color = *v,
         P::Content(c) => reset.content = compute_content(c, doc, el, &parent.quotes),
         P::LineClamp(n) => reset.line_clamp = *n,
         P::Quotes(q) => match q {
@@ -1343,6 +1344,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::BorderSpacing => di.border_spacing = si.border_spacing,
         L::TableLayout => dr.table_layout = sr.table_layout,
         L::TextOverflow => dr.text_overflow = sr.text_overflow,
+        L::TextDecorationColor => dr.text_decoration_color = sr.text_decoration_color,
         L::LineClamp => dr.line_clamp = sr.line_clamp,
         L::GridTemplateColumns => dr.grid_template_columns = sr.grid_template_columns.clone(),
         L::GridTemplateRows => dr.grid_template_rows = sr.grid_template_rows.clone(),

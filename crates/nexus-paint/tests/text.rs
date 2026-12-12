@@ -95,6 +95,15 @@ fn decorations_and_order() {
 }
 
 #[test]
+fn text_decoration_color_sets_the_line_color() {
+    let d = lines("<div style=\"text-decoration:underline;text-decoration-color:#00f\">ab</div>");
+    assert!(has_line(&d, "underline 0,8 20 asc=8 fs=10 #0000ffff"), "{d:#?}");
+    // `currentcolor` and the default follow the text color.
+    let d = lines("<div style=\"text-decoration:underline;color:#f00\">ab</div>");
+    assert!(has_line(&d, "underline 0,8 20 asc=8 fs=10 #ff0000ff"), "{d:#?}");
+}
+
+#[test]
 fn decorations_propagate_with_their_color() {
     let d = lines("<div style=\"text-decoration:underline;color:#f00\">a<span style=\"color:#00f\">b</span></div>");
     let under = starting(&d, "underline");

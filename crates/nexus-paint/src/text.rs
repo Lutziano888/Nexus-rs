@@ -40,7 +40,7 @@ impl Decorations {
         if bits == 0 {
             return chain;
         }
-        let color = style.inherited.color;
+        let color = style.reset.text_decoration_color.resolve(style.inherited.color);
         let kinds = [
             (text_decoration::UNDERLINE, Deco::Underline),
             (text_decoration::OVERLINE, Deco::Overline),

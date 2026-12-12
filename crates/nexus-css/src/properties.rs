@@ -595,6 +595,7 @@ longhands! {
     Opacity: "opacity", f32, inherited = false, parse_opacity;
     VerticalAlign: "vertical-align", VerticalAlign, inherited = false, parse_vertical_align;
     TextDecorationLine: "text-decoration-line", u8, inherited = false, parse_text_decoration_line;
+    TextDecorationColor: "text-decoration-color", Color, inherited = false, parse_color;
     Quotes: "quotes", Quotes, inherited = true, parse_quotes;
     LineClamp: "line-clamp", u16, inherited = false, parse_line_clamp;
     Content: "content", Content, inherited = false, parse_content;
