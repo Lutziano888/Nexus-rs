@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use nexus_css::{
-    compute_styles_with, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, Origin, Rgba,
-    StyleMap, Stylesheet,
+    compute_styles_with, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
+    Rgba, StyleMap, Stylesheet,
 };
 use nexus_dom::{parse_html_bytes, Document};
 use nexus_layout::{build_box_tree_with, layout, BoxKind, BoxTree, Rect};
@@ -115,6 +115,18 @@ impl ResourceLoader for CorpusLoader {
     }
 }
 
+/// Reads subresources of a page opened from a file: `file:` URLs from disk, nothing else.
+pub struct FileLoader;
+
+impl ResourceLoader for FileLoader {
+    fn load(&self, url: &Url) -> Option<Vec<u8>> {
+        if url.scheme() != "file" {
+            return None;
+        }
+        std::fs::read(url.to_file_path().ok()?).ok()
+    }
+}
+
 /// Wall-clock time of the loading phases, in milliseconds; the layout phases are 0 until
 /// [`Page::layout`] runs.
 #[derive(Clone, Copy, Debug, Default)]
@@ -125,12 +137,23 @@ pub struct Timings {
     /// Running the page's scripts.
     pub js_ms: f64,
     pub css_ms: f64,
+    /// Fetching the `@font-face` files.
+    pub fonts_ms: f64,
     pub style_ms: f64,
     /// Building the box tree.
     pub box_ms: f64,
     pub layout_ms: f64,
     /// Building the display list.
     pub paint_ms: f64,
+}
+
+/// A font file a page brought with `@font-face`, with the family and descriptors it stands for.
+#[derive(Clone)]
+pub struct PageFont {
+    pub family: Arc<str>,
+    pub weight: u16,
+    pub italic: bool,
+    pub data: Vec<u8>,
 }
 
 /// A loaded page: DOM, author stylesheets (cascade order), computed styles and, after
@@ -140,6 +163,8 @@ pub struct Page {
     pub styles: StyleMap,
     /// Author stylesheets in cascade order; the UA sheet comes before them.
     pub stylesheets: Vec<Stylesheet>,
+    /// The `@font-face` files of the page, registered in [`Page::layout`].
+    pub page_fonts: Vec<PageFont>,
     pub timings: Timings,
     /// Width and height of the viewport, from the device the page was loaded for.
     pub viewport: (f32, f32),
@@ -171,6 +196,8 @@ pub struct Page {
     open_select: Option<OpenSelect>,
     /// The picture of the open list, painted over the page.
     select_display: Option<DisplayList>,
+    /// The [`Fonts`] id that got this page's faces; a new instance gets them on its first layout.
+    fonts_for: Option<u64>,
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -200,6 +227,10 @@ impl Page {
         let css_ms = ms_since(t);
 
         let t = Instant::now();
+        let page_fonts = load_fonts(&stylesheets, base.as_ref(), loader, device);
+        let fonts_ms = ms_since(t);
+
+        let t = Instant::now();
         let styles = styles_for(&doc, &stylesheets, device, None);
         let style_ms = ms_since(t);
         let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
@@ -208,7 +239,8 @@ impl Page {
             doc,
             styles,
             stylesheets,
-            timings: Timings { parse_ms, js_ms, css_ms, style_ms, ..Timings::default() },
+            page_fonts,
+            timings: Timings { parse_ms, js_ms, css_ms, fonts_ms, style_ms, ..Timings::default() },
             viewport: (device.width, device.height),
             boxes: None,
             device: *device,
@@ -224,12 +256,19 @@ impl Page {
             select_node: None,
             open_select: None,
             select_display: None,
+            fonts_for: None,
         }
     }
 
     /// Builds the box tree with `fonts` and lays it out in the viewport. The display list no longer matches
     /// the boxes and is dropped: call [`Page::paint`] next.
     pub fn layout(&mut self, fonts: &mut Fonts) {
+        if self.fonts_for != Some(fonts.id()) {
+            for f in &self.page_fonts {
+                fonts.add_face(&f.family, f.weight, f.italic, f.data.clone());
+            }
+            self.fonts_for = Some(fonts.id());
+        }
         let t = Instant::now();
         let mut tree = build_box_tree_with(&self.doc, &self.styles, fonts, &self.images.states());
         self.timings.box_ms = ms_since(t);
@@ -699,7 +738,7 @@ fn open_path(path: &Path, file_url: Option<&Url>, device: &Device) -> Result<Ope
     let page_url = corpus.as_ref().map(|(url, _)| url).or(file_url);
     let loader: &dyn ResourceLoader = match &corpus {
         Some((_, loader)) => loader.as_ref(),
-        None => &NoLoader,
+        None => &FileLoader,
     };
     let page = Page::load(&bytes, content_type.as_deref(), page_url, loader, device);
     Ok(OpenedPath { opened: OpenedFile { page, encoding }, corpus })
@@ -733,6 +772,56 @@ fn media_matches(doc: &Document, el: NodeId, device: &Device) -> bool {
 fn decode_css(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// At most this many `@font-face` files per page.
+const MAX_FONTS: usize = 32;
+
+/// Fetches one file per `@font-face` rule that applies to `device`: the first source in a format the font
+/// database reads. A missing or unreadable file leaves the family to the fallback.
+fn load_fonts(sheets: &[Stylesheet], base: Option<&Url>, loader: &dyn ResourceLoader, device: &Device) -> Vec<PageFont> {
+    let mut rules = Vec::new();
+    for sheet in sheets {
+        font_face_rules(&sheet.rules, device, &mut rules);
+    }
+    rules.truncate(MAX_FONTS);
+    let urls: Vec<Url> = rules
+        .iter()
+        .filter_map(|f| f.sources.iter().find(|s| readable_format(s.format.as_deref())))
+        .filter_map(|s| absolute(base, &s.url))
+        .collect();
+    loader.prefetch(&urls);
+    let mut out = Vec::new();
+    for face in rules {
+        let Some(source) = face.sources.iter().find(|s| readable_format(s.format.as_deref())) else { continue };
+        let Some(url) = absolute(base, &source.url) else { continue };
+        let Some(data) = loader.load(&url) else { continue };
+        out.push(PageFont { family: face.family.clone(), weight: face.weight, italic: face.italic, data });
+    }
+    out
+}
+
+fn font_face_rules<'a>(rules: &'a [CssRule], device: &Device, out: &mut Vec<&'a FontFace>) {
+    for rule in rules {
+        match rule {
+            CssRule::FontFace(f) => out.push(f),
+            CssRule::Media(q, inner) if q.evaluate(device) => font_face_rules(inner, device, out),
+            _ => {}
+        }
+    }
+}
+
+/// Whether the font database reads this `format()`; `None` (no `format()`) is tried.
+fn readable_format(format: Option<&str>) -> bool {
+    matches!(format, None | Some("truetype" | "opentype" | "ttf" | "otf" | "sfnt"))
+}
+
+/// `href` against `base`; an absolute `href` stays as it is.
+fn absolute(base: Option<&Url>, href: &str) -> Option<Url> {
+    match base {
+        Some(base) => base.join(href).ok(),
+        None => Url::parse(href).ok(),
+    }
 }
 
 /// `<style>` and `<link rel=stylesheet>` in document order, with imports first.

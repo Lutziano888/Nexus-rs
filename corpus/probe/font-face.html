@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M14: @font-face</title>
+<style>
+@font-face { font-family: "Probe Face"; src: url(fonts/page-face.ttf) format('truetype'); }
+body { margin: 24px; font: 22px/1.5 Georgia, serif; color: #111; }
+h1 { font-size: 20px; }
+p { margin: 4px 0 10px; }
+.page { font-family: "Probe Face", Georgia, serif; }
+.missing { font-family: "Fehlt Total", Georgia, serif; }
+</style>
+</head>
+<body>
+<h1>M14: @font-face</h1>
+<p>Diese Zeile kommt aus der Datei <code>fonts/page-face.ttf</code>. Die Kästchen sind die Glyphen der Test-Schrift:</p>
+<p class="page">PAGE FACE 12345 ABC</p>
+<p>Diese Familie gibt es nicht. Der Systemschnitt (Georgia) zeichnet:</p>
+<p class="missing">FEHLT TOTAL 12345 ABC</p>
+<p>Grundschrift zum Vergleich:</p>
+<p>GEORGIA 12345 ABC</p>
+</body>
+</html>
