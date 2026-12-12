@@ -489,3 +489,22 @@ Hinweis: `nexus-shot` stürzt auf Windows bei Seiten mit Skript ab (Stapelgröß
 Grenzen (M12.3): `input.value = x` schreibt das Attribut, also zeigt `getAttribute('value')` danach den neuen Wert
 (Chrome behält den alten); `select.value` wählt keine Option; ein per Skript gesetzter Wert geht beim Zurücksetzen
 (`form.reset`) nicht auf den Vorgabewert zurück.
+
+## M13.1 (Tippen, Textcursor, Select-Liste)
+
+Neu: Ein Klick in ein Textfeld (`input` mit Text-Typ, `textarea`) setzt den Fokus und den Cursor an die geklickte
+Stelle; Tippen, Backspace, Entf, ←/→, Home/End ändern den Wert (im `textarea` auch Enter). Der Wert steht im DOM
+(`value`-Attribut bzw. Text), darum folgen Layout und Bild. Der Cursor wird als 1-px-Linie in Textfarbe (oder
+`caret-color`) gemalt; über Textfeldern zeigt der Zeiger den Textbalken. Ein Klick in ein `select` öffnet eine Liste
+mit allen Optionen (gewählte Zeile blau, wie Chrome); ein Klick auf eine Zeile wählt sie (`selected`), schließt die
+Liste und feuert `input`/`change`; Escape oder ein Klick daneben schließt sie. Ein Klick in die Adresszeile nimmt
+Fokus und Liste von der Seite.
+
+Tests: `nexus-engine/tests/edit.rs` (Einfügen, Löschen, Pfeile, Home/End je Zeile, gesperrte Felder),
+`nexus-engine/tests/page.rs::caret_is_painted_in_the_focused_field_and_takes_caret_color` und
+`::an_open_select_list_has_a_row_for_every_option`. Linux-Bild geprüft (Cursor nach „Hal“ in `t1`, Liste unter
+`se1` mit blauer Zeile „Gewählt“).
+
+Grenzen (M13.1): keine Textauswahl (`::selection` bleibt ohne Bild), kein Kopieren/Einfügen in Seitenfelder, kein
+Tab-Fokus, kein Absenden; das Aussehen der Liste ist nachgebaut und liegt in Dokumentkoordinaten (scrollt mit);
+`input type=number` nimmt beliebigen Text; ein `keydown`-Handler der Seite sieht das Tippen nicht.

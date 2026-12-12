@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nexus_css::{Cursor, Device};
-use nexus_engine::{error_page, interpret_input, load_target, Action, LoadError, Loaded, Page, Scroll, Session};
+use nexus_engine::{error_page, interpret_input, is_text_control, load_target, Action, Edit, LoadError, Loaded, Page, Scroll, Session};
 use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Scripting, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
@@ -767,6 +767,80 @@ impl App {
         self.shown.as_ref()?.js.as_ref()?.next_timer_due()
     }
 
+    /// A click on the page while a select list is open: a row chooses its option, a click on the select itself only
+    /// closes the list, any other click closes it and goes on. True when the click is used up.
+    fn select_page_click(&mut self) -> bool {
+        let Some(gfx) = &self.gfx else { return false };
+        let scale = sane_scale(gfx.window.scale_factor());
+        let (mx, my) = self.cursor;
+        let Some(s) = &self.shown else { return false };
+        let Some(open) = s.page.open_select() else { return false };
+        let (x, y) = page_point(mx, my, scale, bar_px(scale), s.scroll.y());
+        if let Some((option, _)) =
+            open.options.iter().find(|(_, r)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+        {
+            let option = *option;
+            self.choose_option(option);
+            return true;
+        }
+        let on_select = self.element_under_mouse().is_some_and(|(node, ..)| node == open.node);
+        if let Some(s) = &mut self.shown {
+            s.page.set_open_select(None);
+        }
+        self.relayout_now();
+        on_select
+    }
+
+    /// Whether `node` is a select that opens a list.
+    fn is_select(&self, node: NodeId) -> bool {
+        self.shown.as_ref().is_some_and(|s| {
+            let doc = &s.page.doc;
+            doc.local_name(node) == Some("select") && doc.attr(node, "disabled").is_none()
+        })
+    }
+
+    /// Sets option `option` selected in its select, closes the list and tells the page's scripts.
+    fn choose_option(&mut self, option: NodeId) {
+        let Some(s) = &mut self.shown else { return };
+        let doc = &mut s.page.doc;
+        let select = std::iter::successors(Some(option), |&n| doc.node(n).parent)
+            .find(|&n| doc.local_name(n) == Some("select"));
+        let Some(select) = select else { return };
+        let others: Vec<NodeId> = doc
+            .descendants(select)
+            .filter(|&n| n != option && doc.local_name(n) == Some("option"))
+            .collect();
+        for n in others {
+            doc.remove_attr(n, "selected");
+        }
+        doc.set_attr(option, "selected", "");
+        s.page.set_open_select(None);
+        if let Some(js) = &mut s.js {
+            for ty in ["input", "change"] {
+                js.dispatch(&mut s.page.doc, Some(option), ty, true, "Event", &[]);
+            }
+        }
+        self.relayout_now();
+    }
+
+    /// Closes an open select list; true when one was open.
+    fn close_select(&mut self) -> bool {
+        if self.shown.as_ref().is_none_or(|s| s.page.open_select().is_none()) {
+            return false;
+        }
+        if let Some(s) = &mut self.shown {
+            s.page.set_open_select(None);
+        }
+        self.relayout_now();
+        true
+    }
+
+    /// Whether the mouse is over a text control of the shown page.
+    fn over_text_control(&self) -> bool {
+        let Some((node, ..)) = self.element_under_mouse() else { return false };
+        self.shown.as_ref().is_some_and(|s| is_text_control(&s.page.doc, node))
+    }
+
     /// The `cursor` of the element under the mouse on the shown page; `auto` without one.
     fn cursor_under_mouse(&self) -> Cursor {
         let Some((node, ..)) = self.element_under_mouse() else { return Cursor::Auto };
@@ -782,6 +856,9 @@ impl App {
             let width = css_px(gfx.window.inner_size().width as f64, scale);
             let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width);
             bar_cursor(part, self.session.can_back(), self.session.can_forward())
+        } else if self.over_text_control() {
+            // A text field shows the I-beam, whatever its CSS `cursor` says (Chrome does the same).
+            CursorIcon::Text
         } else {
             page_cursor(self.cursor_under_mouse(), self.link_under_mouse().is_some() || self.clickable_under_mouse())
         };
@@ -830,6 +907,9 @@ impl App {
             }
             return;
         }
+        if event.logical_key == Key::Named(NamedKey::Escape) && self.close_select() {
+            return;
+        }
         let (alt, ctrl) = (self.modifiers.alt_key(), self.modifiers.control_key());
         if event.repeat && ignores_repeat(&event.logical_key, alt, ctrl) {
             return;
@@ -851,11 +931,55 @@ impl App {
         } else if self.focused {
             self.field_key(&event.logical_key, typed);
         } else {
+            if self.page_text_key(event) {
+                return;
+            }
             if self.key_to_page(event) {
                 return;
             }
             self.scroll_key(&event.logical_key);
         }
+    }
+
+    /// A key press with the focus in a text control of the page: edits its value (and the caret). False for keys
+    /// that do not edit, so that the page and the scroll can take them.
+    fn page_text_key(&mut self, event: &KeyEvent) -> bool {
+        let Some((node, _)) = self.shown.as_ref().and_then(|s| s.page.caret) else { return false };
+        let multiline = self.shown.as_ref().is_some_and(|s| s.page.doc.local_name(node) == Some("textarea"));
+        let edit = match &event.logical_key {
+            Key::Named(NamedKey::Backspace) => Edit::Backspace,
+            Key::Named(NamedKey::Delete) => Edit::Delete,
+            Key::Named(NamedKey::ArrowLeft) => Edit::Left,
+            Key::Named(NamedKey::ArrowRight) => Edit::Right,
+            Key::Named(NamedKey::Home) => Edit::Home,
+            Key::Named(NamedKey::End) => Edit::End,
+            Key::Named(NamedKey::Enter) if multiline => Edit::Insert("\n".to_owned()),
+            _ => {
+                let logical = match &event.logical_key {
+                    Key::Character(c) => Some(c.as_str()),
+                    _ => None,
+                };
+                let text = event.text.as_ref().map(|t| t.as_str());
+                match classify_key(self.modifiers.control_key(), self.modifiers.alt_key(), logical, text) {
+                    FieldKey::Insert(t) => Edit::Insert(t),
+                    _ => return false,
+                }
+            }
+        };
+        self.apply_edit(edit)
+    }
+
+    /// Applies `edit` to the focused text control, tells the page's scripts and shows the result.
+    fn apply_edit(&mut self, edit: Edit) -> bool {
+        let Some(s) = &mut self.shown else { return false };
+        let Some((node, caret)) = s.page.caret else { return false };
+        let Some(next) = nexus_engine::edit(&mut s.page.doc, node, caret, edit) else { return false };
+        s.page.caret = Some((node, next));
+        if let Some(js) = &mut s.js {
+            js.dispatch(&mut s.page.doc, Some(node), "input", true, "Event", &[]);
+        }
+        self.relayout_now();
+        true
     }
 
     /// Sends keydown to the shown page's `body`; true when a handler called `preventDefault`.
@@ -945,9 +1069,23 @@ impl App {
         let (x, y) = (css_px(self.cursor.0, scale), css_px(self.cursor.1, scale));
         if !in_bar(self.cursor.1, scale) {
             self.focused = false;
+            if self.select_page_click() {
+                self.request_redraw();
+                return;
+            }
             let mut prevented = false;
             let mut focused = false;
+            let mut caret = false;
             if let Some((node, px, py, cx, cy)) = self.element_under_mouse() {
+                if self.is_select(node) {
+                    // A click on a select shows its list and takes the focus: no script click, no link.
+                    if let Some(s) = &mut self.shown {
+                        s.page.set_focus(Some(node));
+                        s.page.set_open_select(Some(node));
+                    }
+                    self.relayout_now();
+                    return;
+                }
                 let props = [("clientX", cx as f64), ("clientY", cy as f64), ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0)];
                 if let Some(s) = &mut self.shown {
                     if let Some(js) = &mut s.js {
@@ -958,21 +1096,27 @@ impl App {
                     }
                 }
                 self.after_script();
-                // The clicked element takes the focus (`:focus`); a field then shows its ring.
+                // The clicked element takes the focus (`:focus`); a field then shows its ring and, for a text
+                // control, the caret at the click.
                 if let Some(s) = &mut self.shown {
                     focused = s.page.set_focus(Some(node));
+                    if is_text_control(&s.page.doc, node) {
+                        let at = s.page.caret_at(node, px, py, &mut self.fonts);
+                        s.page.caret = Some((node, at));
+                        caret = true;
+                    }
                 }
             } else if let Some(s) = &mut self.shown {
                 focused = s.page.set_focus(None);
             }
             if !prevented {
                 let changed = self.default_action();
-                if changed || focused {
+                if changed || focused || caret {
                     self.relayout_now();
                 } else if let Some(url) = self.link_under_mouse() {
                     self.follow(&url);
                 }
-            } else if focused {
+            } else if focused || caret {
                 self.relayout_now();
             }
         } else {
@@ -981,6 +1125,15 @@ impl App {
                 self.focused = true;
                 let at = self.bar.caret_at(x, &self.field, &mut self.fonts);
                 self.field.set_caret(at);
+                // Clicking the address bar takes the focus off the page, as in Chrome.
+                let mut blurred = false;
+                if let Some(s) = &mut self.shown {
+                    blurred = s.page.set_focus(None);
+                    s.page.set_open_select(None);
+                }
+                if blurred {
+                    self.relayout_now();
+                }
             } else if let Some(step) = button_step(part, self.session.can_back(), self.session.can_forward()) {
                 self.step(step);
             }

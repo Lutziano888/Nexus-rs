@@ -6,22 +6,26 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use nexus_css::{
-    compute_styles_with, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, Origin, StyleMap,
-    Stylesheet,
+    compute_styles_with, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, Origin, Rgba,
+    StyleMap, Stylesheet,
 };
 use nexus_dom::{parse_html_bytes, Document};
-use nexus_layout::{build_box_tree_with, layout, BoxKind, BoxTree};
-use nexus_paint::{build_display_list_with, element_top, hit_test, hit_test_scrolled, DisplayList, ImageLookup};
+use nexus_layout::{build_box_tree_with, layout, BoxKind, BoxTree, Rect};
+use nexus_paint::{build_display_list_with, element_top, hit_test, hit_test_scrolled, DisplayList, ImageLookup, Item, Radii};
 use nexus_text::Fonts;
 pub use url::Url;
 
 mod activate;
+mod edit;
 mod image_service;
+mod select;
 mod images;
 mod load;
 mod script;
 
 pub use activate::{activate, is_clickable};
+pub use edit::{control_value, edit, is_text_control, Edit};
+pub use select::OpenSelect;
 pub use nexus_dom::NodeId;
 pub use nexus_js::{NetReply, NetRequest, Scripting};
 mod nav;
@@ -151,6 +155,16 @@ pub struct Page {
     pub scripts: Vec<String>,
     /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`); set by the window on a click.
     pub focus: Option<NodeId>,
+    /// The focused text control and the caret's byte offset in its value; set by the window.
+    pub caret: Option<(NodeId, usize)>,
+    /// Where the caret goes in the picture, from the last layout: its rect and color.
+    caret_paint: Option<(Rect, Rgba)>,
+    /// The `select` whose list is open (set by the window); the layout builds the list.
+    select_node: Option<NodeId>,
+    /// The open list with its rows, from the last layout.
+    open_select: Option<OpenSelect>,
+    /// The picture of the open list, painted over the page.
+    select_display: Option<DisplayList>,
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -198,6 +212,11 @@ impl Page {
             images,
             scripts,
             focus: None,
+            caret: None,
+            caret_paint: None,
+            select_node: None,
+            open_select: None,
+            select_display: None,
         }
     }
 
@@ -215,13 +234,34 @@ impl Page {
         self.display = None;
         self.layout_count += 1;
         self.images.invalidate();
+        // The caret and the open select list follow the text and the boxes.
+        self.caret_paint = self.caret_position(fonts);
+        self.open_select = None;
+        self.select_display = None;
+        if let Some(node) = self.select_node {
+            if let Some(tree) = self.boxes.as_ref() {
+                if let Some((open, list)) = select::build(&self.doc, tree, node, fonts) {
+                    self.open_select = Some(open);
+                    self.select_display = Some(list);
+                }
+            }
+        }
     }
 
     /// Builds the display list from the laid-out boxes; does nothing before [`Page::layout`].
     pub fn paint(&mut self, fonts: &Fonts) {
         let Some(tree) = &self.boxes else { return };
         let t = Instant::now();
-        self.display = Some(build_display_list_with(&self.doc, tree, fonts, &self.images));
+        let mut list = build_display_list_with(&self.doc, tree, fonts, &self.images);
+        // The caret is painted over the field, as thin as a hairline.
+        if let Some((rect, color)) = self.caret_paint {
+            list.push(Item::Rect { rect, color, radii: Radii::default() });
+        }
+        // An open select list lies over the page.
+        if let Some(display) = &self.select_display {
+            list.append(display.clone());
+        }
+        self.display = Some(list);
         self.timings.paint_ms = ms_since(t);
     }
 
@@ -282,14 +322,66 @@ impl Page {
     }
 
     /// Gives the focus to `node`, or takes it away with `None`; recomputes the styles (`:focus`, `:focus-visible`,
-    /// `:focus-within`) and returns whether that changed anything. Call [`Page::layout`] and [`Page::paint`] next.
+    /// `:focus-within`) and returns whether that changed anything. The caret goes with the old focus. Call
+    /// [`Page::layout`] and [`Page::paint`] next.
     pub fn set_focus(&mut self, node: Option<NodeId>) -> bool {
         if self.focus == node {
             return false;
         }
         self.focus = node;
+        self.caret = None;
         self.restyle();
         true
+    }
+
+    /// The caret's byte offset in the value of text control `node` for a click at (`x`, `y`) in document px.
+    pub fn caret_at(&self, node: NodeId, x: f32, y: f32, fonts: &mut Fonts) -> usize {
+        edit::caret_at(&self.doc, self.boxes.as_ref(), node, x, y, fonts)
+    }
+
+    /// The open list of a `select`, with its rows, from the last layout.
+    pub fn open_select(&self) -> Option<&OpenSelect> {
+        self.open_select.as_ref()
+    }
+
+    /// Opens the list of `select`, or closes it with `None`; the next layout builds the list.
+    pub fn set_open_select(&mut self, node: Option<NodeId>) {
+        if self.select_node == node {
+            return;
+        }
+        self.select_node = node;
+        self.open_select = None;
+        self.select_display = None;
+    }
+
+    /// Where the caret goes in the picture: the text color (`caret-color`) at the value's caret on its line.
+    /// `None` without a caret or before [`Page::layout`].
+    fn caret_position(&self, fonts: &mut Fonts) -> Option<(Rect, Rgba)> {
+        let (node, index) = self.caret?;
+        if !is_text_control(&self.doc, node) {
+            return None;
+        }
+        let tree = self.boxes.as_ref()?;
+        let b = tree.get(tree.box_of(node)?);
+        if !matches!(b.kind, BoxKind::Replaced { .. }) {
+            return None;
+        }
+        let content = b.geo.content_box();
+        let value = control_value(&self.doc, node)?;
+        let index = index.min(value.len());
+        let before = value.get(..index)?;
+        let line = before.matches('\n').count();
+        let start = before.rfind('\n').map_or(0, |i| i + 1);
+        let prefix = edit::shown(&self.doc, node, &value[start..index]);
+        let style = &b.style.inherited;
+        let metrics = nexus_layout::line_metrics(fonts, style);
+        let line_height = metrics.line_height.max(metrics.font_size).max(1.0);
+        let width = nexus_layout::text_width(fonts, style, &prefix);
+        let x = (content.x + width).clamp(content.x, (content.x + content.width - 1.0).max(content.x));
+        let y = content.y + line as f32 * line_height;
+        let height = (metrics.ascent + metrics.descent).min(content.height).max(1.0);
+        let color = style.caret_color.unwrap_or(style.color);
+        Some((Rect { x, y, width: 1.0, height }, color))
     }
 
     /// Adapts the page to a new window size. A different width or scale factor recomputes the styles (`@media`,

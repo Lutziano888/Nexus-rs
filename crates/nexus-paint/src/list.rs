@@ -86,6 +86,7 @@ fn next_generation() -> u64 {
 /// What to paint. Build it with the methods ([`DisplayList::push`] and the others): they change the generation.
 /// The faces of its text items are [`FaceId`]s, indexes into one [`Fonts`]: render the list only with the `Fonts`
 /// it was built with, and with a [`nexus_text::GlyphCache`] used with only that `Fonts`.
+#[derive(Clone)]
 pub struct DisplayList {
     /// Changes with every method that changes the list, and is different for every list: a frame compares it to
     /// know that it must paint again. Changing the public fields directly does not change it.
@@ -108,6 +109,7 @@ pub struct DisplayList {
 }
 
 /// A subtree held against the window while the page scrolls.
+#[derive(Clone)]
 pub struct Overlay {
     pub anchor: Anchor,
     /// Its items, in document coordinates at scroll 0 (the canvas of this list is not used).
@@ -289,6 +291,25 @@ impl DisplayList {
         };
         self.items.push(item);
         self.bounds.push(bounds);
+        self.generation = next_generation();
+    }
+
+    /// Appends the items of `other` over this list's (its canvas and extent are not used), with its text pointing
+    /// at this list's glyphs. For layers built apart, like the list of an open select.
+    pub fn append(&mut self, other: DisplayList) {
+        let base = self.glyphs.len() as u32;
+        self.glyphs.extend(other.glyphs);
+        let shift = |r: Range<u32>| (r.start + base)..(r.end + base);
+        self.items.extend(other.items.into_iter().map(|item| match item {
+            Item::Text { x, y, face, size, color, glyphs } => {
+                Item::Text { x, y, face, size, color, glyphs: shift(glyphs) }
+            }
+            Item::TextShadow { x, y, face, size, color, glyphs, blur } => {
+                Item::TextShadow { x, y, face, size, color, glyphs: shift(glyphs), blur }
+            }
+            item => item,
+        }));
+        self.bounds.extend(other.bounds);
         self.generation = next_generation();
     }
 

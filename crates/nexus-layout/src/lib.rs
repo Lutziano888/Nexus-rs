@@ -19,6 +19,7 @@ mod tree;
 pub use build::{build_box_tree, build_box_tree_with};
 pub use layer::Anchor;
 pub use layout::layout;
+pub use text::{line_metrics, style_font, text_width};
 pub use tree::{
     BoxId, BoxKind, BoxTree, Children, FragKind, Fragment, Geometry, InlineBox, ImageState, ImageStates, InlineContent, InlineItem, ItemKind, LayoutBox,
     Level, LineBox, LineMetrics, Rect, Source,

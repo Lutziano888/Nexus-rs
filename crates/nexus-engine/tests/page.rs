@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use nexus_css::{Device, Rgba, SizeC, LP};
 use nexus_engine::*;
+use nexus_paint::Item;
 
 const RED: Rgba = Rgba { r: 255, g: 0, b: 0, a: 255 };
 const BLUE: Rgba = Rgba { r: 0, g: 0, b: 255, a: 255 };
@@ -58,6 +59,61 @@ fn password_shows_bullets_and_dark_scheme_darkens_the_field() {
     assert_eq!(d.reset.background_color, Rgba { r: 0x3b, g: 0x3b, b: 0x3b, a: 255 });
     assert_eq!(d.reset.border_color[0].resolve(Rgba::BLACK), Rgba { r: 0x62, g: 0x62, b: 0x62, a: 255 });
     assert_eq!(d.inherited.color, Rgba { r: 0xe8, g: 0xe8, b: 0xe8, a: 255 });
+}
+
+#[test]
+fn caret_is_painted_in_the_focused_field_and_takes_caret_color() {
+    let mut p = load("<input id=t value=abcd><input id=r style='caret-color:red' value=x>", &[]);
+    let mut fonts = test_fonts();
+    p.layout(&mut fonts);
+    let t = node(&p, "t");
+    p.set_focus(Some(t));
+    p.caret = Some((t, 2));
+    p.layout(&mut fonts);
+    p.paint(&fonts);
+    let list = p.display.as_ref().expect("painted");
+    let caret = |list: &nexus_paint::DisplayList| {
+        list.items.iter().find_map(|i| match i {
+            Item::Rect { rect, color, .. } if rect.width == 1.0 && rect.height > 5.0 => Some((*rect, *color)),
+            _ => None,
+        })
+    };
+    let (rect, color) = caret(list).expect("a caret");
+    let field = p.boxes.as_ref().expect("laid out").node_rects().find(|(n, _)| *n == t).expect("field box").1;
+    assert!(rect.x > field.x && rect.x < field.x + field.width, "{rect:?} in {field:?}");
+    assert_eq!(color, Rgba::BLACK, "the caret is the text color without caret-color");
+    // A caret-color of the page colors the caret.
+    let r = node(&p, "r");
+    p.set_focus(Some(r));
+    p.caret = Some((r, 1));
+    p.layout(&mut fonts);
+    p.paint(&fonts);
+    assert_eq!(caret(p.display.as_ref().expect("painted")).expect("a caret").1, RED);
+}
+
+#[test]
+fn an_open_select_list_has_a_row_for_every_option() {
+    let mut p = load("<select id=s><option>Erste</option><option selected>Gewaehlt</option><option>Dritte</option></select>", &[]);
+    let mut fonts = test_fonts();
+    p.layout(&mut fonts);
+    let s = node(&p, "s");
+    p.set_open_select(Some(s));
+    p.layout(&mut fonts);
+    p.paint(&fonts);
+    let open = p.open_select().expect("open list");
+    assert_eq!(open.options.len(), 3);
+    // The selected row is blue, the list is a closed box under the select.
+    let list = p.display.as_ref().expect("painted");
+    let accent = Rgba { r: 0, g: 117, b: 255, a: 255 };
+    assert!(list.items.iter().any(|i| matches!(i, Item::Rect { color, .. } if *color == accent)), "highlight");
+    assert!(open.rect.y >= open.options[0].1.y - 2.0);
+    assert!(open.rect.height > 2.5 * open.options[0].1.height);
+    // Closing takes the list off the page.
+    p.set_open_select(None);
+    p.layout(&mut fonts);
+    p.paint(&fonts);
+    assert!(p.open_select().is_none());
+    assert!(!p.display.as_ref().expect("painted").items.iter().any(|i| matches!(i, Item::Rect { color, .. } if *color == accent)));
 }
 
 #[test]
