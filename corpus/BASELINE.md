@@ -596,5 +596,9 @@ Tests: `nexus-css/tests/stylesheet.rs::font_face_rules_carry_family_sources_and_
 Probe: `corpus/probe/font-face.html` (Test-Schrift `corpus/probe/fonts/page-face.ttf`, Roboto-Teilmenge als WOFF2 in
 `corpus/probe/fonts/roboto-subset.woff2`).
 
+Text: `tab-size` (Zahl, höchstens 1000) setzt den Tabulator-Stopp; 0 lässt den Sprung weg. Probe:
+`corpus/probe/tabs.html` (8, 4, 2, 0).
+
 Grenzen (M14, Stand jetzt): Schriften laden beim Seitenaufbau, nicht nebenher; eine Datei je Familie/Gewicht;
-`font-display` ohne Wirkung (die Schrift liegt vor dem ersten Bild vor); die Datei bleibt im Speicher der Seite.
+`font-display` ohne Wirkung (die Schrift liegt vor dem ersten Bild vor); die Datei bleibt im Speicher der Seite;
+`tab-size` nur als Zahl, nicht als Länge.
