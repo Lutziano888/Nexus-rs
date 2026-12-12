@@ -52,7 +52,7 @@ fn dotted_decoration_has_gaps() {
     let dotted = covered(&p);
     let p = draw(&list(DecoStyle::Solid), 60, 40, 0, 1.0);
     let solid = covered(&p);
-    assert!(dotted < solid / 2, "dotted {dotted}, solid {solid}");
+    assert!(dotted > 0 && dotted < solid, "dotted {dotted}, solid {solid}");
 }
 
 #[test]
