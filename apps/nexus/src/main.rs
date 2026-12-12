@@ -960,6 +960,13 @@ impl App {
             return;
         }
         let allowed = self.page_key("keydown", event);
+        key_log(format_args!(
+            "{:?} text={:?} bar={} allowed={allowed} caret={:?}",
+            event.logical_key,
+            event.text.as_ref().map(|t| t.to_string()),
+            self.focused,
+            self.shown.as_ref().and_then(|s| s.page.caret)
+        ));
         if allows_keypress(&event.logical_key, ctrl, alt) {
             self.page_key("keypress", event);
         }
@@ -1072,7 +1079,10 @@ impl App {
     /// A key press with the focus in a text control of the page: edits its value, the selection or the caret. False
     /// for keys that do not edit, so that the page and the scroll can take them.
     fn page_text_key(&mut self, event: &KeyEvent) -> bool {
-        let Some(caret) = self.shown.as_ref().and_then(|s| s.page.caret) else { return false };
+        let Some(caret) = self.shown.as_ref().and_then(|s| s.page.caret) else {
+            key_log(format_args!("text key without a caret"));
+            return false;
+        };
         let node = caret.node;
         let multiline = self.shown.as_ref().is_some_and(|s| s.page.doc.local_name(node) == Some("textarea"));
         // Enter in a one-line field sends its form (implicit submission).
@@ -1104,6 +1114,7 @@ impl App {
                 }
             }
         };
+        key_log(format_args!("edit {edit:?} on {:?}", node));
         self.apply_edit(edit)
     }
 
@@ -1114,6 +1125,7 @@ impl App {
         let node = caret.node;
         let Some(out) = nexus_engine::edit(&mut s.page.doc, node, caret.anchor, caret.head, edit) else { return false };
         s.page.caret = Some(out.caret);
+        key_log(format_args!("applied changed={} caret={:?}", out.text_changed, out.caret));
         if out.text_changed {
             if let Some(js) = &mut s.js {
                 // A handler reads the new selection, as in a browser.
@@ -1221,7 +1233,7 @@ impl App {
         let props = [("ctrlKey", f64::from(u8::from(ctrl))), ("altKey", f64::from(u8::from(alt))), ("shiftKey", f64::from(u8::from(shift)))];
         let ok = js.dispatch_ex(&mut s.page.doc, target, ty, true, "KeyboardEvent", &props, &[("key", &key), ("code", &key)]);
         self.after_script();
-        !ok
+        ok
     }
 
     /// Gives the page's focus to `node`, or takes it away with `None`, and tells the page's scripts: `blur`,
@@ -1485,6 +1497,13 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(&event),
             _ => {}
         }
+    }
+}
+
+/// Writes a diagnostic line when `NEXUS_KEY_LOG` is set.
+fn key_log(args: std::fmt::Arguments) {
+    if std::env::var_os("NEXUS_KEY_LOG").is_some() {
+        eprintln!("[key] {args}");
     }
 }
 
