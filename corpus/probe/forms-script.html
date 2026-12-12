@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>M12: Werte aus einem Skript</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 24px; background: #f4f4f4; color: #222; }
+  h1 { font-size: 20px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+</style>
+</head>
+<body>
+<h1>M12: Werte aus einem Skript</h1>
+<p>Nach dem Laden setzt ein Skript `value` und `checked`. Das Bild zeigt die neuen Werte (M12.3).</p>
+<div class="row">
+  <input id=sv placeholder="wird gleich gesetzt">
+  <input id=st placeholder="auch ein Textfeld">
+  <input id=sc type=checkbox> <label for=sc>Skript kreuzt an</label>
+</div>
+<script>
+  document.getElementById('sv').value = 'aus Skript';
+  document.getElementById('st').value = 'zweiter Wert';
+  document.getElementById('sc').checked = true;
+</script>
+</body>
+</html>

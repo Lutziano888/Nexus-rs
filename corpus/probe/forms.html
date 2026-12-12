@@ -11,6 +11,8 @@
   label { font-size: 14px; }
   .custom { appearance: none; -webkit-appearance: none; width: 18px; height: 18px; border: 2px solid #06c; border-radius: 3px; background: #fff; }
   .custom:checked { background: #06c; }
+  /* Parsed and stored, but not visible before text selection exists (M13). */
+  #sel::selection { background: #ff0; color: #000; }
 </style>
 </head>
 <body>
@@ -78,6 +80,13 @@ Zeile 2</textarea>
   <input id=ac1 type=checkbox class=custom checked>
   <input id=ac2 type=checkbox class=custom>
   <input id=ac3 value="eigener Rahmen" style="appearance:none;border:2px solid #06c;border-radius:6px;padding:4px 8px">
+</div>
+
+<h2>::selection, caret-color, color-scheme</h2>
+<p id=sel>Text zum Auswählen (Auswahl gibt es noch nicht, M13).</p>
+<div class="row">
+  <input id=cc value="caret-color: rot" style="caret-color:#c00">
+  <input id=cs value="color-scheme: dark" style="color-scheme:dark">
 </div>
 </body>
 </html>

@@ -463,5 +463,28 @@ Windows-Abnahme: **offen** – `corpus/probe/forms.html` mit Brave vergleichen: 
 Pfeil am Select, Balken, Platzhalter, gesperrte Elemente, Rahmen nach einem Klick in ein Feld. Werte hier eintragen.
 
 Bekannte Lücken (M12.1): `select` öffnet keine Liste (`multiple`/`size` fehlen); unbestimmter `progress` steht still
-(Chrome animiert); `meter`-Farben vereinfacht; `::selection`, `caret-color`, `color-scheme` fehlen (M12.2); Fokus nur
-per Klick (kein Tab, kein Tippen, kein Textcursor, M13); `value`/`checked` aus Skripten noch nicht geprüft (M12.3).
+(Chrome animiert); `meter`-Farben vereinfacht; Fokus nur per Klick (kein Tab, kein Tippen, kein Textcursor, M13).
+
+## M12.2 (Auswahl, Textcursor, Farbschema)
+
+Neu: `::selection` (Stil wird berechnet und je Element abgelegt, `StyleMap::selection`), `caret-color` (geerbt,
+`auto` oder eine Farbe, `InheritedStyle::caret_color`) und `color-scheme` (`normal`, `light`, `dark`, `light dark`,
+`only …`; geerbt, `ColorScheme::is_dark()`). Test: `nexus-css/tests/cascade.rs::selection_caret_color_and_scheme`.
+
+Noch ohne Wirkung im Bild: Textauswahl und Textcursor gibt es nicht (M13), und eine dunkle Seite malt weiter hell
+(`color-scheme: dark` ändert Leinwand und Felder noch nicht). Die Werte liegen bereit, sobald M13 Auswahl und Cursor
+malt.
+
+## M12.3 (Werte aus Skripten)
+
+`input.value = x` schreibt jetzt das `value`-Attribut (bei `textarea` den Text), `input.checked = true` das
+`checked`-Attribut. Das Bild folgt damit dem DOM: der nächste Restyle und Layout zeigt den neuen Wert. Test:
+`nexus-engine/tests/page.rs::script_sets_value_and_checked_that_layout_shows` prüft Attribut und Zeilentext der Box.
+Probe: `corpus/probe/forms-script.html` (im Fenster prüfen).
+
+Hinweis: `nexus-shot` stürzt auf Windows bei Seiten mit Skript ab (Stapelgröße des Haupt-Threads). Auch
+`corpus/probe/js.html` und `paint.html` betroffen, unabhängig von M12; das Fenster ist nicht betroffen.
+
+Grenzen (M12.3): `input.value = x` schreibt das Attribut, also zeigt `getAttribute('value')` danach den neuen Wert
+(Chrome behält den alten); `select.value` wählt keine Option; ein per Skript gesetzter Wert geht beim Zurücksetzen
+(`form.reset`) nicht auf den Vorgabewert zurück.

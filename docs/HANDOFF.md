@@ -8,14 +8,16 @@ M1–M10 fertig (Layout, Floats, position, overflow, z-index, Tabellen, Flexbox,
 Danach: `mask-image`, SVG (resvg), Inline-SVG, Shadow DOM (flach), `box-shadow`, `text-shadow`, Verläufe,
 `width: min/max/fit-content`, Checkbox/Label/details-Klicks, nachgeladene Skripte, große JS-Kompatibilitätsschicht.
 **Plan:** `docs/superpowers/specs/2026-12-11-nexus-plan-m11-m20.md`. **Lücken genau:** `docs/superpowers/specs/2026-12-11-nexus-audit.md`.
-**Nächster Schritt:** M12.2/M12.3 (`::selection`, `caret-color`, `color-scheme`; `value`/`checked` nach Skript und Klick).
-**M12.1 ist fertig:** Formularelemente malen (`input`, `textarea`, `button`, `select`, Checkbox, Radio, `progress`,
-`meter`), Platzhalter, `disabled`, Fokusring per Klick; dazu `appearance`/`accent-color` und `::placeholder`;
-Probe `corpus/probe/forms.html`. **M11 ist fertig:** `outline`/`outline-offset`, `aspect-ratio`, `cursor`,
-`pointer-events`, `user-select`, `box-shadow: inset`; Probe `corpus/probe/effects.html`.
-Grenzen: `outline` nur an Block-Boxen (nicht an Inline-Fragmenten), `aspect-ratio` nicht an Flex-/Grid-Items,
-`user-select` wird nur berechnet (Textauswahl gibt es noch nicht), `border-image` fehlt; `select` öffnet keine Liste,
-unbestimmter `progress` steht still, Fokus nur per Klick (kein Tab, kein Tippen bis M13).
+**Nächster Schritt:** M13 (Eingabe: Tippen in Felder, Textcursor, Select-Liste, Absenden).
+**M12 ist fertig:** Formularelemente malen (`input`, `textarea`, `button`, `select`, Checkbox, Radio, `progress`,
+`meter`), Platzhalter, `disabled`, Fokusring per Klick; `appearance`/`accent-color`/`::placeholder`;
+`::selection`/`caret-color`/`color-scheme` berechnet; `value`/`checked` folgen Skript und Klick; Proben
+`corpus/probe/forms.html` und `forms-script.html`. **M11 ist fertig:** `outline`/`outline-offset`, `aspect-ratio`,
+`cursor`, `pointer-events`, `user-select`, `box-shadow: inset`; Probe `corpus/probe/effects.html`.
+Grenzen: `outline` nur an Block-Boxen, `aspect-ratio` nicht an Flex-/Grid-Items, `user-select`, `::selection`,
+`caret-color` und `color-scheme` nur berechnet (keine Textauswahl, kein Cursor, keine dunkle Seite), `border-image`
+fehlt; `select` öffnet keine Liste, unbestimmter `progress` steht still, Fokus nur per Klick (kein Tab bis M13).
+`nexus-shot` stürzt auf Windows bei Seiten mit Skript ab (Haupt-Thread-Stapel); das Fenster nicht.
 Messwerte und Abnahmen stehen in `corpus/BASELINE.md`.
 
 ## Regeln
