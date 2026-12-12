@@ -12,7 +12,8 @@ Danach: `mask-image`, SVG (resvg), Inline-SVG, Shadow DOM (flach), `box-shadow`,
 Zwischenablage, Tab-Fokus, Absenden (`GET`/`POST`); `keydown`/`keypress`/`keyup`, `focus`/`blur`/`focusin`/`focusout`,
 `selectionStart/End` (`setSelectionRange`, `select`), `required`. Proben `corpus/probe/forms-send.html` und
 `forms-events.html`.
-**Nächster Schritt:** Abnahme im Fenster (M13.2 und M13.3), dann M14.
+**Nächster Schritt:** M14 (Schrift und Text: `@font-face`, Icon-Schriften, Textumbruch). Offen aus der M13-Abnahme im
+Plan: Suche auf Wikipedia mit Tippen und Enter, Anmeldeformular einer Testseite.
 **M12 ist fertig:** Formularelemente malen (`input`, `textarea`, `button`, `select`, Checkbox, Radio, `progress`,
 `meter`), Platzhalter, `disabled`, Fokusring per Klick; `appearance`/`accent-color`/`::placeholder`;
 `::selection`/`caret-color`/`color-scheme` berechnet; `value`/`checked` folgen Skript und Klick; Proben

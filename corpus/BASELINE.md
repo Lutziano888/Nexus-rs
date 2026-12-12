@@ -532,7 +532,10 @@ Haupt-Threads braucht. Behoben mit 64 MB Reserve (`apps/nexus/build.rs`, `apps/n
 
 Danach fehlte die Query in der Adresszeile und in `location.search`: `load_file` baute die `file:`-Adresse ohne sie neu.
 Die Query bleibt jetzt erhalten; `tests/load.rs::a_file_url_with_a_form_query_opens_the_file` prüft Adresse und
-`location.search`. Abnahme im Fenster steht aus.
+`location.search`.
+
+Windows-Abnahme (Nutzer, 2026-12-12): passt. Gesehen: Tippen in Felder, Tab zwischen den Feldern, Enter sendet das
+Formular, Pflichtfeld ohne Inhalt stoppt das Senden und bekommt den Fokus.
 
 Grenzen (M13.2): `::selection` ändert nur den Hintergrund, nicht die Textfarbe; eine Auswahl über mehrere Zeilen
 bekommt einen Balken je Zeile, ein Zeilenumbruch nur einen kleinen Block; kein Doppelklick für ein Wort; kein
@@ -555,6 +558,16 @@ Tests: `nexus-js/tests/dom.rs::a_focus_change_fires_blur_focusout_focusin_and_fo
 (`a_required_field_without_a_value_stops_the_submission`,
 `disabled_or_readonly_required_fields_count_as_valid`). Probe: `corpus/probe/forms-events.html` (Zähler, Protokoll,
 Pflichtfeld).
+
+Im Fenster tat zuerst keine Taste etwas. Zwei Fehler: `caret_at` blieb auf dem letzten Zeichen stehen, sodass der
+letzte Buchstabe nie markierbar war (behoben in `d8dba83`, Test
+`tests/edit.rs::a_click_past_the_text_puts_the_caret_after_the_last_character`). Und `page_key` gab das Gegenteil der
+Seite zurück: ohne `preventDefault` meldete es die Taste als von der Seite verbraucht, deshalb erreichten Tippen, Tab
+und Enter nie die Standardaktion (behoben in `5244dc7`). `NEXUS_KEY_LOG=1` schreibt den Tastenweg auf die Konsole.
+Mit zugestellten Tastendrücken geprüft: Tab setzt den Fokus ins Feld, `a` und `b` werden eingefügt (`nexusab`).
+
+Windows-Abnahme (Nutzer, 2026-12-12): passt. Gesehen: Tippen mit `input`, letzter Buchstabe markierbar, Tab zwischen
+den Feldern, `required` stoppt das Senden und setzt den Fokus, Enter sendet.
 
 Grenzen (M13.3): `required` zeigt keine Meldung (nur Fokus), kein `invalid`-Event; `selectionStart/End` zählen Bytes,
 keine UTF-16-Einheiten; kein `selectionDirection`; `focus()`/`blur()` als Methoden fehlen; `keypress` kommt nur für
