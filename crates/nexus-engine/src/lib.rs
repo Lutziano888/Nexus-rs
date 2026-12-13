@@ -387,6 +387,11 @@ impl Page {
         self.styles.get(node).map_or(Cursor::Auto, |s| s.inherited.cursor)
     }
 
+    /// The element a click on `node` gives the focus to: the link or control around it, else none. Needs a layout.
+    pub fn click_focus(&self, node: NodeId) -> Option<NodeId> {
+        focus::click_focus(&self.doc, self.boxes.as_ref()?, node)
+    }
+
     /// Gives the focus to `node`, or takes it away with `None`; recomputes the styles (`:focus`, `:focus-visible`,
     /// `:focus-within`) and returns whether that changed anything. The caret goes with the old focus. Call
     /// [`Page::layout`] and [`Page::paint`] next.

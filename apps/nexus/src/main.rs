@@ -691,9 +691,16 @@ impl App {
 
     /// Styles, layout and paint again after the document changed or the caret moved.
     fn relayout_now(&mut self) {
+        if let Some(s) = &mut self.shown {
+            s.page.restyle();
+        }
+        self.layout_now();
+    }
+
+    /// Layout and paint again with the styles as they are: after the focus moved, which restyles by itself.
+    fn layout_now(&mut self) {
         self.take_pending_selection();
         let Some(s) = &mut self.shown else { return };
-        s.page.restyle();
         s.page.layout(&mut self.fonts);
         s.page.paint(&self.fonts);
         if let Some(j) = &mut s.js {
@@ -1329,6 +1336,7 @@ impl App {
             let focused;
             let mut caret = false;
             let mut clicked = None;
+            let mut link = None;
             if let Some((node, px, py, cx, cy)) = self.element_under_mouse() {
                 clicked = Some(node);
                 if self.is_select(node) {
@@ -1350,9 +1358,14 @@ impl App {
                     }
                 }
                 self.after_script();
-                // The clicked element takes the focus (`:focus`); a field then shows its ring and, for a text
-                // control, the caret at the click.
-                focused = self.focus_node(Some(node));
+                // The link or control clicked takes the focus (`:focus`), plain content takes it away; a field then
+                // shows its ring and, for a text control, the caret at the click. A link about to be followed is
+                // not focused: that would restyle and lay out the page it leaves.
+                if !prevented {
+                    link = self.shown.as_ref().and_then(|s| s.page.link_of_node(node));
+                }
+                let target = self.shown.as_ref().and_then(|s| s.page.click_focus(node));
+                focused = self.focus_node(if link.is_some() { None } else { target });
                 if let Some(s) = &mut self.shown {
                     if is_text_control(&s.page.doc, node) {
                         let at = s.page.caret_at(node, px, py, &mut self.fonts);
@@ -1370,14 +1383,19 @@ impl App {
                     self.submit(button, Some(button));
                     return;
                 }
-                let changed = self.default_action();
-                if changed || focused || caret {
+                if self.default_action() {
                     self.relayout_now();
-                } else if let Some(url) = self.link_under_mouse() {
-                    self.follow(&url);
+                } else {
+                    // A link is followed whether or not the focus moved.
+                    if focused || caret {
+                        self.layout_now();
+                    }
+                    if let Some(url) = link {
+                        self.follow(&url);
+                    }
                 }
             } else if focused || caret {
-                self.relayout_now();
+                self.layout_now();
             }
         } else {
             let part = bar_hit(x, y, width);
