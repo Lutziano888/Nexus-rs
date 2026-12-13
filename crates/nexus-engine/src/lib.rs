@@ -792,7 +792,9 @@ fn load_fonts(sheets: &[Stylesheet], base: Option<&Url>, loader: &dyn ResourceLo
         .filter_map(|f| f.sources.iter().find(|s| readable_format(s.format.as_deref())))
         .filter_map(|s| absolute(base, &s.url))
         .collect();
-    loader.prefetch(&urls);
+    if !urls.is_empty() {
+        loader.prefetch(&urls);
+    }
     let mut out = Vec::new();
     for face in rules {
         let Some(source) = face.sources.iter().find(|s| readable_format(s.format.as_deref())) else { continue };
