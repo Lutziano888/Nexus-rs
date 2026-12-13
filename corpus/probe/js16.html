@@ -1,0 +1,47 @@
+<!doctype html><meta charset=utf-8><title>js16</title>
+<style>
+body{font:16px sans-serif;margin:20px}
+.t{padding:6px 10px;margin:4px 0;border-radius:4px;background:#fdd}
+.t.ok{background:#cfc}
+#tall{height:1500px;background:linear-gradient(#eef,#ccf)}
+#sentinel{padding:8px;background:#fc6}
+</style>
+<h3>M16 Probe (alles gruen = gut)</h3>
+<div id=out></div>
+<my-badge label="custom element"></my-badge>
+<div id=grow style="width:100px;height:20px;background:#9cf"></div>
+<div id=tall>scroll runter</div>
+<div id=sentinel>Sentinel (IntersectionObserver)</div>
+<script>
+var out = document.getElementById('out');
+function t(name, ok) { var d = document.createElement('div'); d.className = 't' + (ok ? ' ok' : ''); d.textContent = (ok ? 'OK  ' : 'FEHLER  ') + name; out.appendChild(d); return d; }
+function late(name) { var d = t(name + ' (wartet ...)', false); return function (ok) { d.className = 't' + (ok ? ' ok' : ''); d.textContent = (ok ? 'OK  ' : 'FEHLER  ') + name; }; }
+
+t('matchMedia (min-width:600px)', matchMedia('(min-width: 600px)').matches);
+var mq = matchMedia('(max-width: 700px)');
+var mqres = late('matchMedia change (Fenster unter/ueber 700px ziehen)');
+mq.addEventListener('change', function () { mqres(true); });
+
+var mo = late('MutationObserver');
+new MutationObserver(function (r) { mo(r.length > 0 && r[0].type === 'childList'); }).observe(out, { childList: true });
+out.appendChild(document.createElement('i'));
+
+var ro = late('ResizeObserver (Breite Box waechst gleich)');
+new ResizeObserver(function (e) { if (e[0].contentRect.width >= 200) ro(true); }).observe(document.getElementById('grow'));
+setTimeout(function () { document.getElementById('grow').style.width = '240px'; }, 300);
+
+var io = late('IntersectionObserver (nach unten scrollen)');
+new IntersectionObserver(function (e) { if (e[0].isIntersecting) io(true); }).observe(document.getElementById('sentinel'));
+
+var hs = late('history.pushState + back -> popstate');
+window.addEventListener('popstate', function (e) { hs(e.state && e.state.n === 1); });
+history.pushState({ n: 1 }, '', '#eins'); history.pushState({ n: 2 }, '', '#zwei');
+t('pushState setzt location.hash', location.hash === '#zwei');
+history.back();
+
+class MyBadge extends HTMLElement {
+  connectedCallback() { this.textContent = 'Badge: ' + this.getAttribute('label'); this.style.background = '#cfc'; this.style.padding = '6px 10px'; this.style.display = 'block'; }
+}
+customElements.define('my-badge', MyBadge);
+t('customElement upgrade (gruenes Badge oben)', document.querySelector('my-badge').textContent.indexOf('Badge:') === 0);
+</script>
