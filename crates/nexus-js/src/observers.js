@@ -62,8 +62,11 @@
         if (now === last) return;
         last = now;
         var e = { type: 'change', matches: now, media: String(q), target: mql, currentTarget: mql };
-        if (typeof mql.onchange === 'function') mql.onchange(e);
-        ls.slice().forEach(function (f) { typeof f === 'function' ? f.call(mql, e) : f.handleEvent(e); });
+        // As a task: the host calls this from `set_layout`, where the document is not lent to the realm.
+        later(function () {
+          if (typeof mql.onchange === 'function') mql.onchange(e);
+          ls.slice().forEach(function (f) { typeof f === 'function' ? f.call(mql, e) : f.handleEvent(e); });
+        });
       }
     };
     lists.push(mql);

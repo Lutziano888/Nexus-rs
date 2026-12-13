@@ -41,12 +41,12 @@ fn match_media_follows_the_viewport() {
 fn match_media_listener_fires_when_the_viewport_changes() {
     let (mut doc, mut s) = setup(
         "var mq = matchMedia('(max-width: 600px)');
-         mq.addEventListener('change', function (e) { console.log('change', e.matches, mq.matches); });",
+         mq.addEventListener('change', function (e) { console.log('change', e.matches, mq.matches, document.body.localName); });",
     );
+    // The host sets the layout outside a script: the listener still gets the document.
     s.set_layout(vec![], (500.0, 800.0));
-    s.dispatch(&mut doc, None, "resize", false, "Event", &[]);
     pump(&mut doc, &mut s);
-    assert_eq!(s.take_console(), ["change true true"]);
+    assert_eq!(s.take_console(), ["change true true body"]);
 }
 
 #[test]
