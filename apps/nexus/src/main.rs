@@ -235,6 +235,15 @@ fn apply_image_event(
     }
 }
 
+fn prof(label: &str, t: Instant) {
+    if std::env::var_os("NEXUS_PROF").is_some() {
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if ms >= 1.0 {
+            eprintln!("P {label} {ms:.0}");
+        }
+    }
+}
+
 /// Lays out and paints the page again as `pending` says, once for all headers since the last frame, and resets it.
 /// The scroll position stays in CSS px, only clamped to the new height in the viewport `device`.
 fn apply_pending(shown: &mut Shown, pending: &mut Update, device: Device, fonts: &mut Fonts) {
@@ -404,7 +413,10 @@ impl App {
                 (error_page(&e, &self.device), Some(message), ImageSource::default())
             }
         };
+        let tp = Instant::now();
         let mut js = page.run_scripts();
+        prof("run_scripts", tp);
+        let tp = Instant::now();
         // Styled for the viewport when the load started: a new width restyles, lays out and paints.
         if !page.resize(&self.device, &mut self.fonts) {
             page.layout(&mut self.fonts);
@@ -416,6 +428,7 @@ impl App {
                 j.set_styles(page.style_snapshot());
             }
         }
+        prof("loaded: layout+rects", tp);
         let net_ms = (net && error.is_none()).then_some(page.timings.net_ms);
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), self.device.height);
@@ -449,7 +462,9 @@ impl App {
     fn image_work(&mut self) {
         let Some(s) = &mut self.shown else { return };
         let relayout = self.pending == Update::Relayout;
+        let tp = Instant::now();
         apply_pending(s, &mut self.pending, self.device, &mut self.fonts);
+        prof("images apply_pending", tp);
         self.request_images();
         let Some(s) = &self.shown else { return };
         // Only the images near the view (the lazy range): all of a long page might not fit the cache.
@@ -496,7 +511,9 @@ impl App {
             return;
         }
         if let Some(js) = &mut s.js {
+            let tp = Instant::now();
             js.net_done(&mut s.page.doc, id, result);
+            prof("net js", tp);
         }
         self.after_script();
     }
@@ -760,6 +777,12 @@ impl App {
     /// After a script ran: when it changed the document, styles, layout and paint are made again; a selection the
     /// script asked for goes to the caret.
     fn after_script(&mut self) {
+        let tp = Instant::now();
+        self.after_script_inner();
+        prof("after_script", tp);
+    }
+
+    fn after_script_inner(&mut self) {
         self.pump_net();
         let selected = self.take_pending_selection();
         let Some(s) = &mut self.shown else { return };
@@ -783,10 +806,13 @@ impl App {
         s.page.restyle();
         s.page.layout(&mut self.fonts);
         s.page.paint(&self.fonts);
+        let tp = Instant::now();
         if let Some(j) = &mut s.js {
             j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
+            prof("node_rects", tp);
             if j.wants_styles() {
                 j.set_styles(s.page.style_snapshot());
+                prof("node_rects+snapshot", tp);
             }
         }
         s.scroll.set_extent(s.page.content_height(), self.device.height);
@@ -801,7 +827,9 @@ impl App {
         let now = Instant::now();
         if let Some(s) = &mut self.shown {
             if let Some(js) = &mut s.js {
+                let tp = Instant::now();
                 js.run_due_timers(&mut s.page.doc, now);
+                prof("timers js", tp);
             }
         }
         self.after_script();

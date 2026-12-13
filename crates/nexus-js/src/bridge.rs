@@ -213,7 +213,8 @@ fn set_attribute(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult
     let id = node_of(this, cx)?;
     let name = arg_str(args, 0, cx)?.to_ascii_lowercase();
     let value = arg_str(args, 1, cx)?;
-    with_doc(|d| d.set_attr(id, &name, &value))?;
+    with_doc(|d| { if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", format!("setAttribute {name} same={} conn={}", d.attr(id, &name) == Some(value.as_str()), std::iter::successors(Some(id), |&n| d.node(n).parent).any(|n| n == d.root()))); }
+ d.set_attr(id, &name, &value) })?;
     dirty(cx);
     Ok(JsValue::undefined())
 }
@@ -222,6 +223,7 @@ fn remove_attribute(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsRes
     let id = node_of(this, cx)?;
     let name = arg_str(args, 0, cx)?.to_ascii_lowercase();
     with_doc(|d| d.remove_attr(id, &name))?;
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "remove_attribute"); }
     dirty(cx);
     Ok(JsValue::undefined())
 }
@@ -245,6 +247,7 @@ fn append_child(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<
             d.append(parent, c);
         }
     })?;
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "append_child"); }
     dirty(cx);
     Ok(args[0].clone())
 }
@@ -268,6 +271,7 @@ fn insert_before(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult
             }
         }
     })?;
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "insert_before"); }
     dirty(cx);
     Ok(args[0].clone())
 }
@@ -285,6 +289,7 @@ fn remove_child(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<
     if !ok {
         return Err(JsNativeError::typ().with_message("the node is not a child of this node").into());
     }
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "remove_child"); }
     dirty(cx);
     Ok(args[0].clone())
 }
@@ -292,6 +297,7 @@ fn remove_child(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<
 fn remove_self(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let id = node_of(this, cx)?;
     with_doc(|d| d.detach(id))?;
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "remove_self"); }
     dirty(cx);
     Ok(JsValue::undefined())
 }
@@ -311,6 +317,7 @@ fn set_text(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsVa
     let id = node_of(this, cx)?;
     let text = arg_str(args, 0, cx)?;
     with_doc(|d| d.set_text_content(id, &text))?;
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "set_text"); }
     dirty(cx);
     Ok(JsValue::undefined())
 }
@@ -402,7 +409,8 @@ fn attr_setter(name: &'static str) -> impl Fn(&JsValue, &[JsValue], &mut Context
     move |this, args, cx| {
         let id = node_of(this, cx)?;
         let v = arg_str(args, 0, cx)?;
-        with_doc(|d| d.set_attr(id, name, &v))?;
+        with_doc(|d| { if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", format!("prop {name} same={} conn={}", d.attr(id, name) == Some(v.as_str()), std::iter::successors(Some(id), |&n| d.node(n).parent).any(|n| n == d.root()))); }
+ d.set_attr(id, name, &v) })?;
         dirty(cx);
         Ok(JsValue::undefined())
     }
@@ -454,7 +462,8 @@ fn classes(id: NodeId) -> JsResult<Vec<String>> {
 }
 
 fn set_classes(cx: &Context, id: NodeId, list: &[String]) -> JsResult<()> {
-    with_doc(|d| d.set_attr(id, "class", &list.join(" ")))?;
+    with_doc(|d| { if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", format!("classList same={} conn={}", d.attr(id, "class") == Some(list.join(" ").as_str()), std::iter::successors(Some(id), |&n| d.node(n).parent).any(|n| n == d.root()))); }
+ d.set_attr(id, "class", &list.join(" ")) })?;
     dirty(cx);
     Ok(())
 }

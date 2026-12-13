@@ -279,6 +279,7 @@ impl Page {
         layout(&mut tree, self.viewport.0, self.viewport.1);
         self.timings.layout_ms = ms_since(t);
         self.boxes = Some(tree);
+        if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("P layout box {:.0} layout {:.0}", self.timings.box_ms, self.timings.layout_ms); }
         self.display = None;
         self.layout_count += 1;
         self.images.invalidate();
@@ -329,6 +330,7 @@ impl Page {
         }
         self.display = Some(list);
         self.timings.paint_ms = ms_since(t);
+        if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("P paint {:.0}", self.timings.paint_ms); }
     }
 
     /// Runs the page's scripts (once, on the thread that keeps the returned realm for events and timers), then
@@ -353,6 +355,7 @@ impl Page {
         self.styles = styles_for(&self.doc, &self.stylesheets, &self.device, self.focus);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
+        if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("P restyle {:.0} (style {:.0})", ms_since(t), self.timings.style_ms); }
     }
 
     /// Border boxes `(node index, [x, y, width, height])` of the last layout, for the script realm.

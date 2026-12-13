@@ -43,6 +43,7 @@ pub(crate) fn set_inner_html(this: &JsValue, args: &[JsValue], cx: &mut Context)
             d.append(id, n);
         }
     })?;
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "set_inner_html"); }
     dirty(cx);
     Ok(JsValue::undefined())
 }
@@ -62,6 +63,7 @@ pub(crate) fn set_outer_html(this: &JsValue, args: &[JsValue], cx: &mut Context)
         }
         d.detach(id);
     })?;
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "set_outer_html"); }
     dirty(cx);
     Ok(JsValue::undefined())
 }
@@ -100,6 +102,7 @@ pub(crate) fn insert_adjacent_html(this: &JsValue, args: &[JsValue], cx: &mut Co
     if !ok {
         return Err(JsNativeError::syntax().with_message("invalid insertAdjacentHTML position").into());
     }
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "insert_adjacent_html"); }
     dirty(cx);
     Ok(JsValue::undefined())
 }
@@ -128,6 +131,7 @@ pub(crate) fn replace_child(this: &JsValue, args: &[JsValue], cx: &mut Context) 
     if !ok {
         return Err(JsNativeError::typ().with_message("cannot replace child").into());
     }
+    if std::env::var_os("NEXUS_PROF").is_some() { eprintln!("M {}", "replace_child"); }
     dirty(cx);
     Ok(args[1].clone())
 }
