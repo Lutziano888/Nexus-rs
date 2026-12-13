@@ -349,6 +349,26 @@ fn text_decoration_shorthand_sets_line_style_color_and_thickness() {
 }
 
 #[test]
+fn counter_properties_and_counter_content() {
+    assert_eq!(
+        only("counter-reset: item 3 section"),
+        PropertyDeclaration::CounterReset(vec![(Arc::from("item"), 3), (Arc::from("section"), 0)])
+    );
+    assert_eq!(
+        only("counter-increment: item"),
+        PropertyDeclaration::CounterIncrement(vec![(Arc::from("item"), 1)])
+    );
+    assert_eq!(only("counter-reset: none"), PropertyDeclaration::CounterReset(Vec::new()));
+    assert_eq!(
+        only("content: counter(item, lower-roman)"),
+        PropertyDeclaration::Content(Content::Items(
+            vec![ContentItem::Counter(Arc::from("item"), CounterStyle::LowerRoman)].into()
+        ))
+    );
+    assert!(decls("content: counter(item, fancy)").is_empty());
+}
+
+#[test]
 fn word_wrap_is_an_alias_of_overflow_wrap() {
     assert_eq!(only("word-wrap: break-word"), PropertyDeclaration::OverflowWrap(OverflowWrap::BreakWord));
 }

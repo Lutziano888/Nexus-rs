@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><title>counter</title>
+<style>
+body { font: 16px "DejaVu Sans"; margin: 12px; }
+ol.n { counter-reset: item; list-style: none; padding-left: 0; margin: 0 0 16px; }
+ol.n li { counter-increment: item; }
+ol.n li::before { content: counter(item) ". "; font-weight: bold; }
+section { counter-reset: sec; margin-bottom: 12px; }
+h2 { counter-increment: sec; font-size: 18px; margin: 8px 0; }
+h2::before { content: counter(sec, upper-roman) " – "; color: #a00; }
+.alpha { counter-reset: alpha; }
+.alpha p { counter-increment: alpha; margin: 2px 0; }
+.alpha p::before { content: "(" counter(alpha, lower-alpha) ") "; }
+.jump { counter-reset: jump 10; }
+.jump p { counter-increment: jump; margin: 2px 0; }
+.jump p::before { content: counter(jump, decimal-leading-zero) ": "; }
+</style></head><body>
+
+<ol class=n><li>Erster Punkt</li><li>Zweiter Punkt</li><li>Dritter Punkt</li></ol>
+
+<section><h2>Schrift</h2><p>Text im Abschnitt eins.</p>
+<h2>Text</h2><p>Text im Abschnitt zwei.</p></section>
+
+<div class=alpha><p>Alpha eins</p><p>Alpha zwei</p><p>Alpha drei</p></div>
+
+<div class=jump><p>Start bei zehn</p><p>Elf</p></div>
+
+</body></html>

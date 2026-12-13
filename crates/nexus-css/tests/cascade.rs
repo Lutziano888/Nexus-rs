@@ -221,6 +221,38 @@ fn quotes_feed_open_and_close_quote() {
 }
 
 #[test]
+fn counters_number_consecutive_items() {
+    let texts = |c: &ContentC| match c {
+        ContentC::Items(v) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        _ => panic!("expected items"),
+    };
+    let (d, m) = style(
+        r#"<ol id=l><li id=a></li><li id=b></li></ol>"#,
+        r#"ol{counter-reset:item} li{counter-increment:item} li::before{content:counter(item) ". "}"#,
+    );
+    assert_eq!(texts(&m.before(id(&d, "a")).unwrap().reset.content), ["1", ". "]);
+    assert_eq!(texts(&m.before(id(&d, "b")).unwrap().reset.content), ["2", ". "]);
+}
+
+#[test]
+fn counter_styles_and_counter_set() {
+    let texts = |c: &ContentC| match c {
+        ContentC::Items(v) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        _ => panic!("expected items"),
+    };
+    let (d, m) = style(
+        r#"<p id=t></p>"#,
+        r#"p{counter-reset:n 1;counter-increment:n 2;counter-set:n 9} p::before{content:counter(n,lower-roman)}"#,
+    );
+    assert_eq!(texts(&m.before(id(&d, "t")).unwrap().reset.content), ["ix"]);
+    let (d, m) = style(
+        r#"<p id=t></p>"#,
+        r#"p{counter-reset:n;counter-increment:n} p::before{content:counter(n,upper-alpha)}"#,
+    );
+    assert_eq!(texts(&m.before(id(&d, "t")).unwrap().reset.content), ["A"]);
+}
+
+#[test]
 fn before_after_only_with_content() {
     let (d, m) = style(r#"<p id=t title="T"></p>"#, r#"p::before{content:"»" attr(title)} p::after{color:red}"#);
     let t = id(&d, "t");

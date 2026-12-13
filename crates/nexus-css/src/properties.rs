@@ -327,10 +327,100 @@ pub enum Quotes {
     Pairs(Arc<[(Arc<str>, Arc<str>)]>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CounterStyle {
+    Decimal,
+    DecimalLeadingZero,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+}
+
+impl CounterStyle {
+    fn from_ident(s: &str) -> Option<Self> {
+        Some(match s.to_ascii_lowercase().as_str() {
+            "decimal" => CounterStyle::Decimal,
+            "decimal-leading-zero" => CounterStyle::DecimalLeadingZero,
+            "lower-alpha" | "lower-latin" => CounterStyle::LowerAlpha,
+            "upper-alpha" | "upper-latin" => CounterStyle::UpperAlpha,
+            "lower-roman" => CounterStyle::LowerRoman,
+            "upper-roman" => CounterStyle::UpperRoman,
+            _ => return None,
+        })
+    }
+}
+
+/// Counter value `value` written in `style`; an unsupported range falls back to decimal.
+pub fn format_counter(value: i64, style: CounterStyle) -> String {
+    match style {
+        CounterStyle::Decimal => value.to_string(),
+        CounterStyle::DecimalLeadingZero => {
+            if (0..10).contains(&value) {
+                format!("0{value}")
+            } else {
+                value.to_string()
+            }
+        }
+        CounterStyle::LowerAlpha => alphabetic(value).unwrap_or_else(|| value.to_string()),
+        CounterStyle::UpperAlpha => alphabetic(value).map_or_else(|| value.to_string(), |s| s.to_ascii_uppercase()),
+        CounterStyle::LowerRoman => roman(value).unwrap_or_else(|| value.to_string()),
+        CounterStyle::UpperRoman => roman(value).map_or_else(|| value.to_string(), |s| s.to_ascii_uppercase()),
+    }
+}
+
+/// Bijective base 26 (a … z, aa …); `None` below 1.
+fn alphabetic(value: i64) -> Option<String> {
+    if value < 1 {
+        return None;
+    }
+    let mut n = value;
+    let mut letters = Vec::new();
+    while n > 0 {
+        n -= 1;
+        letters.push(b'a' + (n % 26) as u8);
+        n /= 26;
+    }
+    letters.reverse();
+    String::from_utf8(letters).ok()
+}
+
+/// Lowercase roman numeral for 1 … 3999.
+fn roman(value: i64) -> Option<String> {
+    if !(1..=3999).contains(&value) {
+        return None;
+    }
+    const TABLE: [(i64, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut n = value;
+    let mut out = String::new();
+    for (v, s) in TABLE {
+        while n >= v {
+            out.push_str(s);
+            n -= v;
+        }
+    }
+    Some(out)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentItem {
     Text(Arc<str>),
     Attr(LocalName),
+    Counter(Arc<str>, CounterStyle),
     OpenQuote,
     CloseQuote,
 }
@@ -618,6 +708,9 @@ longhands! {
     TextUnderlineOffset: "text-underline-offset", TextUnderlineOffset, inherited = false, parse_underline_offset;
     Quotes: "quotes", Quotes, inherited = true, parse_quotes;
     LineClamp: "line-clamp", u16, inherited = false, parse_line_clamp;
+    CounterReset: "counter-reset", Vec<(Arc<str>, i64)>, inherited = false, parse_counter_reset;
+    CounterIncrement: "counter-increment", Vec<(Arc<str>, i64)>, inherited = false, parse_counter_increment;
+    CounterSet: "counter-set", Vec<(Arc<str>, i64)>, inherited = false, parse_counter_set;
     Content: "content", Content, inherited = false, parse_content;
     Transform: "transform", Vec<[LengthPercentage; 2]>, inherited = false, parse_transform;
 }
@@ -1573,6 +1666,18 @@ fn parse_content<'i>(input: &mut Parser<'i>) -> Result<Content, PErr> {
                 })?;
                 ContentItem::Attr(LocalName::from(name))
             }
+            Token::Function(ref f) if f.eq_ignore_ascii_case("counter") => {
+                let (name, style) = input.parse_nested_block(|i| {
+                    let n: Arc<str> = Arc::from(&*i.expect_ident()?.clone());
+                    let style = if i.try_parse(|i| i.expect_comma()).is_ok() {
+                        CounterStyle::from_ident(i.expect_ident()?).ok_or_else(|| err(i))?
+                    } else {
+                        CounterStyle::Decimal
+                    };
+                    Ok::<_, PErr>((n, style))
+                })?;
+                ContentItem::Counter(name, style)
+            }
             _ => return Err(err(input)),
         };
         items.push(item);
@@ -1581,6 +1686,41 @@ fn parse_content<'i>(input: &mut Parser<'i>) -> Result<Content, PErr> {
         return Err(err(input));
     }
     Ok(Content::Items(items.into()))
+}
+
+/// `counter-reset`, `counter-increment`, `counter-set`: names with an optional integer.
+fn parse_counter_list<'i>(input: &mut Parser<'i>, initial: i64) -> Result<Vec<(Arc<str>, i64)>, PErr> {
+    if try_ident(input, "none") {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    while !input.is_exhausted() {
+        let name = input.expect_ident()?.clone();
+        if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default" | "none"
+        ) {
+            return Err(err(input));
+        }
+        let value = input.try_parse(|i| i.expect_integer()).map(i64::from).unwrap_or(initial);
+        out.push((Arc::from(&*name), value));
+    }
+    if out.is_empty() {
+        return Err(err(input));
+    }
+    Ok(out)
+}
+
+fn parse_counter_reset<'i>(input: &mut Parser<'i>) -> Result<Vec<(Arc<str>, i64)>, PErr> {
+    parse_counter_list(input, 0)
+}
+
+fn parse_counter_increment<'i>(input: &mut Parser<'i>) -> Result<Vec<(Arc<str>, i64)>, PErr> {
+    parse_counter_list(input, 1)
+}
+
+fn parse_counter_set<'i>(input: &mut Parser<'i>) -> Result<Vec<(Arc<str>, i64)>, PErr> {
+    parse_counter_list(input, 0)
 }
 
 // ---------- shorthands ----------

@@ -21,7 +21,8 @@ use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
-    parse_property, AccentColor, Appearance, CaretColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem, CssWideKeyword, Display, Float, FontSize, FontWeight,
+    format_counter, parse_property, AccentColor, Appearance, CaretColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem,
+    CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Quotes, Size, TextDecorationThickness,
     TextUnderlineOffset, UnparsedValue, VerticalAlign,
 };
@@ -45,6 +46,39 @@ const ENTRY_BYTES: usize = std::mem::size_of::<(Arc<str>, Option<Arc<str>>)>() +
 /// A map with more own changes than this is flattened (once, shared) before other maps
 /// derive from it, so deriving never copies more than this many entries.
 const MAX_OWN: usize = 64;
+
+/// Counter values visible at one element, by counter name.
+type CounterScope = HashMap<Arc<str>, i64>;
+
+/// The counter values of an element: its parent's, with its own resets, increments and sets applied in tree
+/// order. Increments of a counter the parent already has go back to `parent`, so later siblings see them.
+fn apply_counters(
+    parent: &mut CounterScope,
+    reset: &[(Arc<str>, i64)],
+    increment: &[(Arc<str>, i64)],
+    set: &[(Arc<str>, i64)],
+) -> CounterScope {
+    let mut own = parent.clone();
+    for (name, value) in reset {
+        own.insert(name.clone(), *value);
+    }
+    let resetted = |name: &str| reset.iter().any(|(n, _)| &**n == name);
+    for (name, delta) in increment {
+        let shared = !resetted(name) && parent.contains_key(name);
+        let v = own.entry(name.clone()).or_insert(0);
+        *v = v.saturating_add(*delta);
+        if shared && let Some(v) = parent.get_mut(name) {
+            *v = v.saturating_add(*delta);
+        }
+    }
+    for (name, value) in set {
+        own.insert(name.clone(), *value);
+        if !resetted(name) && let Some(v) = parent.get_mut(name) {
+            *v = *value;
+        }
+    }
+    own
+}
 
 /// Computed styles of one document, indexed by node.
 pub struct StyleMap {
@@ -139,6 +173,8 @@ pub fn compute_styles_with(
     let mut placeholder = Vec::new();
     let mut selection = Vec::new();
     let mut hints = Vec::new();
+    // Counter values of each element, for its children and its `::before`/`::after`.
+    let mut scopes: Vec<Option<CounterScope>> = vec![None; doc.len()];
 
     for el in doc.descendants(doc.root()) {
         if doc.element(el).is_none() {
@@ -175,27 +211,34 @@ pub fn compute_styles_with(
         let inline = doc.attr(el, "style").map(parse_declaration_block);
         hints.clear();
         presentational_hints(doc, el, &mut hints);
-        let mut style = styler.compute(parent.as_ref(), &main, &hints, inline.as_ref(), el, is_root);
+        let parent_node = doc.parent_element(el);
+        let mut parent_scope = parent_node.and_then(|p| scopes[p.index()].clone()).unwrap_or_default();
+        let (mut style, own_scope) = styler.compute(parent.as_ref(), &main, &hints, inline.as_ref(), el, is_root, &mut parent_scope);
+        if let Some(p) = parent_node {
+            scopes[p.index()] = Some(parent_scope);
+        }
         dark_control(doc, el, &mut style);
         if style.reset.display != Display::None {
+            let pseudo_scope = own_scope.clone();
             for (rules, target) in [(&before, &mut map.before), (&after, &mut map.after)] {
                 if rules.is_empty() {
                     continue;
                 }
-                let pseudo = styler.compute(Some(&style), rules, &[], None, el, false);
+                let (pseudo, _) = styler.compute(Some(&style), rules, &[], None, el, false, &mut pseudo_scope.clone());
                 if matches!(pseudo.reset.content, ContentC::Items(_)) && pseudo.reset.display != Display::None {
                     target.insert(el, pseudo);
                 }
             }
             if !placeholder.is_empty() {
-                let pseudo = styler.compute(Some(&style), &placeholder, &[], None, el, false);
+                let (pseudo, _) = styler.compute(Some(&style), &placeholder, &[], None, el, false, &mut pseudo_scope.clone());
                 map.placeholder.insert(el, pseudo);
             }
             if !selection.is_empty() {
-                let pseudo = styler.compute(Some(&style), &selection, &[], None, el, false);
+                let (pseudo, _) = styler.compute(Some(&style), &selection, &[], None, el, false, &mut pseudo_scope.clone());
                 map.selection.insert(el, pseudo);
             }
         }
+        scopes[el.index()] = Some(own_scope);
         map.styles[el.index()] = Some(style);
     }
     map
@@ -827,7 +870,8 @@ impl<'d> Styler<'d> {
         inline: Option<&DeclarationBlock>,
         el: NodeId,
         is_root: bool,
-    ) -> ComputedStyle {
+        counters: &mut CounterScope,
+    ) -> (ComputedStyle, CounterScope) {
         let blockify_ctx = is_root || parent.is_some_and(|p| is_flex_or_grid(p.reset.display));
         let parent_custom = parent.and_then(|p| p.custom.clone());
         let pi = parent.map_or_else(|| self.initial_inh.clone(), |p| p.inherited.clone());
@@ -838,10 +882,11 @@ impl<'d> Styler<'d> {
             if is_root {
                 self.root_font_size = Some(pi.font_size.0);
             }
-            return ComputedStyle { inherited: pi, reset, custom: parent_custom };
+            return (ComputedStyle { inherited: pi, reset, custom: parent_custom }, counters.clone());
         }
 
-        // Cascade, lowest priority first.
+        // Cascade, lowest priority first. `content` is resolved after the counters of the element are known.
+        let mut raw_content: Option<Content> = None;
         let mut decls: [Option<&PropertyDeclaration>; N] = [None; N];
         let mut customs = Vec::new();
         for r in rules.iter().filter(|r| r.origin == Origin::UserAgent) {
@@ -941,8 +986,8 @@ impl<'d> Styler<'d> {
                 Val::Unspecified => {}
                 Val::Inherit => copy_field(id, &pi, &pr, &mut inh, &mut reset),
                 Val::Initial => copy_field(id, &self.initial_inh, &self.initial_reset, &mut inh, &mut reset),
-                Val::Decl(d) => set_value(d, &ctx, &pi, &mut inh, &mut reset, self.doc, el),
-                Val::Owned(d) => set_value(&d, &ctx, &pi, &mut inh, &mut reset, self.doc, el),
+                Val::Decl(d) => set_value(d, &ctx, &pi, &mut inh, &mut reset, &mut raw_content),
+                Val::Owned(d) => set_value(&d, &ctx, &pi, &mut inh, &mut reset, &mut raw_content),
             }
         }
 
@@ -973,9 +1018,13 @@ impl<'d> Styler<'d> {
         if is_root {
             self.root_font_size = Some(own_size);
         }
+        let own = apply_counters(counters, &reset.counter_reset, &reset.counter_increment, &reset.counter_set);
+        if let Some(c) = raw_content {
+            reset.content = compute_content(&c, self.doc, el, &pi.quotes, &own);
+        }
         let inherited = if inh == *pi { pi } else { self.inherited.intern(inh) };
         let reset = self.resets.intern(reset);
-        ComputedStyle { inherited, reset, custom }
+        (ComputedStyle { inherited, reset, custom }, own)
     }
 }
 
@@ -1008,7 +1057,13 @@ fn snap_border(px: f32) -> F32 {
     })
 }
 
-fn compute_content(c: &Content, doc: &Document, el: NodeId, quotes: &[(Arc<str>, Arc<str>)]) -> ContentC {
+fn compute_content(
+    c: &Content,
+    doc: &Document,
+    el: NodeId,
+    quotes: &[(Arc<str>, Arc<str>)],
+    counters: &CounterScope,
+) -> ContentC {
     match c {
         Content::Normal => ContentC::Normal,
         Content::None => ContentC::None,
@@ -1018,6 +1073,9 @@ fn compute_content(c: &Content, doc: &Document, el: NodeId, quotes: &[(Arc<str>,
                 .map(|item| match item {
                     ContentItem::Text(s) => s.clone(),
                     ContentItem::Attr(name) => Arc::from(doc.attr(el, name).unwrap_or("")),
+                    ContentItem::Counter(name, style) => {
+                        Arc::from(format_counter(counters.get(name).copied().unwrap_or(0), *style))
+                    }
                     ContentItem::OpenQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.0.clone()),
                     ContentItem::CloseQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.1.clone()),
                 })
@@ -1034,8 +1092,7 @@ fn set_value(
     parent: &InheritedStyle,
     inh: &mut InheritedStyle,
     reset: &mut ResetStyle,
-    doc: &Document,
-    el: NodeId,
+    raw_content: &mut Option<Content>,
 ) {
     use PropertyDeclaration as P;
     // min()/max()/clamp() mixing lengths and percentages cannot be computed yet: they fall
@@ -1316,7 +1373,10 @@ fn set_value(
                 TextUnderlineOffset::Lp(l) => UnderlineOffsetC::Lp(lp(l)),
             }
         }
-        P::Content(c) => reset.content = compute_content(c, doc, el, &parent.quotes),
+        P::Content(c) => *raw_content = Some(c.clone()),
+        P::CounterReset(v) => reset.counter_reset = v.iter().cloned().collect(),
+        P::CounterIncrement(v) => reset.counter_increment = v.iter().cloned().collect(),
+        P::CounterSet(v) => reset.counter_set = v.iter().cloned().collect(),
         P::LineClamp(n) => reset.line_clamp = *n,
         P::Quotes(q) => match q {
             Quotes::None => inh.quotes = Arc::from([]),
@@ -1479,6 +1539,9 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::Opacity => dr.opacity = sr.opacity,
         L::VerticalAlign => dr.vertical_align = sr.vertical_align,
         L::TextDecorationLine => dr.text_decoration_line = sr.text_decoration_line,
+        L::CounterReset => dr.counter_reset = sr.counter_reset.clone(),
+        L::CounterIncrement => dr.counter_increment = sr.counter_increment.clone(),
+        L::CounterSet => dr.counter_set = sr.counter_set.clone(),
         L::Content => dr.content = sr.content.clone(),
         L::Transform => {
             dr.translate = sr.translate;

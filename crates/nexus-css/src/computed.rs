@@ -266,6 +266,10 @@ pub struct ResetStyle {
     pub text_underline_offset: UnderlineOffsetC,
     /// `line-clamp`: 0 = none, else the number of lines the block shows.
     pub line_clamp: u16,
+    /// `counter-reset`, `counter-increment`, `counter-set`: counter names with their values.
+    pub counter_reset: Arc<[(Arc<str>, i64)]>,
+    pub counter_increment: Arc<[(Arc<str>, i64)]>,
+    pub counter_set: Arc<[(Arc<str>, i64)]>,
     pub content: ContentC,
     /// `transform: translate…` as (x, y); other transforms are not applied.
     pub translate: [LP; 2],
@@ -401,6 +405,9 @@ impl ResetStyle {
             opacity: F32(1.0),
             vertical_align: VerticalAlignC::Baseline,
             text_decoration_line: 0,
+            counter_reset: empty_list(),
+            counter_increment: empty_list(),
+            counter_set: empty_list(),
             content: ContentC::Normal,
             translate: [LP::ZERO; 2],
             transformed: false,
