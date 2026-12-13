@@ -80,3 +80,10 @@ und dann **F9** im Fenster führt den Ausdruck auf der Seite aus.
   nur Farb-/Opacity-/Transform-Unterschiede → `Repaint` (Boxen gepatcht, `copy_paint`), sonst `Relayout`. Transitions starten.
 - Fenster: `track_hover` (Mausbewegung, Scroll, CursorLeft), `track_active` (Maustaste). Probe `corpus/probe/hover.html`.
 - Offen: `::before/::after` mit `:hover` werden bei `Repaint` nicht in die Boxen uebernommen; RuleIndex wird pro Wechsel neu gebaut (messen).
+
+## M16.1 Beobachter + matchMedia (`crates/nexus-js/src/observers.js`)
+- `matchMedia` echt (min/max-width/height, orientation, prefers-*, hover, and/not/Komma; `change` bei `set_layout`/resize).
+- `MutationObserver` ueber umhuellte DOM-Methoden (appendChild, insertBefore, removeChild, remove, setAttribute, removeAttribute;
+  Mikrotask-Auslieferung). **Nicht erfasst:** `innerHTML`, `textContent`, `classList`, `style`, `characterData`.
+- `ResizeObserver`/`IntersectionObserver` aus den Layout-Boxen; Pruefung bei `set_layout` (ruft `__layoutChanged`), scroll, resize.
+- `getBoundingClientRect` liefert jetzt Viewport-Koordinaten (minus `scrollY`). Offen: Transform-Matrizen, `root`/`rootMargin` in %.

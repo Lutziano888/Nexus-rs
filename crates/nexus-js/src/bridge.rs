@@ -761,6 +761,9 @@ impl Scripting {
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("prelude_dom.js"))) {
             log(&cx, format!("prelude_dom: {e}"));
         }
+        if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("observers.js"))) {
+            log(&cx, format!("observers: {e}"));
+        }
         let global = cx.global_object();
         cx.register_global_property(js_string!("window"), global.clone(), attr).ok();
         cx.register_global_property(js_string!("self"), global, attr).ok();
@@ -840,6 +843,12 @@ impl Scripting {
         let g = self.cx.global_object();
         for (k, v) in [("innerWidth", viewport.0), ("innerHeight", viewport.1)] {
             g.set(boa_engine::JsString::from(k), f64::from(v), false, &mut self.cx).ok();
+        }
+        // Observers (`ResizeObserver`, `IntersectionObserver`, `matchMedia`) look at the new boxes.
+        if let Ok(f) = g.get(boa_engine::JsString::from("__layoutChanged"), &mut self.cx) {
+            if let Some(f) = f.as_callable() {
+                f.call(&boa_engine::JsValue::undefined(), &[], &mut self.cx).ok();
+            }
         }
     }
 

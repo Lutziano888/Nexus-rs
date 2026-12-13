@@ -1,0 +1,235 @@
+(function (g) {
+  var P = Object.getPrototypeOf(document);
+  function later(f) { setTimeout(f, 0); }
+
+  // ---- matchMedia -------------------------------------------------------------------------------------------
+  function len(v) {
+    var m = /^\s*(-?[\d.]+)\s*(px|em|rem)?\s*$/.exec(v);
+    return m ? parseFloat(m[1]) * (m[2] === 'em' || m[2] === 'rem' ? 16 : 1) : NaN;
+  }
+  function feature(f) {
+    var m = /^\(\s*([a-z-]+)\s*(?::\s*([^)]*?))?\s*\)$/.exec(f.trim());
+    if (!m) return false;
+    var n = m[1], v = m[2], w = g.innerWidth, h = g.innerHeight;
+    switch (n) {
+      case 'min-width': return w >= len(v);
+      case 'max-width': return w <= len(v);
+      case 'width': return w === len(v);
+      case 'min-height': return h >= len(v);
+      case 'max-height': return h <= len(v);
+      case 'height': return h === len(v);
+      case 'orientation': return v === (w >= h ? 'landscape' : 'portrait');
+      case 'prefers-color-scheme': return v === 'light';
+      case 'prefers-reduced-motion': return v === 'no-preference';
+      case 'prefers-contrast': return v === 'no-preference';
+      case 'hover': case 'any-hover': return v === 'hover';
+      case 'pointer': case 'any-pointer': return v === 'fine';
+      case 'min-resolution': return 1 >= parseFloat(v);
+      case 'max-resolution': return 1 <= parseFloat(v);
+      case 'min-device-pixel-ratio': case '-webkit-min-device-pixel-ratio': return 1 >= parseFloat(v);
+      case 'color': return true;
+    }
+    return false;
+  }
+  function evalQuery(q) {
+    return String(q).split(',').some(function (part) {
+      var t = part.trim().toLowerCase(), neg = false;
+      if (/^not\s/.test(t)) { neg = true; t = t.slice(4); }
+      t = t.replace(/^only\s+/, '');
+      var ok = t.split(/\s+and\s+/).every(function (c) {
+        c = c.trim();
+        if (c === 'all' || c === 'screen' || c === '') return true;
+        if (c === 'print' || c === 'speech') return false;
+        return feature(c);
+      });
+      return neg ? !ok : ok;
+    });
+  }
+  var lists = [];
+  g.matchMedia = function (q) {
+    var ls = [], last = evalQuery(q);
+    var mql = {
+      media: String(q),
+      get matches() { return evalQuery(q); },
+      onchange: null,
+      addListener: function (f) { if (f) ls.push(f); },
+      removeListener: function (f) { ls = ls.filter(function (x) { return x !== f; }); },
+      addEventListener: function (t, f) { if (t === 'change' && f) ls.push(f); },
+      removeEventListener: function (t, f) { if (t === 'change') ls = ls.filter(function (x) { return x !== f; }); },
+      dispatchEvent: function () { return true; },
+      __check: function () {
+        var now = evalQuery(q);
+        if (now === last) return;
+        last = now;
+        var e = { type: 'change', matches: now, media: String(q), target: mql, currentTarget: mql };
+        if (typeof mql.onchange === 'function') mql.onchange(e);
+        ls.slice().forEach(function (f) { typeof f === 'function' ? f.call(mql, e) : f.handleEvent(e); });
+      }
+    };
+    lists.push(mql);
+    if (lists.length > 200) lists.shift();
+    return mql;
+  };
+
+  // ---- MutationObserver -------------------------------------------------------------------------------------
+  var mos = [], scheduled = false;
+  function inside(root, n) { for (; n; n = n.parentNode) if (n === root) return true; return false; }
+  function flush() {
+    scheduled = false;
+    mos.slice().forEach(function (o) { o.__deliver(); });
+  }
+  function note(rec) {
+    var hit = false;
+    mos.forEach(function (o) { if (o.__take(rec)) hit = true; });
+    if (hit && !scheduled) { scheduled = true; Promise.resolve().then(flush); }
+  }
+  g.MutationObserver = function (cb) {
+    var targets = [], queue = [], self = this;
+    this.observe = function (node, opt) {
+      opt = opt || {};
+      if (opt.attributeOldValue || opt.attributeFilter) opt.attributes = true;
+      if (!opt.childList && !opt.characterData && opt.attributes === undefined) opt.attributes = false;
+      targets = targets.filter(function (t) { return t.node !== node; });
+      targets.push({ node: node, opt: opt });
+      if (mos.indexOf(self) < 0) mos.push(self);
+    };
+    this.disconnect = function () { targets = []; queue = []; mos = mos.filter(function (o) { return o !== self; }); };
+    this.takeRecords = function () { var q = queue; queue = []; return q; };
+    this.__take = function (rec) {
+      var hit = false;
+      targets.forEach(function (t) {
+        var o = t.opt;
+        if (!(rec.target === t.node || (o.subtree && inside(t.node, rec.target)))) return;
+        if (rec.type === 'childList' && !o.childList) return;
+        if (rec.type === 'attributes' && !o.attributes) return;
+        if (rec.type === 'characterData' && !o.characterData) return;
+        if (rec.type === 'attributes' && o.attributeFilter && o.attributeFilter.indexOf(rec.attributeName) < 0) return;
+        hit = true;
+      });
+      if (hit) queue.push(rec);
+      return hit;
+    };
+    this.__deliver = function () {
+      var q = self.takeRecords();
+      if (q.length) cb.call(self, q, self);
+    };
+  };
+  function rec(type, target, extra) {
+    var r = { type: type, target: target, addedNodes: [], removedNodes: [], attributeName: null, attributeNamespace: null,
+      oldValue: null, previousSibling: null, nextSibling: null };
+    for (var k in extra) r[k] = extra[k];
+    return r;
+  }
+  function wrap(name, make) {
+    var orig = P[name];
+    if (typeof orig !== 'function') return;
+    Object.defineProperty(P, name, { configurable: true, writable: true, enumerable: false, value: function () {
+      if (!mos.length) return orig.apply(this, arguments);
+      var info = make ? make(this, arguments) : null;
+      var res = orig.apply(this, arguments);
+      if (info) info(res);
+      return res;
+    } });
+  }
+  function kids(n) { var o = []; for (var c = n.firstChild; c; c = c.nextSibling) o.push(c); return o; }
+  function added(frag) { return frag && frag.nodeType === 11 ? kids(frag) : [frag]; }
+  wrap('appendChild', function (p, a) {
+    var nodes = added(a[0]), from = a[0] && a[0].parentNode;
+    return function () {
+      if (from && from !== p) note(rec('childList', from, { removedNodes: [a[0]] }));
+      if (nodes.length) note(rec('childList', p, { addedNodes: nodes }));
+    };
+  });
+  wrap('insertBefore', function (p, a) {
+    var nodes = added(a[0]), from = a[0] && a[0].parentNode;
+    return function () {
+      if (from && from !== p) note(rec('childList', from, { removedNodes: [a[0]] }));
+      if (nodes.length) note(rec('childList', p, { addedNodes: nodes }));
+    };
+  });
+  wrap('removeChild', function (p, a) {
+    return function () { note(rec('childList', p, { removedNodes: [a[0]] })); };
+  });
+  wrap('remove', function (p) {
+    var par = p.parentNode;
+    return function () { if (par) note(rec('childList', par, { removedNodes: [p] })); };
+  });
+  wrap('setAttribute', function (p, a) {
+    var old = p.getAttribute(a[0]), name = String(a[0]).toLowerCase();
+    return function () { if (old !== String(a[1])) note(rec('attributes', p, { attributeName: name, oldValue: old })); };
+  });
+  wrap('removeAttribute', function (p, a) {
+    var old = p.getAttribute(a[0]), name = String(a[0]).toLowerCase();
+    return function () { if (old !== null) note(rec('attributes', p, { attributeName: name, oldValue: old })); };
+  });
+
+  // ---- ResizeObserver / IntersectionObserver ----------------------------------------------------------------
+  var ros = [], ios = [];
+  function box(el) { var r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, left: r.left, right: r.right, bottom: r.bottom }; }
+  g.ResizeObserver = function (cb) {
+    var items = [], self = this;
+    this.observe = function (el) {
+      if (items.some(function (i) { return i.el === el; })) return;
+      items.push({ el: el, w: -1, h: -1 });
+      if (ros.indexOf(self) < 0) ros.push(self);
+    };
+    this.unobserve = function (el) { items = items.filter(function (i) { return i.el !== el; }); };
+    this.disconnect = function () { items = []; ros = ros.filter(function (o) { return o !== self; }); };
+    this.__check = function () {
+      var out = [];
+      items.forEach(function (i) {
+        var b = box(i.el);
+        if (b.width === i.w && b.height === i.h) return;
+        i.w = b.width; i.h = b.height;
+        var size = [{ inlineSize: b.width, blockSize: b.height }];
+        out.push({ target: i.el, contentRect: { x: 0, y: 0, top: 0, left: 0, width: b.width, height: b.height, right: b.width, bottom: b.height },
+          contentBoxSize: size, borderBoxSize: size, devicePixelContentBoxSize: size });
+      });
+      if (out.length) later(function () { cb.call(self, out, self); });
+    };
+  };
+  g.IntersectionObserver = function (cb, opt) {
+    opt = opt || {};
+    var items = [], self = this, th = opt.threshold === undefined ? [0] : [].concat(opt.threshold);
+    var margin = parseFloat(String(opt.rootMargin || '0')) || 0;
+    this.root = opt.root || null; this.rootMargin = String(opt.rootMargin || '0px'); this.thresholds = th;
+    this.observe = function (el) {
+      if (items.some(function (i) { return i.el === el; })) return;
+      items.push({ el: el, state: null });
+      if (ios.indexOf(self) < 0) ios.push(self);
+    };
+    this.unobserve = function (el) { items = items.filter(function (i) { return i.el !== el; }); };
+    this.disconnect = function () { items = []; ios = ios.filter(function (o) { return o !== self; }); };
+    this.takeRecords = function () { return []; };
+    this.__check = function () {
+      var out = [], vw = g.innerWidth, vh = g.innerHeight;
+      items.forEach(function (i) {
+        var b = box(i.el);
+        var ix = Math.max(0, Math.min(b.right, vw + margin) - Math.max(b.left, -margin));
+        var iy = Math.max(0, Math.min(b.bottom, vh + margin) - Math.max(b.top, -margin));
+        var area = b.width * b.height, ratio = area > 0 ? (ix * iy) / area : (ix > 0 || iy > 0 || (b.left >= -margin && b.left <= vw + margin && b.top >= -margin && b.top <= vh + margin) ? 1 : 0);
+        ratio = Math.min(1, ratio);
+        var inter = ratio > 0 || (area === 0 && ratio === 1);
+        var step = 0;
+        th.forEach(function (t, k) { if (ratio >= t && (t > 0 || inter)) step = k + 1; });
+        var key = (inter ? 1 : 0) + ':' + step;
+        if (key === i.state) return;
+        i.state = key;
+        out.push({ target: i.el, isIntersecting: inter, intersectionRatio: ratio, boundingClientRect: b, time: g.performance ? performance.now() : 0,
+          intersectionRect: { x: 0, y: 0, width: ix, height: iy, top: 0, left: 0, right: ix, bottom: iy },
+          rootBounds: { x: 0, y: 0, width: vw, height: vh, top: 0, left: 0, right: vw, bottom: vh } });
+      });
+      if (out.length) later(function () { cb.call(self, out, self); });
+    };
+  };
+
+  // The host calls this after each layout; scroll and resize events call it too.
+  function check() {
+    try { lists.slice().forEach(function (m) { m.__check(); }); } catch (x) { console.log('mq', String(x)); }
+    try { ros.slice().forEach(function (o) { o.__check(); }); } catch (x) { console.log('ro', String(x)); }
+    try { ios.slice().forEach(function (o) { o.__check(); }); } catch (x) { console.log('io', String(x)); }
+  }
+  g.__layoutChanged = check;
+  g.addEventListener('scroll', check);
+  g.addEventListener('resize', function () { later(check); });
+})(globalThis);

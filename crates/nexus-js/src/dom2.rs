@@ -194,6 +194,10 @@ pub(crate) fn rect_part(this: &JsValue, cx: &mut Context, i: usize) -> JsResult<
 pub(crate) fn bounding_rect(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let id = node_of(this, cx)?;
     let [x, y, w, h] = rect_of(id, cx).map(f64::from);
+    // Viewport coordinates: the document scrolled up by `scrollY`.
+    let scroll = cx.global_object().get(JsString::from("scrollY"), cx).ok().and_then(|v| v.as_number()).unwrap_or(0.0);
+    // An element without a box (no layout yet) stays at 0.
+    let y = if (x, y, w, h) == (0.0, 0.0, 0.0, 0.0) { y } else { y - scroll };
     let mut o = boa_engine::object::ObjectInitializer::new(cx);
     for (k, v) in [("x", x), ("y", y), ("left", x), ("top", y), ("width", w), ("height", h), ("right", x + w), ("bottom", y + h)] {
         o.property(JsString::from(k), v, boa_engine::property::Attribute::all());

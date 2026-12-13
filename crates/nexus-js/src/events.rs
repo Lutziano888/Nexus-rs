@@ -91,7 +91,6 @@ const PRELUDE: &str = r#"
     this.key = function (i) { return Object.keys(d)[i] === undefined ? null : Object.keys(d)[i]; };
     Object.defineProperty(this, 'length', { get: function () { return n; } }); }
   g.localStorage = new Storage(); g.sessionStorage = new Storage();
-  g.matchMedia = function (q) { return { matches: false, media: String(q), addListener: function () {}, removeListener: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; };
   g.getComputedStyle = function (el) {
     var kebab = function (n) { return n.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); };
     var get = function (n) {
@@ -106,15 +105,6 @@ const PRELUDE: &str = r#"
   };
   g.scrollTo = g.scroll = g.scrollBy = function () {};
   g.devicePixelRatio = 1; g.pageYOffset = g.scrollY = 0; g.pageXOffset = g.scrollX = 0;
-  g.MutationObserver = function (cb) { this.observe = function () {}; this.disconnect = function () {}; this.takeRecords = function () { return []; }; };
-  g.IntersectionObserver = function (cb) {
-    var self = this;
-    this.observe = function (el) {
-      setTimeout(function () { cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: el.getBoundingClientRect() }], self); }, 0);
-    };
-    this.unobserve = this.disconnect = function () {}; this.takeRecords = function () { return []; };
-  };
-  g.ResizeObserver = function (cb) { this.observe = this.unobserve = this.disconnect = function () {}; };
   g.requestIdleCallback = function (f) { return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1); };
   g.cancelIdleCallback = g.clearTimeout;
   g.queueMicrotask = g.queueMicrotask || function (f) { Promise.resolve().then(f); };
