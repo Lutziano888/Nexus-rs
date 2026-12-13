@@ -112,6 +112,8 @@ struct App {
     first_frame_ms: Option<f64>,
     /// Render time of the last frame (bar and page).
     frame_ms: f64,
+    /// When the wheel glide last advanced.
+    last_glide: Option<Instant>,
 }
 
 /// The window's scale factor; anything that is not finite and positive counts as 1.
@@ -320,6 +322,7 @@ impl App {
             icon: CursorIcon::Default,
             first_frame_ms: None,
             frame_ms: 0.0,
+            last_glide: None,
         }
     }
 
@@ -566,6 +569,7 @@ impl App {
     /// changes.
     fn redraw(&mut self) {
         self.sync_size();
+        self.glide();
         self.image_work();
         let Some(gfx) = &mut self.gfx else { return };
         let size = gfx.window.inner_size();
@@ -616,6 +620,9 @@ impl App {
         }
         self.frame_ms = ms;
         let _ = buf.present();
+        if self.shown.as_ref().is_some_and(|s| s.scroll.gliding()) {
+            gfx.window.request_redraw();
+        }
         if painted && self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
             self.refresh_title();
@@ -624,6 +631,26 @@ impl App {
 
     fn scroll_y(&self) -> f32 {
         self.shown.as_ref().map_or(0.0, |s| s.scroll.y())
+    }
+
+    /// Advances a wheel glide by the time since the last frame; like any scroll, it tells the page's scripts.
+    fn glide(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        if !s.scroll.gliding() {
+            self.last_glide = None;
+            return;
+        }
+        let now = Instant::now();
+        let dt = self.last_glide.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).min(0.05);
+        self.last_glide = Some(now);
+        if s.scroll.tick(dt) {
+            if let Some(j) = &mut s.js {
+                j.set_scroll(s.scroll.y());
+                j.dispatch(&mut s.page.doc, None, "scroll", false, "Event", &[]);
+            }
+            self.after_script();
+            self.update_cursor();
+        }
     }
 
     /// Scrolls with `f`; redraws only if the position changed.
@@ -1510,7 +1537,11 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::LineDelta(_, y) => -y * Scroll::WHEEL,
                     MouseScrollDelta::PixelDelta(p) => css_px(-p.y, scale),
                 };
-                self.scroll_with(|s| s.by(dy));
+                if let Some(s) = &mut self.shown
+                    && s.scroll.glide_by(dy)
+                {
+                    self.request_redraw();
+                }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(&event),
             _ => {}
