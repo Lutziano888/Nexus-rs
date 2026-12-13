@@ -353,7 +353,7 @@ impl<'a> RuleIndex<'a> {
                         self.add(inner, origin, device, order);
                     }
                 }
-                CssRule::Import(..) | CssRule::FontFace(_) => {}
+                CssRule::Import(..) | CssRule::FontFace(_) | CssRule::Keyframes(_) => {}
             }
         }
     }
@@ -1448,6 +1448,14 @@ fn set_value(
             }
             reset.transformed = !v.is_empty();
         }
+        P::AnimationName(v) => reset.animation_name = v.iter().cloned().collect(),
+        P::AnimationDuration(v) => reset.animation_duration = v.iter().map(|f| F32(*f)).collect(),
+        P::AnimationTimingFunction(v) => reset.animation_timing = v.iter().copied().collect(),
+        P::AnimationDelay(v) => reset.animation_delay = v.iter().map(|f| F32(*f)).collect(),
+        P::AnimationIterationCount(v) => reset.animation_iterations = v.iter().map(|f| F32(*f)).collect(),
+        P::AnimationDirection(v) => reset.animation_direction = v.iter().copied().collect(),
+        P::AnimationFillMode(v) => reset.animation_fill = v.iter().copied().collect(),
+        P::AnimationPlayState(_) => {}
         P::TransitionProperty(v) => reset.transition_property = v.iter().cloned().collect(),
         P::TransitionDuration(v) => reset.transition_duration = v.iter().map(|f| F32(*f)).collect(),
         P::TransitionDelay(v) => reset.transition_delay = v.iter().map(|f| F32(*f)).collect(),
@@ -1616,6 +1624,14 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
             dr.transformed = sr.transformed;
         }
         L::TransformOrigin => dr.transform_origin = sr.transform_origin,
+        L::AnimationName => dr.animation_name = sr.animation_name.clone(),
+        L::AnimationDuration => dr.animation_duration = sr.animation_duration.clone(),
+        L::AnimationTimingFunction => dr.animation_timing = sr.animation_timing.clone(),
+        L::AnimationDelay => dr.animation_delay = sr.animation_delay.clone(),
+        L::AnimationIterationCount => dr.animation_iterations = sr.animation_iterations.clone(),
+        L::AnimationDirection => dr.animation_direction = sr.animation_direction.clone(),
+        L::AnimationFillMode => dr.animation_fill = sr.animation_fill.clone(),
+        L::AnimationPlayState => {}
         L::TransitionProperty => dr.transition_property = sr.transition_property.clone(),
         L::TransitionDuration => dr.transition_duration = sr.transition_duration.clone(),
         L::TransitionDelay => dr.transition_delay = sr.transition_delay.clone(),

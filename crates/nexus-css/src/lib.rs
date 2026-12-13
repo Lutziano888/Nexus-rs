@@ -16,7 +16,7 @@ mod values;
 
 pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
 pub use cascade::{compute_styles, compute_styles_with, StyleMap};
-pub use computed::{transform_matrix, Timing, TransformOpC, ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
+pub use computed::{transform_matrix, AnimationC, Timing, TransformOpC, ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, font_features, BgSizeC, ComputedStyle, ContentC, CustomProps, DecoThicknessC, InheritedStyle, LineHeightC, MaxSizeC,
     ResetStyle, SizeC, UnderlineOffsetC, VerticalAlignC,
 };
@@ -32,7 +32,7 @@ pub use properties::{GRADIENT_MARK,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};
 pub use selectors::{matches, matches_in, parse_selector_list, MatchContext, PseudoElement, RuleKey, Selector, SelectorList};
-pub use stylesheet::{parse_stylesheet, CssRule, FontDisplay, FontFace, FontSource, Origin, StyleRule, Stylesheet};
+pub use stylesheet::{Keyframes, parse_stylesheet, CssRule, FontDisplay, FontFace, FontSource, Origin, StyleRule, Stylesheet};
 pub use ua::{ua_quirks_stylesheet, ua_stylesheet};
 pub use values::{
     parse_color, parse_length, parse_length_percentage, AllowNegative, Calc, CalcSum, Color, Context, Length,

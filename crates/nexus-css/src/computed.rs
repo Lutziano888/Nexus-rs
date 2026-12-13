@@ -297,6 +297,32 @@ pub struct ResetStyle {
     pub transition_duration: Arc<[F32]>,
     pub transition_delay: Arc<[F32]>,
     pub transition_timing: Arc<[Timing]>,
+    /// The `animation-*` lists; each repeats to the length of `animation_name` (see [`ResetStyle::animations`]).
+    pub animation_name: Arc<[Arc<str>]>,
+    pub animation_duration: Arc<[F32]>,
+    pub animation_timing: Arc<[Timing]>,
+    pub animation_delay: Arc<[F32]>,
+    pub animation_iterations: Arc<[F32]>,
+    pub animation_direction: Arc<[u8]>,
+    pub animation_fill: Arc<[u8]>,
+}
+
+/// One entry of the `animation` lists of a style.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationC {
+    pub name: Arc<str>,
+    /// Seconds.
+    pub duration: f32,
+    pub delay: f32,
+    pub timing: Timing,
+    /// Infinity for `infinite`.
+    pub iterations: f32,
+    /// `alternate` or `alternate-reverse`: every other iteration runs backwards.
+    pub alternate: bool,
+    /// `reverse` or `alternate-reverse`: the first iteration runs backwards.
+    pub reverse: bool,
+    pub fill_forwards: bool,
+    pub fill_backwards: bool,
 }
 
 /// A timing function: the cubic Bézier through (0, 0), (x1, y1), (x2, y2), (1, 1), or a staircase of `n` steps
@@ -337,6 +363,30 @@ impl Timing {
 }
 
 impl ResetStyle {
+    /// The animations of this style, one per name (an empty name animates nothing and is left out).
+    pub fn animations(&self) -> Vec<AnimationC> {
+        let n = self.animation_name.len();
+        let at = |len: usize, i: usize| i % len.max(1);
+        (0..n)
+            .filter(|&i| !self.animation_name[i].is_empty())
+            .map(|i| {
+                let dir = self.animation_direction.get(at(self.animation_direction.len(), i)).copied().unwrap_or(0);
+                let fill = self.animation_fill.get(at(self.animation_fill.len(), i)).copied().unwrap_or(0);
+                AnimationC {
+                    name: self.animation_name[i].clone(),
+                    duration: self.animation_duration.get(at(self.animation_duration.len(), i)).map_or(0.0, |v| v.0),
+                    delay: self.animation_delay.get(at(self.animation_delay.len(), i)).map_or(0.0, |v| v.0),
+                    timing: self.animation_timing.get(at(self.animation_timing.len(), i)).copied().unwrap_or(Timing::EASE),
+                    iterations: self.animation_iterations.get(at(self.animation_iterations.len(), i)).map_or(1.0, |v| v.0),
+                    alternate: dir >= 2,
+                    reverse: dir == 1 || dir == 3,
+                    fill_forwards: fill & 1 != 0,
+                    fill_backwards: fill & 2 != 0,
+                }
+            })
+            .collect()
+    }
+
     /// How `prop` (a lowercase property name) transitions: duration and delay in seconds and the timing function;
     /// `None` if it does not (not listed, or a zero duration and a delay that is not positive).
     pub fn transition_for(&self, prop: &str) -> Option<(f32, f32, Timing)> {
@@ -580,6 +630,13 @@ impl ResetStyle {
             transition_duration: Arc::from([F32(0.0)]),
             transition_delay: Arc::from([F32(0.0)]),
             transition_timing: Arc::from([Timing::EASE]),
+            animation_name: empty_list(),
+            animation_duration: Arc::from([F32(0.0)]),
+            animation_timing: Arc::from([Timing::EASE]),
+            animation_delay: Arc::from([F32(0.0)]),
+            animation_iterations: Arc::from([F32(1.0)]),
+            animation_direction: Arc::from([0u8]),
+            animation_fill: Arc::from([0u8]),
         }
     }
 }

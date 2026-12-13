@@ -753,6 +753,14 @@ longhands! {
     Content: "content", Content, inherited = false, parse_content;
     Transform: "transform", Vec<TransformOp>, inherited = false, parse_transform;
     TransformOrigin: "transform-origin", [LengthPercentage; 2], inherited = false, parse_transform_origin;
+    AnimationName: "animation-name", Vec<Arc<str>>, inherited = false, parse_animation_names;
+    AnimationDuration: "animation-duration", Vec<f32>, inherited = false, parse_transition_durations;
+    AnimationTimingFunction: "animation-timing-function", Vec<Timing>, inherited = false, parse_transition_timings;
+    AnimationDelay: "animation-delay", Vec<f32>, inherited = false, parse_transition_delays;
+    AnimationIterationCount: "animation-iteration-count", Vec<f32>, inherited = false, parse_iteration_counts;
+    AnimationDirection: "animation-direction", Vec<u8>, inherited = false, parse_animation_directions;
+    AnimationFillMode: "animation-fill-mode", Vec<u8>, inherited = false, parse_animation_fills;
+    AnimationPlayState: "animation-play-state", Vec<u8>, inherited = false, parse_animation_play_states;
     TransitionProperty: "transition-property", Vec<Arc<str>>, inherited = false, parse_transition_property;
     TransitionDuration: "transition-duration", Vec<f32>, inherited = false, parse_transition_durations;
     TransitionDelay: "transition-delay", Vec<f32>, inherited = false, parse_transition_delays;
@@ -791,6 +799,7 @@ pub enum ShorthandId {
     GridArea,
     Columns,
     Transition,
+    Animation,
 }
 
 impl ShorthandId {
@@ -822,6 +831,7 @@ impl ShorthandId {
         ShorthandId::GridArea,
         ShorthandId::Columns,
         ShorthandId::Transition,
+        ShorthandId::Animation,
     ];
 
     pub fn name(self) -> &'static str {
@@ -853,6 +863,7 @@ impl ShorthandId {
             ShorthandId::GridArea => "grid-area",
             ShorthandId::Columns => "columns",
             ShorthandId::Transition => "transition",
+            ShorthandId::Animation => "animation",
         }
     }
 
@@ -917,6 +928,16 @@ impl ShorthandId {
             ShorthandId::GridRow => &[L::GridRowStart, L::GridRowEnd],
             ShorthandId::GridArea => &[L::GridRowStart, L::GridColumnStart, L::GridRowEnd, L::GridColumnEnd, L::GridAreaName],
             ShorthandId::Columns => &[L::ColumnCount, L::ColumnWidth],
+            ShorthandId::Animation => &[
+                L::AnimationName,
+                L::AnimationDuration,
+                L::AnimationTimingFunction,
+                L::AnimationDelay,
+                L::AnimationIterationCount,
+                L::AnimationDirection,
+                L::AnimationFillMode,
+                L::AnimationPlayState,
+            ],
             ShorthandId::Transition => {
                 &[L::TransitionProperty, L::TransitionDuration, L::TransitionTimingFunction, L::TransitionDelay]
             }
@@ -1745,6 +1766,158 @@ fn parse_transition_shorthand<'i>(input: &mut Parser<'i>, out: &mut Vec<Property
     Ok(())
 }
 
+fn parse_animation_names<'i>(input: &mut Parser<'i>) -> Result<Vec<Arc<str>>, PErr> {
+    if try_ident(input, "none") {
+        return Ok(Vec::new());
+    }
+    input.parse_comma_separated(|i| {
+        let id = i.expect_ident()?.to_string();
+        if matches!(id.to_ascii_lowercase().as_str(), "none" | "inherit" | "initial" | "unset" | "revert") {
+            return Err(err(i));
+        }
+        Ok(Arc::from(id.as_str()))
+    })
+}
+
+/// A number of iterations: a non-negative number or `infinite` (as infinity).
+fn parse_iteration_count<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    if try_ident(input, "infinite") {
+        return Ok(f32::INFINITY);
+    }
+    let n = input.expect_number()?;
+    if n >= 0.0 && n.is_finite() { Ok(n) } else { Err(err(input)) }
+}
+
+fn parse_iteration_counts<'i>(input: &mut Parser<'i>) -> Result<Vec<f32>, PErr> {
+    input.parse_comma_separated(parse_iteration_count)
+}
+
+/// `normal` 0, `reverse` 1, `alternate` 2, `alternate-reverse` 3.
+fn parse_animation_direction<'i>(input: &mut Parser<'i>) -> Result<u8, PErr> {
+    let id = input.expect_ident()?.to_ascii_lowercase();
+    match id.as_str() {
+        "normal" => Ok(0),
+        "reverse" => Ok(1),
+        "alternate" => Ok(2),
+        "alternate-reverse" => Ok(3),
+        _ => Err(err(input)),
+    }
+}
+
+fn parse_animation_directions<'i>(input: &mut Parser<'i>) -> Result<Vec<u8>, PErr> {
+    input.parse_comma_separated(parse_animation_direction)
+}
+
+/// `none` 0, `forwards` 1, `backwards` 2, `both` 3.
+fn parse_animation_fill<'i>(input: &mut Parser<'i>) -> Result<u8, PErr> {
+    let id = input.expect_ident()?.to_ascii_lowercase();
+    match id.as_str() {
+        "none" => Ok(0),
+        "forwards" => Ok(1),
+        "backwards" => Ok(2),
+        "both" => Ok(3),
+        _ => Err(err(input)),
+    }
+}
+
+fn parse_animation_fills<'i>(input: &mut Parser<'i>) -> Result<Vec<u8>, PErr> {
+    input.parse_comma_separated(parse_animation_fill)
+}
+
+/// `running` 0, `paused` 1.
+fn parse_play_state<'i>(input: &mut Parser<'i>) -> Result<u8, PErr> {
+    let id = input.expect_ident()?.to_ascii_lowercase();
+    match id.as_str() {
+        "running" => Ok(0),
+        "paused" => Ok(1),
+        _ => Err(err(input)),
+    }
+}
+
+fn parse_animation_play_states<'i>(input: &mut Parser<'i>) -> Result<Vec<u8>, PErr> {
+    input.parse_comma_separated(parse_play_state)
+}
+
+/// `animation: <name> <duration> <timing> <delay> <count> <direction> <fill> <play-state>, …` in any order.
+fn parse_animation_shorthand<'i>(input: &mut Parser<'i>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {
+    use PropertyDeclaration as P;
+    if try_ident(input, "none") && input.is_exhausted() {
+        for d in [
+            P::AnimationName(Vec::new()),
+            P::AnimationDuration(vec![0.0]),
+            P::AnimationTimingFunction(vec![Timing::EASE]),
+            P::AnimationDelay(vec![0.0]),
+            P::AnimationIterationCount(vec![1.0]),
+            P::AnimationDirection(vec![0]),
+            P::AnimationFillMode(vec![0]),
+            P::AnimationPlayState(vec![0]),
+        ] {
+            out.push(d);
+        }
+        return Ok(());
+    }
+    struct One {
+        name: Option<Arc<str>>,
+        dur: f32,
+        timing: Timing,
+        delay: f32,
+        count: f32,
+        dir: u8,
+        fill: u8,
+        state: u8,
+    }
+    let items = input.parse_comma_separated(|i| {
+        let mut one = One { name: None, dur: 0.0, timing: Timing::EASE, delay: 0.0, count: 1.0, dir: 0, fill: 0, state: 0 };
+        let (mut got_dur, mut got_delay, mut got_timing, mut got_count) = (false, false, false, false);
+        let (mut got_dir, mut got_fill, mut got_state) = (false, false, false);
+        let mut any = false;
+        while !i.is_exhausted() {
+            if let Ok(t) = i.try_parse(parse_time) {
+                if !got_dur {
+                    if t < 0.0 {
+                        return Err(err(i));
+                    }
+                    (one.dur, got_dur) = (t, true);
+                } else if !got_delay {
+                    (one.delay, got_delay) = (t, true);
+                } else {
+                    return Err(err(i));
+                }
+            } else if !got_timing && let Ok(t) = i.try_parse(parse_timing_function) {
+                (one.timing, got_timing) = (t, true);
+            } else if !got_count && let Ok(c) = i.try_parse(parse_iteration_count) {
+                (one.count, got_count) = (c, true);
+            } else if !got_dir && let Ok(d) = i.try_parse(parse_animation_direction) {
+                (one.dir, got_dir) = (d, true);
+            } else if !got_fill && let Ok(f) = i.try_parse(parse_animation_fill) {
+                (one.fill, got_fill) = (f, true);
+            } else if !got_state && let Ok(p) = i.try_parse(parse_play_state) {
+                (one.state, got_state) = (p, true);
+            } else if one.name.is_none() {
+                let id = i.expect_ident()?.to_string();
+                if matches!(id.to_ascii_lowercase().as_str(), "none" | "inherit" | "initial" | "unset" | "revert") {
+                    return Err(err(i));
+                }
+                one.name = Some(Arc::from(id.as_str()));
+            } else {
+                return Err(err(i));
+            }
+            any = true;
+        }
+        if any { Ok(one) } else { Err(err(i)) }
+    })?;
+    // An entry without a name animates nothing, but keeps the lists in step.
+    out.push(P::AnimationName(items.iter().map(|o| o.name.clone().unwrap_or_else(|| Arc::from(""))).collect()));
+    out.push(P::AnimationDuration(items.iter().map(|o| o.dur).collect()));
+    out.push(P::AnimationTimingFunction(items.iter().map(|o| o.timing).collect()));
+    out.push(P::AnimationDelay(items.iter().map(|o| o.delay).collect()));
+    out.push(P::AnimationIterationCount(items.iter().map(|o| o.count).collect()));
+    out.push(P::AnimationDirection(items.iter().map(|o| o.dir).collect()));
+    out.push(P::AnimationFillMode(items.iter().map(|o| o.fill).collect()));
+    out.push(P::AnimationPlayState(items.iter().map(|o| o.state).collect()));
+    Ok(())
+}
+
 /// `tab-size`: a number of space widths, 0 or more; larger than 1000 counts as 1000 (as in Chrome).
 fn parse_tab_size<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
     match *input.next()? {
@@ -2435,6 +2608,7 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
         }
         ShorthandId::TextDecoration => parse_text_decoration(input, out),
         ShorthandId::Transition => parse_transition_shorthand(input, out),
+        ShorthandId::Animation => parse_animation_shorthand(input, out),
         ShorthandId::Outline => parse_outline_shorthand(input, out),
         ShorthandId::GridColumn | ShorthandId::GridRow | ShorthandId::GridArea => {
             // `a / b / c / d`; missing ones are `auto`, except that a missing end is `span 1` when the start is

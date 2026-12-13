@@ -32,6 +32,14 @@ pub enum CssRule {
     /// `@import url media`; resolved by the page loader.
     Import(Arc<str>, MediaQueryList),
     FontFace(FontFace),
+    Keyframes(Arc<Keyframes>),
+}
+
+/// One `@keyframes` rule: the frames sorted by offset (0 ..= 1); a frame listed under several offsets is repeated.
+#[derive(Clone, Debug)]
+pub struct Keyframes {
+    pub name: Arc<str>,
+    pub frames: Vec<(f32, Arc<DeclarationBlock>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -79,7 +87,7 @@ impl Stylesheet {
                 .map(|r| match r {
                     CssRule::Style(_) => 1,
                     CssRule::Media(_, inner) => count(inner),
-                    CssRule::Import(..) | CssRule::FontFace(_) => 0,
+                    CssRule::Import(..) | CssRule::FontFace(_) | CssRule::Keyframes(_) => 0,
                 })
                 .sum()
         }
@@ -115,11 +123,23 @@ impl Stylesheet {
                     CssRule::FontFace(f) => {
                         f.sources = f.sources.iter().filter_map(|s| Some(FontSource { url: resolve(&s.url)?, format: s.format.clone() })).collect();
                     }
-                    CssRule::Import(..) => {}
+                    CssRule::Import(..) | CssRule::Keyframes(_) => {}
                 }
             }
         }
         walk(&mut self.rules, resolve);
+    }
+
+    /// The `@keyframes` rule called `name` (the last one, also inside `@media`).
+    pub fn keyframes(&self, name: &str) -> Option<&Arc<Keyframes>> {
+        fn find<'a>(rules: &'a [CssRule], name: &str) -> Option<&'a Arc<Keyframes>> {
+            rules.iter().rev().find_map(|r| match r {
+                CssRule::Keyframes(k) if &*k.name == name => Some(k),
+                CssRule::Media(_, inner) => find(inner, name),
+                _ => None,
+            })
+        }
+        find(&self.rules, name)
     }
 }
 
@@ -152,6 +172,7 @@ enum AtPrelude {
     Import(Arc<str>, MediaQueryList),
     LayerStatement,
     FontFace,
+    Keyframes(Arc<str>),
 }
 
 /// Reads an `@font-face` block into a face; `None` when the family or every source is missing.
@@ -306,6 +327,14 @@ impl<'i> AtRuleParser<'i> for RuleParser {
             "media" => Ok(AtPrelude::Media(parse_media_query_list_from(input))),
             "supports" => Ok(AtPrelude::Supports(eval_supports(input).unwrap_or(false))),
             "font-face" => Ok(AtPrelude::FontFace),
+            "keyframes" | "-webkit-keyframes" => {
+                let name = match input.next()?.clone() {
+                    Token::Ident(n) | Token::QuotedString(n) => n.to_string(),
+                    _ => return Err(err(input)),
+                };
+                input.expect_exhausted()?;
+                Ok(AtPrelude::Keyframes(Arc::from(name.as_str())))
+            }
             "layer" => {
                 let mut names = 0;
                 let _ = input.parse_comma_separated(|i| {
@@ -336,8 +365,49 @@ impl<'i> AtRuleParser<'i> for RuleParser {
         match prelude {
             AtPrelude::Media(q) => Ok(vec![CssRule::Media(q, parse_rule_list(input, self.depth + 1, false))]),
             AtPrelude::FontFace => Ok(parse_font_face(input)?.map(CssRule::FontFace).into_iter().collect()),
+            AtPrelude::Keyframes(name) => {
+                let mut frames: Vec<(f32, Arc<DeclarationBlock>)> = Vec::new();
+                let mut parser = KeyframeParser;
+                for r in StyleSheetParser::new(input, &mut parser) {
+                    if let Ok((offsets, block)) = r {
+                        let block = Arc::new(block);
+                        frames.extend(offsets.into_iter().map(|o| (o, block.clone())));
+                    }
+                }
+                // Stable: of two frames at one offset the later one is applied last.
+                frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+                Ok(vec![CssRule::Keyframes(Arc::new(Keyframes { name, frames }))])
+            }
             AtPrelude::Supports(true) | AtPrelude::Layer => Ok(parse_rule_list(input, self.depth + 1, false)),
             _ => Err(err(input)),
         }
     }
+}
+
+/// The frames of an `@keyframes` block: `from`, `to` and percentages, comma separated, each with declarations.
+struct KeyframeParser;
+
+impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
+    type Prelude = Vec<f32>;
+    type QualifiedRule = (Vec<f32>, DeclarationBlock);
+    type Error = ();
+
+    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<Vec<f32>, PErr> {
+        input.parse_comma_separated(|i| match i.next()?.clone() {
+            Token::Ident(id) if id.eq_ignore_ascii_case("from") => Ok(0.0),
+            Token::Ident(id) if id.eq_ignore_ascii_case("to") => Ok(1.0),
+            Token::Percentage { unit_value, .. } if (0.0..=1.0).contains(&unit_value) => Ok(unit_value),
+            _ => Err(err(i)),
+        })
+    }
+
+    fn parse_block(&mut self, offsets: Vec<f32>, _start: &ParserState, input: &mut Parser<'i>) -> Result<(Vec<f32>, DeclarationBlock), PErr> {
+        Ok((offsets, parse_declarations_from(input)))
+    }
+}
+
+impl<'i> AtRuleParser<'i> for KeyframeParser {
+    type Prelude = ();
+    type AtRule = (Vec<f32>, DeclarationBlock);
+    type Error = ();
 }
