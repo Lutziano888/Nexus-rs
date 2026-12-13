@@ -164,3 +164,15 @@ fn a_table_grows_to_what_its_columns_need() {
     let l = lay(&table("style=\"width:30px;table-layout:fixed\"", "<tr><td id=a>ab</td><td id=b>cdef</td></tr>"));
     assert_eq!(rect(&l, "t").2, 30.0);
 }
+
+#[test]
+fn percent_columns_widen_a_shrink_to_fit_table() {
+    // Google's search form: 25% | content | 25%. The content column gets the other half of the table.
+    let l = lay(
+        "<center style=\"display:block\"><table cellspacing=0 cellpadding=0><tr><td width=25%>&nbsp;</td>\
+         <td><div id=m style=\"width:300px;height:10px\"></div></td><td width=25%>&nbsp;</td></tr></table></center>",
+    );
+    let (x, _, w, _) = rect(&l, "m");
+    assert_eq!(w, 300.0);
+    assert!((x - 250.0).abs() <= 1.0, "the middle column is centered in the 800px page, x={x}");
+}

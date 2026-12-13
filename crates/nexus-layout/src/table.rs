@@ -173,6 +173,17 @@ impl Layouter<'_> {
         let cols = self.table_columns(&grid, sx);
         let gaps = if grid.ncols == 0 { 0.0 } else { (grid.ncols + 1) as f32 * sx };
         let (mut lo, mut hi) = (cols.min.iter().sum::<f32>() + gaps, cols.max.iter().sum::<f32>() + gaps);
+        // Percentage columns (automatic layout): the other columns get what is left of the table, so the table is
+        // as wide as they need divided by that share, and as wide as a percentage column needs divided by its own.
+        let total_pct: f32 = cols.pct.iter().sum();
+        if total_pct > 0.0 && total_pct < 100.0 {
+            let rest: f32 = (0..grid.ncols).filter(|&k| cols.pct[k] == 0.0).map(|k| cols.max[k]).sum();
+            let mut need = rest / (1.0 - total_pct / 100.0);
+            for k in (0..grid.ncols).filter(|&k| cols.pct[k] > 0.0) {
+                need = need.max(cols.max[k] / (cols.pct[k] / 100.0));
+            }
+            hi = hi.max(clamp_len(need + gaps));
+        }
         for &cap in &grid.captions {
             let (cmin, cmax) = self.intrinsic(cap);
             lo = lo.max(cmin);
