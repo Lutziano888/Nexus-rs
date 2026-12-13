@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>transform</title>
+<style>
+body { font: 16px sans-serif; margin: 20px; }
+.row { display: flex; gap: 60px; margin-bottom: 60px; }
+.b { width: 80px; height: 50px; background: #36c; color: #fff; text-align: center; line-height: 50px; }
+.o { outline: 1px dashed #999; }
+</style>
+<div class="row">
+  <div class="o"><div class="b" style="transform: rotate(20deg)">rotate</div></div>
+  <div class="o"><div class="b" style="transform: scale(1.5)">scale</div></div>
+  <div class="o"><div class="b" style="transform: skewX(-20deg)">skew</div></div>
+  <div class="o"><div class="b" style="transform: translate(20px, 10px) rotate(-15deg) scale(1.2)">kombiniert</div></div>
+  <div class="o"><div class="b" style="transform: rotate(45deg); transform-origin: 0 0">Ursprung</div></div>
+</div>
+<div class="row">
+  <div class="b" style="transform: rotate(180deg)">180°</div>
+  <div class="b" style="transform: scaleX(-1)">gespiegelt</div>
+  <a class="b" href="#x" style="display:block; transform: rotate(10deg)">Link (klickbar)</a>
+</div>

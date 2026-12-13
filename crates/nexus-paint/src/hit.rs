@@ -4,12 +4,12 @@
 
 use std::collections::HashSet;
 
-use nexus_css::{PointerEvents, Visibility};
+use nexus_css::{transform_matrix, PointerEvents, Visibility};
 use nexus_dom::NodeId;
 use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
 
 use crate::clip::{clip_contains, clip_of, containing_clips, parents};
-use crate::build::{box_alpha, children, deferred, inline_alpha, own_context, screen_reader_only, sort_by_z};
+use crate::build::{box_alpha, children, deferred, has_matrix, inline_alpha, own_context, screen_reader_only, sort_by_z};
 use crate::text::{block_inlines, ifc_item_boxes};
 
 /// The nearest element at or above a box.
@@ -88,6 +88,8 @@ struct HitContext {
     id: BoxId,
     elem: Elem,
     waiting: Vec<Waiting>,
+    /// The point as it was outside this context, if its box is transformed (inside, it is mapped back).
+    restore: Option<(f32, f32)>,
 }
 
 enum Waiting {
@@ -133,6 +135,22 @@ impl Hit<'_> {
 
     /// Like the builder's, but also for `opacity: 0`: such boxes are hit though not painted.
     fn context(&mut self, id: BoxId, elem: Elem) {
+        // Inside a transformed box the point is the one that the transformation brought here.
+        let restore = has_matrix(self.tree.get(id)).then(|| {
+            let old = (self.x, self.y);
+            let b = self.tree.get(id);
+            let r = b.geo.border_box();
+            let m = transform_matrix(&b.style.reset.transform, b.style.reset.transform_origin, (r.x, r.y, r.width, r.height));
+            let det = m[0] * m[3] - m[1] * m[2];
+            if det.is_finite() && det.abs() > 1e-12 {
+                let (px, py) = (old.0 - m[4], old.1 - m[5]);
+                self.x = (m[3] * px - m[2] * py) / det;
+                self.y = (m[0] * py - m[1] * px) / det;
+            } else {
+                (self.x, self.y) = (f32::NAN, f32::NAN);
+            }
+            old
+        });
         let mut found = self.positioned(id, elem);
         let negative = sort_by_z(self.tree, &mut found);
         let mut waiting: Vec<Waiting> = found.drain(..negative).map(|(b, e)| Waiting::Box(b, e)).collect();
@@ -144,7 +162,7 @@ impl Hit<'_> {
         if self.hits(&b.style, b.geo.border_box()) {
             self.found = elem;
         }
-        self.contexts.push(HitContext { id, elem, waiting });
+        self.contexts.push(HitContext { id, elem, waiting, restore });
         self.work.push(Task::Deferred);
     }
 
@@ -152,7 +170,11 @@ impl Hit<'_> {
         let Some(context) = self.contexts.last_mut() else { return };
         let (id, ctx_elem) = (context.id, context.elem);
         let Some(waiting) = context.waiting.pop() else {
-            self.contexts.pop();
+            if let Some(done) = self.contexts.pop()
+                && let Some((x, y)) = done.restore
+            {
+                (self.x, self.y) = (x, y);
+            }
             return;
         };
         self.work.push(Task::Deferred);

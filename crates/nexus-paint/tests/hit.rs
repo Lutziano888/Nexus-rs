@@ -203,3 +203,19 @@ fn z_index_decides_which_positioned_box_is_hit() {
     // A negative z-index is under the in-flow block.
     assert_eq!(hit(html, 50.0, 10.0).as_deref(), Some("flow"));
 }
+
+#[test]
+fn a_turned_box_is_hit_where_it_is_painted() {
+    // 100 × 20 at (0, 0), turned 90° about its center (50, 10): it stands upright over x 40..60, y -40..60.
+    let html = "<body style='margin:0'><div id=a style='width:100px;height:20px;transform:rotate(90deg)'><span id=s>x</span></div><div id=b style='height:100px'></div>";
+    assert_eq!(hit(html, 50.0, 50.0).as_deref(), Some("a"), "below the original box, on the turned one");
+    assert_eq!(hit(html, 90.0, 10.0).as_deref(), Some("<no id>"), "where it was, it is not any more");
+    assert_eq!(hit(html, 50.0, 70.0).as_deref(), Some("b"), "past the turned box");
+}
+
+#[test]
+fn a_scaled_box_is_hit_over_its_larger_area() {
+    let html = "<body style='margin:0'><div id=a style='width:10px;height:10px;transform:scale(3);transform-origin:0 0'></div>";
+    assert_eq!(hit(html, 25.0, 25.0).as_deref(), Some("a"));
+    assert_eq!(hit(html, 35.0, 5.0).as_deref(), Some("<no id>"), "the body, beside it");
+}

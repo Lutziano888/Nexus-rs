@@ -12,6 +12,7 @@ Danach: `mask-image`, SVG (resvg), Inline-SVG, Shadow DOM (flach), `box-shadow`,
 Zwischenablage, Tab-Fokus, Absenden (`GET`/`POST`); `keydown`/`keypress`/`keyup`, `focus`/`blur`/`focusin`/`focusout`,
 `selectionStart/End` (`setSelectionRange`, `select`), `required`. Proben `corpus/probe/forms-send.html` und
 `forms-events.html`.
+**M15.1 ist fertig** (2026-12-13): `transform` mit `scale`, `rotate`, `skew`, `matrix`, `transform-origin` (Probe `transform.html`): Gruppe wird ungedreht gemalt und über die Matrix aufgelegt (`Item::PushTransform`, bilinear), Treffertest rechnet zurück. Reine `translate`-Listen laufen weiter über das Layout. Grenzen: kein 3D (`rotateX/Y`, `perspective` ohne Wirkung), `fixed`-Kinder in gedrehten Boxen, `getBoundingClientRect` ohne Matrix, Inhalt links von x = 0 oder sehr große Gruppen (> 16384 px) fehlen. **Nächster Schritt:** M15.2 (`transition`, `animation`).
 **M14 ist fertig** (2026-12-13): `@font-face` mit TTF/OTF/WOFF/WOFF2 und `unicode-range` (Probe `font-face.html`);
 `tab-size`, `word-break`, `overflow-wrap` samt Alias `word-wrap`, `quotes`, `line-clamp`, `text-wrap`
 (`balance`, `nowrap`), `text-decoration` in allen Teilen, `text-underline-offset`, `hyphens: manual/none`,
