@@ -16,6 +16,7 @@ $pages = [ordered]@{
     'blog-post' = 'https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/'
     google     = 'https://www.google.com/'
     github     = 'https://github.com/'
+    'github-repo' = 'https://github.com/rust-lang/rust'
 }
 
 # Value of attribute $name in tag text $tag (double, single or no quotes), or $null.
