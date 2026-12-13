@@ -570,6 +570,7 @@ impl App {
     fn redraw(&mut self) {
         self.sync_size();
         self.glide();
+        self.animate();
         self.image_work();
         let Some(gfx) = &mut self.gfx else { return };
         let size = gfx.window.inner_size();
@@ -620,7 +621,7 @@ impl App {
         }
         self.frame_ms = ms;
         let _ = buf.present();
-        if self.shown.as_ref().is_some_and(|s| s.scroll.gliding()) {
+        if self.shown.as_ref().is_some_and(|s| s.scroll.gliding() || s.page.animating()) {
             gfx.window.request_redraw();
         }
         if painted && self.first_frame_ms.is_none() {
@@ -631,6 +632,26 @@ impl App {
 
     fn scroll_y(&self) -> f32 {
         self.shown.as_ref().map_or(0.0, |s| s.scroll.y())
+    }
+
+    /// Moves the running CSS transitions to this frame: the page paints (or lays out) again with the new values.
+    fn animate(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        if !s.page.animating() {
+            return;
+        }
+        match s.page.tick_animations(Instant::now()) {
+            Update::None => return,
+            Update::Repaint => s.page.paint(&self.fonts),
+            Update::Relayout => {
+                s.page.layout(&mut self.fonts);
+                s.page.paint(&self.fonts);
+                s.scroll.set_extent(s.page.content_height(), self.device.height);
+                if let Some(j) = &mut s.js {
+                    j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
+                }
+            }
+        }
     }
 
     /// Advances a wheel glide by the time since the last frame; like any scroll, it tells the page's scripts.

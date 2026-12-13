@@ -17,6 +17,7 @@ use nexus_text::Fonts;
 pub use url::Url;
 
 mod activate;
+mod anim;
 mod edit;
 mod focus;
 mod form;
@@ -199,6 +200,8 @@ pub struct Page {
     open_select: Option<OpenSelect>,
     /// The picture of the open list, painted over the page.
     select_display: Option<DisplayList>,
+    /// Running transitions.
+    anim: anim::Animator,
     /// Tells this page from others, so that [`Fonts`] holds the `@font-face` faces of the laid out page only.
     id: u64,
 }
@@ -234,7 +237,10 @@ impl Page {
         let fonts_ms = ms_since(t);
 
         let t = Instant::now();
-        let styles = styles_for(&doc, &stylesheets, device, None);
+        let mut styles = styles_for(&doc, &stylesheets, device, None);
+        let mut anim = anim::Animator::new();
+        // What the page starts with: no transition leads to it.
+        anim.update(&mut styles, Instant::now(), false);
         let style_ms = ms_since(t);
         let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
 
@@ -259,6 +265,7 @@ impl Page {
             select_node: None,
             open_select: None,
             select_display: None,
+            anim,
             id: PAGE_IDS.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -341,7 +348,7 @@ impl Page {
         // Styles are only computed again when a script changed the document.
         let mut js = js;
         if js.as_mut().is_some_and(nexus_js::Scripting::take_dirty) {
-            self.restyle();
+            self.restyle_quiet();
         }
         js
     }
@@ -349,10 +356,63 @@ impl Page {
     /// Computes the styles again from the stored sheets (the document changed); call [`Page::layout`] and
     /// [`Page::paint`] next.
     pub fn restyle(&mut self) {
+        self.restyle_at(Instant::now());
+    }
+
+    /// Like [`Page::restyle`] at `now`; a changed value with a `transition` starts moving.
+    pub fn restyle_at(&mut self, now: Instant) {
+        self.restyle_with(now, true);
+    }
+
+    /// Restyles without transitions: for changes the page made while loading.
+    pub fn restyle_quiet(&mut self) {
+        self.restyle_with(Instant::now(), false);
+    }
+
+    fn restyle_with(&mut self, now: Instant, transitions: bool) {
         let t = Instant::now();
         self.styles = styles_for(&self.doc, &self.stylesheets, &self.device, self.focus);
+        self.anim.update(&mut self.styles, now, transitions);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
+    }
+
+    /// Whether a transition is running: call [`Page::tick_animations`] every frame.
+    pub fn animating(&self) -> bool {
+        self.anim.animating()
+    }
+
+    /// Moves the running transitions to `now`. `Repaint`: the boxes took the new values, call [`Page::paint`];
+    /// `Relayout`: call [`Page::layout`], then `paint`.
+    pub fn tick_animations(&mut self, now: Instant) -> Update {
+        let (update, nodes) = self.anim.tick(&mut self.styles, now);
+        if update == Update::Repaint {
+            self.patch_boxes(&nodes);
+        }
+        update
+    }
+
+    /// Copies the animated values of the styles of `nodes` into their boxes (no layout depends on them).
+    fn patch_boxes(&mut self, nodes: &[NodeId]) {
+        let Some(tree) = self.boxes.as_mut() else { return };
+        let patch = |dst: &mut nexus_css::ComputedStyle, src: &nexus_css::ComputedStyle| {
+            let r = Arc::make_mut(&mut dst.reset);
+            r.opacity = src.reset.opacity;
+            r.background_color = src.reset.background_color;
+            r.transform = src.reset.transform.clone();
+            r.translate = src.reset.translate;
+            r.transformed = src.reset.transformed;
+            Arc::make_mut(&mut dst.inherited).color = src.inherited.color;
+        };
+        for &n in nodes {
+            let Some(src) = self.styles.get(n) else { continue };
+            if let Some(id) = tree.box_of(n) {
+                patch(&mut tree.boxes[id.0 as usize].style, src);
+            }
+            for ib in tree.inline_boxes.iter_mut().filter(|b| b.source == nexus_layout::Source::Element(n)) {
+                patch(&mut ib.style, src);
+            }
+        }
     }
 
     /// Border boxes `(node index, [x, y, width, height])` of the last layout, for the script realm.
@@ -526,6 +586,7 @@ impl Page {
         self.device = *device;
         let t = Instant::now();
         self.styles = styles_for(&self.doc, &self.stylesheets, device, self.focus);
+        self.anim.update(&mut self.styles, Instant::now(), false);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, device, &self.styles);
         self.layout(fonts);

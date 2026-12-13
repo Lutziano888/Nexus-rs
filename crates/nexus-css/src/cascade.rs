@@ -97,6 +97,20 @@ impl StyleMap {
         self.styles.get(id.index()).and_then(Option::as_ref)
     }
 
+    /// The style of an element for changing it (animations).
+    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut ComputedStyle> {
+        self.styles.get_mut(id.index()).and_then(Option::as_mut)
+    }
+
+    /// Number of node slots (the arena size when the styles were computed).
+    pub fn len(&self) -> usize {
+        self.styles.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty()
+    }
+
     /// `::before` style, only present when it generates content.
     pub fn before(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.before.get(&id)

@@ -269,7 +269,6 @@ fn transformed(
         let (gx, gy) = back(px as f64 / s, (py + top as i64) as f64 / s);
         need = (need.0.min(gx), need.1.min(gy), need.2.max(gx), need.3.max(gy));
     }
-    let gx0 = (need.0.max(src.x as f64) * s).floor() as i64 - 2;
     let gx1 = (need.2.min((src.x + src.width) as f64) * s).ceil() as i64 + 2;
     let gy0 = (need.1.max(src.y as f64) * s).floor() as i64 - 2;
     let gy1 = (need.3.min((src.y + src.height) as f64) * s).ceil() as i64 + 2;
