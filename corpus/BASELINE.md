@@ -673,3 +673,15 @@ dem schon vorhandenen Wert. Jetzt markiert nur noch eine Änderung im lebenden B
 Attribut-Setter (`id =`, `src =` …) markieren weiter jedes Mal.
 Messung in „Deutschland“ im echten Fenster steht aus (hier kein Netz/Fenster): Windows-Prüfung mit `NEXUS_PROF` nötig.
 Offen: ein Pass je Frame statt je Skriptereignis, Box-Baum ~120 ms.
+
+## M17 Messung nach M16 (Release, Cloud-Maschine, Median aus 2–3 Läufen)
+
+| Seite | first_paint_ms | js_ms | style_ms | box_ms | layout_ms | raster_ms |
+|---|---:|---:|---:|---:|---:|---:|
+| mdn | 140 | 26 | 45 | 20 | 6 | 22 |
+| wikipedia | 154–178 | 27 | 30–33 | 20 | 8–9 | 15 |
+| news | 153–181 | 28 | 25–37 | 6 | 3 | 16–19 |
+| hackernews (ohne Skript) | 19 | 0 | – | – | – | – |
+
+`js_ms` ist fast nur Start des Skript-Realms (~29 ms): Boa parst/wertet ~62 KB Prelude aus (compat.js 16 ms, observers.js 6,5 ms,
+net.js 2 ms, prelude_dom.js 1,5 ms, Rest <3 ms). Hebel: selten gebrauchte Teile (Intl, Base64, Observer, net) lazy laden.
