@@ -825,3 +825,35 @@ fn selection_caret_color_and_scheme() {
     assert!(!s(&d, &m, "b").inherited.color_scheme.is_dark());
     assert_eq!(ColorScheme { light: true, dark: false }.is_dark(), false);
 }
+
+/// Selectors that need ancestors or siblings: a shortcut that rejects rules early must not drop any of them.
+#[test]
+fn selectors_with_ancestors_and_siblings_still_match() {
+    let html = r#"<DIV class="Outer  two" id=o><SECTION><ul><li><p id=deep class="a b">x</p></li></ul></SECTION></DIV>
+        <div class=x><h2></h2><h3></h3><em id=sib></em></div>"#;
+    for selector in [
+        ".Outer p",
+        ".two .a.b",
+        "#o > section p",
+        "div section ul > li > p",
+        "DIV SECTION p",
+        "Section P",
+        "body .Outer #o p, #o p",
+        ":is(.Outer ul) p",
+        "li:is(.Outer *) > p",
+        ":not(.nowhere .x) > p",
+        "p:not(.x .y)",
+        "ul :where(li) .b",
+    ] {
+        let (d, m) = style(html, &format!("{selector}{{color:red}}"));
+        assert_eq!(s(&d, &m, "deep").inherited.color, RED, "{selector}");
+    }
+    for selector in ["div h2 + h3 + em", ".x h2 ~ em", "body .x > h2 + h3 ~ em", ".x > h2 ~ h3 + em"] {
+        let (d, m) = style(html, &format!("{selector}{{color:red}}"));
+        assert_eq!(s(&d, &m, "sib").inherited.color, RED, "{selector}");
+    }
+    for selector in [".outer p", "#O p", ".Outer > p", "ol p", ".x p", "section h2 + h3"] {
+        let (d, m) = style(html, &format!("{selector}{{color:red}}"));
+        assert_eq!(s(&d, &m, "deep").inherited.color, Rgba::BLACK, "{selector}");
+    }
+}

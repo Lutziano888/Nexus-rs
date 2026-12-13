@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use cssparser::{Parser, Token};
 use nexus_dom::{Document, LocalName, NodeData, NodeId};
 
+use crate::bloom;
 use crate::values::{err, PErr};
 
 /// Selectors with more compounds than this are rejected (bounds matcher recursion).
@@ -93,6 +94,33 @@ impl Selector {
 
     pub fn pseudo_element(&self) -> Option<PseudoElement> {
         self.pseudo
+    }
+
+    /// Hashes of names some ancestor of the subject must have, for the [`AncestorFilter`].
+    pub(crate) fn ancestor_hashes(&self) -> [u32; 4] {
+        // A compound reached by `+`/`~` is a sibling, not on the ancestor chain; compounds further left can be.
+        let ancestors = || {
+            self.combinators
+                .iter()
+                .zip(self.compounds.iter().skip(1))
+                .filter(|(c, _)| matches!(c, Combinator::Child | Combinator::Descendant))
+                .flat_map(|(_, compound)| compound)
+        };
+        // Ids and classes first: they reject far more often than tags.
+        let names = ancestors().filter_map(|s| match s {
+            Simple::Id(v) => Some(bloom::hash(bloom::Name::Id, v)),
+            Simple::Class(v) => Some(bloom::hash(bloom::Name::Class, v)),
+            _ => None,
+        });
+        let tags = ancestors().filter_map(|s| match s {
+            Simple::Tag(v) => Some(bloom::hash(bloom::Name::Tag, v)),
+            _ => None,
+        });
+        let mut out = [0; 4];
+        for (slot, h) in out.iter_mut().zip(names.chain(tags)) {
+            *slot = h;
+        }
+        out
     }
 
     pub fn key(&self) -> RuleKey {

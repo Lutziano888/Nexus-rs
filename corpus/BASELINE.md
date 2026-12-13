@@ -643,3 +643,23 @@ ein Link wird sofort verfolgt. Im Fenster mit Testseiten geprüft.
 Ausgangswerte für M17 (Release-Fenster, vor dem Klick-Fix): „Deutschland“ (35k Knoten) je Durchlauf Stile ~350 ms,
 Box-Baum ~116 ms, Layout ~27 ms; Skript ändert beim Laden etwas: ~540 ms; Bilder kommen nach: ~150 ms; Mausrad-Schritt
 ~19 ms; Mausbewegung ~7 ms. „Rust“-Artikel: Neuaufbau nach Skript ~120 ms, Mausrad-Schritt ~12 ms.
+
+## M17.1: Bloom-Filter über die Vorfahren (2026-12-13)
+
+Gemessen auf „Deutschland“ (35k Knoten, 1515 Regeln), `nexus-shot` im Release, Windows, je drei Läufe im Wechsel.
+
+Vorher gingen von ~380 ms Stilzeit ~330 ms ins Selektor-Matching (Messzeilen nur vorübergehend eingebaut): je Durchlauf
+~1,2 Mio. geprüfte Regeln, davon ~550.000 erst beim Hochlaufen der Vorfahren verworfen, ~40.000 Treffer. `compute`
+~60 ms, Präsentationshinweise ~5 ms, Regelindex bauen < 1 ms.
+
+Jetzt merkt jedes Element die ids, Klassen und Tags seiner Kette in 512 Bit (`nexus-css/src/bloom.rs`); eine Regel, deren
+verlangter Vorfahr fehlt, wird ohne Hochlaufen verworfen.
+
+| „Deutschland“ | vorher | nachher |
+|---|---|---|
+| `style_ms` | 338–353 ms | 113–117 ms |
+| `first_paint_ms` | 1210–1277 ms | 715–750 ms |
+| `ram_mb` | ~73 | ~73 |
+
+Box-, Zeilen-, Item- und Glyphenzahl sind gleich; 27 lokale Seiten (Korpus und Proben) malen pixelgleich.
+Offen in M17: Box-Baum ~120 ms, inkrementelles Restyle/Layout nach Skript, geteilte Stile von Geschwistern.

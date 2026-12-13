@@ -10,6 +10,7 @@ use cssparser::{Parser, Token};
 use nexus_dom::{Document, NodeId};
 
 use crate::ShadowC;
+use crate::bloom::AncestorFilter;
 use crate::computed::{
     BgSizeC, ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
     FONT_SIZE_TABLE, MEDIUM,
@@ -175,6 +176,8 @@ pub fn compute_styles_with(
     let mut hints = Vec::new();
     // Counter values of each element, for its children and its `::before`/`::after`.
     let mut scopes: Vec<Option<CounterScope>> = vec![None; doc.len()];
+    // The names on each element and its ancestors, to reject selectors for its children early.
+    let mut filters = vec![AncestorFilter::default(); doc.len()];
 
     for el in doc.descendants(doc.root()) {
         if doc.element(el).is_none() {
@@ -196,7 +199,10 @@ pub fn compute_styles_with(
         placeholder.clear();
         selection.clear();
         cx.clear_memo();
-        index.collect(doc, el, &mut cx, &mut matched);
+        let mut filter = doc.parent_element(el).map(|p| filters[p.index()]).unwrap_or_default();
+        index.collect(doc, el, &filter, &mut cx, &mut matched);
+        filter.add(doc, el);
+        filters[el.index()] = filter;
         for &r in &matched {
             match r.selector.pseudo_element() {
                 None => main.push(r),
@@ -280,6 +286,8 @@ struct IndexedRule<'a> {
     origin: Origin,
     specificity: u32,
     order: u32,
+    /// Names the selector needs on ancestors.
+    ancestors: [u32; 4],
 }
 
 /// Style rules bucketed by the rightmost compound's id, class, tag or none.
@@ -309,8 +317,14 @@ impl<'a> RuleIndex<'a> {
                         if selector.pseudo_element() == Some(PseudoElement::Other) {
                             continue;
                         }
-                        let rule =
-                            IndexedRule { selector, block: &r.block, origin, specificity: selector.specificity(), order: *order };
+                        let rule = IndexedRule {
+                            selector,
+                            block: &r.block,
+                            origin,
+                            specificity: selector.specificity(),
+                            order: *order,
+                            ancestors: selector.ancestor_hashes(),
+                        };
                         match selector.key() {
                             RuleKey::Id(k) => self.ids.entry(Box::from(&*k)).or_default().push(rule),
                             RuleKey::Class(k) => self.classes.entry(Box::from(&*k)).or_default().push(rule),
@@ -331,10 +345,17 @@ impl<'a> RuleIndex<'a> {
     }
 
     /// All rules matching `el`, sorted by (specificity, source order).
-    fn collect<'s>(&'s self, doc: &Document, el: NodeId, cx: &mut MatchContext, out: &mut Vec<&'s IndexedRule<'a>>) {
+    fn collect<'s>(
+        &'s self,
+        doc: &Document,
+        el: NodeId,
+        ancestors: &AncestorFilter,
+        cx: &mut MatchContext,
+        out: &mut Vec<&'s IndexedRule<'a>>,
+    ) {
         let mut consider = |list: Option<&'s Vec<IndexedRule<'a>>>| {
             for r in list.into_iter().flatten() {
-                if matches_in(r.selector, doc, el, cx) {
+                if ancestors.may_contain(&r.ancestors) && matches_in(r.selector, doc, el, cx) {
                     out.push(r);
                 }
             }

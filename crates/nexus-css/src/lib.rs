@@ -1,5 +1,6 @@
 //! Nexus CSS: values, properties, selectors, cascade.
 
+mod bloom;
 mod cascade;
 mod gradient;
 mod computed;
