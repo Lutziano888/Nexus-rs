@@ -52,6 +52,25 @@ impl State {
     }
 }
 
+/// Whether the node hangs below the document root: only changes there can alter what is shown.
+pub(crate) fn live(d: &Document, id: NodeId) -> bool {
+    let mut cur = Some(id);
+    while let Some(n) = cur {
+        if n == d.root() {
+            return true;
+        }
+        cur = d.node(n).parent;
+    }
+    false
+}
+
+/// Marks the page dirty when `changed`, i.e. when the change touched the live tree.
+pub(crate) fn dirty_if(cx: &Context, changed: bool) {
+    if changed {
+        dirty(cx);
+    }
+}
+
 pub(crate) fn dirty(cx: &Context) {
     st(cx).borrow_mut().dirty = true;
 }
@@ -213,16 +232,24 @@ fn set_attribute(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult
     let id = node_of(this, cx)?;
     let name = arg_str(args, 0, cx)?.to_ascii_lowercase();
     let value = arg_str(args, 1, cx)?;
-    with_doc(|d| d.set_attr(id, &name, &value))?;
-    dirty(cx);
+    let changed = with_doc(|d| {
+        let changed = d.attr(id, &name) != Some(value.as_str()) && live(d, id);
+        d.set_attr(id, &name, &value);
+        changed
+    })?;
+    dirty_if(cx, changed);
     Ok(JsValue::undefined())
 }
 
 fn remove_attribute(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let id = node_of(this, cx)?;
     let name = arg_str(args, 0, cx)?.to_ascii_lowercase();
-    with_doc(|d| d.remove_attr(id, &name))?;
-    dirty(cx);
+    let changed = with_doc(|d| {
+        let changed = d.attr(id, &name).is_some() && live(d, id);
+        d.remove_attr(id, &name);
+        changed
+    })?;
+    dirty_if(cx, changed);
     Ok(JsValue::undefined())
 }
 
@@ -240,12 +267,14 @@ fn append_child(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<
     if cycle {
         return Err(JsNativeError::typ().with_message("the new child contains the parent").into());
     }
-    with_doc(|d| {
+    let changed = with_doc(|d| {
+        let changed = live(d, parent) || live(d, child);
         for c in d2::expand(d, child) {
             d.append(parent, c);
         }
+        changed
     })?;
-    dirty(cx);
+    dirty_if(cx, changed);
     Ok(args[0].clone())
 }
 
@@ -260,39 +289,46 @@ fn insert_before(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult
     if cycle {
         return Err(JsNativeError::typ().with_message("the new child contains the parent").into());
     }
-    with_doc(|d| {
+    let changed = with_doc(|d| {
+        let changed = live(d, parent) || live(d, child);
         for c in d2::expand(d, child) {
             match reference {
                 Some(r) if d.node(r).parent == Some(parent) => d.insert_before(r, c),
                 _ => d.append(parent, c),
             }
         }
+        changed
     })?;
-    dirty(cx);
+    dirty_if(cx, changed);
     Ok(args[0].clone())
 }
 
 fn remove_child(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let parent = node_of(this, cx)?;
     let child = node_of(args.first().unwrap_or(&JsValue::undefined()), cx)?;
-    let ok = with_doc(|d| {
+    let (ok, changed) = with_doc(|d| {
         let is_child = d.node(child).parent == Some(parent);
+        let changed = is_child && live(d, child);
         if is_child {
             d.detach(child);
         }
-        is_child
+        (is_child, changed)
     })?;
     if !ok {
         return Err(JsNativeError::typ().with_message("the node is not a child of this node").into());
     }
-    dirty(cx);
+    dirty_if(cx, changed);
     Ok(args[0].clone())
 }
 
 fn remove_self(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let id = node_of(this, cx)?;
-    with_doc(|d| d.detach(id))?;
-    dirty(cx);
+    let changed = with_doc(|d| {
+        let changed = live(d, id);
+        d.detach(id);
+        changed
+    })?;
+    dirty_if(cx, changed);
     Ok(JsValue::undefined())
 }
 
@@ -310,8 +346,12 @@ fn get_text(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue
 fn set_text(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let id = node_of(this, cx)?;
     let text = arg_str(args, 0, cx)?;
-    with_doc(|d| d.set_text_content(id, &text))?;
-    dirty(cx);
+    let changed = with_doc(|d| {
+        let changed = live(d, id);
+        d.set_text_content(id, &text);
+        changed
+    })?;
+    dirty_if(cx, changed);
     Ok(JsValue::undefined())
 }
 

@@ -310,3 +310,34 @@ fn annex_b_leftovers_exist() {
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(s.console(), ["cde ef bc a%20b%E4 AB x | function"]);
 }
+
+#[test]
+fn changes_off_the_page_leave_it_clean() {
+    // Building a fragment before inserting it, and writing the value an attribute already has, change nothing shown.
+    let (_, mut s, r) = run(
+        "var d = document.createElement('div'); d.setAttribute('title', 't'); d.textContent = 'x';
+         var p = document.createElement('p'); d.appendChild(p); d.insertBefore(document.createElement('b'), p);
+         d.removeChild(p); p.remove();
+         var a = document.getElementById('a'); a.setAttribute('class', 'x y');",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert!(!s.take_dirty());
+}
+
+#[test]
+fn changes_on_the_page_are_dirty() {
+    for js in [
+        "document.getElementById('a').setAttribute('class', 'z')",
+        "document.getElementById('a').removeAttribute('class')",
+        "document.getElementById('a').textContent = 'q'",
+        "document.getElementById('a').appendChild(document.createElement('i'))",
+        "var e = document.createElement('i'); document.getElementById('a').insertBefore(e, null)",
+        "document.getElementById('a').removeChild(document.getElementById('a').firstChild)",
+        "document.getElementById('a').remove()",
+        "var d = document.createElement('div'); d.appendChild(document.getElementById('a'))",
+    ] {
+        let (_, mut s, r) = run(js);
+        assert!(r.is_ok(), "{js}: {r:?}");
+        assert!(s.take_dirty(), "{js}");
+    }
+}

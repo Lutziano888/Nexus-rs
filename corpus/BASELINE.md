@@ -663,3 +663,13 @@ verlangter Vorfahr fehlt, wird ohne Hochlaufen verworfen.
 
 Box-, Zeilen-, Item- und Glyphenzahl sind gleich; 27 lokale Seiten (Korpus und Proben) malen pixelgleich.
 Offen in M17: Box-Baum ~120 ms, inkrementelles Restyle/Layout nach Skript, geteilte Stile von Geschwistern.
+
+### M17.2: Skript-Änderungen ohne Wirkung lösen kein Restyle mehr aus
+
+`after_script` stylt, legt aus und malt neu, sobald ein Skript das Dokument „verändert“ hat. Vorher zählte jedes
+`setAttribute`, `appendChild`, `textContent =` usw. dafür, auch auf losgelösten Knoten (Fragmente vor dem Einhängen) und mit
+dem schon vorhandenen Wert. Jetzt markiert nur noch eine Änderung im lebenden Baum die Seite als schmutzig
+(`bridge.rs: live`, `dirty_if`); Tests in `nexus-js/tests/dom.rs`. Nicht erfasst: `innerHTML`, `classList`, `style` und die
+Attribut-Setter (`id =`, `src =` …) markieren weiter jedes Mal.
+Messung in „Deutschland“ im echten Fenster steht aus (hier kein Netz/Fenster): Windows-Prüfung mit `NEXUS_PROF` nötig.
+Offen: ein Pass je Frame statt je Skriptereignis, Box-Baum ~120 ms.
