@@ -174,9 +174,117 @@ pub fn compute_styles_with(
     device: &Device,
     focused: Option<NodeId>,
 ) -> StyleMap {
+    compute_styles_in(doc, sheets, device, Interaction { focus: focused, ..Interaction::default() })
+}
+
+/// What the user is doing with the page: the elements that `:focus`, `:hover` and `:active` refer to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Interaction {
+    pub focus: Option<NodeId>,
+    /// The element under the mouse; `:hover` matches it and its ancestors.
+    pub hover: Option<NodeId>,
+    /// The element being pressed; `:active` matches it and its ancestors.
+    pub active: Option<NodeId>,
+}
+
+impl Interaction {
+    fn context(self) -> MatchContext {
+        MatchContext::with_state(self.focus, self.hover, self.active)
+    }
+}
+
+/// Computes the styles of all elements.
+pub fn compute_styles_in(doc: &Document, sheets: &[&Stylesheet], device: &Device, ix: Interaction) -> StyleMap {
+    compute_impl(doc, sheets, device, ix, None)
+}
+
+/// The styles of `old` with those of the `dirty` elements computed again for `ix`, and of the elements below them
+/// as far as a changed style reaches them by inheritance. The same as [`compute_styles_in`] if `dirty` holds every
+/// element whose own rules match differently (see [`state_changed_nodes`]); counters (`counter-reset` …) are not
+/// carried over, so a page that uses them needs the full computation.
+pub fn recompute_styles(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    device: &Device,
+    ix: Interaction,
+    old: &StyleMap,
+    dirty: &[NodeId],
+) -> StyleMap {
+    let set: HashSet<NodeId> = dirty.iter().copied().collect();
+    compute_impl(doc, sheets, device, ix, Some((old, &set)))
+}
+
+/// The elements whose rules match differently for `before` and for `after`, among those a change of the focus,
+/// hover or press can reach: the elements that changed state, what is below them and what follows them among
+/// their siblings. Only rules that name such a state (`:hover` …) are looked at.
+pub fn state_changed_nodes(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    device: &Device,
+    before: Interaction,
+    after: Interaction,
+) -> Vec<NodeId> {
+    if before == after {
+        return Vec::new();
+    }
+    let index = RuleIndex::new(sheets, device);
+    let stateful = &index.stateful;
+    if stateful.is_empty() {
+        return Vec::new();
+    }
+    // The elements whose own state flips: the chains from each changed element up.
+    let chain = |n: Option<NodeId>| {
+        let mut v = Vec::new();
+        let mut cur = n;
+        while let Some(c) = cur {
+            v.push(c);
+            cur = doc.parent_element(c);
+        }
+        v
+    };
+    let mut flipped: HashSet<NodeId> = HashSet::new();
+    for (a, b) in [(before.hover, after.hover), (before.active, after.active), (before.focus, after.focus)] {
+        if a != b {
+            let (ca, cb) = (chain(a), chain(b));
+            flipped.extend(ca.iter().filter(|n| !cb.contains(n)));
+            flipped.extend(cb.iter().filter(|n| !ca.contains(n)));
+        }
+    }
+    // Candidates: each flipped element, what is below it and the siblings after it with what is below them.
+    let mut candidates: Vec<NodeId> = Vec::new();
+    let mut seen: HashSet<NodeId> = HashSet::new();
+    let mut add_subtree = |root: NodeId, out: &mut Vec<NodeId>| {
+        for n in doc.descendants(root) {
+            if doc.element(n).is_some() && seen.insert(n) {
+                out.push(n);
+            }
+        }
+    };
+    for &f in &flipped {
+        add_subtree(f, &mut candidates);
+        let mut next = doc.node(f).next_sibling;
+        while let Some(s) = next {
+            add_subtree(s, &mut candidates);
+            next = doc.node(s).next_sibling;
+        }
+    }
+    let (mut a, mut b) = (before.context(), after.context());
+    candidates
+        .into_iter()
+        .filter(|&el| stateful.iter().any(|sel| matches_in(sel, doc, el, &mut a) != matches_in(sel, doc, el, &mut b)))
+        .collect()
+}
+
+fn compute_impl(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    device: &Device,
+    ix: Interaction,
+    partial: Option<(&StyleMap, &HashSet<NodeId>)>,
+) -> StyleMap {
     let index = RuleIndex::new(sheets, device);
     let mut styler = Styler::new(doc, device);
-    let mut cx = MatchContext::with_focus(focused);
+    let mut cx = ix.context();
     let mut map = StyleMap {
         styles: vec![None; doc.len()],
         before: HashMap::new(),
@@ -192,6 +300,13 @@ pub fn compute_styles_with(
     let mut scopes: Vec<Option<CounterScope>> = vec![None; doc.len()];
     // The names on each element and its ancestors, to reject selectors for its children early.
     let mut filters = vec![AncestorFilter::default(); doc.len()];
+    // Partial: which elements got another style than before (their children inherit it).
+    let mut changed = vec![false; doc.len()];
+    if let Some((old, _)) = partial {
+        if let Some(root) = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some()) {
+            styler.root_font_size = old.get(root).map(|s| s.inherited.font_size.0);
+        }
+    }
 
     for el in doc.descendants(doc.root()) {
         if doc.element(el).is_none() {
@@ -214,6 +329,21 @@ pub fn compute_styles_with(
         selection.clear();
         cx.clear_memo();
         let mut filter = doc.parent_element(el).map(|p| filters[p.index()]).unwrap_or_default();
+        if let Some((old, dirty)) = partial {
+            let parent_changed = doc.parent_element(el).is_some_and(|p| changed[p.index()]);
+            if !(dirty.contains(&el) || parent_changed) {
+                // Not touched: as it was.
+                filter.add(doc, el);
+                filters[el.index()] = filter;
+                map.styles[el.index()] = old.styles.get(el.index()).cloned().flatten();
+                for (from, to) in [(&old.before, &mut map.before), (&old.after, &mut map.after), (&old.placeholder, &mut map.placeholder), (&old.selection, &mut map.selection)] {
+                    if let Some(s) = from.get(&el) {
+                        to.insert(el, s.clone());
+                    }
+                }
+                continue;
+            }
+        }
         index.collect(doc, el, &filter, &mut cx, &mut matched);
         filter.add(doc, el);
         filters[el.index()] = filter;
@@ -259,6 +389,9 @@ pub fn compute_styles_with(
             }
         }
         scopes[el.index()] = Some(own_scope);
+        if let Some((old, _)) = partial {
+            changed[el.index()] = old.get(el) != Some(&style);
+        }
         map.styles[el.index()] = Some(style);
     }
     map
@@ -307,6 +440,8 @@ struct IndexedRule<'a> {
 /// Style rules bucketed by the rightmost compound's id, class, tag or none.
 #[derive(Default)]
 struct RuleIndex<'a> {
+    /// The selectors that name `:hover`, `:active` or a focus state.
+    stateful: Vec<&'a Selector>,
     ids: HashMap<Box<str>, Vec<IndexedRule<'a>>>,
     classes: HashMap<Box<str>, Vec<IndexedRule<'a>>>,
     tags: HashMap<Box<str>, Vec<IndexedRule<'a>>>,
@@ -330,6 +465,9 @@ impl<'a> RuleIndex<'a> {
                     for selector in &r.selectors.0 {
                         if selector.pseudo_element() == Some(PseudoElement::Other) {
                             continue;
+                        }
+                        if selector.is_stateful() {
+                            self.stateful.push(selector);
                         }
                         let rule = IndexedRule {
                             selector,

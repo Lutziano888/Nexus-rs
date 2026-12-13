@@ -73,6 +73,8 @@ enum Simple {
     Focus,
     FocusVisible,
     FocusWithin,
+    Hover,
+    Active,
     Never,
 }
 
@@ -87,6 +89,18 @@ pub struct Selector {
 }
 
 impl Selector {
+    /// Whether what it matches can change with the focus, the mouse or a press (`:hover`, `:active`, `:focus…`).
+    pub fn is_stateful(&self) -> bool {
+        fn simple(s: &Simple) -> bool {
+            match s {
+                Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin => true,
+                Simple::Not(l) | Simple::Is(l) => l.iter().any(Selector::is_stateful),
+                _ => false,
+            }
+        }
+        self.compounds.iter().flatten().any(simple)
+    }
+
     /// Packed specificity `a << 20 | b << 10 | c`, each part saturating at 1023.
     pub fn specificity(&self) -> u32 {
         self.specificity
@@ -324,8 +338,6 @@ fn parse_attribute<'i>(input: &mut Parser<'i>) -> Result<Simple, PErr> {
 }
 
 const NEVER_PSEUDO_CLASSES: &[&str] = &[
-    "hover",
-    "active",
     "focus",
     "focus-visible",
     "focus-within",
@@ -402,6 +414,8 @@ fn parse_pseudo<'i>(input: &mut Parser<'i>) -> Result<(Simple, Option<PseudoElem
                 "disabled" => Simple::Disabled,
                 "enabled" => Simple::Enabled,
                 "defined" => Simple::Defined,
+                "hover" => Simple::Hover,
+                "active" => Simple::Active,
                 "focus" => Simple::Focus,
                 "focus-visible" => Simple::FocusVisible,
                 "focus-within" => Simple::FocusWithin,
@@ -490,6 +504,9 @@ pub struct MatchContext {
     nth: HashMap<(NodeId, u8), i32>,
     /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`).
     focused: Option<NodeId>,
+    /// The element under the mouse (`:hover`, for it and its ancestors) and the one being pressed (`:active`).
+    hovered: Option<NodeId>,
+    pressed: Option<NodeId>,
 }
 
 impl MatchContext {
@@ -500,6 +517,11 @@ impl MatchContext {
     /// A context in which `focused` has the focus.
     pub fn with_focus(focused: Option<NodeId>) -> Self {
         Self { focused, ..Self::default() }
+    }
+
+    /// A context with the focused, hovered and pressed element.
+    pub fn with_state(focused: Option<NodeId>, hovered: Option<NodeId>, pressed: Option<NodeId>) -> Self {
+        Self { focused, hovered, pressed, ..Self::default() }
     }
 
     /// Forgets the `:is()`/`:not()` results (bounds memory; call between elements).
@@ -662,8 +684,22 @@ fn simple_matches(s: &Simple, doc: &Document, el: NodeId, cx: &mut MatchContext)
             }
             false
         }
+        Simple::Hover => is_self_or_ancestor(doc, el, cx.hovered),
+        Simple::Active => is_self_or_ancestor(doc, el, cx.pressed),
         Simple::Never => false,
     }
+}
+
+/// `el` is `of` or one of its ancestors.
+fn is_self_or_ancestor(doc: &Document, el: NodeId, of: Option<NodeId>) -> bool {
+    let mut cur = of;
+    while let Some(n) = cur {
+        if n == el {
+            return true;
+        }
+        cur = doc.parent_element(n);
+    }
+    false
 }
 
 fn is_form_control(local: &str) -> bool {

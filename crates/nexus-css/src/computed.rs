@@ -712,6 +712,18 @@ pub struct ComputedStyle {
     pub custom: Option<Arc<CustomProps>>,
 }
 
+impl PartialEq for ComputedStyle {
+    fn eq(&self, other: &Self) -> bool {
+        (Arc::ptr_eq(&self.inherited, &other.inherited) || self.inherited == other.inherited)
+            && (Arc::ptr_eq(&self.reset, &other.reset) || self.reset == other.reset)
+            && match (&self.custom, &other.custom) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.iter().eq(b.iter()),
+                _ => false,
+            }
+    }
+}
+
 fn fmt_num(v: f32) -> String {
     format!("{v}")
 }

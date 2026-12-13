@@ -15,7 +15,7 @@ mod ua;
 mod values;
 
 pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
-pub use cascade::{apply_declarations, compute_styles, compute_styles_with, StyleMap};
+pub use cascade::{apply_declarations, compute_styles_in, recompute_styles, state_changed_nodes, Interaction, compute_styles, compute_styles_with, StyleMap};
 pub use computed::{transform_matrix, AnimationC, Timing, TransformOpC, ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, font_features, BgSizeC, ComputedStyle, ContentC, CustomProps, DecoThicknessC, InheritedStyle, LineHeightC, MaxSizeC,
     ResetStyle, SizeC, UnderlineOffsetC, VerticalAlignC,
