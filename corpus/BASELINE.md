@@ -633,3 +633,13 @@ Nachbesserung (2026-12-13): Spalten werden wie in Blink ausgeglichen (gleicher A
 passt); Außenabstände der Kinder fallen zusammen und entfallen am Spaltenumbruch. `@font-face`-Schriften gelten nur
 für ihre Seite und sind nur unter ihrem CSS-Namen erreichbar. Seiten ohne Web-Schrift rufen kein leeres `prefetch`
 mehr auf. Windows-Abnahme von M14: **offen**.
+
+## Klick und Tempo (2026-12-13)
+
+Windows-Abnahme (Nutzer): `corpus/probe/columns.html` passt. Seit M12.1 brauchte jeder Link zwei Klicks (der erste
+setzte nur den Fokus); jetzt bekommen beim Klick nur Links und Bedienelemente den Fokus (`Page::click_focus`), und
+ein Link wird sofort verfolgt. Im Fenster mit Testseiten geprüft.
+
+Ausgangswerte für M17 (Release-Fenster, vor dem Klick-Fix): „Deutschland“ (35k Knoten) je Durchlauf Stile ~350 ms,
+Box-Baum ~116 ms, Layout ~27 ms; Skript ändert beim Laden etwas: ~540 ms; Bilder kommen nach: ~150 ms; Mausrad-Schritt
+~19 ms; Mausbewegung ~7 ms. „Rust“-Artikel: Neuaufbau nach Skript ~120 ms, Mausrad-Schritt ~12 ms.
