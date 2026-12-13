@@ -182,3 +182,18 @@ fn anonymous_blocks_have_no_edges() {
     let l = lay("<div id=a>x<p style=\"margin:0\">y</p>z</div>");
     assert_eq!(rect(&l, "a").3, 30.0, "three lines, no borders around the anonymous blocks");
 }
+
+#[test]
+fn webkit_center_centers_block_children_with_a_width() {
+    let l = lay("<div style=\"width:200px;text-align:-webkit-center\"><div id=a style=\"width:100px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "a"), (50.0, 0.0, 100.0, 10.0));
+    // Inherited through a block that fills its parent; a table (shrink to fit) is centered too.
+    let l = lay(
+        "<center style=\"display:block;width:200px\"><form><table id=t><tr><td style=\"width:40px;height:10px\"></td></tr></table></form></center>",
+    );
+    let (x, _, w, _) = rect(&l, "t");
+    assert!(w < 200.0 && (x - (200.0 - w) / 2.0).abs() <= 1.0, "x={x} w={w}");
+    // A plain `text-align: center` leaves block boxes where they are.
+    let l = lay("<div style=\"width:200px;text-align:center\"><div id=a style=\"width:100px;height:10px\"></div></div>");
+    assert_eq!(rect(&l, "a").0, 0.0);
+}

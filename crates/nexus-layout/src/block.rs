@@ -260,6 +260,16 @@ impl Layouter<'_> {
     /// shrink to fit too, M3 has no table layout). A positioned box is the containing block of
     /// its out-of-flow descendants while its children are laid out.
     pub(crate) fn layout_box(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
+        let mine = self.tree.get(id).style.inherited.text_align == nexus_css::TextAlign::WebkitCenter;
+        let parent = std::mem::replace(&mut self.center_in, mine);
+        self.center_parent = parent;
+        let flow = self.layout_box_in(id, cb_w, cb_h, fit);
+        self.center_in = parent;
+        flow
+    }
+
+    fn layout_box_in(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
+        let parent_centers = self.center_parent;
         let forced = self.forced_width.take();
         self.collapse_borders(id);
         let b = self.tree.get(id);
@@ -302,13 +312,21 @@ impl Layouter<'_> {
             let margins = e.margin[1].unwrap_or(0.0) + e.margin[3].unwrap_or(0.0);
             width = Some(self.shrink_to_fit(id, avail - margins - h_edges));
         }
+        // `text-align: -webkit-center` (inherited, `<center>`): a block with a width of its own, its margins not set,
+        // sits in the middle of its container.
+        let webkit_center = parent_centers
+            && matches!(fit, Fit::Block)
+            && e.margin[1] == Some(0.0)
+            && e.margin[3] == Some(0.0)
+            && width.is_some();
+        let (m_left, m_right) = if webkit_center { (None, None) } else { (e.margin[3], e.margin[1]) };
         let (ml, mr, w) = match fit {
             Fit::Shrink(_) => {
                 let w = width.unwrap_or(0.0);
                 let w = clamp_len(max_w.map_or(w, |m| w.min(m)).max(min_w));
                 (e.margin[3].unwrap_or(0.0), e.margin[1].unwrap_or(0.0), w)
             }
-            Fit::Block => block_width(cb_w, e.margin[3], e.margin[1], width, h_edges, min_w, max_w),
+            Fit::Block => block_width(cb_w, m_left, m_right, width, h_edges, min_w, max_w),
             Fit::Fill(avail) => block_width(avail, e.margin[3], e.margin[1], width, h_edges, min_w, max_w),
         };
 

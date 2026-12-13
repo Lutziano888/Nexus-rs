@@ -1112,7 +1112,7 @@ impl<'a> Builder<'a> {
             match self.align {
                 TextAlign::Start | TextAlign::Left => {}
                 TextAlign::End | TextAlign::Right => dx += rest,
-                TextAlign::Center => dx += floor64(rest / 2.0),
+                TextAlign::Center | TextAlign::WebkitCenter => dx += floor64(rest / 2.0),
                 TextAlign::Justify => {
                     if !span.forced && !last && self.spaces > 0 {
                         spacing = rest / self.spaces as f32;

@@ -20,7 +20,7 @@ blockquote, figure, listing, p, plaintext, pre, xmp { margin-top: 1em; margin-bo
 blockquote, figure { margin-left: 40px; margin-right: 40px; }
 address { font-style: italic; }
 listing, plaintext, pre, xmp { font-family: monospace; white-space: pre; }
-center { text-align: center; }
+center { text-align: -webkit-center; }
 hr { color: gray; border-style: inset; border-width: 1px; margin: 0.5em auto; overflow: hidden; }
 
 dialog {

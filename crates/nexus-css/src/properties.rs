@@ -46,7 +46,9 @@ keywords!(TextAlign {
     End = "end",
     Left = "left" | "-webkit-left",
     Right = "right" | "-webkit-right",
-    Center = "center" | "-webkit-center",
+    Center = "center",
+    // Like `center`, and block children with a smaller width are centered too (`<center>` uses it).
+    WebkitCenter = "-webkit-center" | "-moz-center",
     Justify = "justify"
 });
 keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
