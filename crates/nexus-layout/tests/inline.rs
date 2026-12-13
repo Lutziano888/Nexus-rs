@@ -381,6 +381,21 @@ fn text_overflow_leaves_short_text_and_other_boxes_alone() {
 }
 
 #[test]
+fn hyphens_manual_breaks_at_a_soft_hyphen_with_a_hyphen() {
+    let l = lay("<div id=a style=\"width:60px;hyphens:manual\">Silben\u{ad}trennung</div>");
+    assert_eq!(line_texts(&l, "a"), ["Silben\u{ad}", "trennung"]);
+    // 6 characters and the hyphen at 10 px each.
+    assert_eq!(line_boxes(&l, "a")[0].width, 70.0);
+}
+
+#[test]
+fn hyphens_none_ignores_soft_hyphens() {
+    let l = lay("<div id=a style=\"width:60px;hyphens:none\">Silben\u{ad}trennung</div>");
+    assert_eq!(line_texts(&l, "a"), ["Silben\u{ad}trennung"]);
+    assert_eq!(line_boxes(&l, "a")[0].width, 140.0);
+}
+
+#[test]
 fn text_wrap_nowrap_prevents_breaks() {
     let l = lay("<div id=a style=\"width:50px;text-wrap:nowrap\">aaa bbb ccc</div>");
     assert_eq!(line_texts(&l, "a"), ["aaa bbb ccc"]);

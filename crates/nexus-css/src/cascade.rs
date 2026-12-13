@@ -1136,6 +1136,7 @@ fn set_value(
         P::WordBreak(v) => inh.word_break = *v,
         P::OverflowWrap(v) => inh.overflow_wrap = *v,
         P::TextWrap(v) => inh.text_wrap = *v,
+        P::Hyphens(v) => inh.hyphens = *v,
         P::LetterSpacing(v) => inh.letter_spacing = spacing(v),
         P::TextShadow(v) => {
             inh.text_shadow = v
@@ -1396,6 +1397,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::Quotes => di.quotes = si.quotes.clone(),
         L::OverflowWrap => di.overflow_wrap = si.overflow_wrap,
         L::TextWrap => di.text_wrap = si.text_wrap,
+        L::Hyphens => di.hyphens = si.hyphens,
         L::LetterSpacing => di.letter_spacing = si.letter_spacing,
         L::TextShadow => di.text_shadow = si.text_shadow.clone(),
         L::WordSpacing => di.word_spacing = si.word_spacing,

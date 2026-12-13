@@ -59,6 +59,7 @@ keywords!(WhiteSpace {
 keywords!(WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all" });
 keywords!(OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" });
 keywords!(TextWrap { Wrap = "wrap", Nowrap = "nowrap", Balance = "balance", Pretty = "pretty" });
+keywords!(Hyphens { None = "none", Manual = "manual", Auto = "auto" });
 keywords!(TextDecorationStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" });
 keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
@@ -535,6 +536,7 @@ longhands! {
     WordBreak: "word-break", WordBreak, inherited = true, WordBreak::parse;
     OverflowWrap: "overflow-wrap", OverflowWrap, inherited = true, OverflowWrap::parse;
     TextWrap: "text-wrap", TextWrap, inherited = true, TextWrap::parse;
+    Hyphens: "hyphens", Hyphens, inherited = true, Hyphens::parse;
     LetterSpacing: "letter-spacing", Option<Length>, inherited = true, parse_spacing;
     WordSpacing: "word-spacing", Option<Length>, inherited = true, parse_spacing;
     ListStyleType: "list-style-type", ListStyleType, inherited = true, parse_list_style_type;

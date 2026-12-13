@@ -240,6 +240,20 @@ pub struct InlineContent {
     pub(crate) first_line: bool,
     /// For `text-overflow: ellipsis`: the shaped "…" the layout puts at the end of a line that is too long.
     pub(crate) ellipsis: Option<Ellipsis>,
+    /// For `hyphens: manual`: the shaped "-" the layout puts at the end of a line that breaks at U+00AD.
+    pub(crate) hyphen: Option<Hyphen>,
+}
+
+/// The hyphen of a line that breaks at a soft hyphen, shaped with the content's font.
+#[derive(Clone, Debug)]
+pub(crate) struct Hyphen {
+    /// The empty text item the hyphen belongs to.
+    pub(crate) item: u32,
+    pub(crate) glyphs: Range<u32>,
+    pub(crate) metrics: LineMetrics,
+    pub(crate) width: f32,
+    /// Items, runs and glyphs of the content without the ellipsis the layout appends later.
+    pub(crate) counts: (usize, usize, usize),
 }
 
 /// The "…" of a box with `text-overflow: ellipsis`, shaped with its font, and how much of the content it is not part

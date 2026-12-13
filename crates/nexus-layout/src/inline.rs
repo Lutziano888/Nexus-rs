@@ -30,6 +30,8 @@ struct Span {
     end: Pos,
     /// Ends with a forced break.
     forced: bool,
+    /// Ends at a soft hyphen, which shows a hyphen at the end of the line.
+    shy: bool,
 }
 
 impl Layouter<'_> {
@@ -56,7 +58,11 @@ impl Layouter<'_> {
     fn layout_inline_at(&mut self, ifc: u32, container: BoxId, avail_w: f32, cb_h: Option<f32>) -> f32 {
         let i = ifc as usize;
         // An ellipsis of an earlier layout is not content.
-        if let Some(counts) = self.tree.inlines[i].ellipsis.as_ref().map(|e| e.counts) {
+        let counts = {
+            let c = &self.tree.inlines[i];
+            c.ellipsis.as_ref().map(|e| e.counts).or_else(|| c.hyphen.as_ref().map(|h| h.counts))
+        };
+        if let Some(counts) = counts {
             let c = &mut self.tree.inlines[i];
             c.items.truncate(counts.0);
             c.runs.truncate(counts.1);
@@ -508,6 +514,8 @@ fn break_lines_with(
         seg_hang: 0.0,
         seg_glyphs: Vec::new(),
         break_word: false,
+        shy_w: ifc.hyphen.as_ref().map_or(0.0, |h| h.width),
+        cand_shy: false,
         widest: 0.0,
     };
     let mut next = 0usize;
@@ -536,7 +544,7 @@ fn break_lines_with(
                 b.forced(Pos { item: k, byte: p });
             }
             if let Some(p) = pending.take() {
-                b.opportunity(Pos { item: k, byte: p });
+                b.opportunity(Pos { item: k, byte: p }, false);
             }
         }
         match &item.kind {
@@ -554,13 +562,17 @@ fn break_lines_with(
                         }
                         next += 1;
                         if wrap && p > item.start {
-                            b.opportunity(Pos { item: k, byte: g.cluster });
+                            // `hyphens: none` has no break at a soft hyphen; `manual` and `auto` do.
+                            let shy = ifc.text[..g.cluster as usize].ends_with('\u{AD}');
+                            if !shy || style.inherited.hyphens != nexus_css::Hyphens::None {
+                                b.opportunity(Pos { item: k, byte: g.cluster }, shy);
+                            }
                         }
                     }
                     // `word-break: break-all` and `overflow-wrap: anywhere`: every character boundary may end
                     // the line (not before a space).
                     if wrap && (break_all || anywhere) && g.cluster > last && text.get(g.cluster as usize) != Some(&b' ') {
-                        b.opportunity(Pos { item: k, byte: g.cluster });
+                        b.opportunity(Pos { item: k, byte: g.cluster }, false);
                     }
                     last = g.cluster;
                     b.seg_w += g.advance;
@@ -627,7 +639,7 @@ fn break_lines_with(
     if let Some(p) = forced {
         b.forced(Pos { item: end.item, byte: p });
     }
-    b.opportunity(end);
+    b.opportunity(end, false);
     if b.start.item < end.item {
         b.push(end, false);
     }
@@ -664,6 +676,10 @@ struct Breaker<'s> {
     seg_glyphs: Vec<(Pos, f32)>,
     /// Whether the current text allows a break inside a word that does not fit.
     break_word: bool,
+    /// Width of the hyphen a line ending at a soft hyphen shows.
+    shy_w: f32,
+    /// The current break candidate ends at a soft hyphen.
+    cand_shy: bool,
     widest: f32,
 }
 
@@ -675,8 +691,9 @@ impl Breaker<'_> {
     /// Ends the current line at `end`.
     fn push(&mut self, end: Pos, forced: bool) {
         let indent = if self.spans.is_empty() { self.indent } else { 0.0 };
-        self.widest = self.widest.max(self.line_w - self.line_hang + indent);
-        let span = Span { start: self.start, end, forced };
+        let hyphen = if self.cand_shy { self.shy_w } else { 0.0 };
+        self.widest = self.widest.max(self.line_w - self.line_hang + indent + hyphen);
+        let span = Span { start: self.start, end, forced, shy: self.cand_shy && !forced };
         self.spans.push(span);
         self.start = end;
         self.line_w = 0.0;
@@ -685,13 +702,15 @@ impl Breaker<'_> {
         self.avail = self.src.line(&span, last);
     }
 
-    /// The line may end at `at`: the segment before it goes on this line or the next.
-    fn opportunity(&mut self, at: Pos) {
+    /// The line may end at `at` (`shy`: at a soft hyphen, which shows a hyphen): the segment before it goes on
+    /// this line or the next.
+    fn opportunity(&mut self, at: Pos, shy: bool) {
         if at.byte <= self.cand.byte {
             return;
         }
         let width = self.seg_w - self.seg_hang;
-        if !self.empty && width > 0.0 && self.line_w + width > self.room() + SLACK {
+        let hyphen = if shy { self.shy_w } else { 0.0 };
+        if !self.empty && width > 0.0 && self.line_w + width + hyphen > self.room() + SLACK {
             self.push(self.cand, false);
         }
         // A line without content that is too narrow for the segment moves below the floats that narrow it.
@@ -711,6 +730,7 @@ impl Breaker<'_> {
         self.seg_hang = 0.0;
         self.seg_glyphs.clear();
         self.cand = at;
+        self.cand_shy = shy;
     }
 
     /// Splits the current segment at the glyph boundaries that fit: each line takes as many glyphs as its room
@@ -742,9 +762,10 @@ impl Breaker<'_> {
 
     /// The line ends at `at`.
     fn forced(&mut self, at: Pos) {
-        self.opportunity(at);
+        self.opportunity(at, false);
         self.push(at, true);
         self.cand = at;
+        self.cand_shy = false;
         self.empty = true;
     }
 }
@@ -899,6 +920,19 @@ impl<'a> Builder<'a> {
             }
         }
         // Boxes that go on to the next line end at the end of this one.
+        // A line that breaks at a soft hyphen shows the hyphen.
+        let hyphen = self.ifc.hyphen.clone();
+        if span.shy && self.content && let Some(h) = &hyphen {
+            let frag = Fragment {
+                kind: FragKind::Text { item: h.item, glyphs: h.glyphs.clone(), spacing: 0.0 },
+                x: self.x,
+                y: 0.0,
+                width: h.width,
+                height: clamp_len(h.metrics.ascent + h.metrics.descent),
+            };
+            self.push(frag, Side { anchor: 0, rel_y: -h.metrics.ascent, before: self.spaces, inside: 0 });
+            self.x = clamp_len(self.x + h.width);
+        }
         let through = self.carried.checked_sub(1).and_then(|i| self.boxes.get(i)).map(|b| b.b);
         for b in std::mem::take(&mut self.boxes) {
             self.end_box(&b);

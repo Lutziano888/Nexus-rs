@@ -316,6 +316,7 @@ impl IfcBuilder {
             frags: Vec::new(),
             first_line: true,
             ellipsis: None,
+            hyphen: None,
         })
     }
 }

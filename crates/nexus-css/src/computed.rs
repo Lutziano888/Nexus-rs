@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::properties::{
     BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
-    ListStyleType, ObjectFit, Overflow, OverflowWrap, Position, TextAlign, TextDecorationStyle, TextWrap, TextTransform, Visibility,
+    Hyphens, ListStyleType, ObjectFit, Overflow, OverflowWrap, Position, TextAlign, TextDecorationStyle, TextWrap, TextTransform, Visibility,
     WhiteSpace, WordBreak, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
     Cursor, PointerEvents, UserSelect, Appearance, ColorScheme,
 };
@@ -88,6 +88,8 @@ pub struct InheritedStyle {
     pub word_break: WordBreak,
     pub overflow_wrap: OverflowWrap,
     pub text_wrap: TextWrap,
+    /// `hyphens`: `manual` is the default; `auto` works like `manual` (no dictionary).
+    pub hyphens: Hyphens,
     /// Quote pairs for `open-quote` and `close-quote`; `none` is an empty list.
     pub quotes: Arc<[(Arc<str>, Arc<str>)]>,
     pub letter_spacing: F32,
@@ -296,6 +298,7 @@ impl InheritedStyle {
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             text_wrap: TextWrap::Wrap,
+            hyphens: Hyphens::Manual,
             quotes: vec![(Arc::<str>::from("\u{201c}"), Arc::<str>::from("\u{201d}"))].into(),
             letter_spacing: F32(0.0),
             text_shadow: empty_list(),

@@ -15,7 +15,9 @@ use crate::atomic::natural_size;
 use crate::inline::{baseline_shift, half_leading};
 use crate::marker::{marker_text, Counters};
 use crate::text::{clamp_len, IfcBuilder, StyleFonts};
-use crate::tree::{BoxId, BoxKind, BoxTree, Children, Geometry, ImageState, ImageStates, InlineBox, LayoutBox, Level, Source};
+use crate::tree::{
+    BoxId, BoxKind, BoxTree, Children, Geometry, ImageState, ImageStates, InlineBox, InlineItem, ItemKind, LayoutBox, Level, Source,
+};
 
 /// Boxes nest at most this deep, inline boxes included (like Blink's limit on the depth of
 /// the DOM); deeper elements are treated like `display: contents`.
@@ -501,6 +503,36 @@ impl<'a> Builder<'a, '_> {
         let (_, strut) = self.cache.get(self.fonts, &inherited);
         let mut content = ifc.finish(self.fonts, &mut self.cache, strut)?;
         let owner_style = &self.tree.get(owner).style;
+        // A soft hyphen is invisible; a line that breaks there gets a shaped hyphen at its end.
+        if content.text.contains('\u{AD}') {
+            let (group, _) = self.cache.get(self.fonts, &inherited);
+            let shape = nexus_text::ShapeStyle {
+                group,
+                size: inherited.font_size.0,
+                letter_spacing: inherited.letter_spacing.0,
+                word_spacing: inherited.word_spacing.0,
+            };
+            let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
+            self.fonts.shape("\u{2010}", content.text.len() as u32, &shape, &mut runs, &mut glyphs);
+            if let Some(run) = runs.pop() {
+                let first = content.glyphs.len() as u32;
+                content.glyphs.extend(glyphs);
+                let mut run = run;
+                run.glyphs = first..content.glyphs.len() as u32;
+                let ri = content.runs.len() as u32;
+                content.runs.push(run);
+                let at = content.text.len() as u32;
+                let item = content.items.len() as u32;
+                content.items.push(InlineItem {
+                    kind: ItemKind::Text { style: owner_style.clone(), metrics: strut, runs: ri..ri + 1 },
+                    start: at,
+                    end: at,
+                });
+                let width = clamp_len(content.glyphs[first as usize..].iter().map(|g| g.advance).sum());
+                let counts = (content.items.len(), content.runs.len(), content.glyphs.len());
+                content.hyphen = Some(crate::tree::Hyphen { item, glyphs: first..content.glyphs.len() as u32, metrics: strut, width, counts });
+            }
+        }
         let r = &owner_style.reset;
         if r.line_clamp > 0 || (r.text_overflow == nexus_css::TextOverflow::Ellipsis
             && r.overflow_x != nexus_css::Overflow::Visible
