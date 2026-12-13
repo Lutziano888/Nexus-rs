@@ -221,6 +221,33 @@ fn quotes_feed_open_and_close_quote() {
 }
 
 #[test]
+fn font_variants_map_to_open_type_features() {
+    let (d, m) = style(
+        r#"<p id=t></p>"#,
+        r#"p{font-variant:small-caps;font-variant-numeric:tabular-nums;font-feature-settings:'liga' 0}"#,
+    );
+    let t = s(&d, &m, "t");
+    assert_eq!(t.inherited.font_variant_caps, FontVariantCaps::SmallCaps);
+    assert_eq!(t.inherited.font_variant_numeric.proportional, -1);
+    let (f, n) = font_features(&t.inherited);
+    let pairs: Vec<(u32, u32)> = (0..usize::from(n)).map(|i| (f[2 * i], f[2 * i + 1])).collect();
+    let tag = |b: &[u8; 4]| u32::from_be_bytes(*b);
+    assert!(pairs.contains(&(tag(b"smcp"), 1)));
+    assert!(pairs.contains(&(tag(b"tnum"), 1)));
+    assert!(pairs.contains(&(tag(b"liga"), 0)));
+    // `font-feature-settings` replaces the value the variant property gave the same tag.
+    let (d, m) = style(
+        r#"<p id=t></p>"#,
+        r#"p{font-variant-ligatures:common-ligatures;font-feature-settings:'liga' 0}"#,
+    );
+    let (f, n) = font_features(&s(&d, &m, "t").inherited);
+    let pairs: Vec<(u32, u32)> = (0..usize::from(n)).map(|i| (f[2 * i], f[2 * i + 1])).collect();
+    assert!(pairs.contains(&(tag(b"liga"), 0)));
+    assert!(!pairs.contains(&(tag(b"liga"), 1)));
+    assert!(pairs.contains(&(tag(b"clig"), 1)));
+}
+
+#[test]
 fn counters_number_consecutive_items() {
     let texts = |c: &ContentC| match c {
         ContentC::Items(v) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),

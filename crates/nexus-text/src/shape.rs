@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use rustybuzz::{Direction, Script, ShapePlan, UnicodeBuffer};
+use rustybuzz::{Direction, Feature, Script, ShapePlan, UnicodeBuffer};
 use unicode_script::{Script as UScript, UnicodeScript};
 
 use crate::fonts::{sanitize_size, FaceId, Fonts, GroupId};
@@ -22,6 +22,9 @@ pub struct ShapeStyle {
     pub letter_spacing: f32,
     /// Added after every space and no-break space.
     pub word_spacing: f32,
+    /// OpenType features as (tag, value) pairs; `n_features` pairs are used (at most 8).
+    pub features: [u32; 16],
+    pub n_features: u8,
 }
 
 /// One shaped glyph. `cluster` is the byte offset of its first character in the text.
@@ -47,7 +50,7 @@ pub struct ShapedRun {
 /// Reusable shaping state: plans per (face, script, direction) and a buffer.
 #[derive(Default)]
 pub(crate) struct Shaper {
-    plans: HashMap<(FaceId, Script, Direction), ShapePlan>,
+    plans: HashMap<(FaceId, Script, Direction, u64), ShapePlan>,
     buffer: Option<UnicodeBuffer>,
 }
 
@@ -120,7 +123,15 @@ impl Fonts {
 
         for item in items {
             let first = glyphs.len() as u32;
-            let rtl = self.shape_item(&text[item.start..item.end], item.face, size, base + item.start as u32, glyphs);
+            let rtl = self.shape_item(
+                &text[item.start..item.end],
+                item.face,
+                size,
+                base + item.start as u32,
+                style.features,
+                style.n_features,
+                glyphs,
+            );
             apply_spacing(text, base, letter, word, &mut glyphs[first as usize..]);
             runs.push(ShapedRun {
                 face: item.face,
@@ -133,17 +144,40 @@ impl Fonts {
     }
 
     /// Shapes one run; returns whether it is right-to-left.
-    fn shape_item(&mut self, text: &str, face: FaceId, size: f32, base: u32, glyphs: &mut Vec<Glyph>) -> bool {
+    fn shape_item(
+        &mut self,
+        text: &str,
+        face: FaceId,
+        size: f32,
+        base: u32,
+        pairs: [u32; 16],
+        n_features: u8,
+        glyphs: &mut Vec<Glyph>,
+    ) -> bool {
         let mut buffer = self.shaper.buffer.take().unwrap_or_else(UnicodeBuffer::new);
         buffer.push_str(text);
         buffer.guess_segment_properties();
         let (script, direction) = (buffer.script(), buffer.direction());
         let font = &self.faces[face.0 as usize];
+        let n = usize::from(n_features.min(8));
+        let features: Vec<Feature> = (0..n)
+            .map(|i| {
+                let tag = rustybuzz::ttf_parser::Tag::from_bytes(&pairs[2 * i].to_be_bytes());
+                Feature::new(tag, pairs[2 * i + 1], ..)
+            })
+            .collect();
+        let mut key = 0xcbf2_9ce4_8422_2325u64;
+        for i in 0..n {
+            key ^= u64::from(pairs[2 * i]);
+            key = key.wrapping_mul(0x100_0000_01b3);
+            key ^= u64::from(pairs[2 * i + 1]);
+            key = key.wrapping_mul(0x100_0000_01b3);
+        }
         let plan = self
             .shaper
             .plans
-            .entry((face, script, direction))
-            .or_insert_with(|| ShapePlan::new(&font.face, direction, Some(script), None, &[]));
+            .entry((face, script, direction, key))
+            .or_insert_with(|| ShapePlan::new(&font.face, direction, Some(script), None, &features));
         let output = rustybuzz::shape_with_plan(&font.face, plan, buffer);
         let scale = size / font.upem;
         let first = glyphs.len();

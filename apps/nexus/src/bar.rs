@@ -87,7 +87,7 @@ struct Line {
 
 impl Line {
     fn shape(fonts: &mut Fonts, group: GroupId, text: &str) -> Line {
-        let style = ShapeStyle { group, size: FONT_SIZE, letter_spacing: 0.0, word_spacing: 0.0 };
+        let style = ShapeStyle { group, size: FONT_SIZE, letter_spacing: 0.0, word_spacing: 0.0, features: [0; 16], n_features: 0 };
         let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
         fonts.shape(text, 0, &style, &mut runs, &mut glyphs);
         let mut pen = 0.0f32;

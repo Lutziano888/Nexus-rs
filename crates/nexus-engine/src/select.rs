@@ -37,7 +37,15 @@ fn push_label(list: &mut DisplayList, fonts: &mut Fonts, style: &nexus_css::Inhe
         return;
     }
     let (group, metrics) = nexus_layout::style_font(fonts, style);
-    let shape = ShapeStyle { group, size: style.font_size.0, letter_spacing: style.letter_spacing.0, word_spacing: style.word_spacing.0 };
+    let (features, n_features) = nexus_css::font_features(style);
+    let shape = ShapeStyle {
+        group,
+        size: style.font_size.0,
+        letter_spacing: style.letter_spacing.0,
+        word_spacing: style.word_spacing.0,
+        features,
+        n_features,
+    };
     let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
     fonts.shape(text, 0, &shape, &mut runs, &mut glyphs);
     let mut advance = 0.0;

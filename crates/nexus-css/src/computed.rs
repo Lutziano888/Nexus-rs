@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use crate::properties::{
     BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
-    Hyphens, ListStyleType, ObjectFit, Overflow, OverflowWrap, Position, TextAlign, TextDecorationStyle, TextWrap, TextTransform, Visibility,
+    FontVariantCaps, Hyphens, LigatureVariant, ListStyleType, NumericVariant, ObjectFit, Overflow, OverflowWrap, Position, TextAlign,
+    TextDecorationStyle, TextWrap, TextTransform, Visibility,
     WhiteSpace, WordBreak, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
     Cursor, PointerEvents, UserSelect, Appearance, ColorScheme,
 };
@@ -90,6 +91,11 @@ pub struct InheritedStyle {
     pub text_wrap: TextWrap,
     /// `hyphens`: `manual` is the default; `auto` works like `manual` (no dictionary).
     pub hyphens: Hyphens,
+    pub font_variant_caps: FontVariantCaps,
+    pub font_variant_ligatures: LigatureVariant,
+    pub font_variant_numeric: NumericVariant,
+    /// `font-feature-settings`: OpenType tags with their values (0 off, 1 on).
+    pub font_feature_settings: Arc<[(Arc<str>, u32)]>,
     /// Quote pairs for `open-quote` and `close-quote`; `none` is an empty list.
     pub quotes: Arc<[(Arc<str>, Arc<str>)]>,
     pub letter_spacing: F32,
@@ -278,6 +284,91 @@ pub struct ResetStyle {
     pub transformed: bool,
 }
 
+/// OpenType features of an inherited style, as (tag, value) pairs; at most 8 pairs.
+pub fn font_features(s: &InheritedStyle) -> ([u32; 16], u8) {
+    let mut features = [0u32; 16];
+    let mut n = 0u8;
+    let tag = |b: &[u8; 4]| u32::from_be_bytes(*b);
+    match s.font_variant_caps {
+        FontVariantCaps::Normal => {}
+        FontVariantCaps::SmallCaps => set_feature(&mut features, &mut n, tag(b"smcp"), 1),
+        FontVariantCaps::AllSmallCaps => {
+            set_feature(&mut features, &mut n, tag(b"smcp"), 1);
+            set_feature(&mut features, &mut n, tag(b"c2sc"), 1);
+        }
+        FontVariantCaps::PetiteCaps => set_feature(&mut features, &mut n, tag(b"pcap"), 1),
+        FontVariantCaps::AllPetiteCaps => {
+            set_feature(&mut features, &mut n, tag(b"pcap"), 1);
+            set_feature(&mut features, &mut n, tag(b"c2pc"), 1);
+        }
+        FontVariantCaps::Unicase => set_feature(&mut features, &mut n, tag(b"unic"), 1),
+        FontVariantCaps::TitlingCaps => set_feature(&mut features, &mut n, tag(b"titl"), 1),
+    }
+    let l = &s.font_variant_ligatures;
+    let on = |v: i8| if v > 0 { Some(1) } else if v < 0 { Some(0) } else { None };
+    if let Some(v) = on(l.common) {
+        set_feature(&mut features, &mut n, tag(b"liga"), v);
+        set_feature(&mut features, &mut n, tag(b"clig"), v);
+    }
+    if let Some(v) = on(l.discretionary) {
+        set_feature(&mut features, &mut n, tag(b"dlig"), v);
+    }
+    if let Some(v) = on(l.historical) {
+        set_feature(&mut features, &mut n, tag(b"hlig"), v);
+    }
+    if let Some(v) = on(l.contextual) {
+        set_feature(&mut features, &mut n, tag(b"calt"), v);
+    }
+    let nu = &s.font_variant_numeric;
+    if nu.lining > 0 {
+        set_feature(&mut features, &mut n, tag(b"lnum"), 1);
+    } else if nu.lining < 0 {
+        set_feature(&mut features, &mut n, tag(b"onum"), 1);
+    }
+    if nu.proportional > 0 {
+        set_feature(&mut features, &mut n, tag(b"pnum"), 1);
+    } else if nu.proportional < 0 {
+        set_feature(&mut features, &mut n, tag(b"tnum"), 1);
+    }
+    if nu.fractions > 0 {
+        set_feature(&mut features, &mut n, tag(b"frac"), 1);
+    } else if nu.fractions < 0 {
+        set_feature(&mut features, &mut n, tag(b"afrc"), 1);
+    }
+    if nu.ordinal {
+        set_feature(&mut features, &mut n, tag(b"ordn"), 1);
+    }
+    if nu.slashed_zero {
+        set_feature(&mut features, &mut n, tag(b"zero"), 1);
+    }
+    // `font-feature-settings` overrides the variant properties.
+    for (name, value) in s.font_feature_settings.iter() {
+        if let Ok(bytes) = <[u8; 4]>::try_from(name.as_bytes()) {
+            set_feature(&mut features, &mut n, u32::from_be_bytes(bytes), *value);
+        }
+    }
+    (features, n)
+}
+
+/// Adds (tag, value) to the pairs; an earlier pair with the same tag is replaced.
+fn set_feature(features: &mut [u32; 16], n: &mut u8, tag: u32, value: u32) {
+    let mut i = 0;
+    while i < *n as usize {
+        if features[2 * i] == tag {
+            features[2 * i] = features[2 * (*n as usize - 1)];
+            features[2 * i + 1] = features[2 * (*n as usize - 1) + 1];
+            *n -= 1;
+        } else {
+            i += 1;
+        }
+    }
+    if (*n as usize) < 8 {
+        features[2 * *n as usize] = tag;
+        features[2 * *n as usize + 1] = value;
+        *n += 1;
+    }
+}
+
 /// Font sizes for the keywords xx-small … xxx-large.
 pub(crate) const FONT_SIZE_TABLE: [f32; 8] = [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0];
 pub(crate) const MEDIUM: u8 = 3;
@@ -303,6 +394,10 @@ impl InheritedStyle {
             overflow_wrap: OverflowWrap::Normal,
             text_wrap: TextWrap::Wrap,
             hyphens: Hyphens::Manual,
+            font_variant_caps: FontVariantCaps::Normal,
+            font_variant_ligatures: LigatureVariant::default(),
+            font_variant_numeric: NumericVariant::default(),
+            font_feature_settings: empty_list(),
             quotes: vec![(Arc::<str>::from("\u{201c}"), Arc::<str>::from("\u{201d}"))].into(),
             letter_spacing: F32(0.0),
             text_shadow: empty_list(),

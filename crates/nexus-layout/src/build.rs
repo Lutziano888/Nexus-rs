@@ -506,12 +506,7 @@ impl<'a> Builder<'a, '_> {
         // A soft hyphen is invisible; a line that breaks there gets a shaped hyphen at its end.
         if content.text.contains('\u{AD}') {
             let (group, _) = self.cache.get(self.fonts, &inherited);
-            let shape = nexus_text::ShapeStyle {
-                group,
-                size: inherited.font_size.0,
-                letter_spacing: inherited.letter_spacing.0,
-                word_spacing: inherited.word_spacing.0,
-            };
+            let shape = crate::text::shape_style(&inherited, group);
             let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
             self.fonts.shape("\u{2010}", content.text.len() as u32, &shape, &mut runs, &mut glyphs);
             if let Some(run) = runs.pop() {
@@ -539,12 +534,7 @@ impl<'a> Builder<'a, '_> {
             && inherited.white_space == WhiteSpace::Nowrap)
         {
             let (group, _) = self.cache.get(self.fonts, &inherited);
-            let shape = nexus_text::ShapeStyle {
-                group,
-                size: inherited.font_size.0,
-                letter_spacing: inherited.letter_spacing.0,
-                word_spacing: inherited.word_spacing.0,
-            };
+            let shape = crate::text::shape_style(&inherited, group);
             let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
             self.fonts.shape("\u{2026}", content.text.len() as u32, &shape, &mut runs, &mut glyphs);
             if let Some(run) = runs.pop() {

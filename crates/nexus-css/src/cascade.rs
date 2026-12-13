@@ -1194,6 +1194,10 @@ fn set_value(
         P::OverflowWrap(v) => inh.overflow_wrap = *v,
         P::TextWrap(v) => inh.text_wrap = *v,
         P::Hyphens(v) => inh.hyphens = *v,
+        P::FontVariantCaps(v) => inh.font_variant_caps = *v,
+        P::FontVariantLigatures(v) => inh.font_variant_ligatures = *v,
+        P::FontVariantNumeric(v) => inh.font_variant_numeric = *v,
+        P::FontFeatureSettings(v) => inh.font_feature_settings = v.iter().cloned().collect(),
         P::LetterSpacing(v) => inh.letter_spacing = spacing(v),
         P::TextShadow(v) => {
             inh.text_shadow = v
@@ -1458,6 +1462,10 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::OverflowWrap => di.overflow_wrap = si.overflow_wrap,
         L::TextWrap => di.text_wrap = si.text_wrap,
         L::Hyphens => di.hyphens = si.hyphens,
+        L::FontVariantCaps => di.font_variant_caps = si.font_variant_caps,
+        L::FontVariantLigatures => di.font_variant_ligatures = si.font_variant_ligatures,
+        L::FontVariantNumeric => di.font_variant_numeric = si.font_variant_numeric,
+        L::FontFeatureSettings => di.font_feature_settings = si.font_feature_settings.clone(),
         L::LetterSpacing => di.letter_spacing = si.letter_spacing,
         L::TextShadow => di.text_shadow = si.text_shadow.clone(),
         L::WordSpacing => di.word_spacing = si.word_spacing,

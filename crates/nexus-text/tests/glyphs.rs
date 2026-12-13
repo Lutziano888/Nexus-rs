@@ -133,7 +133,7 @@ fn system_glyphs() {
     let mut f = Fonts::system();
     let glyph = |f: &mut Fonts, family: &str, size: f32, text: &str| {
         let group = f.group(&[Family::Name(family)], 400, false);
-        let st = ShapeStyle { group, size, letter_spacing: 0.0, word_spacing: 0.0 };
+        let st = ShapeStyle { group, size, letter_spacing: 0.0, word_spacing: 0.0, features: [0; 16], n_features: 0 };
         let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
         f.shape(text, 0, &st, &mut runs, &mut glyphs);
         (runs[0].face, glyphs[0].id)

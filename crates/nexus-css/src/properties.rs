@@ -60,6 +60,15 @@ keywords!(WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep
 keywords!(OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" });
 keywords!(TextWrap { Wrap = "wrap", Nowrap = "nowrap", Balance = "balance", Pretty = "pretty" });
 keywords!(Hyphens { None = "none", Manual = "manual", Auto = "auto" });
+keywords!(FontVariantCaps {
+    Normal = "normal",
+    SmallCaps = "small-caps",
+    AllSmallCaps = "all-small-caps",
+    PetiteCaps = "petite-caps",
+    AllPetiteCaps = "all-petite-caps",
+    Unicase = "unicase",
+    TitlingCaps = "titling-caps"
+});
 keywords!(TextDecorationStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" });
 keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
@@ -325,6 +334,28 @@ pub enum TextUnderlineOffset {
 pub enum Quotes {
     None,
     Pairs(Arc<[(Arc<str>, Arc<str>)]>),
+}
+
+/// `font-variant-ligatures`: 1 on, -1 off, 0 the font's default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LigatureVariant {
+    pub common: i8,
+    pub discretionary: i8,
+    pub historical: i8,
+    pub contextual: i8,
+}
+
+/// `font-variant-numeric`: 1 the first choice, -1 the second, 0 the font's default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct NumericVariant {
+    /// 1 lining, -1 oldstyle.
+    pub lining: i8,
+    /// 1 proportional, -1 tabular.
+    pub proportional: i8,
+    /// 1 diagonal, -1 stacked.
+    pub fractions: i8,
+    pub ordinal: bool,
+    pub slashed_zero: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -627,6 +658,10 @@ longhands! {
     OverflowWrap: "overflow-wrap", OverflowWrap, inherited = true, OverflowWrap::parse;
     TextWrap: "text-wrap", TextWrap, inherited = true, TextWrap::parse;
     Hyphens: "hyphens", Hyphens, inherited = true, Hyphens::parse;
+    FontVariantCaps: "font-variant-caps", FontVariantCaps, inherited = true, FontVariantCaps::parse;
+    FontVariantLigatures: "font-variant-ligatures", LigatureVariant, inherited = true, parse_font_variant_ligatures;
+    FontVariantNumeric: "font-variant-numeric", NumericVariant, inherited = true, parse_font_variant_numeric;
+    FontFeatureSettings: "font-feature-settings", Vec<(Arc<str>, u32)>, inherited = true, parse_font_feature_settings;
     LetterSpacing: "letter-spacing", Option<Length>, inherited = true, parse_spacing;
     WordSpacing: "word-spacing", Option<Length>, inherited = true, parse_spacing;
     ListStyleType: "list-style-type", ListStyleType, inherited = true, parse_list_style_type;
@@ -734,6 +769,7 @@ pub enum ShorthandId {
     BorderRadius,
     Background,
     Font,
+    FontVariant,
     ListStyle,
     Overflow,
     TextDecoration,
@@ -762,6 +798,7 @@ impl ShorthandId {
         ShorthandId::BorderRadius,
         ShorthandId::Background,
         ShorthandId::Font,
+        ShorthandId::FontVariant,
         ShorthandId::ListStyle,
         ShorthandId::Overflow,
         ShorthandId::TextDecoration,
@@ -790,6 +827,7 @@ impl ShorthandId {
             ShorthandId::BorderRadius => "border-radius",
             ShorthandId::Background => "background",
             ShorthandId::Font => "font",
+            ShorthandId::FontVariant => "font-variant",
             ShorthandId::ListStyle => "list-style",
             ShorthandId::Overflow => "overflow",
             ShorthandId::TextDecoration => "text-decoration",
@@ -847,6 +885,7 @@ impl ShorthandId {
                 L::BackgroundRepeat,
             ],
             ShorthandId::Font => &[L::FontStyle, L::FontWeight, L::FontSize, L::LineHeight, L::FontFamily],
+            ShorthandId::FontVariant => &[L::FontVariantCaps, L::FontVariantLigatures, L::FontVariantNumeric],
             ShorthandId::ListStyle => &[L::ListStyleType, L::ListStylePosition],
             ShorthandId::Overflow => &[L::OverflowX, L::OverflowY],
             ShorthandId::TextDecoration => &[
@@ -1689,6 +1728,76 @@ fn parse_content<'i>(input: &mut Parser<'i>) -> Result<Content, PErr> {
 }
 
 /// `counter-reset`, `counter-increment`, `counter-set`: names with an optional integer.
+fn parse_font_variant_ligatures<'i>(input: &mut Parser<'i>) -> Result<LigatureVariant, PErr> {
+    let mut v = LigatureVariant::default();
+    let mut any = false;
+    while !input.is_exhausted() {
+        let id = input.expect_ident()?.to_ascii_lowercase();
+        if !any && (id == "normal" || id == "none") {
+            if !input.is_exhausted() {
+                return Err(err(input));
+            }
+            return Ok(if id == "none" {
+                LigatureVariant { common: -1, discretionary: -1, historical: -1, contextual: -1 }
+            } else {
+                LigatureVariant::default()
+            });
+        }
+        match id.as_str() {
+            "common-ligatures" => v.common = 1,
+            "no-common-ligatures" => v.common = -1,
+            "discretionary-ligatures" => v.discretionary = 1,
+            "no-discretionary-ligatures" => v.discretionary = -1,
+            "historical-ligatures" => v.historical = 1,
+            "no-historical-ligatures" => v.historical = -1,
+            "contextual" => v.contextual = 1,
+            "no-contextual" => v.contextual = -1,
+            _ => return Err(err(input)),
+        }
+        any = true;
+    }
+    if any { Ok(v) } else { Err(err(input)) }
+}
+
+fn parse_font_variant_numeric<'i>(input: &mut Parser<'i>) -> Result<NumericVariant, PErr> {
+    let mut v = NumericVariant::default();
+    let mut any = false;
+    while !input.is_exhausted() {
+        let id = input.expect_ident()?.to_ascii_lowercase();
+        match id.as_str() {
+            "normal" if !any => return Ok(NumericVariant::default()),
+            "ordinal" => v.ordinal = true,
+            "slashed-zero" => v.slashed_zero = true,
+            "lining-nums" => v.lining = 1,
+            "oldstyle-nums" => v.lining = -1,
+            "proportional-nums" => v.proportional = 1,
+            "tabular-nums" => v.proportional = -1,
+            "diagonal-fractions" => v.fractions = 1,
+            "stacked-fractions" => v.fractions = -1,
+            _ => return Err(err(input)),
+        }
+        any = true;
+    }
+    if any { Ok(v) } else { Err(err(input)) }
+}
+
+fn parse_font_feature_settings<'i>(input: &mut Parser<'i>) -> Result<Vec<(Arc<str>, u32)>, PErr> {
+    if try_ident(input, "normal") {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    while !input.is_exhausted() {
+        let tag = match input.next()? {
+            Token::QuotedString(s) if s.len() == 4 && s.is_ascii() => s.clone(),
+            _ => return Err(err(input)),
+        };
+        let value = input.try_parse(|i| i.expect_integer()).map(i64::from).unwrap_or(1).max(0) as u32;
+        out.push((Arc::from(tag.as_ref()), value));
+        let _ = input.try_parse(|i| i.expect_comma());
+    }
+    if out.is_empty() { Err(err(input)) } else { Ok(out) }
+}
+
 fn parse_counter_list<'i>(input: &mut Parser<'i>, initial: i64) -> Result<Vec<(Arc<str>, i64)>, PErr> {
     if try_ident(input, "none") {
         return Ok(Vec::new());
@@ -1934,6 +2043,36 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             let y = input.try_parse(Overflow::parse).unwrap_or(x);
             out.push(P::OverflowX(x));
             out.push(P::OverflowY(y));
+            Ok(())
+        }
+        ShorthandId::FontVariant => {
+            let (mut caps, mut ligatures, mut numeric) = (None, None, None);
+            while !input.is_exhausted() {
+                if caps.is_none() {
+                    if let Ok(v) = input.try_parse(FontVariantCaps::parse) {
+                        caps = Some(v);
+                        continue;
+                    }
+                }
+                if numeric.is_none() {
+                    if let Ok(v) = input.try_parse(parse_font_variant_numeric) {
+                        numeric = Some(v);
+                        continue;
+                    }
+                }
+                if ligatures.is_none() {
+                    if let Ok(v) = input.try_parse(parse_font_variant_ligatures) {
+                        ligatures = Some(v);
+                        continue;
+                    }
+                }
+                return Err(err(input));
+            }
+            out.extend([
+                P::FontVariantCaps(caps.unwrap_or(FontVariantCaps::Normal)),
+                P::FontVariantLigatures(ligatures.unwrap_or_default()),
+                P::FontVariantNumeric(numeric.unwrap_or_default()),
+            ]);
             Ok(())
         }
         ShorthandId::TextDecoration => parse_text_decoration(input, out),

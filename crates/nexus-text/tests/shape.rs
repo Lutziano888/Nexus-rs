@@ -6,7 +6,7 @@ fn statics() -> Fonts {
 
 fn style(f: &mut Fonts, families: &[Family], size: f32, letter: f32, word: f32) -> ShapeStyle {
     let group = f.group(families, 400, false);
-    ShapeStyle { group, size, letter_spacing: letter, word_spacing: word }
+    ShapeStyle { group, size, letter_spacing: letter, word_spacing: word, features: [0; 16], n_features: 0 }
 }
 
 fn shape(f: &mut Fonts, text: &str, base: u32, st: &ShapeStyle) -> (Vec<ShapedRun>, Vec<Glyph>) {

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><title>features</title>
+<style>
+body { font: 18px "DejaVu Sans"; margin: 14px; }
+p { margin: 6px 0; }
+.lbl { font-size: 11px; color: #555; }
+#liga-off { font-variant-ligatures: none; }
+#liga-on { font-variant-ligatures: common-ligatures; }
+#smcp { font-variant-caps: small-caps; }
+#oldstyle { font-variant-numeric: oldstyle-nums; }
+#tabular { font-variant-numeric: tabular-nums; }
+#frac { font-variant-numeric: diagonal-fractions; }
+#settings { font-feature-settings: "liga" 0, "tnum" 1; }
+#variant-short { font-variant: small-caps tabular-nums; }
+</style></head><body>
+
+<div class=lbl>font-variant-ligatures: common-ligatures (Standard)</div>
+<p id=liga-on>fi fl ffi ffl — Büro</p>
+
+<div class=lbl>font-variant-ligatures: none</div>
+<p id=liga-off>fi fl ffi ffl — Büro</p>
+
+<div class=lbl>font-variant-caps: small-caps</div>
+<p id=smcp>Kapitel und Abschnitt</p>
+
+<div class=lbl>font-variant: small-caps tabular-nums (Kurzschrift)</div>
+<p id=variant-short>Kapitel 1234567890</p>
+
+<div class=lbl>font-variant-numeric: oldstyle-nums / tabular-nums</div>
+<p id=oldstyle>0123456789</p>
+<p id=tabular>0123456789</p>
+
+<div class=lbl>font-variant-numeric: diagonal-fractions</div>
+<p id=frac>1/2 1/4 3/4</p>
+
+<div class=lbl>font-feature-settings: "liga" 0, "tnum" 1</div>
+<p id=settings>fi fl 0123456789</p>
+
+</body></html>

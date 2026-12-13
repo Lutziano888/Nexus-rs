@@ -67,15 +67,23 @@ fn font_of(fonts: &mut Fonts, s: &InheritedStyle) -> (GroupId, LineMetrics) {
     (group, metrics)
 }
 
+/// What text of `style` is shaped with: font group, size, spacing and OpenType features.
+pub(crate) fn shape_style(inherited: &InheritedStyle, group: GroupId) -> ShapeStyle {
+    let (features, n_features) = nexus_css::font_features(inherited);
+    ShapeStyle {
+        group,
+        size: inherited.font_size.0,
+        letter_spacing: inherited.letter_spacing.0,
+        word_spacing: inherited.word_spacing.0,
+        features,
+        n_features,
+    }
+}
+
 /// Width in px of `text` shaped with the font, size and spacing of `style`.
 pub fn text_width(fonts: &mut Fonts, style: &InheritedStyle, text: &str) -> f32 {
     let (group, _) = font_of(fonts, style);
-    let shape = ShapeStyle {
-        group,
-        size: style.font_size.0,
-        letter_spacing: style.letter_spacing.0,
-        word_spacing: style.word_spacing.0,
-    };
+    let shape = shape_style(style, group);
     let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
     fonts.shape(text, 0, &shape, &mut runs, &mut glyphs);
     clamp_len(glyphs.iter().map(|g| g.advance).sum())
@@ -293,13 +301,7 @@ impl IfcBuilder {
         for item in &mut self.items {
             if let ItemKind::Text { style, runs: range, .. } = &mut item.kind {
                 let (group, _) = cache.get(fonts, &style.inherited);
-                let inherited = &style.inherited;
-                let shape = ShapeStyle {
-                    group,
-                    size: inherited.font_size.0,
-                    letter_spacing: inherited.letter_spacing.0,
-                    word_spacing: inherited.word_spacing.0,
-                };
+                let shape = shape_style(&style.inherited, group);
                 let first = runs.len() as u32;
                 fonts.shape(&self.text[item.start as usize..item.end as usize], item.start, &shape, &mut runs, &mut glyphs);
                 *range = first..runs.len() as u32;
