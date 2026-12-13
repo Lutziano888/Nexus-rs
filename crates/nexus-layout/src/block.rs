@@ -176,6 +176,25 @@ fn columns_of(style: &ComputedStyle, w: f32) -> Option<(usize, f32, f32)> {
     Some((n, cw, gap))
 }
 
+/// A block child of a multi-column box, for measuring the columns before they are placed.
+struct ColPlan {
+    /// Margin box height of the whole child.
+    h: f32,
+    /// What it takes to split the child between its lines.
+    split: Option<ColSplit>,
+}
+
+/// A block child that may be split between its lines in columns.
+struct ColSplit {
+    /// Top edge above the first line inside the box.
+    top: f32,
+    /// Bottom edge below the last line inside the box.
+    bottom_pad: f32,
+    margin: [f32; 4],
+    /// Heights of the lines, top to bottom.
+    lines: Vec<f32>,
+}
+
 impl Layouter<'_> {
     /// Whether box `id` establishes a block formatting context: its margins never collapse
     /// with its children's.
@@ -414,7 +433,30 @@ impl Layouter<'_> {
         }
         self.origin = saved;
         let total: f32 = heights.iter().sum();
-        let target = (total / n as f32).max(1.0);
+        // The smallest target that fits the content into `n` columns without a column growing past it keeps the
+        // columns even; a plain total / n can leave a short column and a tall one.
+        let plans: Vec<ColPlan> = list
+            .iter()
+            .enumerate()
+            .map(|(k, &c)| {
+                let g = self.tree.get(c).geo;
+                let split = self.split_inline(c).map(|(ifc, top, bottom_pad)| {
+                    let lines = self.tree.inlines[ifc as usize].lines.iter().map(|l| l.height).collect();
+                    ColSplit { top, bottom_pad, margin: g.margin, lines }
+                });
+                ColPlan { h: heights[k], split }
+            })
+            .collect();
+        let (mut lo, mut hi) = (0.0f32, total.max(1.0));
+        for _ in 0..24 {
+            let mid = (lo + hi) * 0.5;
+            if Self::columns_height(mid, &plans, n) <= mid {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let target = hi.max(1.0);
         let (mut col, mut y) = (0usize, 0.0f32);
         let mut bottom = 0.0f32;
         for (k, &c) in list.iter().enumerate() {
@@ -476,6 +518,43 @@ impl Layouter<'_> {
             g.x = g.margin[3] + dx;
             g.y = y + g.margin[0];
             y += h;
+            bottom = bottom.max(y);
+        }
+        bottom
+    }
+
+    /// The height of the tallest column when `plans` are placed in `n` columns with `target`. A pure measurement:
+    /// it follows the placement in [`Self::layout_columns`] without moving any box.
+    fn columns_height(target: f32, plans: &[ColPlan], n: usize) -> f32 {
+        let (mut col, mut y, mut bottom) = (0usize, 0.0f32, 0.0f32);
+        for p in plans {
+            let Some(s) = &p.split else {
+                if y > 0.0 && y + p.h > target && col + 1 < n {
+                    col += 1;
+                    y = 0.0;
+                }
+                y += p.h;
+                bottom = bottom.max(y);
+                continue;
+            };
+            let need = s.top + s.lines.first().copied().unwrap_or(0.0);
+            if y > 0.0 && y + need > target && col + 1 < n {
+                col += 1;
+                y = 0.0;
+            }
+            let mut line_top = y + s.margin[0] + s.top;
+            let mut placed = false;
+            for &lh in &s.lines {
+                if placed && line_top + lh > target && col + 1 < n {
+                    col += 1;
+                    line_top = s.top;
+                }
+                line_top += lh;
+                placed = true;
+                y = line_top;
+                bottom = bottom.max(y);
+            }
+            y += s.bottom_pad + s.margin[2];
             bottom = bottom.max(y);
         }
         bottom
