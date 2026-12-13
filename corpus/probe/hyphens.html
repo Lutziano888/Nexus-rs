@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><title>hyphens</title>
+<style>
+body { font: 16px "DejaVu Sans"; margin: 12px; }
+.case { margin-bottom: 14px; }
+.box { width: 170px; border: 1px solid #999; padding: 4px; }
+.lbl { font-size: 11px; color: #555; }
+#manual { hyphens: manual; }
+#none { hyphens: none; }
+#deco { text-decoration: underline red dashed 3px; }
+#nowrap { text-wrap: nowrap; }
+#wraps { width: 170px; word-wrap: break-word; }
+</style></head><body>
+
+<div class=case><div class=lbl>hyphens: manual (default) — break at &amp;shy; with hyphen</div>
+<div class=box id=manual>Silben&shy;trennung&shy;probe Silben&shy;trennung&shy;probe Silben&shy;trennung&shy;probe</div></div>
+
+<div class=case><div class=lbl>hyphens: none — no break at &amp;shy;</div>
+<div class=box id=none>Silben&shy;trennung&shy;probe Silben&shy;trennung&shy;probe Silben&shy;trennung&shy;probe</div></div>
+
+<div class=case><div class=lbl>text-decoration shorthand: red dashed 3px</div>
+<div id=deco>Unterstrichen mit Kurzschrift</div></div>
+
+<div class=case><div class=lbl>text-wrap: nowrap in 170px</div>
+<div class=box id=nowrap>Diese Zeile bleibt eine einzige lange Zeile.</div></div>
+
+<div class=case><div class=lbl>word-wrap: break-word (alias)</div>
+<div class=box id=wraps>Donaudampfschifffahrtsgesellschaftskapitaen</div></div>
+
+</body></html>

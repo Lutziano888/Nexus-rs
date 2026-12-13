@@ -458,8 +458,9 @@ macro_rules! longhands {
                     _ => name,
                 };
                 let name = if name.eq_ignore_ascii_case("-webkit-appearance") { "appearance" } else { name };
-                // `-webkit-line-clamp` is an alias of `line-clamp`.
+                // `-webkit-line-clamp` is an alias of `line-clamp`, `word-wrap` of `overflow-wrap`.
                 let name = if name.eq_ignore_ascii_case("-webkit-line-clamp") { "line-clamp" } else { name };
+                let name = if name.eq_ignore_ascii_case("word-wrap") { "overflow-wrap" } else { name };
                 Self::ALL.iter().copied().find(|id| id.name().eq_ignore_ascii_case(name))
             }
 
@@ -753,7 +754,12 @@ impl ShorthandId {
             ShorthandId::Font => &[L::FontStyle, L::FontWeight, L::FontSize, L::LineHeight, L::FontFamily],
             ShorthandId::ListStyle => &[L::ListStyleType, L::ListStylePosition],
             ShorthandId::Overflow => &[L::OverflowX, L::OverflowY],
-            ShorthandId::TextDecoration => &[L::TextDecorationLine],
+            ShorthandId::TextDecoration => &[
+                L::TextDecorationLine,
+                L::TextDecorationStyle,
+                L::TextDecorationColor,
+                L::TextDecorationThickness,
+            ],
             ShorthandId::Outline => &[L::OutlineWidth, L::OutlineStyle, L::OutlineColor],
             ShorthandId::Flex => &[L::FlexGrow, L::FlexShrink, L::FlexBasis],
             ShorthandId::FlexFlow => &[L::FlexDirection, L::FlexWrap],
@@ -1323,11 +1329,6 @@ fn skip_block(input: &mut Parser<'_>) -> Result<(), PErr> {
     })
 }
 
-/// `calc()` and friends, allowed wherever a length is.
-fn is_math_function(name: &str) -> bool {
-    ["calc", "-webkit-calc", "-moz-calc", "min", "max", "clamp"].iter().any(|f| name.eq_ignore_ascii_case(f))
-}
-
 /// The parts of a `background` shorthand: color, then one entry per layer for the lists.
 struct BackgroundParts {
     color: Color,
@@ -1437,13 +1438,22 @@ fn parse_background(input: &mut Parser<'_>) -> Result<BackgroundParts, PErr> {
     }
 }
 
-/// `text-decoration`: only the line is kept, but style, color and thickness are checked.
-fn parse_text_decoration(input: &mut Parser<'_>) -> Result<u8, PErr> {
-    const OTHER: &[&str] = &["solid", "double", "dotted", "dashed", "wavy", "auto", "from-font"];
+/// `text-decoration`: line, style, color and thickness; the parts not given get their initial value.
+fn parse_text_decoration(input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {
     let (mut bits, mut lines, mut none) = (0u8, false, false);
+    let (mut style, mut color, mut thickness) = (None, None, None);
     while !input.is_exhausted() {
-        if input.try_parse(parse_color).is_ok() {
-            continue;
+        if color.is_none() {
+            if let Ok(c) = input.try_parse(parse_color) {
+                color = Some(c);
+                continue;
+            }
+        }
+        if thickness.is_none() {
+            if let Ok(t) = input.try_parse(parse_decoration_thickness) {
+                thickness = Some(t);
+                continue;
+            }
         }
         match input.next()?.clone() {
             Token::Ident(ref id) if id.eq_ignore_ascii_case("none") => none = true,
@@ -1451,17 +1461,20 @@ fn parse_text_decoration(input: &mut Parser<'_>) -> Result<u8, PErr> {
                 bits |= decoration_bit(id).unwrap_or(0);
                 lines = true;
             }
-            Token::Ident(ref id) if OTHER.iter().any(|k| id.eq_ignore_ascii_case(k)) => {}
-            Token::Dimension { .. } | Token::Percentage { .. } => {}
-            Token::Number { value, .. } if value == 0.0 => {}
-            Token::Function(ref f) if is_math_function(f) => skip_block(input)?,
+            Token::Ident(ref id) => style = Some(TextDecorationStyle::from_ident(id).ok_or_else(|| err(input))?),
             _ => return Err(err(input)),
         }
     }
     if none && lines {
         return Err(err(input));
     }
-    Ok(bits)
+    out.extend([
+        PropertyDeclaration::TextDecorationLine(if none { 0 } else { bits }),
+        PropertyDeclaration::TextDecorationStyle(style.unwrap_or(TextDecorationStyle::Solid)),
+        PropertyDeclaration::TextDecorationColor(color.unwrap_or(Color::CurrentColor)),
+        PropertyDeclaration::TextDecorationThickness(thickness.unwrap_or(TextDecorationThickness::Auto)),
+    ]);
+    Ok(())
 }
 
 fn parse_text_decoration_line<'i>(input: &mut Parser<'i>) -> Result<u8, PErr> {
@@ -1781,10 +1794,7 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             out.push(P::OverflowY(y));
             Ok(())
         }
-        ShorthandId::TextDecoration => {
-            out.push(P::TextDecorationLine(parse_text_decoration(input)?));
-            Ok(())
-        }
+        ShorthandId::TextDecoration => parse_text_decoration(input, out),
         ShorthandId::Outline => parse_outline_shorthand(input, out),
         ShorthandId::GridColumn | ShorthandId::GridRow | ShorthandId::GridArea => {
             // `a / b / c / d`; missing ones are `auto`, except that a missing end is `span 1` when the start is

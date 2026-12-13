@@ -381,6 +381,19 @@ fn text_overflow_leaves_short_text_and_other_boxes_alone() {
 }
 
 #[test]
+fn text_wrap_nowrap_prevents_breaks() {
+    let l = lay("<div id=a style=\"width:50px;text-wrap:nowrap\">aaa bbb ccc</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaa bbb ccc"]);
+    assert_eq!(line_boxes(&l, "a")[0].width, 110.0);
+}
+
+#[test]
+fn word_wrap_alias_breaks_a_long_word() {
+    let l = lay("<div id=a style=\"width:50px;word-wrap:break-word\">aaaaaaaaaa</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaaaa", "aaaaa"]);
+}
+
+#[test]
 fn text_overflow_ellipsis_survives_a_second_layout() {
     let (doc, styles) = common::styled(
         "<div id=p style=\"width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">aaaa bbbb cccc dddd</div>",

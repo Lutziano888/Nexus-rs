@@ -514,6 +514,15 @@ fn break_lines_with(
     // The innermost inline box open around the current item, and its white space.
     let mut open = ifc.carried;
     let ws = |open: Option<u32>| open.and_then(|o| boxes.get(o as usize)).map_or(base_ws, |o| o.style.inherited.white_space);
+    let base_tw = ifc
+        .items
+        .iter()
+        .find_map(|i| match &i.kind {
+            ItemKind::Text { style, .. } => Some(style.inherited.text_wrap),
+            _ => None,
+        })
+        .unwrap_or(TextWrap::Wrap);
+    let tw = |open: Option<u32>| open.and_then(|o| boxes.get(o as usize)).map_or(base_tw, |o| o.style.inherited.text_wrap);
     // An opportunity at the end of the previous item; it is taken before the next item
     // that is not the end of an inline box (those stay on the line).
     let mut pending: Option<u32> = None;
@@ -533,7 +542,7 @@ fn break_lines_with(
         match &item.kind {
             ItemKind::Text { style, runs, .. } => {
                 let w = style.inherited.white_space;
-                let (wrap, hang) = (wraps(w), hangs(w));
+                let (wrap, hang) = (wraps(w) && style.inherited.text_wrap != TextWrap::Nowrap, hangs(w));
                 let break_all = style.inherited.word_break == WordBreak::BreakAll;
                 b.break_word = style.inherited.overflow_wrap == OverflowWrap::BreakWord;
                 let anywhere = style.inherited.overflow_wrap == OverflowWrap::Anywhere;
@@ -580,7 +589,7 @@ fn break_lines_with(
                     b.seg_hang = 0.0;
                 }
                 atom += 1;
-                let wrap = wraps(ws(open));
+                let wrap = wraps(ws(open)) && tw(open) != TextWrap::Nowrap;
                 while let Some(&(p, _)) = opps.get(next) {
                     if p > item.end {
                         break;

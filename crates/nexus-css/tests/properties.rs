@@ -179,10 +179,13 @@ fn background_shorthand_rejects_garbage() {
 }
 
 fn decoration(css: &str) -> u8 {
-    match &decls(css)[..] {
-        [Declaration { decl: PropertyDeclaration::TextDecorationLine(b), .. }] => *b,
-        other => panic!("{css}: {other:?}"),
-    }
+    decls(css)
+        .into_iter()
+        .find_map(|d| match d.decl {
+            PropertyDeclaration::TextDecorationLine(b) => Some(b),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{css}: no line"))
 }
 
 #[test]
@@ -328,4 +331,24 @@ fn background_keeps_rejecting_hacks() {
     assert!(decls("background: url(a.png) url(b.png)").is_empty());
     assert!(decls("background: / 10px").is_empty());
     assert!(decls("background: url(a.png),").is_empty());
+}
+
+#[test]
+fn text_decoration_shorthand_sets_line_style_color_and_thickness() {
+    let d: Vec<_> = decls("text-decoration: underline wavy red 2px").into_iter().map(|x| x.decl).collect();
+    assert!(d.contains(&PropertyDeclaration::TextDecorationLine(text_decoration::UNDERLINE)));
+    assert!(d.contains(&PropertyDeclaration::TextDecorationStyle(TextDecorationStyle::Wavy)));
+    assert!(d.contains(&PropertyDeclaration::TextDecorationColor(Color::Rgba(Rgba { r: 255, g: 0, b: 0, a: 255 }))));
+    assert!(d.contains(&PropertyDeclaration::TextDecorationThickness(TextDecorationThickness::Lp(px(2.0)))));
+    // `none` clears the line and still resets the other parts.
+    let d: Vec<_> = decls("text-decoration: none").into_iter().map(|x| x.decl).collect();
+    assert!(d.contains(&PropertyDeclaration::TextDecorationLine(0)));
+    assert!(d.contains(&PropertyDeclaration::TextDecorationStyle(TextDecorationStyle::Solid)));
+    assert!(d.contains(&PropertyDeclaration::TextDecorationColor(Color::CurrentColor)));
+    assert!(d.contains(&PropertyDeclaration::TextDecorationThickness(TextDecorationThickness::Auto)));
+}
+
+#[test]
+fn word_wrap_is_an_alias_of_overflow_wrap() {
+    assert_eq!(only("word-wrap: break-word"), PropertyDeclaration::OverflowWrap(OverflowWrap::BreakWord));
 }
