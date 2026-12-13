@@ -606,9 +606,22 @@ Blöcke gleichmäßig (`corpus/probe/balance.html`), `text-decoration-color` fä
 `solid`/`double`/`dotted`/`dashed`/`wavy`, `text-decoration-thickness` und `text-underline-offset` setzen Dicke und
 Lage (`corpus/probe/deco.html`).
 
+Text (2026-12-13): `hyphens: manual` bricht an weichen Trennzeichen (U+00AD) und zeichnet am Zeilenende einen
+Bindestrich; `hyphens: none` bricht dort nicht, `auto` wirkt wie `manual` (kein Wörterbuch) (`corpus/probe/hyphens.html`).
+`columns`/`column-count`/`column-width` verteilen Blockkinder und die Zeilen eines Inline-Absatzes auf Spalten mit
+`column-gap` (`columns.html`). `counter-reset`, `counter-increment`, `counter-set` und `content: counter(name, style)`
+zählen in Baumreihenfolge; `decimal`, `decimal-leading-zero`, `lower/upper-alpha` und `lower/upper-roman`
+(`counters.html`). `font-variant-caps`/`-ligatures`/`-numeric`, die Kurzschrift `font-variant` und
+`font-feature-settings` reichen OpenType-Merkmale an die Formung weiter; sichtbar bei `frac` (`features.html`).
+`word-wrap` ist ein Alias von `overflow-wrap`; `text-wrap: nowrap` verhindert Umbrüche; die Kurzschrift
+`text-decoration` setzt Linie, Stil, Farbe und Dicke.
+
 Grenzen (M14, Stand jetzt): Schriften laden beim Seitenaufbau, nicht nebenher; eine Datei je Familie/Gewicht;
 `font-display` ohne Wirkung (die Schrift liegt vor dem ersten Bild vor); die Datei bleibt im Speicher der Seite;
-`tab-size` nur als Zahl, nicht als Länge; `word-break: keep-all` wirkt wie `normal` bei lateinischer Schrift; der
-Alias `word-wrap` fehlt; verschachtelte Zitate nehmen immer das erste Zeichenpaar; `text-wrap: pretty` wirkt wie
-`wrap`; `hyphens`, `text-decoration-style`/`-thickness`/`text-underline-offset`, `columns`, `counter()` und
-`font-variant*` fehlen noch; die Kurzschrift `text-decoration` übernimmt nur die Linie, nicht Stil, Farbe und Dicke.
+`tab-size` nur als Zahl, nicht als Länge; `word-break: keep-all` wirkt wie `normal` bei lateinischer Schrift;
+verschachtelte Zitate nehmen immer das erste Zeichenpaar; `text-wrap: pretty` wirkt wie `wrap`; `hyphens: auto` hat
+kein Wörterbuch, und der Bindestrich nutzt die Schrift des Blocks statt die am Bruchpunkt; `columns` kennt kein
+`column-rule`, `column-span` oder `column-fill`, ein Blockkind bleibt ganz (kein Umbruch in einem Kind), und
+schwebende Boxen in Inline-Spalten bleiben in Spalte eins; `counters()` und `reversed()` fehlen, und Kinder, die
+denselben Zähler erhöhen, teilen ihn (kein eigener Bereich je Element); `font-variant: small-caps` wirkt nur, wenn die
+Schrift `smcp` hat (keine Ersatz-Kapitälchen), und `font-variant-east-asian`/`-position` werden nicht gelesen.

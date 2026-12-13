@@ -12,17 +12,20 @@ Danach: `mask-image`, SVG (resvg), Inline-SVG, Shadow DOM (flach), `box-shadow`,
 Zwischenablage, Tab-Fokus, Absenden (`GET`/`POST`); `keydown`/`keypress`/`keyup`, `focus`/`blur`/`focusin`/`focusout`,
 `selectionStart/End` (`setSelectionRange`, `select`), `required`. Proben `corpus/probe/forms-send.html` und
 `forms-events.html`.
-**Nächster Schritt:** M14 läuft: `@font-face` mit TTF/OTF/WOFF/WOFF2 und `unicode-range` ist fertig (Probe
-`corpus/probe/font-face.html`); `tab-size`, `word-break: break-all`, `overflow-wrap`, `quotes`, `line-clamp`,
-`text-wrap: balance` und `text-decoration-color` sind fertig (Proben `tabs.html`, `wrap.html`, `quotes.html`,
-`clamp.html`, `balance.html`, `deco.html`); auch `text-decoration-style`/`-thickness`/`text-underline-offset` sind
-fertig. Offen: `hyphens: manual`, `columns`, `counter()` und `font-variant*`; dann M15.
+**M14 ist fertig** (2026-12-13): `@font-face` mit TTF/OTF/WOFF/WOFF2 und `unicode-range` (Probe `font-face.html`);
+`tab-size`, `word-break`, `overflow-wrap` samt Alias `word-wrap`, `quotes`, `line-clamp`, `text-wrap`
+(`balance`, `nowrap`), `text-decoration` in allen Teilen, `text-underline-offset`, `hyphens: manual/none`,
+`columns`/`column-count`/`column-width`, `counter-reset`/`-increment`/`-set` mit `content: counter()`,
+`font-variant-caps`/`-ligatures`/`-numeric` und `font-feature-settings` (Proben `tabs.html`, `wrap.html`,
+`quotes.html`, `clamp.html`, `balance.html`, `deco.html`, `hyphens.html`, `columns.html`, `counters.html`,
+`features.html`). **Nächster Schritt:** M15.
 **M12 ist fertig:** Formularelemente malen (`input`, `textarea`, `button`, `select`, Checkbox, Radio, `progress`,
 `meter`), Platzhalter, `disabled`, Fokusring per Klick; `appearance`/`accent-color`/`::placeholder`;
 `::selection`/`caret-color`/`color-scheme` berechnet; `value`/`checked` folgen Skript und Klick; Proben
 `corpus/probe/forms.html` und `forms-script.html`. **M11 ist fertig:** `outline`/`outline-offset`, `aspect-ratio`,
 `cursor`, `pointer-events`, `user-select`, `box-shadow: inset`; Probe `corpus/probe/effects.html`.
-Grenzen: `outline` nur an Block-Boxen, `aspect-ratio` nicht an Flex-/Grid-Items, `user-select` ohne Wirkung,
+Grenzen (M11–M14): `hyphens: auto` ohne Wörterbuch, Spalten ohne `column-rule`/`column-span`, Blockkinder in
+Spalten bleiben ganz, `counter()` ohne `counters()`; `outline` nur an Block-Boxen, `aspect-ratio` nicht an Flex-/Grid-Items, `user-select` ohne Wirkung,
 Textauswahl nur in Formularfeldern (keine auf der Seite); `color-scheme: dark` färbt Formularfelder dunkel, die Seite
 bleibt hell; `border-image` fehlt; unbestimmter `progress` steht still; `tabindex>0` sortiert nicht vor; der
 `submit`-Event der Seite fehlt; `required` zeigt keine Meldung, sondern setzt nur den Fokus; `selectionStart/End`
