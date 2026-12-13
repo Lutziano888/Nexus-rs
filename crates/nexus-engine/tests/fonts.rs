@@ -71,3 +71,56 @@ fn an_unsupported_format_is_not_fetched() {
     let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
     assert_eq!(primary_name(&mut page, &mut fonts), "Test-Regular");
 }
+
+/// A page without `@font-face` that asks for the family "Page".
+fn plain_page() -> Page {
+    let base = Url::parse("https://other.test/").unwrap();
+    let html = "<style>p{font-family:Page, serif}</style><p>ABC</p>";
+    Page::load(html.as_bytes(), None, Some(&base), &MapLoader(HashMap::new()), &Device::DESKTOP)
+}
+
+fn font_loader() -> MapLoader {
+    let mut loader = MapLoader(HashMap::new());
+    loader.0.insert("https://x.test/f.ttf".to_owned(), testfont::fallback().to_vec());
+    loader
+}
+
+#[test]
+fn the_fonts_of_a_page_do_not_reach_the_next_one() {
+    let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
+    assert_eq!(primary_name(&mut page_with_font(&font_loader()), &mut fonts), "Fallback-Regular");
+    assert_eq!(primary_name(&mut plain_page(), &mut fonts), "Test-Regular");
+}
+
+#[test]
+fn going_back_to_a_page_brings_its_fonts_back() {
+    let mut page = page_with_font(&font_loader());
+    let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
+    assert_eq!(primary_name(&mut page, &mut fonts), "Fallback-Regular");
+    assert_eq!(primary_name(&mut plain_page(), &mut fonts), "Test-Regular");
+    assert_eq!(primary_name(&mut page, &mut fonts), "Fallback-Regular");
+}
+
+#[test]
+fn a_font_file_is_loaded_once_however_often_its_page_is_opened() {
+    let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
+    let open = |fonts: &mut Fonts| {
+        page_with_font(&font_loader()).layout(fonts);
+        let group = fonts.group(&[Family::Name("Page")], 400, false);
+        fonts.primary(group)
+    };
+    let first = open(&mut fonts);
+    plain_page().layout(&mut fonts);
+    assert_eq!(open(&mut fonts), first);
+}
+
+#[test]
+fn a_page_font_never_stands_in_for_an_installed_family() {
+    // The file calls itself "Test" like the installed font; only its CSS family "Page" may use it.
+    let mut loader = MapLoader(HashMap::new());
+    loader.0.insert("https://x.test/f.ttf".to_owned(), testfont::test_bold().to_vec());
+    let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
+    page_with_font(&loader).layout(&mut fonts);
+    let group = fonts.group(&[Family::Name("Test")], 700, false);
+    assert_eq!(fonts.face_name(fonts.primary(group)), "Test-Regular");
+}

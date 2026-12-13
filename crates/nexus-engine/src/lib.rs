@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -198,8 +199,8 @@ pub struct Page {
     open_select: Option<OpenSelect>,
     /// The picture of the open list, painted over the page.
     select_display: Option<DisplayList>,
-    /// The [`Fonts`] id that got this page's faces; a new instance gets them on its first layout.
-    fonts_for: Option<u64>,
+    /// Tells this page from others, so that [`Fonts`] holds the `@font-face` faces of the laid out page only.
+    id: u64,
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -258,18 +259,17 @@ impl Page {
             select_node: None,
             open_select: None,
             select_display: None,
-            fonts_for: None,
+            id: PAGE_IDS.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     /// Builds the box tree with `fonts` and lays it out in the viewport. The display list no longer matches
     /// the boxes and is dropped: call [`Page::paint`] next.
     pub fn layout(&mut self, fonts: &mut Fonts) {
-        if self.fonts_for != Some(fonts.id()) {
+        if fonts.begin_page(self.id) {
             for f in &self.page_fonts {
                 fonts.add_face(&f.family, f.weight, f.italic, f.ranges.clone(), f.data.clone());
             }
-            self.fonts_for = Some(fonts.id());
         }
         let t = Instant::now();
         let mut tree = build_box_tree_with(&self.doc, &self.styles, fonts, &self.images.states());
@@ -775,6 +775,9 @@ fn decode_css(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     String::from_utf8_lossy(bytes).into_owned()
 }
+
+/// The next [`Page::id`].
+static PAGE_IDS: AtomicU64 = AtomicU64::new(0);
 
 /// At most this many `@font-face` files per page.
 const MAX_FONTS: usize = 32;

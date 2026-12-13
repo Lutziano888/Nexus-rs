@@ -150,15 +150,16 @@ fn webfont_sfnt(data: Vec<u8>) -> Option<Vec<u8>> {
     }
 }
 
-/// One face a page brought: its database id and the `@font-face` descriptors it stands for.
-#[derive(Clone, Debug)]
+/// One face a page brought and the `@font-face` descriptors it stands for.
+#[derive(Clone, Copy, Debug)]
 struct PageFace {
-    id: fontdb::ID,
+    face: FaceId,
     weight: u16,
     italic: bool,
-    /// Inclusive code point ranges from `unicode-range`; empty means every code point.
-    ranges: Vec<(u32, u32)>,
 }
+
+/// A font file a page brought and the `unicode-range` it came with.
+type WebFile = (Arc<Vec<u8>>, Vec<(u32, u32)>);
 
 /// Fonts of the system (or a fixed set for tests), with cached family groups and faces.
 ///
@@ -176,8 +177,12 @@ pub struct Fonts {
     by_id: HashMap<fontdb::ID, FaceId>,
     pub(crate) groups: Vec<Group>,
     group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
-    /// Faces a page brought with `@font-face`: lowercase CSS family → its faces, in load order.
+    /// The page whose faces are in `css_faces`; see [`Fonts::begin_page`].
+    page: Option<u64>,
+    /// Faces the page brought with `@font-face`: lowercase CSS family → its faces, in load order.
     css_faces: HashMap<String, Vec<PageFace>>,
+    /// Every font file a page has brought, so that it is loaded once.
+    web_faces: HashMap<WebFile, Vec<FaceId>>,
     /// The `unicode-range` of the page faces that have one, by [`FaceId`].
     page_ranges: HashMap<FaceId, Vec<(u32, u32)>>,
     /// Families for characters a group does not cover, in order.
@@ -200,7 +205,9 @@ impl Fonts {
             by_id: HashMap::new(),
             groups: Vec::new(),
             group_cache: HashMap::new(),
+            page: None,
             css_faces: HashMap::new(),
+            web_faces: HashMap::new(),
             page_ranges: HashMap::new(),
             fallback_names,
             fallback_faces: HashMap::new(),
@@ -343,47 +350,71 @@ impl Fonts {
         g
     }
 
+    /// Makes `page` the page whose `@font-face` faces count, dropping those of the page before; true when `page`
+    /// still has to add its own.
+    pub fn begin_page(&mut self, page: u64) -> bool {
+        if self.page == Some(page) {
+            return false;
+        }
+        self.page = Some(page);
+        if !self.css_faces.is_empty() {
+            self.css_faces.clear();
+            self.page_ranges.clear();
+            self.group_cache.clear();
+            self.char_cache.clear();
+        }
+        true
+    }
+
     /// Registers a face a page brought with `@font-face` under its CSS family; false when `data` is no font.
     /// WOFF and WOFF2 become the sfnt font they package first. `ranges` is the rule's `unicode-range` (empty for
     /// every code point). A later face of the same family and weight replaces the earlier one for new groups.
     pub fn add_face(&mut self, family: &str, weight: u16, italic: bool, ranges: Vec<(u32, u32)>, data: Vec<u8>) -> bool {
         self.ready();
         let Some(data) = webfont_sfnt(data) else { return false };
-        let ids = self.db.load_font_source(Source::Binary(Arc::new(data)));
-        let mut added = false;
-        for id in ids {
-            if self.db.face(id).is_none() {
-                continue;
-            }
+        let faces = self.web_faces(Arc::new(data), ranges.clone());
+        for &face in &faces {
             self.css_faces
                 .entry(family.trim().to_lowercase())
                 .or_default()
-                .push(PageFace { id, weight: weight.clamp(1, 1000), italic, ranges: ranges.clone() });
-            added = true;
+                .push(PageFace { face, weight: weight.clamp(1, 1000), italic });
+            if !ranges.is_empty() {
+                self.page_ranges.insert(face, ranges.clone());
+            }
         }
-        if added {
+        if !faces.is_empty() {
             self.group_cache.clear();
             self.char_cache.clear();
         }
-        added
+        !faces.is_empty()
     }
 
-    /// The faces a page registered for `family`, best first: same style, then the nearest weight, newest first.
+    /// The faces in the font file `data`, loaded only the first time: a loaded face stays in memory for the rest of
+    /// the process. They leave the database at once, so only their CSS family finds them, never their own name or
+    /// the fallback. The same file under another `unicode-range` is loaded again, as ranges belong to a face.
+    fn web_faces(&mut self, data: Arc<Vec<u8>>, ranges: Vec<(u32, u32)>) -> Vec<FaceId> {
+        let key = (data, ranges);
+        if let Some(faces) = self.web_faces.get(&key) {
+            return faces.clone();
+        }
+        let ids = self.db.load_font_source(Source::Binary(key.0.clone()));
+        let mut faces = Vec::new();
+        for id in ids {
+            faces.extend(self.load(id));
+            self.db.remove_face(id);
+        }
+        self.web_faces.insert(key, faces.clone());
+        faces
+    }
+
+    /// The faces the page registered for `family`, best first: same style, then the nearest weight, newest first.
     /// All of them stay in the group, so a face whose `unicode-range` excludes a character leaves it to the next.
-    fn page_faces(&mut self, family: &str, weight: u16, italic: bool) -> Vec<FaceId> {
+    fn page_faces(&self, family: &str, weight: u16, italic: bool) -> Vec<FaceId> {
         let Some(list) = self.css_faces.get(&family.trim().to_lowercase()) else { return Vec::new() };
         let mut list = list.clone();
         list.reverse();
         list.sort_by_key(|f| (f.italic != italic, u32::from(f.weight.abs_diff(weight))));
-        let mut out = Vec::new();
-        for f in list {
-            let Some(face) = self.load(f.id) else { continue };
-            if !f.ranges.is_empty() {
-                self.page_ranges.insert(face, f.ranges);
-            }
-            out.push(face);
-        }
-        out
+        list.into_iter().map(|f| f.face).collect()
     }
 
     fn query(&mut self, family: &str, weight: u16, italic: bool) -> Option<FaceId> {
