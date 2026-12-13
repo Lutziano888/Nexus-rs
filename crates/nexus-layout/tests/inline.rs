@@ -381,6 +381,37 @@ fn text_overflow_leaves_short_text_and_other_boxes_alone() {
 }
 
 #[test]
+fn columns_split_block_children() {
+    let l = lay(
+        "<div id=a style=\"width:210px;column-count:2;column-gap:10px\"><div id=p1>a</div><div id=p2>b</div><div id=p3>c</div></div>",
+    );
+    // 15 px target: the first child alone in column one, the other two in column two.
+    assert_eq!(rect(&l, "p1"), (0.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(&l, "p2"), (110.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(&l, "p3"), (110.0, 10.0, 100.0, 10.0));
+    assert_eq!(rect(&l, "a").3, 20.0);
+}
+
+#[test]
+fn columns_split_inline_lines() {
+    let l = lay("<div id=a style=\"width:100px;column-count:2;column-gap:0\">aaa bbb ccc</div>");
+    let lines: Vec<_> = line_boxes(&l, "a").iter().map(|l| (l.x, l.y)).collect();
+    assert_eq!(lines, [(0.0, 0.0), (50.0, 0.0), (50.0, 10.0)]);
+    assert_eq!(rect(&l, "a").3, 20.0);
+}
+
+#[test]
+fn column_width_selects_the_count() {
+    let l = lay(
+        "<div id=a style=\"width:320px;column-width:100px;column-gap:10px\"><div id=q1>a</div><div id=q2>b</div><div id=q3>c</div><div id=q4>d</div></div>",
+    );
+    assert_eq!(rect(&l, "q1"), (0.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(&l, "q2"), (110.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(&l, "q3"), (220.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(&l, "q4"), (220.0, 10.0, 100.0, 10.0));
+}
+
+#[test]
 fn hyphens_manual_breaks_at_a_soft_hyphen_with_a_hyphen() {
     let l = lay("<div id=a style=\"width:60px;hyphens:manual\">Silben\u{ad}trennung</div>");
     assert_eq!(line_texts(&l, "a"), ["Silben\u{ad}", "trennung"]);

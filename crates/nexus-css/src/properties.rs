@@ -6,7 +6,7 @@ use cssparser::{Delimiter, Parser, Token};
 use nexus_dom::LocalName;
 
 use crate::values::{
-    err, parse_color, parse_length, parse_length_percentage, AllowNegative, Color, Length, LengthPercentage, PErr,
+    err, parse_color, parse_length, parse_length_percentage, AllowNegative, Color, Context, Length, LengthPercentage, PErr,
     Rgba,
 };
 
@@ -651,6 +651,8 @@ longhands! {
     Order: "order", i32, inherited = false, parse_integer;
     RowGap: "row-gap", LengthPercentage, inherited = false, parse_lp_nonneg;
     ColumnGap: "column-gap", LengthPercentage, inherited = false, parse_lp_nonneg;
+    ColumnCount: "column-count", u16, inherited = false, parse_column_count;
+    ColumnWidth: "column-width", Option<Length>, inherited = false, parse_column_width;
     TextTransform: "text-transform", TextTransform, inherited = true, TextTransform::parse;
     WhiteSpace: "white-space", WhiteSpace, inherited = true, WhiteSpace::parse;
     TabSize: "tab-size", f32, inherited = true, parse_tab_size;
@@ -780,6 +782,7 @@ pub enum ShorthandId {
     GridColumn,
     GridRow,
     GridArea,
+    Columns,
 }
 
 impl ShorthandId {
@@ -809,6 +812,7 @@ impl ShorthandId {
         ShorthandId::GridColumn,
         ShorthandId::GridRow,
         ShorthandId::GridArea,
+        ShorthandId::Columns,
     ];
 
     pub fn name(self) -> &'static str {
@@ -838,6 +842,7 @@ impl ShorthandId {
             ShorthandId::GridColumn => "grid-column",
             ShorthandId::GridRow => "grid-row",
             ShorthandId::GridArea => "grid-area",
+            ShorthandId::Columns => "columns",
         }
     }
 
@@ -901,6 +906,7 @@ impl ShorthandId {
             ShorthandId::GridColumn => &[L::GridColumnStart, L::GridColumnEnd],
             ShorthandId::GridRow => &[L::GridRowStart, L::GridRowEnd],
             ShorthandId::GridArea => &[L::GridRowStart, L::GridColumnStart, L::GridRowEnd, L::GridColumnEnd, L::GridAreaName],
+            ShorthandId::Columns => &[L::ColumnCount, L::ColumnWidth],
         }
     }
 }
@@ -1644,6 +1650,28 @@ fn parse_underline_offset<'i>(input: &mut Parser<'i>) -> Result<TextUnderlineOff
     Ok(TextUnderlineOffset::Lp(parse_lp_any(input)?))
 }
 
+fn parse_column_count<'i>(input: &mut Parser<'i>) -> Result<u16, PErr> {
+    if try_ident(input, "auto") {
+        return Ok(0);
+    }
+    let n = input.expect_integer()?;
+    if n < 1 {
+        return Err(err(input));
+    }
+    Ok(n.min(100) as u16)
+}
+
+fn parse_column_width<'i>(input: &mut Parser<'i>) -> Result<Option<Length>, PErr> {
+    if try_ident(input, "auto") {
+        return Ok(None);
+    }
+    let l = parse_length(input)?;
+    if l.to_px(&Context { font_size: 16.0, root_font_size: 16.0, viewport_w: 1280.0, viewport_h: 720.0 }) < 0.0 {
+        return Err(err(input));
+    }
+    Ok(Some(l))
+}
+
 fn parse_line_clamp<'i>(input: &mut Parser<'i>) -> Result<u16, PErr> {
     if try_ident(input, "none") {
         return Ok(0);
@@ -2125,6 +2153,29 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             let row = parse_lp_nonneg(input)?;
             let column = input.try_parse(parse_lp_nonneg).unwrap_or_else(|_| row.clone());
             out.extend([P::RowGap(row), P::ColumnGap(column)]);
+            Ok(())
+        }
+        ShorthandId::Columns => {
+            let (mut count, mut width) = (None, None);
+            while !input.is_exhausted() {
+                if count.is_none() {
+                    if let Ok(c) = input.try_parse(parse_column_count) {
+                        count = Some(c);
+                        continue;
+                    }
+                }
+                if width.is_none() {
+                    if let Ok(w) = input.try_parse(parse_column_width) {
+                        width = Some(w);
+                        continue;
+                    }
+                }
+                return Err(err(input));
+            }
+            if count.is_none() && width.is_none() {
+                return Err(err(input));
+            }
+            out.extend([P::ColumnCount(count.unwrap_or(0)), P::ColumnWidth(width.unwrap_or(None))]);
             Ok(())
         }
         ShorthandId::FlexFlow => {

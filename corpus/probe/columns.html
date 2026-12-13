@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><title>columns</title>
+<style>
+body { font: 16px "DejaVu Sans"; margin: 12px; }
+h3 { font-size: 15px; margin: 0 0 6px; color: #333; }
+p { margin: 0 0 10px; line-height: 1.35; }
+.two { column-count: 2; column-gap: 24px; width: 600px; background: #f7f7f7; padding: 8px; }
+.three { column-width: 150px; column-gap: 12px; width: 600px; background: #f0f4f8; padding: 8px; }
+.text { column-count: 3; column-gap: 16px; width: 620px; background: #f8f4f0; padding: 8px; }
+</style></head><body>
+
+<h3>column-count: 2, column-gap: 24px</h3>
+<div class=two>
+<p>Die Schrift ist der Träger des Textes. Ohne sie bleibt jede Seite stumm. Ein Browser muss deshalb Schriften laden, richtig formen und sauber umbrechen.</p>
+<p>Zeilen brechen an Leerzeichen, an Bindestrichen und an weichen Trennstellen. Ein weicher Bindestrich zeigt nur dann einen Strich, wenn die Zeile dort endet.</p>
+<p>Mehrspaltentext verteilt Absätze auf mehrere Spalten. Die Höhe der Spalten soll dabei ungefähr gleich sein.</p>
+<p>Die Spaltenbreite folgt aus der Zahl der Spalten und dem Abstand. Ein Mindestabstand hält die Spalten auseinander.</p>
+</div>
+
+<h3>column-width: 150px (drei Spalten in 600px)</h3>
+<div class=three>
+<p>Kurze Absätze zeigen die Verteilung deutlich. Jeder Absatz bleibt ganz.</p>
+<p>Ein Absatz, der nicht mehr in die Spalte passt, beginnt in der nächsten Spalte.</p>
+<p>Die letzte Spalte darf kürzer sein. Sie nimmt den Rest auf.</p>
+<p>Der Abstand zwischen den Spalten bleibt frei von Text und Rahmen.</p>
+</div>
+
+<h3>column-count: 3 mit Inline-Text</h3>
+<div class=text>
+Zeilen eines langen Absatzes wandern in die nächste Spalte. Der Text bleibt dabei in Lesereihenfolge. Die Spaltenhöhe richtet sich nach der Zahl der Zeilen und der gewünschten Balance. Dieser Absatz steht direkt im Spaltenkasten, ohne eigene Absatz-Elemente.
+</div>
+
+</body></html>

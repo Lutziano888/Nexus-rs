@@ -349,6 +349,27 @@ fn text_decoration_shorthand_sets_line_style_color_and_thickness() {
 }
 
 #[test]
+fn columns_shorthand_sets_count_and_width() {
+    assert_eq!(
+        decls("columns: 2 100px").into_iter().map(|d| d.decl).collect::<Vec<_>>(),
+        [PropertyDeclaration::ColumnCount(2), PropertyDeclaration::ColumnWidth(Some(Length::Px(100.0)))]
+    );
+    assert_eq!(
+        decls("columns: 3").into_iter().map(|d| d.decl).collect::<Vec<_>>(),
+        [PropertyDeclaration::ColumnCount(3), PropertyDeclaration::ColumnWidth(None)]
+    );
+    assert_eq!(
+        decls("columns: 8em").into_iter().map(|d| d.decl).collect::<Vec<_>>(),
+        [PropertyDeclaration::ColumnCount(0), PropertyDeclaration::ColumnWidth(Some(Length::Em(8.0)))]
+    );
+    assert_eq!(
+        decls("columns: auto").into_iter().map(|d| d.decl).collect::<Vec<_>>(),
+        [PropertyDeclaration::ColumnCount(0), PropertyDeclaration::ColumnWidth(None)]
+    );
+    assert!(decls("columns: -5px").is_empty());
+}
+
+#[test]
 fn counter_properties_and_counter_content() {
     assert_eq!(
         only("counter-reset: item 3 section"),

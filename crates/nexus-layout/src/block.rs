@@ -149,6 +149,33 @@ fn block_width(
     (clamp_len(left), clamp_len(right), w)
 }
 
+/// `column-count`/`column-width` of `style` in a content box `w` wide: column count, column width and gap.
+/// `None` when the box has no multi-column layout.
+fn columns_of(style: &ComputedStyle, w: f32) -> Option<(usize, f32, f32)> {
+    let r = &style.reset;
+    let gap = len(r.column_gap, w);
+    let mut n = if r.column_count > 0 {
+        usize::from(r.column_count)
+    } else if let Some(cw) = r.column_width {
+        let cw = len(cw, w);
+        if cw <= 0.0 {
+            return None;
+        }
+        ((w + gap) / (cw + gap)).floor().max(1.0) as usize
+    } else {
+        return None;
+    };
+    n = n.min(16);
+    if n < 2 {
+        return None;
+    }
+    let cw = (w - gap * (n - 1) as f32) / n as f32;
+    if cw <= 0.0 {
+        return None;
+    }
+    Some((n, cw, gap))
+}
+
 impl Layouter<'_> {
     /// Whether box `id` establishes a block formatting context: its margins never collapse
     /// with its children's.
@@ -284,7 +311,11 @@ impl Layouter<'_> {
             Children::Inline(i) => {
                 // Percentages of atomic inlines skip an anonymous block (CSS 2.1 §9.2.1.1).
                 let anonymous = self.tree.get(id).source == Source::Anonymous;
-                let height = self.layout_inline(*i, id, w, if anonymous { cb_h } else { definite });
+                let cb = if anonymous { cb_h } else { definite };
+                let height = match columns_of(&style, w) {
+                    Some((n, cw, gap)) => self.layout_columns_inline(*i, id, cw, gap, n, cb),
+                    None => self.layout_inline(*i, id, w, cb),
+                };
                 let content = !self.tree.inlines[*i as usize].lines.is_empty();
                 Placed { cursor: height, content, ..Placed::default() }
             }
@@ -304,7 +335,14 @@ impl Layouter<'_> {
                 let height = self.layout_flex(id, w, definite);
                 Placed { cursor: height, content: true, ..Placed::default() }
             }
-            Children::Blocks(list) => self.layout_children(list, w, definite, collapse_top),
+            Children::Blocks(list) => {
+                if !is_table && !is_grid && !is_flex && let Some((n, cw, gap)) = columns_of(&style, w) {
+                    let height = self.layout_columns(list, cw, gap, n, definite);
+                    Placed { cursor: height, content: true, ..Placed::default() }
+                } else {
+                    self.layout_children(list, w, definite, collapse_top)
+                }
+            }
         };
         self.tree.get_mut(id).children = children;
         if positioned {
@@ -356,6 +394,78 @@ impl Layouter<'_> {
             at = first;
         }
         s
+    }
+
+    /// Lays out the block children of a multi-column box in `n` columns `cw` wide: about the same height in each
+    /// (a child stays whole). Returns the height of the tallest column.
+    fn layout_columns(&mut self, list: &[BoxId], cw: f32, gap: f32, n: usize, cb_h: Option<f32>) -> f32 {
+        let mut heights = Vec::with_capacity(list.len());
+        let saved = self.origin;
+        for &c in list {
+            if self.tree.get(c).level == Level::OutOfFlow {
+                self.layout_out_of_flow(c, cw);
+                heights.push(0.0);
+                continue;
+            }
+            self.origin = self.at;
+            self.layout_block(c, cw, cb_h);
+            let g = self.tree.get(c).geo;
+            heights.push(g.margin[0] + border_box_height(&g) + g.margin[2]);
+        }
+        self.origin = saved;
+        let total: f32 = heights.iter().sum();
+        let target = (total / n as f32).max(1.0);
+        let (mut col, mut y) = (0usize, 0.0f32);
+        let mut bottom = 0.0f32;
+        for (k, &c) in list.iter().enumerate() {
+            if self.tree.get(c).level == Level::OutOfFlow {
+                let g = &mut self.tree.get_mut(c).geo;
+                g.x = g.margin[3];
+                g.y = y + g.margin[0];
+                continue;
+            }
+            let h = heights[k];
+            if y > 0.0 && y + h > target && col + 1 < n {
+                col += 1;
+                y = 0.0;
+            }
+            let dx = col as f32 * (cw + gap);
+            let g = &mut self.tree.get_mut(c).geo;
+            g.x = g.margin[3] + dx;
+            g.y = y + g.margin[0];
+            y += h;
+            bottom = bottom.max(y);
+        }
+        bottom
+    }
+
+    /// Lays out the inline content of a multi-column box in `n` columns `cw` wide, line by line, and moves the lines
+    /// into their columns. Returns the height of the tallest column.
+    fn layout_columns_inline(&mut self, ifc: u32, container: BoxId, cw: f32, gap: f32, n: usize, cb_h: Option<f32>) -> f32 {
+        self.layout_inline(ifc, container, cw, cb_h);
+        let content = &mut self.tree.inlines[ifc as usize];
+        let total = content.lines.last().map_or(0.0, |l| l.y + l.height);
+        let target = (total / n as f32).max(1.0);
+        let (mut col, mut y) = (0usize, 0.0f32);
+        let mut bottom = 0.0f32;
+        for line in &mut content.lines {
+            let h = line.height;
+            if y > 0.0 && y + h > target && col + 1 < n {
+                col += 1;
+                y = 0.0;
+            }
+            let dx = col as f32 * (cw + gap);
+            let dy = y - line.y;
+            for f in &mut content.frags[line.frags.start as usize..line.frags.end as usize] {
+                f.x = clamp_len(f.x + dx);
+                f.y = clamp_len(f.y + dy);
+            }
+            line.x = clamp_len(line.x + dx);
+            line.y = y;
+            y += h;
+            bottom = bottom.max(y);
+        }
+        bottom
     }
 
     /// Places the block-level children of a box whose content box is `w` wide (positions

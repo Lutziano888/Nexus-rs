@@ -212,6 +212,10 @@ pub struct ResetStyle {
     pub order: i32,
     pub row_gap: LP,
     pub column_gap: LP,
+    /// `column-count`: 0 = `auto`.
+    pub column_count: u16,
+    /// `column-width`; `None` = `auto`.
+    pub column_width: Option<LP>,
     pub width: SizeC,
     /// `width: min-content | max-content | fit-content` as 1 | 2 | 3 (`width` itself is `auto` then); 0 otherwise.
     pub width_intrinsic: u8,
@@ -456,6 +460,8 @@ impl ResetStyle {
             order: 0,
             row_gap: LP::ZERO,
             column_gap: LP::ZERO,
+            column_count: 0,
+            column_width: None,
             width: SizeC::Auto,
             width_intrinsic: 0,
             height: SizeC::Auto,
