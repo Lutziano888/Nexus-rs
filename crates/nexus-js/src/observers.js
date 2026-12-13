@@ -223,6 +223,156 @@
     };
   };
 
+
+  // ---- custom elements (autonomous ones; no shadow-DOM-specific behavior) --------------------------------------------
+  var defs = Object.create(null), names = new Map(), waiting = Object.create(null), upgrading = null;
+  var origCreate = g.document.createElement;
+  function isCustomName(n) { return n.indexOf('-') > 0; }
+  function callback(el, name, args) {
+    var f = el[name];
+    if (typeof f === 'function') { try { f.apply(el, args); } catch (x) { console.log('custom element', name, String(x)); } }
+  }
+  function upgrade(el) {
+    var d = defs[el.localName];
+    if (!d || el.__up) return;
+    el.__up = true;
+    Object.setPrototypeOf(el, d.prototype);
+    upgrading = el;
+    try { new d(); } catch (x) { console.log('custom element constructor', String(x)); }
+    upgrading = null;
+    (d.observedAttributes || []).forEach(function (a) {
+      var v = el.getAttribute(a);
+      if (v !== null) callback(el, 'attributeChangedCallback', [a, null, v]);
+    });
+  }
+  function customIn(root) {
+    var out = [];
+    if (root.nodeType !== 1 && root.nodeType !== 11 && root.nodeType !== 9) return out;
+    if (root.nodeType === 1 && isCustomName(root.localName)) out.push(root);
+    var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (var i = 0; i < all.length; i++) if (isCustomName(all[i].localName)) out.push(all[i]);
+    return out;
+  }
+  function connect(root) {
+    customIn(root).forEach(function (el) {
+      if (!defs[el.localName]) return;
+      upgrade(el);
+      if (el.isConnected && !el.__cn) { el.__cn = true; callback(el, 'connectedCallback', []); }
+    });
+  }
+  function disconnect(root) {
+    customIn(root).forEach(function (el) {
+      if (el.__cn && !el.isConnected) { el.__cn = false; callback(el, 'disconnectedCallback', []); }
+    });
+  }
+  function after(name, f, pre) {
+    var orig = P[name];
+    if (typeof orig !== 'function') return;
+    Object.defineProperty(P, name, { configurable: true, writable: true, enumerable: false, value: function () {
+      var ctx = pre ? pre(this, arguments) : null;
+      var res = orig.apply(this, arguments);
+      if (Object.keys(defs).length) f(this, arguments, res, ctx);
+      return res;
+    } });
+  }
+  after('appendChild', function (p, a) { connect(a[0]); });
+  after('insertBefore', function (p, a) { connect(a[0]); });
+  after('append', function (p) { connect(p); });
+  after('prepend', function (p) { connect(p); });
+  after('insertAdjacentHTML', function (p) { connect(p.parentNode || p); });
+  after('replaceChild', function (p, a, r) { connect(a[0]); if (r) disconnect(r); });
+  after('removeChild', function (p, a) { disconnect(a[0]); });
+  after('remove', function (p) { disconnect(p); });
+  after('setAttribute', function (p, a, r, old) {
+    if (p.__up && (defs[p.localName].observedAttributes || []).indexOf(String(a[0]).toLowerCase()) >= 0 && old !== String(a[1]))
+      callback(p, 'attributeChangedCallback', [String(a[0]).toLowerCase(), old, String(a[1])]);
+  }, function (p, a) { return p.__up ? p.getAttribute(a[0]) : null; });
+  after('removeAttribute', function (p, a, r, old) {
+    if (p.__up && old !== null && (defs[p.localName].observedAttributes || []).indexOf(String(a[0]).toLowerCase()) >= 0)
+      callback(p, 'attributeChangedCallback', [String(a[0]).toLowerCase(), old, null]);
+  }, function (p, a) { return p.__up ? p.getAttribute(a[0]) : null; });
+  var ih = Object.getOwnPropertyDescriptor(P, 'innerHTML');
+  if (ih && ih.set) {
+    Object.defineProperty(P, 'innerHTML', { configurable: true, enumerable: ih.enumerable, get: ih.get, set: function (v) {
+      var had = Object.keys(defs).length ? customIn(this) : [];
+      ih.set.call(this, v);
+      if (Object.keys(defs).length) { had.forEach(function (el) { if (el.__cn && !el.isConnected) { el.__cn = false; callback(el, 'disconnectedCallback', []); } }); connect(this); }
+    } });
+  }
+  g.document.createElement = function (name) {
+    var el = origCreate.apply(this, arguments);
+    var n = String(name).toLowerCase();
+    if (defs[n] && el.localName === n) upgrade(el);
+    return el;
+  };
+  var inst = Object.getOwnPropertyDescriptor(g.HTMLElement, Symbol.hasInstance);
+  g.HTMLElement = function HTMLElement() {
+    if (upgrading) { var e = upgrading; upgrading = null; return e; }
+    var nt = new.target, n = nt && names.get(nt);
+    if (!n) throw new TypeError('Illegal constructor');
+    var el = origCreate.call(g.document, n);
+    el.__up = true;
+    Object.setPrototypeOf(el, nt.prototype);
+    return el;
+  };
+  g.HTMLElement.prototype = P;
+  if (inst) Object.defineProperty(g.HTMLElement, Symbol.hasInstance, inst);
+  g.customElements = {
+    define: function (name, ctor) {
+      name = String(name).toLowerCase();
+      if (!isCustomName(name)) throw new SyntaxError("'" + name + "' is not a valid custom element name");
+      if (defs[name] || names.has(ctor)) throw new Error("this name or constructor is already defined");
+      defs[name] = ctor; names.set(ctor, name);
+      connect(g.document);
+      if (waiting[name]) { waiting[name].forEach(function (r) { r(ctor); }); delete waiting[name]; }
+    },
+    get: function (name) { return defs[String(name).toLowerCase()]; },
+    whenDefined: function (name) {
+      name = String(name).toLowerCase();
+      if (defs[name]) return Promise.resolve(defs[name]);
+      return new Promise(function (r) { (waiting[name] = waiting[name] || []).push(r); });
+    },
+    upgrade: function (root) { connect(root); }
+  };
+
+  // ---- history: the entries of this page, traversal as tasks ---------------------------------------------------
+  var entries = [{ state: null, url: String(g.location && g.location.href || '') }], at = 0;
+  function showEntry() {
+    if (!entries[0].url && g.location) entries[0].url = String(g.location.href);
+    var e = entries[at];
+    h.state = e.state; h.length = entries.length;
+    if (e.url && g.__setLocation) { try { g.__setLocation(e.url); } catch (x) {} }
+  }
+  function resolve(u) {
+    if (!entries[0].url && g.location) entries[0].url = String(g.location.href);
+    if (u === undefined || u === null || u === '') return entries[at].url;
+    try { return new g.URL(String(u), entries[at].url).href; } catch (x) { return entries[at].url; }
+  }
+  function clone(v) { return v === undefined ? null : v; }
+  var h = {
+    length: 1, state: null, scrollRestoration: 'auto',
+    pushState: function (s, t, u) {
+      var url = resolve(u);
+      entries.length = at + 1;
+      entries.push({ state: clone(s), url: url }); at = entries.length - 1; showEntry();
+    },
+    replaceState: function (s, t, u) { entries[at] = { state: clone(s), url: resolve(u) }; showEntry(); },
+    go: function (d) {
+      d = d | 0;
+      if (d === 0) return;
+      setTimeout(function () {
+        var to = at + d;
+        if (to < 0 || to >= entries.length) return;
+        at = to; showEntry();
+        var ev = new g.Event('popstate'); ev.state = h.state;
+        g.dispatchEvent(ev);
+      }, 0);
+    },
+    back: function () { h.go(-1); }, forward: function () { h.go(1); }
+  };
+  g.history = h;
+  g.PopStateEvent = g.PopStateEvent || g.Event;
+
   // The host calls this after each layout; scroll and resize events call it too.
   function check() {
     try { lists.slice().forEach(function (m) { m.__check(); }); } catch (x) { console.log('mq', String(x)); }

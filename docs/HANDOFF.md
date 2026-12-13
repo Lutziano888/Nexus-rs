@@ -87,3 +87,10 @@ und dann **F9** im Fenster führt den Ausdruck auf der Seite aus.
   Mikrotask-Auslieferung). **Nicht erfasst:** `innerHTML`, `textContent`, `classList`, `style`, `characterData`.
 - `ResizeObserver`/`IntersectionObserver` aus den Layout-Boxen; Pruefung bei `set_layout` (ruft `__layoutChanged`), scroll, resize.
 - `getBoundingClientRect` liefert jetzt Viewport-Koordinaten (minus `scrollY`). Offen: Transform-Matrizen, `root`/`rootMargin` in %.
+
+## M16.2 history + customElements (`observers.js`)
+- `history`: eigene Eintragsliste der Seite (`pushState`/`replaceState` setzen `location`, `back/forward/go` laufen als Task und feuern `popstate`
+  mit `state`). Die Adressleiste folgt `pushState` noch nicht, echte Navigation (andere Seite) bleibt Sache der Session.
+- `customElements.define/get/whenDefined/upgrade`: autonome Elemente, `new Ctor()`, `connectedCallback`, `disconnectedCallback`,
+  `attributeChangedCallback` (`observedAttributes`); Upgrade bei `define`, `createElement`, `appendChild`/`insertBefore`/`append`/`prepend`/
+  `innerHTML`/`insertAdjacentHTML`. Offen: `extends`-Elemente (customized built-ins), Shadow-DOM-Verhalten, `adoptedCallback`, Upgrade bei `outerHTML`/`cloneNode`.
