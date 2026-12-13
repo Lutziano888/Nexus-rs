@@ -393,6 +393,14 @@ fn columns_split_block_children() {
 }
 
 #[test]
+fn columns_split_a_paragraph_between_lines() {
+    let l = lay("<div id=a style=\"width:100px;column-count:2;column-gap:0\"><div id=p>aaa bbb ccc ddd</div></div>");
+    let lines: Vec<_> = line_boxes(&l, "p").iter().map(|l| (l.x, l.y)).collect();
+    assert_eq!(lines, [(0.0, 0.0), (0.0, 10.0), (50.0, 0.0), (50.0, 10.0)]);
+    assert_eq!(rect(&l, "a").3, 20.0);
+}
+
+#[test]
 fn columns_split_inline_lines() {
     let l = lay("<div id=a style=\"width:100px;column-count:2;column-gap:0\">aaa bbb ccc</div>");
     let lines: Vec<_> = line_boxes(&l, "a").iter().map(|l| (l.x, l.y)).collect();

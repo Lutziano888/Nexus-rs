@@ -621,7 +621,8 @@ Grenzen (M14, Stand jetzt): Schriften laden beim Seitenaufbau, nicht nebenher; e
 `tab-size` nur als Zahl, nicht als Länge; `word-break: keep-all` wirkt wie `normal` bei lateinischer Schrift;
 verschachtelte Zitate nehmen immer das erste Zeichenpaar; `text-wrap: pretty` wirkt wie `wrap`; `hyphens: auto` hat
 kein Wörterbuch, und der Bindestrich nutzt die Schrift des Blocks statt die am Bruchpunkt; `columns` kennt kein
-`column-rule`, `column-span` oder `column-fill`, ein Blockkind bleibt ganz (kein Umbruch in einem Kind), und
-schwebende Boxen in Inline-Spalten bleiben in Spalte eins; `counters()` und `reversed()` fehlen, und Kinder, die
-denselben Zähler erhöhen, teilen ihn (kein eigener Bereich je Element); `font-variant: small-caps` wirkt nur, wenn die
-Schrift `smcp` hat (keine Ersatz-Kapitälchen), und `font-variant-east-asian`/`-position` werden nicht gelesen.
+`column-rule`, `column-span` oder `column-fill`; ein Absatz wird zwischen seinen Zeilen getrennt, ein Kind mit
+Rahmen, Hintergrund, Innenabstand, fester Höhe oder atomarem Inhalt bleibt ganz, und schwebende Boxen in
+Inline-Spalten bleiben in Spalte eins; `counters()` und `reversed()` fehlen, und Kinder, die denselben Zähler
+erhöhen, teilen ihn (kein eigener Bereich je Element); `font-variant: small-caps` wirkt nur, wenn die Schrift `smcp`
+hat (keine Ersatz-Kapitälchen), und `font-variant-east-asian`/`-position` werden nicht gelesen.

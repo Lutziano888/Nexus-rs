@@ -1,13 +1,13 @@
 //! Block layout: widths and heights of block-level boxes (CSS 2.1 §10.3.3, §10.6.3) and
 //! margin collapsing (§8.3.1).
 
-use nexus_css::{BoxSizing, Clear, ComputedStyle, Display, MaxSizeC, Overflow, Position, SizeC, TableLayout, LP};
+use nexus_css::{BoxSizing, Clear, ComputedStyle, Display, MaxSizeC, Overflow, Position, Rgba, SizeC, TableLayout, LP};
 
 use crate::atomic::fixed_margins;
 use crate::float::Exclusions;
 use crate::layout::Layouter;
 use crate::text::clamp_len;
-use crate::tree::{BoxId, BoxKind, Children, Geometry, Level, Source};
+use crate::tree::{BoxId, BoxKind, Children, Geometry, ItemKind, Level, Source};
 
 /// How a box sizes an `auto` width (CSS 2.1 §10.3.3, §10.3.7).
 #[derive(Clone, Copy, Debug)]
@@ -396,8 +396,8 @@ impl Layouter<'_> {
         s
     }
 
-    /// Lays out the block children of a multi-column box in `n` columns `cw` wide: about the same height in each
-    /// (a child stays whole). Returns the height of the tallest column.
+    /// Lays out the block children of a multi-column box in `n` columns `cw` wide: about the same height in each.
+    /// A plain paragraph is split between its lines. Returns the height of the tallest column.
     fn layout_columns(&mut self, list: &[BoxId], cw: f32, gap: f32, n: usize, cb_h: Option<f32>) -> f32 {
         let mut heights = Vec::with_capacity(list.len());
         let saved = self.origin;
@@ -424,11 +424,53 @@ impl Layouter<'_> {
                 g.y = y + g.margin[0];
                 continue;
             }
-            let h = heights[k];
-            if y > 0.0 && y + h > target && col + 1 < n {
+            let split = self.split_inline(c);
+            let need = match split {
+                Some((ifc, top, _)) => top + self.tree.inlines[ifc as usize].lines.first().map_or(0.0, |l| l.height),
+                None => heights[k],
+            };
+            if y > 0.0 && y + need > target && col + 1 < n {
                 col += 1;
                 y = 0.0;
             }
+            if let Some((ifc, top, bottom_pad)) = split {
+                let g = self.tree.get(c).geo;
+                let (m, bx0) = (g.margin, g.margin[3] + col as f32 * (cw + gap));
+                let by = y + m[0];
+                {
+                    let g = &mut self.tree.get_mut(c).geo;
+                    g.x = bx0;
+                    g.y = by;
+                }
+                let origin_y = by + top;
+                let start_col = col;
+                let mut line_top = origin_y;
+                let mut placed_here = false;
+                let content = &mut self.tree.inlines[ifc as usize];
+                for line in &mut content.lines {
+                    let lh = line.height;
+                    if placed_here && line_top + lh > target && col + 1 < n {
+                        col += 1;
+                        line_top = top;
+                    }
+                    let dx = (col - start_col) as f32 * (cw + gap);
+                    let dy = (line_top - origin_y) - line.y;
+                    for f in &mut content.frags[line.frags.start as usize..line.frags.end as usize] {
+                        f.x = clamp_len(f.x + dx);
+                        f.y = clamp_len(f.y + dy);
+                    }
+                    line.x = clamp_len(line.x + dx);
+                    line.y = clamp_len(line.y + dy);
+                    line_top += lh;
+                    placed_here = true;
+                    y = line_top;
+                    bottom = bottom.max(y);
+                }
+                y = y + bottom_pad + m[2];
+                bottom = bottom.max(y);
+                continue;
+            }
+            let h = heights[k];
             let dx = col as f32 * (cw + gap);
             let g = &mut self.tree.get_mut(c).geo;
             g.x = g.margin[3] + dx;
@@ -437,6 +479,37 @@ impl Layouter<'_> {
             bottom = bottom.max(y);
         }
         bottom
+    }
+
+    /// The inline content of `c` if the box may be split between its lines in columns: a plain block without
+    /// background, border, padding, marker or clipping whose lines hold no atomic box. Returns the content,
+    /// its top edge and its bottom edge inside the box.
+    fn split_inline(&self, c: BoxId) -> Option<(u32, f32, f32)> {
+        let b = self.tree.get(c);
+        let g = b.geo;
+        let r = &b.style.reset;
+        if r.height != SizeC::Auto
+            || r.line_clamp > 0
+            || b.marker.is_some()
+            || r.background_color != Rgba::TRANSPARENT
+            || !r.background_image.is_empty()
+            || !r.box_shadow.is_empty()
+            || g.border != [0.0; 4]
+            || g.padding != [0.0; 4]
+            || r.overflow_x != Overflow::Visible
+            || r.overflow_y != Overflow::Visible
+        {
+            return None;
+        }
+        let Children::Inline(i) = b.children else { return None };
+        let content = &self.tree.inlines[i as usize];
+        if content.lines.len() < 2 {
+            return None;
+        }
+        if content.items.iter().any(|item| matches!(item.kind, ItemKind::Atomic(_) | ItemKind::Float(_) | ItemKind::OutOfFlow(_))) {
+            return None;
+        }
+        Some((i, g.border[0] + g.padding[0], g.border[2] + g.padding[2]))
     }
 
     /// Lays out the inline content of a multi-column box in `n` columns `cw` wide, line by line, and moves the lines
