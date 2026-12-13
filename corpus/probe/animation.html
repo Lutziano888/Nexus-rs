@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>animation</title>
+<style>
+body { font: 16px sans-serif; margin: 20px; }
+.row { display: flex; gap: 40px; align-items: center; margin-bottom: 30px; }
+.spin { width: 40px; height: 40px; border: 6px solid #ddd; border-top-color: #36c; border-radius: 50%;
+        animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg) } }
+.pulse { width: 60px; height: 60px; background: #36c; border-radius: 8px; animation: pulse 1.5s ease-in-out infinite; }
+@keyframes pulse { 0% { opacity: 1; transform: scale(1) } 50% { opacity: .3; transform: scale(.7) } 100% { opacity: 1; transform: scale(1) } }
+.slide { width: 60px; height: 40px; background: #c33; animation: slide 2s ease-in-out infinite alternate; }
+@keyframes slide { from { transform: translateX(0) } to { transform: translateX(300px) } }
+.fade { padding: 10px 20px; background: #3a3; color: #fff; animation: fade 2s ease-out both; }
+@keyframes fade { from { opacity: 0; transform: translateY(-20px) } to { opacity: 1; transform: translateY(0) } }
+.color { width: 120px; height: 40px; animation: color 3s linear infinite; }
+@keyframes color { 0% { background-color: #c33 } 33% { background-color: #3a3 } 66% { background-color: #36c } 100% { background-color: #c33 } }
+.grow { height: 20px; background: #888; animation: grow 2s steps(8) infinite alternate; }
+@keyframes grow { from { width: 20px } to { width: 320px } }
+</style>
+<div class="row"><div class="spin"></div><span>Ladeanzeige (dreht sich)</span></div>
+<div class="row"><div class="pulse"></div><span>pulsiert</span></div>
+<div class="row" style="height: 50px"><div class="slide"></div></div>
+<div class="row"><div class="fade">blendet beim Laden ein und bleibt</div></div>
+<div class="row"><div class="color"></div><span>Farbwechsel</span></div>
+<div class="row"><div class="grow"></div><span>wächst in 8 Stufen</span></div>

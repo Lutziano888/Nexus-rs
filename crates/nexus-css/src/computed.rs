@@ -822,6 +822,8 @@ pub enum TransformOpC {
     Translate([LP; 2]),
     /// The matrix (a, b, c, d, e, f) of `matrix()`.
     Matrix([F32; 6]),
+    /// A turn by this many degrees.
+    Rotate(F32),
 }
 
 /// The matrix (a, b, c, d, e, f) that maps a point of the page to where `ops` put it, for the border box
@@ -848,6 +850,10 @@ pub fn transform_matrix(ops: &[TransformOpC], origin: [LP; 2], bx: (f32, f32, f3
                 [1.0, 0.0, 0.0, 1.0, tx.px.0 + tx.pct.0 / 100.0 * w, ty.px.0 + ty.pct.0 / 100.0 * h]
             }
             TransformOpC::Matrix(a) => a.map(|f| f.0),
+            TransformOpC::Rotate(deg) => {
+                let (s, c) = deg.0.to_radians().sin_cos();
+                [c, s, -s, c, 0.0, 0.0]
+            }
         };
         m = mul(m, o);
     }

@@ -5,10 +5,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use nexus_css::{ComputedStyle, Rgba, SizeC, StyleMap, Timing, TransformOpC, F32, LP};
+use nexus_css::{apply_declarations, AnimationC, ComputedStyle, Device, LonghandId, PropertyDeclaration, Rgba, SizeC, StyleMap, Stylesheet, Timing, TransformOpC, F32, LP};
 use nexus_dom::NodeId;
 
 use crate::Update;
+
+/// Rounding of the clock in seconds: a transition at its exact end counts as ended.
+const EPS: f64 = 1e-9;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Prop {
@@ -31,6 +34,17 @@ impl Prop {
             Prop::Width => "width",
             Prop::Height => "height",
             Prop::Transform => "transform",
+        }
+    }
+
+    fn longhand(self) -> LonghandId {
+        match self {
+            Prop::Opacity => LonghandId::Opacity,
+            Prop::Color => LonghandId::Color,
+            Prop::Background => LonghandId::BackgroundColor,
+            Prop::Width => LonghandId::Width,
+            Prop::Height => LonghandId::Height,
+            Prop::Transform => LonghandId::Transform,
         }
     }
 
@@ -117,7 +131,7 @@ impl Run {
     }
 
     fn done(&self, now: f64) -> bool {
-        now - self.start - self.delay >= self.dur
+        now - self.start - self.delay >= self.dur - EPS
     }
 
     fn value(&self, now: f64) -> Val {
@@ -126,29 +140,93 @@ impl Run {
     }
 }
 
+/// The values one property takes at the offsets of a `@keyframes` rule, by offset.
+struct Track {
+    prop: Prop,
+    frames: Vec<(f32, Val)>,
+}
+
+/// One running `animation` of an element.
+struct Anim {
+    node: NodeId,
+    def: AnimationC,
+    tracks: Vec<Track>,
+    /// Seconds since the epoch; `None` until the first frame (an animation of the page as loaded starts then).
+    start: Option<f64>,
+    /// The end was reached and its last frame handled.
+    over: bool,
+}
+
+impl Anim {
+    /// The (iteration progress 0 ..= 1 along the direction, whether it is still going) at `t` seconds; `None`
+    /// while it has no effect (before the delay without `backwards`, after the end without `forwards`).
+    fn progress(&self, t: f64) -> Option<(f32, bool)> {
+        let d = &self.def;
+        let el = t - self.start.unwrap_or(t) - d.delay as f64;
+        let dur = d.duration as f64;
+        let total = dur * d.iterations as f64;
+        let forward = |iter: f64| !(d.reverse ^ (d.alternate && (iter as i64) % 2 == 1));
+        let at = |iter: f64, frac: f64| (if forward(iter) { frac } else { 1.0 - frac }) as f32;
+        if el < 0.0 {
+            return d.fill_backwards.then(|| (at(0.0, 0.0), true));
+        }
+        if dur <= 0.0 || el >= total - EPS {
+            // The end: the last iteration at its last moment.
+            let iters = d.iterations as f64;
+            let last = (iters.ceil() - 1.0).max(0.0);
+            let frac = if iters.fract() == 0.0 { 1.0 } else { iters.fract() };
+            return d.fill_forwards.then(|| (at(last, frac), false));
+        }
+        let iter = (el / dur).floor();
+        Some((at(iter, el / dur - iter), true))
+    }
+
+    fn over(&self, t: f64) -> bool {
+        let d = &self.def;
+        let Some(start) = self.start else { return false };
+        d.iterations.is_finite() && (d.duration <= 0.0 || t - start - d.delay as f64 >= (d.duration * d.iterations) as f64 - EPS)
+    }
+
+    fn value(&self, track: &Track, p: f32) -> Val {
+        let f = &track.frames;
+        if f.is_empty() {
+            return Val::Num(0.0);
+        }
+        let i = f.iter().rposition(|k| k.0 <= p).unwrap_or(0);
+        let Some(next) = f.get(i + 1) else { return f[i].1.clone() };
+        let span = next.0 - f[i].0;
+        if span <= 0.0 {
+            return next.1.clone();
+        }
+        lerp(&f[i].1, &next.1, self.def.timing.at((p - f[i].0) / span))
+    }
+}
+
 pub(crate) struct Animator {
     epoch: Instant,
     prev: Vec<Option<Snap>>,
     active: Vec<Run>,
+    anims: Vec<Anim>,
 }
 
 impl Animator {
     pub(crate) fn new() -> Animator {
-        Animator { epoch: Instant::now(), prev: Vec::new(), active: Vec::new() }
+        Animator { epoch: Instant::now(), prev: Vec::new(), active: Vec::new(), anims: Vec::new() }
     }
 
     fn secs(&self, now: Instant) -> f64 {
         now.saturating_duration_since(self.epoch).as_secs_f64()
     }
 
+    /// A transition or an animation is going (one that only holds its last frame is not).
     pub(crate) fn animating(&self) -> bool {
-        !self.active.is_empty()
+        !self.active.is_empty() || self.anims.iter().any(|a| !a.over)
     }
 
     /// Takes the values of the freshly computed `styles` as what the elements show now. With `start`, an element
     /// whose value changed and that has a `transition` for it begins one; running transitions are written into
     /// `styles` either way.
-    pub(crate) fn update(&mut self, styles: &mut StyleMap, now: Instant, start: bool) {
+    pub(crate) fn update(&mut self, styles: &mut StyleMap, now: Instant, start: bool, sheets: &[Stylesheet], device: &Device) {
         let t = self.secs(now);
         // What is shown now, before the new target replaces it: where a new transition starts from.
         let shown: Vec<(NodeId, Prop, Val)> = self.active.iter().map(|r| (r.node, r.prop, r.value(t))).collect();
@@ -196,26 +274,67 @@ impl Animator {
                 get(st, r.prop) == r.to || self.prev.get(r.node.index()).and_then(Option::as_ref).is_some_and(|s| s.vals[k] == r.to)
             })
         });
+        self.sync_animations(styles, sheets, device, if start { Some(t) } else { None });
         self.write(styles, t);
     }
 
-    fn write(&self, styles: &mut StyleMap, t: f64) {
+    /// Starts the animations the styles name and ends those they no longer name.
+    fn sync_animations(&mut self, styles: &StyleMap, sheets: &[Stylesheet], device: &Device, start: Option<f64>) {
+        let mut kept = vec![false; self.anims.len()];
+        for i in 0..styles.len() {
+            let node = NodeId::from_index(i);
+            let Some(st) = styles.get(node) else { continue };
+            for def in st.reset.animations() {
+                if let Some(k) = self.anims.iter().position(|a| a.node == node && a.def.name == def.name) {
+                    kept[k] = true;
+                    self.anims[k].def = def;
+                    continue;
+                }
+                let Some(kf) = sheets.iter().rev().find_map(|s| s.keyframes(&def.name)) else { continue };
+                let tracks = tracks_of(kf, st, device);
+                if tracks.is_empty() {
+                    continue;
+                }
+                self.anims.push(Anim { node, def, tracks, start, over: false });
+                kept.push(true);
+            }
+        }
+        let mut k = 0;
+        self.anims.retain(|_| {
+            k += 1;
+            kept[k - 1]
+        });
+    }
+
+    fn write(&mut self, styles: &mut StyleMap, t: f64) {
         for r in &self.active {
             if let Some(st) = styles.get_mut(r.node) {
                 set(st, r.prop, &r.value(t));
             }
         }
+        for a in &mut self.anims {
+            let Some((p, going)) = a.progress(t) else { continue };
+            a.over = !going;
+            let Some(st) = styles.get_mut(a.node) else { continue };
+            for tr in &a.tracks {
+                set(st, tr.prop, &a.value(tr, p));
+            }
+        }
     }
 
-    /// Moves the running transitions to `now`; what the page has to do for them.
+    /// Moves the running transitions and animations to `now`; what the page has to do for them.
     pub(crate) fn tick(&mut self, styles: &mut StyleMap, now: Instant) -> (Update, Vec<NodeId>) {
-        if self.active.is_empty() {
+        if self.active.is_empty() && self.anims.is_empty() {
             return (Update::None, Vec::new());
         }
         let t = self.secs(now);
-        let mut update = Update::Repaint;
-        let mut nodes: Vec<NodeId> = self.active.iter().map(|r| r.node).collect();
+        let mut update = Update::None;
+        let mut nodes: Vec<NodeId> = self.active.iter().map(|r| r.node).chain(self.anims.iter().map(|a| a.node)).collect();
+        nodes.sort_by_key(|n| n.index());
         nodes.dedup();
+        if !self.active.is_empty() {
+            update = Update::Repaint;
+        }
         if self.active.iter().any(|r| r.prop.lays_out()) {
             update = Update::Relayout;
         }
@@ -232,9 +351,69 @@ impl Animator {
             }
             update = Update::Relayout;
         }
+        // Animations: the values they give; an animation that has ended without `forwards` hands back the
+        // cascade's values.
+        for a in &mut self.anims {
+            let was_over = a.over;
+            a.start.get_or_insert(t);
+            if !was_over || a.over(t) != was_over {
+                update = update.max(if a.tracks.iter().any(|tr| tr.prop.lays_out()) { Update::Relayout } else { Update::Repaint });
+            }
+        }
         self.write(styles, t);
+        let prev = &self.prev;
+        for a in &mut self.anims {
+            if a.def.fill_forwards || !a.over(t) {
+                continue;
+            }
+            if let Some(st) = styles.get_mut(a.node) {
+                let base = prev.get(a.node.index()).and_then(Option::as_ref);
+                for tr in &a.tracks {
+                    let k = Prop::ALL.iter().position(|&p| p == tr.prop).unwrap_or(0);
+                    if let Some(b) = base {
+                        set(st, tr.prop, &b.vals[k]);
+                        if tr.prop == Prop::Transform {
+                            restore_translate(st, &b.vals[k]);
+                        }
+                    }
+                }
+            }
+            update = Update::Relayout;
+        }
+        // Finished ones are dropped unless they hold their last frame (which `animating` does not count).
+        self.anims.retain(|a| a.def.fill_forwards || !a.over(t));
         (update, nodes)
     }
+}
+
+/// The tracks of a `@keyframes` rule for an element with style `base`: per animatable property the values at the
+/// offsets that set it, with the element's own value standing in for a missing 0% or 100% frame.
+fn tracks_of(kf: &nexus_css::Keyframes, base: &ComputedStyle, device: &Device) -> Vec<Track> {
+    let mut out = Vec::new();
+    for prop in Prop::ALL {
+        let id = prop.longhand();
+        let mut frames: Vec<(f32, Val)> = Vec::new();
+        for (offset, block) in &kf.frames {
+            let decls: Vec<&PropertyDeclaration> =
+                block.decls.iter().filter(|d| !d.important).map(|d| &d.decl).collect();
+            if !decls.iter().any(|d| d.id() == Some(id)) {
+                continue;
+            }
+            let st = apply_declarations(base, &decls, device);
+            frames.push((*offset, get(&st, prop)));
+        }
+        if frames.is_empty() {
+            continue;
+        }
+        if frames[0].0 > 0.0 {
+            frames.insert(0, (0.0, get(base, prop)));
+        }
+        if frames[frames.len() - 1].0 < 1.0 {
+            frames.push((1.0, get(base, prop)));
+        }
+        out.push(Track { prop, frames });
+    }
+    out
 }
 
 /// A transform that is only translations goes back to the layout's `translate`.
@@ -285,6 +464,7 @@ fn identity_like(op: &TransformOpC) -> TransformOpC {
     match op {
         TransformOpC::Translate(_) => TransformOpC::Translate([LP::ZERO; 2]),
         TransformOpC::Matrix(_) => TransformOpC::Matrix(IDENTITY.map(F32)),
+        TransformOpC::Rotate(_) => TransformOpC::Rotate(F32(0.0)),
     }
 }
 
@@ -302,6 +482,19 @@ fn lerp_transform(a: &[TransformOpC], b: &[TransformOpC], t: f32) -> Option<Arc<
         out.push(match (x, y) {
             (TransformOpC::Translate([ax, ay]), TransformOpC::Translate([bx, by])) => {
                 TransformOpC::Translate([lerp_lp(ax, bx, t), lerp_lp(ay, by, t)])
+            }
+            (TransformOpC::Rotate(p), TransformOpC::Rotate(q)) => TransformOpC::Rotate(F32(lerp_f(p.0, q.0, t))),
+            // A turn next to another kind of matrix: through the matrices.
+            (TransformOpC::Rotate(_), TransformOpC::Matrix(_)) | (TransformOpC::Matrix(_), TransformOpC::Rotate(_)) => {
+                let m = |o: TransformOpC| match o {
+                    TransformOpC::Matrix(a) => a.map(|f| f.0),
+                    TransformOpC::Rotate(d) => {
+                        let (s, c) = d.0.to_radians().sin_cos();
+                        [c, s, -s, c, 0.0, 0.0]
+                    }
+                    TransformOpC::Translate(_) => IDENTITY,
+                };
+                TransformOpC::Matrix(lerp_matrix(m(x), m(y), t).map(F32))
             }
             (TransformOpC::Matrix(p), TransformOpC::Matrix(q)) => {
                 TransformOpC::Matrix(lerp_matrix(p.map(|f| f.0), q.map(|f| f.0), t).map(F32))

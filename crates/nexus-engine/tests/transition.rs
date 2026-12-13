@@ -105,11 +105,8 @@ fn rotation_goes_through_the_angles_in_between() {
     toggle(&mut p, "b", t0);
     p.tick_animations(at(t0, 500));
     let st = p.styles.get(node(&p, "b")).unwrap();
-    let TransformOpC::Matrix(m) = st.reset.transform[0] else { panic!("{:?}", st.reset.transform) };
-    let (c, s) = (45f32.to_radians().cos(), 45f32.to_radians().sin());
-    for (got, want) in [(m[0], c), (m[1], s), (m[2], -s), (m[3], c)] {
-        assert!((got.0 - want).abs() < 1e-3, "{m:?}");
-    }
+    let TransformOpC::Rotate(a) = st.reset.transform[0] else { panic!("{:?}", st.reset.transform) };
+    assert!((a.0 - 45.0).abs() < 1e-3, "{a:?}");
     assert!(st.reset.transformed);
     let _ = F32(0.0);
 }

@@ -240,7 +240,7 @@ impl Page {
         let mut styles = styles_for(&doc, &stylesheets, device, None);
         let mut anim = anim::Animator::new();
         // What the page starts with: no transition leads to it.
-        anim.update(&mut styles, Instant::now(), false);
+        anim.update(&mut styles, Instant::now(), false, &stylesheets, device);
         let style_ms = ms_since(t);
         let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
 
@@ -372,7 +372,7 @@ impl Page {
     fn restyle_with(&mut self, now: Instant, transitions: bool) {
         let t = Instant::now();
         self.styles = styles_for(&self.doc, &self.stylesheets, &self.device, self.focus);
-        self.anim.update(&mut self.styles, now, transitions);
+        self.anim.update(&mut self.styles, now, transitions, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
     }
@@ -586,7 +586,7 @@ impl Page {
         self.device = *device;
         let t = Instant::now();
         self.styles = styles_for(&self.doc, &self.stylesheets, device, self.focus);
-        self.anim.update(&mut self.styles, Instant::now(), false);
+        self.anim.update(&mut self.styles, Instant::now(), false, &self.stylesheets, device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, device, &self.styles);
         self.layout(fonts);

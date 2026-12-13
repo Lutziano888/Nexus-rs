@@ -1443,6 +1443,7 @@ fn set_value(
                     .map(|op| match op {
                         TransformOp::Translate([tx, ty]) => TransformOpC::Translate([lp(tx), lp(ty)]),
                         TransformOp::Matrix(m) => TransformOpC::Matrix(m.map(|f| F32(saturate(f)))),
+                        TransformOp::Rotate(a) => TransformOpC::Rotate(F32(saturate(*a))),
                     })
                     .collect();
             }
@@ -1466,6 +1467,24 @@ fn set_value(
 }
 
 /// Infinity becomes the largest finite value of its sign, NaN becomes 0 (a sum of huge lengths must not vanish).
+/// The style an element with style `base` has when `decls` (the declarations of a keyframe) are applied to it:
+/// for reading the values a keyframe gives. Relative units refer to the element's font size.
+pub fn apply_declarations(base: &ComputedStyle, decls: &[&PropertyDeclaration], device: &Device) -> ComputedStyle {
+    let mut st = base.clone();
+    let ctx = Context { font_size: base.inherited.font_size.0, root_font_size: 16.0, viewport_w: device.width, viewport_h: device.height };
+    let parent = (*base.inherited).clone();
+    let (inh, reset) = (Arc::make_mut(&mut st.inherited), Arc::make_mut(&mut st.reset));
+    let mut raw = None;
+    for d in decls {
+        match d {
+            PropertyDeclaration::Color(c) => inh.color = c.resolve(parent.color),
+            PropertyDeclaration::CssWide(..) | PropertyDeclaration::Unparsed(..) | PropertyDeclaration::Custom(..) => {}
+            d => set_value(d, &ctx, &parent, inh, reset, &mut raw),
+        }
+    }
+    st
+}
+
 fn saturate(v: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(f32::MIN, f32::MAX) }
 }

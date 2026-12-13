@@ -1401,6 +1401,8 @@ fn parse_z_index<'i>(input: &mut Parser<'i>) -> Result<ZIndex, PErr> {
 pub enum TransformOp {
     Translate([LengthPercentage; 2]),
     Matrix([f32; 6]),
+    /// A turn in degrees; kept as an angle so that full turns animate.
+    Rotate(f32),
 }
 
 fn parse_transform_angle<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
@@ -1417,11 +1419,6 @@ fn parse_transform_angle<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
         _ => return Err(err(input)),
     };
     if deg.is_finite() { Ok(deg) } else { Err(err(input)) }
-}
-
-fn rotation(deg: f32) -> [f32; 6] {
-    let (s, c) = deg.to_radians().sin_cos();
-    [c, s, -s, c, 0.0, 0.0]
 }
 
 const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -1482,7 +1479,7 @@ fn parse_transform<'i>(input: &mut Parser<'i>) -> Result<Vec<TransformOp>, PErr>
                     num(i)?;
                     TransformOp::Matrix([x, 0.0, 0.0, y, 0.0, 0.0])
                 }
-                "rotate" | "rotatez" => TransformOp::Matrix(rotation(parse_transform_angle(i)?)),
+                "rotate" | "rotatez" => TransformOp::Rotate(parse_transform_angle(i)?),
                 "rotatex" | "rotatey" => {
                     parse_transform_angle(i)?;
                     TransformOp::Matrix(IDENTITY)
@@ -1492,7 +1489,7 @@ fn parse_transform<'i>(input: &mut Parser<'i>) -> Result<Vec<TransformOp>, PErr>
                     comma(i)?;
                     let a = parse_transform_angle(i)?;
                     // Only a turn about the z axis shows in 2D.
-                    TransformOp::Matrix(if x == 0.0 && y == 0.0 && z != 0.0 { rotation(a * z.signum()) } else { IDENTITY })
+                    if x == 0.0 && y == 0.0 && z != 0.0 { TransformOp::Rotate(a * z.signum()) } else { TransformOp::Matrix(IDENTITY) }
                 }
                 "skew" => {
                     let ax = parse_transform_angle(i)?;
