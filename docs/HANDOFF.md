@@ -73,3 +73,10 @@ und dann **F9** im Fenster führt den Ausdruck auf der Seite aus.
   `P::…` und `L::…`) → `nexus-paint` (Item in `list.rs`, `build.rs`, `raster.rs`) → Tests (`crates/*/tests`).
 - Neue Anzeigelisten-Elemente (`Item::…`) brauchen Arme in `list.rs` (Normalisierung + Dump) und `build.rs::content_extent`.
 - Bilder in `fixed`/`sticky`-Boxen liegen in `display.overlays` (nicht in `display.items`).
+
+## M17 Hover/Active + Teil-Restyle
+- `:hover`/`:active` greifen (Element unter der Maus + Vorfahren). `Page::set_hover/set_active` → `Update`:
+  nur betroffene Elemente werden neu berechnet (`state_changed_nodes` + `recompute_styles`, Zaehler-Seiten: voller Restyle);
+  nur Farb-/Opacity-/Transform-Unterschiede → `Repaint` (Boxen gepatcht, `copy_paint`), sonst `Relayout`. Transitions starten.
+- Fenster: `track_hover` (Mausbewegung, Scroll, CursorLeft), `track_active` (Maustaste). Probe `corpus/probe/hover.html`.
+- Offen: `::before/::after` mit `:hover` werden bei `Repaint` nicht in die Boxen uebernommen; RuleIndex wird pro Wechsel neu gebaut (messen).

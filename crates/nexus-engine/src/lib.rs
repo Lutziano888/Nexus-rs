@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use nexus_css::{
-    compute_styles_with, parse_media_query_list, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
+    compute_styles_in, parse_media_query_list, recompute_styles, state_changed_nodes, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
     Rgba, StyleMap, Stylesheet,
 };
 use nexus_dom::{parse_html_bytes, Document};
@@ -188,6 +188,9 @@ pub struct Page {
     pub scripts: Vec<String>,
     /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`); set by the window on a click.
     pub focus: Option<NodeId>,
+    /// The element under the mouse (`:hover`) and the one being pressed (`:active`); see [`Page::set_hover`].
+    hover: Option<NodeId>,
+    active: Option<NodeId>,
     /// The focused text control with the caret and the selection's anchor; set by the window.
     pub caret: Option<Caret>,
     /// Where the caret goes in the picture, from the last layout: its rect and color.
@@ -237,7 +240,7 @@ impl Page {
         let fonts_ms = ms_since(t);
 
         let t = Instant::now();
-        let mut styles = styles_for(&doc, &stylesheets, device, None);
+        let mut styles = styles_for(&doc, &stylesheets, device, Interaction::default());
         let mut anim = anim::Animator::new();
         // What the page starts with: no transition leads to it.
         anim.update(&mut styles, Instant::now(), false, &stylesheets, device);
@@ -259,6 +262,8 @@ impl Page {
             images,
             scripts,
             focus: None,
+            hover: None,
+            active: None,
             caret: None,
             caret_paint: None,
             selection_paint: None,
@@ -371,7 +376,7 @@ impl Page {
 
     fn restyle_with(&mut self, now: Instant, transitions: bool) {
         let t = Instant::now();
-        self.styles = styles_for(&self.doc, &self.stylesheets, &self.device, self.focus);
+        self.styles = styles_for(&self.doc, &self.stylesheets, &self.device, self.interaction());
         self.anim.update(&mut self.styles, now, transitions, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
@@ -395,15 +400,7 @@ impl Page {
     /// Copies the animated values of the styles of `nodes` into their boxes (no layout depends on them).
     fn patch_boxes(&mut self, nodes: &[NodeId]) {
         let Some(tree) = self.boxes.as_mut() else { return };
-        let patch = |dst: &mut nexus_css::ComputedStyle, src: &nexus_css::ComputedStyle| {
-            let r = Arc::make_mut(&mut dst.reset);
-            r.opacity = src.reset.opacity;
-            r.background_color = src.reset.background_color;
-            r.transform = src.reset.transform.clone();
-            r.translate = src.reset.translate;
-            r.transformed = src.reset.transformed;
-            Arc::make_mut(&mut dst.inherited).color = src.inherited.color;
-        };
+        let patch = copy_paint;
         for &n in nodes {
             let Some(src) = self.styles.get(n) else { continue };
             if let Some(id) = tree.box_of(n) {
@@ -463,6 +460,73 @@ impl Page {
         self.caret = None;
         self.restyle();
         true
+    }
+
+    fn interaction(&self) -> Interaction {
+        Interaction { focus: self.focus, hover: self.hover, active: self.active }
+    }
+
+    /// The element under the mouse: `:hover` matches it and its ancestors. Restyles only what the change reaches
+    /// (see [`state_changed_nodes`]); `Repaint` if only colors and the like differ, `Relayout` if more.
+    pub fn set_hover(&mut self, node: Option<NodeId>) -> Update {
+        if self.hover == node {
+            return Update::None;
+        }
+        let before = self.interaction();
+        self.hover = node;
+        self.state_changed(before)
+    }
+
+    /// The element being pressed (`:active`), or `None` once the button is up.
+    pub fn set_active(&mut self, node: Option<NodeId>) -> Update {
+        if self.active == node {
+            return Update::None;
+        }
+        let before = self.interaction();
+        self.active = node;
+        self.state_changed(before)
+    }
+
+    fn state_changed(&mut self, before: Interaction) -> Update {
+        let after = self.interaction();
+        let t = Instant::now();
+        let sheets = sheets_of(&self.doc, &self.stylesheets);
+        let dirty = state_changed_nodes(&self.doc, &sheets, &self.device, before, after);
+        if dirty.is_empty() {
+            return Update::None;
+        }
+        let uses_counters = (0..self.styles.len()).any(|i| {
+            self.styles.get(NodeId::from_index(i)).is_some_and(|s| {
+                !s.reset.counter_reset.is_empty() || !s.reset.counter_increment.is_empty() || !s.reset.counter_set.is_empty()
+            })
+        });
+        let old: Vec<Option<ComputedStyle>> =
+            (0..self.styles.len()).map(|i| self.styles.get(NodeId::from_index(i)).cloned()).collect();
+        if uses_counters {
+            self.styles = compute_styles_in(&self.doc, &sheets, &self.device, after);
+        } else {
+            self.styles = recompute_styles(&self.doc, &sheets, &self.device, after, &self.styles, &dirty);
+        }
+        self.anim.update(&mut self.styles, Instant::now(), true, &self.stylesheets, &self.device);
+        self.timings.style_ms = ms_since(t);
+        self.images.select(&self.doc, &self.device, &self.styles);
+        let mut changed = Vec::new();
+        for (i, was) in old.iter().enumerate() {
+            let node = NodeId::from_index(i);
+            let now = self.styles.get(node);
+            if was.as_ref() == now {
+                continue;
+            }
+            let (Some(was), Some(now)) = (was, now) else { return Update::Relayout };
+            let mut probe = now.clone();
+            copy_paint(&mut probe, was);
+            if probe != *was {
+                return Update::Relayout;
+            }
+            changed.push(node);
+        }
+        self.patch_boxes(&changed);
+        if changed.is_empty() { Update::None } else { Update::Repaint }
     }
 
     /// The caret's byte offset in the value of text control `node` for a click at (`x`, `y`) in document px.
@@ -585,7 +649,7 @@ impl Page {
         }
         self.device = *device;
         let t = Instant::now();
-        self.styles = styles_for(&self.doc, &self.stylesheets, device, self.focus);
+        self.styles = styles_for(&self.doc, &self.stylesheets, device, self.interaction());
         self.anim.update(&mut self.styles, Instant::now(), false, &self.stylesheets, device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, device, &self.styles);
@@ -731,14 +795,32 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Computed styles of `doc` with the UA sheet followed by the author sheets.
-fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device, focus: Option<NodeId>) -> StyleMap {
-    let mut sheets: Vec<&Stylesheet> = Vec::with_capacity(author.len() + 1);
+fn sheets_of<'a>(doc: &Document, author: &'a [Stylesheet]) -> Vec<&'a Stylesheet> {
+    let mut sheets: Vec<&Stylesheet> = Vec::with_capacity(author.len() + 2);
     sheets.push(ua_stylesheet());
     if doc.quirks_mode != nexus_dom::QuirksMode::NoQuirks {
         sheets.push(nexus_css::ua_quirks_stylesheet());
     }
     sheets.extend(author.iter());
-    compute_styles_with(doc, &sheets, device, focus)
+    sheets
+}
+
+fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device, ix: Interaction) -> StyleMap {
+    compute_styles_in(doc, &sheets_of(doc, author), device, ix)
+}
+
+/// Copies the values that only change the picture (colors, opacity, transform) from `src` to `dst`.
+fn copy_paint(dst: &mut ComputedStyle, src: &ComputedStyle) {
+    let r = Arc::make_mut(&mut dst.reset);
+    r.opacity = src.reset.opacity;
+    r.background_color = src.reset.background_color;
+    r.transform = src.reset.transform.clone();
+    r.translate = src.reset.translate;
+    r.transformed = src.reset.transformed;
+    r.border_color = src.reset.border_color;
+    r.outline_color = src.reset.outline_color;
+    r.text_decoration_color = src.reset.text_decoration_color;
+    Arc::make_mut(&mut dst.inherited).color = src.inherited.color;
 }
 
 impl ImageLookup for Page {

@@ -640,8 +640,15 @@ impl App {
         if !s.page.animating() {
             return;
         }
-        match s.page.tick_animations(Instant::now()) {
-            Update::None => return,
+        let update = s.page.tick_animations(Instant::now());
+        self.apply(update);
+    }
+
+    /// Brings the picture up to date after a style change: `Repaint` paints, `Relayout` lays out first.
+    fn apply(&mut self, update: Update) {
+        let Some(s) = &mut self.shown else { return };
+        match update {
+            Update::None => {}
             Update::Repaint => s.page.paint(&self.fonts),
             Update::Relayout => {
                 s.page.layout(&mut self.fonts);
@@ -651,6 +658,30 @@ impl App {
                     j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
                 }
             }
+        }
+    }
+
+    /// Tells the page which element is under the mouse (`:hover`); `None` off the page.
+    fn track_hover(&mut self) {
+        let node = self.element_under_mouse().map(|(n, ..)| n);
+        let Some(s) = &mut self.shown else { return };
+        let update = s.page.set_hover(node);
+        let animating = s.page.animating();
+        self.apply(update);
+        if update != Update::None || animating {
+            self.request_redraw();
+        }
+    }
+
+    /// Marks the element under the mouse as pressed (`:active`), or clears it.
+    fn track_active(&mut self, down: bool) {
+        let node = if down { self.element_under_mouse().map(|(n, ..)| n) } else { None };
+        let Some(s) = &mut self.shown else { return };
+        let update = s.page.set_active(node);
+        let animating = s.page.animating();
+        self.apply(update);
+        if update != Update::None || animating {
+            self.request_redraw();
         }
     }
 
@@ -671,6 +702,7 @@ impl App {
             }
             self.after_script();
             self.update_cursor();
+            self.track_hover();
         }
     }
 
@@ -1538,6 +1570,14 @@ impl ApplicationHandler<UserEvent> for App {
                     self.drag_select();
                 } else {
                     self.update_cursor();
+                    self.track_hover();
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(s) = &mut self.shown {
+                    let update = s.page.set_hover(None);
+                    self.apply(update);
+                    self.request_redraw();
                 }
             }
             // Middle and right buttons do nothing (there are no tabs to open a link in).
@@ -1545,10 +1585,14 @@ impl ApplicationHandler<UserEvent> for App {
                 (ElementState::Pressed, MouseButton::Left) => {
                     self.pressed = true;
                     self.click();
+                    self.track_active(true);
                 }
                 (ElementState::Pressed, MouseButton::Back) => self.step(Step::Back),
                 (ElementState::Pressed, MouseButton::Forward) => self.step(Step::Forward),
-                (ElementState::Released, MouseButton::Left) => self.pressed = false,
+                (ElementState::Released, MouseButton::Left) => {
+                    self.pressed = false;
+                    self.track_active(false);
+                }
                 _ => {}
             },
             // The wheel scrolls the page even with the focus in the field.
