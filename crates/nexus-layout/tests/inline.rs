@@ -404,8 +404,68 @@ fn columns_split_a_paragraph_between_lines() {
 fn columns_split_inline_lines() {
     let l = lay("<div id=a style=\"width:100px;column-count:2;column-gap:0\">aaa bbb ccc</div>");
     let lines: Vec<_> = line_boxes(&l, "a").iter().map(|l| (l.x, l.y)).collect();
-    assert_eq!(lines, [(0.0, 0.0), (50.0, 0.0), (50.0, 10.0)]);
+    // The first column is filled first, as in a browser.
+    assert_eq!(lines, [(0.0, 0.0), (0.0, 10.0), (50.0, 0.0)]);
     assert_eq!(rect(&l, "a").3, 20.0);
+}
+
+#[test]
+fn columns_balance_blocks_with_bottom_margins() {
+    let p = |id: &str| format!("<div id={id} style=\"margin-bottom:16px\">a<br>b<br>c<br>d</div>");
+    let l = lay(&format!("<div id=a style=\"width:300px;column-count:3;column-gap:0\">{}{}{}</div>", p("p1"), p("p2"), p("p3")));
+    assert_eq!(rect(&l, "p1"), (0.0, 0.0, 100.0, 40.0));
+    assert_eq!(rect(&l, "p2"), (100.0, 0.0, 100.0, 40.0));
+    assert_eq!(rect(&l, "p3"), (200.0, 0.0, 100.0, 40.0));
+    assert_eq!(rect(&l, "a").3, 56.0);
+}
+
+#[test]
+fn columns_balance_direct_text_like_a_browser() {
+    let text = ["aaaa"; 10].join(" ");
+    let l = lay(&format!("<div id=a style=\"width:150px;column-count:3;column-gap:0\">{text}</div>"));
+    let per_column: Vec<usize> =
+        [0.0, 50.0, 100.0].iter().map(|&x| line_boxes(&l, "a").iter().filter(|l| l.x == x).count()).collect();
+    assert_eq!(per_column, [4, 4, 2]);
+    assert_eq!(rect(&l, "a").3, 40.0);
+}
+
+#[test]
+fn column_margins_collapse_and_end_at_the_break() {
+    let p = |id: &str| format!("<div id={id} style=\"margin:10px 0\">a<br>b</div>");
+    let l = lay(&format!(
+        "<div id=a style=\"width:200px;column-count:2;column-gap:0\">{}{}{}{}</div>",
+        p("p1"),
+        p("p2"),
+        p("p3"),
+        p("p4")
+    ));
+    // Between siblings the margins collapse; at the start of the second column the margin is dropped.
+    assert_eq!(rect(&l, "p1"), (0.0, 10.0, 100.0, 20.0));
+    assert_eq!(rect(&l, "p2"), (0.0, 40.0, 100.0, 20.0));
+    assert_eq!(rect(&l, "p3"), (100.0, 0.0, 100.0, 20.0));
+    assert_eq!(rect(&l, "p4"), (100.0, 30.0, 100.0, 20.0));
+    assert_eq!(rect(&l, "a").3, 65.0);
+}
+
+#[test]
+fn column_children_keep_the_margins_of_their_own_children() {
+    let w = |id: &str| format!("<div id={id}><div style=\"margin:10px 0\">a</div></div>");
+    let l = lay(&format!("<div id=a style=\"width:200px;column-count:2;column-gap:0\">{}{}</div>", w("w1"), w("w2")));
+    assert_eq!(rect(&l, "w1"), (0.0, 10.0, 100.0, 10.0));
+    assert_eq!(rect(&l, "w2"), (100.0, 0.0, 100.0, 10.0));
+    assert_eq!(rect(&l, "a").3, 25.0);
+}
+
+#[test]
+fn columns_split_a_paragraph_between_blocks_with_margins() {
+    let l = lay(
+        "<div id=a style=\"width:200px;column-count:2;column-gap:0\"><div style=\"margin:10px 0\">a<br>b<br>c</div>\
+         <div id=p style=\"margin:10px 0\">a<br>b<br>c</div><div id=q style=\"margin:10px 0\">a<br>b</div></div>",
+    );
+    let lines: Vec<_> = line_boxes(&l, "p").iter().map(|l| (l.x, l.y)).collect();
+    assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), [0.0, 100.0, 100.0]);
+    assert_eq!(rect(&l, "q"), (100.0, 30.0, 100.0, 20.0));
+    assert_eq!(rect(&l, "a").3, 60.0);
 }
 
 #[test]

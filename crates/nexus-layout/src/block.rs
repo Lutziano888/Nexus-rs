@@ -176,23 +176,61 @@ fn columns_of(style: &ComputedStyle, w: f32) -> Option<(usize, f32, f32)> {
     Some((n, cw, gap))
 }
 
-/// A block child of a multi-column box, for measuring the columns before they are placed.
-struct ColPlan {
-    /// Margin box height of the whole child.
+/// One unbreakable piece of a multi-column flow: a block child kept whole, or one line.
+struct ColUnit {
+    /// The margin above it, collapsed with the one before; dropped at the top of a later column.
+    gap: f32,
     h: f32,
-    /// What it takes to split the child between its lines.
-    split: Option<ColSplit>,
 }
 
-/// A block child that may be split between its lines in columns.
-struct ColSplit {
-    /// Top edge above the first line inside the box.
-    top: f32,
-    /// Bottom edge below the last line inside the box.
-    bottom_pad: f32,
-    margin: [f32; 4],
-    /// Heights of the lines, top to bottom.
-    lines: Vec<f32>,
+/// What a block child of a multi-column box contributes to the columns.
+enum ColChild {
+    /// Nothing: it is out of flow or empty.
+    None,
+    Whole,
+    /// The lines of this inline content, one unit each.
+    Split(u32),
+}
+
+/// Column and top of each unit when no column may grow past `target`, using at most `n` columns.
+fn fill_columns(units: &[ColUnit], target: f32, n: usize) -> Vec<(usize, f32)> {
+    let (mut col, mut y, mut at_top) = (0usize, 0.0f32, true);
+    units
+        .iter()
+        .enumerate()
+        .map(|(i, u)| {
+            if !at_top && y + u.gap + u.h > target + 0.01 && col + 1 < n {
+                (col, y, at_top) = (col + 1, 0.0, true);
+            }
+            let top = if at_top && i > 0 { y } else { y + u.gap };
+            (y, at_top) = (top + u.h, false);
+            (col, top)
+        })
+        .collect()
+}
+
+/// The column height for `units` in `n` columns, like Blink's balancing: an equal share of the whole flow, raised
+/// until the pieces fit.
+fn balance_columns(units: &[ColUnit], n: usize) -> f32 {
+    let total: f32 = units.iter().map(|u| u.gap + u.h).sum();
+    let tallest = units.iter().enumerate().map(|(i, u)| if i == 0 { u.gap + u.h } else { u.h }).fold(0.0, f32::max);
+    // With as many columns as it takes, a taller target never needs more of them, so it can be searched for.
+    let fits = |t: f32| fill_columns(units, t, usize::MAX).last().is_none_or(|&(col, _)| col < n);
+    let mut lo = (total / n as f32).max(tallest);
+    if fits(lo) {
+        return lo;
+    }
+    let mut hi = total.max(lo);
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        if fits(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    // The search only comes close; the smallest target that fits is exactly the height of the tallest column.
+    fill_columns(units, hi, usize::MAX).iter().zip(units).fold(0.0, |max, (&(_, top), u)| max.max(top + u.h))
 }
 
 impl Layouter<'_> {
@@ -416,154 +454,83 @@ impl Layouter<'_> {
     }
 
     /// Lays out the block children of a multi-column box in `n` columns `cw` wide: about the same height in each.
-    /// A plain paragraph is split between its lines. Returns the height of the tallest column.
+    /// A plain paragraph is split between its lines. Returns the height of the columns.
     fn layout_columns(&mut self, list: &[BoxId], cw: f32, gap: f32, n: usize, cb_h: Option<f32>) -> f32 {
-        let mut heights = Vec::with_capacity(list.len());
+        let mut units: Vec<ColUnit> = Vec::new();
+        // Per child: the unit it starts at, and what it contributes.
+        let mut children = Vec::with_capacity(list.len());
+        let mut strut = Strut::default();
         let saved = self.origin;
         for &c in list {
+            let first = units.len();
             if self.tree.get(c).level == Level::OutOfFlow {
                 self.layout_out_of_flow(c, cw);
-                heights.push(0.0);
+                children.push((first, ColChild::None));
                 continue;
             }
             self.origin = self.at;
-            self.layout_block(c, cw, cb_h);
+            let flow = self.layout_block(c, cw, cb_h);
             let g = self.tree.get(c).geo;
-            heights.push(g.margin[0] + border_box_height(&g) + g.margin[2]);
+            strut.add(g.margin[0]);
+            strut.merge(flow.top);
+            if flow.through {
+                strut.add(g.margin[2]);
+                strut.merge(flow.bottom);
+                children.push((first, ColChild::None));
+                continue;
+            }
+            if let Some(ifc) = self.split_inline(c) {
+                for (k, line) in self.tree.inlines[ifc as usize].lines.iter().enumerate() {
+                    units.push(ColUnit { gap: if k == 0 { strut.sum() } else { 0.0 }, h: line.height });
+                }
+                children.push((first, ColChild::Split(ifc)));
+            } else {
+                units.push(ColUnit { gap: strut.sum(), h: border_box_height(&g) });
+                children.push((first, ColChild::Whole));
+            }
+            strut = Strut::default();
+            strut.add(g.margin[2]);
+            strut.merge(flow.bottom);
         }
         self.origin = saved;
-        let total: f32 = heights.iter().sum();
-        // The smallest target that fits the content into `n` columns without a column growing past it keeps the
-        // columns even; a plain total / n can leave a short column and a tall one.
-        let plans: Vec<ColPlan> = list
-            .iter()
-            .enumerate()
-            .map(|(k, &c)| {
-                let g = self.tree.get(c).geo;
-                let split = self.split_inline(c).map(|(ifc, top, bottom_pad)| {
-                    let lines = self.tree.inlines[ifc as usize].lines.iter().map(|l| l.height).collect();
-                    ColSplit { top, bottom_pad, margin: g.margin, lines }
-                });
-                ColPlan { h: heights[k], split }
-            })
-            .collect();
-        let (mut lo, mut hi) = (0.0f32, total.max(1.0));
-        for _ in 0..24 {
-            let mid = (lo + hi) * 0.5;
-            if Self::columns_height(mid, &plans, n) <= mid {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
+        // The margin after the last piece stays in its column.
+        if let Some(last) = units.last_mut() {
+            last.h += strut.sum();
         }
-        let target = hi.max(1.0);
-        let (mut col, mut y) = (0usize, 0.0f32);
-        let mut bottom = 0.0f32;
-        for (k, &c) in list.iter().enumerate() {
-            if self.tree.get(c).level == Level::OutOfFlow {
-                let g = &mut self.tree.get_mut(c).geo;
-                g.x = g.margin[3];
-                g.y = y + g.margin[0];
-                continue;
-            }
-            let split = self.split_inline(c);
-            let need = match split {
-                Some((ifc, top, _)) => top + self.tree.inlines[ifc as usize].lines.first().map_or(0.0, |l| l.height),
-                None => heights[k],
+        let target = balance_columns(&units, n);
+        let spots = fill_columns(&units, target, n);
+        let dx = |col: usize| col as f32 * (cw + gap);
+        for (&c, (first, child)) in list.iter().zip(children) {
+            let (col, y) = match child {
+                ColChild::None => {
+                    let (col, y) = first.checked_sub(1).map_or((0, 0.0), |i| (spots[i].0, spots[i].1 + units[i].h));
+                    (col, y + self.tree.get(c).geo.margin[0])
+                }
+                ColChild::Whole | ColChild::Split(_) => spots[first],
             };
-            if y > 0.0 && y + need > target && col + 1 < n {
-                col += 1;
-                y = 0.0;
-            }
-            if let Some((ifc, top, bottom_pad)) = split {
-                let g = self.tree.get(c).geo;
-                let (m, bx0) = (g.margin, g.margin[3] + col as f32 * (cw + gap));
-                let by = y + m[0];
-                {
-                    let g = &mut self.tree.get_mut(c).geo;
-                    g.x = bx0;
-                    g.y = by;
-                }
-                let origin_y = by + top;
-                let start_col = col;
-                let mut line_top = origin_y;
-                let mut placed_here = false;
-                let content = &mut self.tree.inlines[ifc as usize];
-                for line in &mut content.lines {
-                    let lh = line.height;
-                    if placed_here && line_top + lh > target && col + 1 < n {
-                        col += 1;
-                        line_top = top;
-                    }
-                    let dx = (col - start_col) as f32 * (cw + gap);
-                    let dy = (line_top - origin_y) - line.y;
-                    for f in &mut content.frags[line.frags.start as usize..line.frags.end as usize] {
-                        f.x = clamp_len(f.x + dx);
-                        f.y = clamp_len(f.y + dy);
-                    }
-                    line.x = clamp_len(line.x + dx);
-                    line.y = clamp_len(line.y + dy);
-                    line_top += lh;
-                    placed_here = true;
-                    y = line_top;
-                    bottom = bottom.max(y);
-                }
-                y = y + bottom_pad + m[2];
-                bottom = bottom.max(y);
-                continue;
-            }
-            let h = heights[k];
-            let dx = col as f32 * (cw + gap);
             let g = &mut self.tree.get_mut(c).geo;
-            g.x = g.margin[3] + dx;
-            g.y = y + g.margin[0];
-            y += h;
-            bottom = bottom.max(y);
-        }
-        bottom
-    }
-
-    /// The height of the tallest column when `plans` are placed in `n` columns with `target`. A pure measurement:
-    /// it follows the placement in [`Self::layout_columns`] without moving any box.
-    fn columns_height(target: f32, plans: &[ColPlan], n: usize) -> f32 {
-        let (mut col, mut y, mut bottom) = (0usize, 0.0f32, 0.0f32);
-        for p in plans {
-            let Some(s) = &p.split else {
-                if y > 0.0 && y + p.h > target && col + 1 < n {
-                    col += 1;
-                    y = 0.0;
+            g.x = clamp_len(g.margin[3] + dx(col));
+            g.y = clamp_len(y);
+            if let ColChild::Split(ifc) = child {
+                let content = &mut self.tree.inlines[ifc as usize];
+                for (line, &(line_col, top)) in content.lines.iter_mut().zip(&spots[first..]) {
+                    // Lines are positioned relative to their box, which sits where its first line went.
+                    let (move_x, move_y) = (dx(line_col) - dx(col), top - y - line.y);
+                    for f in &mut content.frags[line.frags.start as usize..line.frags.end as usize] {
+                        f.x = clamp_len(f.x + move_x);
+                        f.y = clamp_len(f.y + move_y);
+                    }
+                    line.x = clamp_len(line.x + move_x);
+                    line.y = clamp_len(line.y + move_y);
                 }
-                y += p.h;
-                bottom = bottom.max(y);
-                continue;
-            };
-            let need = s.top + s.lines.first().copied().unwrap_or(0.0);
-            if y > 0.0 && y + need > target && col + 1 < n {
-                col += 1;
-                y = 0.0;
             }
-            let mut line_top = y + s.margin[0] + s.top;
-            let mut placed = false;
-            for &lh in &s.lines {
-                if placed && line_top + lh > target && col + 1 < n {
-                    col += 1;
-                    line_top = s.top;
-                }
-                line_top += lh;
-                placed = true;
-                y = line_top;
-                bottom = bottom.max(y);
-            }
-            y += s.bottom_pad + s.margin[2];
-            bottom = bottom.max(y);
         }
-        bottom
+        target
     }
 
     /// The inline content of `c` if the box may be split between its lines in columns: a plain block without
-    /// background, border, padding, marker or clipping whose lines hold no atomic box. Returns the content,
-    /// its top edge and its bottom edge inside the box.
-    fn split_inline(&self, c: BoxId) -> Option<(u32, f32, f32)> {
+    /// background, border, padding, marker or clipping whose lines hold no atomic box.
+    fn split_inline(&self, c: BoxId) -> Option<u32> {
         let b = self.tree.get(c);
         let g = b.geo;
         let r = &b.style.reset;
@@ -588,24 +555,17 @@ impl Layouter<'_> {
         if content.items.iter().any(|item| matches!(item.kind, ItemKind::Atomic(_) | ItemKind::Float(_) | ItemKind::OutOfFlow(_))) {
             return None;
         }
-        Some((i, g.border[0] + g.padding[0], g.border[2] + g.padding[2]))
+        Some(i)
     }
 
     /// Lays out the inline content of a multi-column box in `n` columns `cw` wide, line by line, and moves the lines
-    /// into their columns. Returns the height of the tallest column.
+    /// into their columns. Returns the height of the columns.
     fn layout_columns_inline(&mut self, ifc: u32, container: BoxId, cw: f32, gap: f32, n: usize, cb_h: Option<f32>) -> f32 {
         self.layout_inline(ifc, container, cw, cb_h);
         let content = &mut self.tree.inlines[ifc as usize];
-        let total = content.lines.last().map_or(0.0, |l| l.y + l.height);
-        let target = (total / n as f32).max(1.0);
-        let (mut col, mut y) = (0usize, 0.0f32);
-        let mut bottom = 0.0f32;
-        for line in &mut content.lines {
-            let h = line.height;
-            if y > 0.0 && y + h > target && col + 1 < n {
-                col += 1;
-                y = 0.0;
-            }
+        let units: Vec<ColUnit> = content.lines.iter().map(|l| ColUnit { gap: 0.0, h: l.height }).collect();
+        let target = balance_columns(&units, n);
+        for (line, (col, y)) in content.lines.iter_mut().zip(fill_columns(&units, target, n)) {
             let dx = col as f32 * (cw + gap);
             let dy = y - line.y;
             for f in &mut content.frags[line.frags.start as usize..line.frags.end as usize] {
@@ -614,10 +574,8 @@ impl Layouter<'_> {
             }
             line.x = clamp_len(line.x + dx);
             line.y = y;
-            y += h;
-            bottom = bottom.max(y);
         }
-        bottom
+        target
     }
 
     /// Places the block-level children of a box whose content box is `w` wide (positions
