@@ -9,7 +9,7 @@ use std::sync::Arc;
 use cssparser::{Parser, Token};
 use nexus_dom::{Document, NodeId};
 
-use crate::ShadowC;
+use crate::{ShadowC, TransformOp, TransformOpC};
 use crate::bloom::AncestorFilter;
 use crate::computed::{
     BgSizeC, ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
@@ -1410,15 +1410,31 @@ fn set_value(
             Quotes::Pairs(p) => inh.quotes = p.clone(),
         },
         P::Transform(v) => {
-            let (mut x, mut y) = (LP::ZERO, LP::ZERO);
-            for [tx, ty] in v {
-                let (tx, ty) = (lp(tx), lp(ty));
-                x = LP { px: F32(saturate(x.px.0 + tx.px.0)), pct: F32(saturate(x.pct.0 + tx.pct.0)) };
-                y = LP { px: F32(saturate(y.px.0 + ty.px.0)), pct: F32(saturate(y.pct.0 + ty.pct.0)) };
+            if v.iter().all(|op| matches!(op, TransformOp::Translate(_))) {
+                // Only translations: the layout moves the box.
+                let (mut x, mut y) = (LP::ZERO, LP::ZERO);
+                for op in v {
+                    let TransformOp::Translate([tx, ty]) = op else { continue };
+                    let (tx, ty) = (lp(tx), lp(ty));
+                    x = LP { px: F32(saturate(x.px.0 + tx.px.0)), pct: F32(saturate(x.pct.0 + tx.pct.0)) };
+                    y = LP { px: F32(saturate(y.px.0 + ty.px.0)), pct: F32(saturate(y.pct.0 + ty.pct.0)) };
+                }
+                reset.translate = [x, y];
+                reset.transform = Arc::from([]);
+            } else {
+                // Anything else is applied when painting, as one matrix over the box.
+                reset.translate = [LP::ZERO; 2];
+                reset.transform = v
+                    .iter()
+                    .map(|op| match op {
+                        TransformOp::Translate([tx, ty]) => TransformOpC::Translate([lp(tx), lp(ty)]),
+                        TransformOp::Matrix(m) => TransformOpC::Matrix(m.map(|f| F32(saturate(f)))),
+                    })
+                    .collect();
             }
-            reset.translate = [x, y];
             reset.transformed = !v.is_empty();
         }
+        P::TransformOrigin(v) => reset.transform_origin = [lp(&v[0]), lp(&v[1])],
         P::CssWide(..) | P::Unparsed(..) | P::Custom(..) => {}
     }
 }
@@ -1578,7 +1594,9 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::Content => dr.content = sr.content.clone(),
         L::Transform => {
             dr.translate = sr.translate;
+            dr.transform = sr.transform.clone();
             dr.transformed = sr.transformed;
         }
+        L::TransformOrigin => dr.transform_origin = sr.transform_origin,
     }
 }

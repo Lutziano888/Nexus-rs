@@ -16,7 +16,7 @@ mod values;
 
 pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
 pub use cascade::{compute_styles, compute_styles_with, StyleMap};
-pub use computed::{ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
+pub use computed::{transform_matrix, TransformOpC, ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, font_features, BgSizeC, ComputedStyle, ContentC, CustomProps, DecoThicknessC, InheritedStyle, LineHeightC, MaxSizeC,
     ResetStyle, SizeC, UnderlineOffsetC, VerticalAlignC,
 };
@@ -26,7 +26,7 @@ pub use properties::{GRADIENT_MARK,
     text_decoration, format_counter, BgPos, BgSize, BorderCollapse, BorderStyle, BoxSizing, Clear, Content, ContentItem, CounterStyle,
     CssWideKeyword, Display, Float, FontFamily, FontVariantCaps, LigatureVariant, NumericVariant,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,
-    ObjectFit, Overflow, Position, PropertyDeclaration, ShadowSpec, ShorthandId, Size, TextAlign, TextDecorationThickness, TextTransform, UnparsedValue, VerticalAlign,
+    ObjectFit, Overflow, TransformOp, Position, PropertyDeclaration, ShadowSpec, ShorthandId, Size, TextAlign, TextDecorationThickness, TextTransform, UnparsedValue, VerticalAlign,
     GridAutoFlow, GridLine, RepeatCount, TrackBound, TrackEntry, TrackSize, AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, Hyphens, JustifyContent, OverflowWrap, TableLayout, TextDecorationStyle, TextOverflow, TextWrap, Visibility, WhiteSpace, WordBreak, ZIndex,
     AccentColor, Appearance, AspectRatio, CaretColor, ColorScheme, Cursor, PointerEvents, UserSelect,
 };

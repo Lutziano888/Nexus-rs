@@ -749,7 +749,8 @@ longhands! {
     CounterIncrement: "counter-increment", Vec<(Arc<str>, i64)>, inherited = false, parse_counter_increment;
     CounterSet: "counter-set", Vec<(Arc<str>, i64)>, inherited = false, parse_counter_set;
     Content: "content", Content, inherited = false, parse_content;
-    Transform: "transform", Vec<[LengthPercentage; 2]>, inherited = false, parse_transform;
+    Transform: "transform", Vec<TransformOp>, inherited = false, parse_transform;
+    TransformOrigin: "transform-origin", [LengthPercentage; 2], inherited = false, parse_transform_origin;
 }
 
 use LonghandId as L;
@@ -1361,58 +1362,229 @@ fn parse_z_index<'i>(input: &mut Parser<'i>) -> Result<ZIndex, PErr> {
     input.expect_integer().map(ZIndex::Value).map_err(Into::into)
 }
 
-/// `transform`: only translations are kept, as a list of (x, y) pairs (z is ignored). `none` is the empty list;
-/// a list with any other function is valid but has no effect (one zero translation: still not `none`).
-fn parse_transform<'i>(input: &mut Parser<'i>) -> Result<Vec<[LengthPercentage; 2]>, PErr> {
+/// One function of a `transform` list: a translation (its percentages refer to the box) or any other 2D
+/// transform as the matrix (a, b, c, d, e, f) of `matrix()`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransformOp {
+    Translate([LengthPercentage; 2]),
+    Matrix([f32; 6]),
+}
+
+fn parse_transform_angle<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    let tok = input.next()?.clone();
+    let deg = match tok {
+        Token::Dimension { value, ref unit, .. } => match unit.to_ascii_lowercase().as_str() {
+            "deg" => value,
+            "grad" => value * 0.9,
+            "rad" => value.to_degrees(),
+            "turn" => value * 360.0,
+            _ => return Err(err(input)),
+        },
+        Token::Number { value, .. } if value == 0.0 => 0.0,
+        _ => return Err(err(input)),
+    };
+    if deg.is_finite() { Ok(deg) } else { Err(err(input)) }
+}
+
+fn rotation(deg: f32) -> [f32; 6] {
+    let (s, c) = deg.to_radians().sin_cos();
+    [c, s, -s, c, 0.0, 0.0]
+}
+
+const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// `transform`: translations stay as such, every other 2D function becomes a matrix; 3D functions count as their
+/// 2D part (`translateZ`, `rotateX` … have none). `none` is the empty list. A function with bad arguments makes the
+/// whole value invalid.
+fn parse_transform<'i>(input: &mut Parser<'i>) -> Result<Vec<TransformOp>, PErr> {
     if try_ident(input, "none") {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    let mut only_translate = true;
     loop {
         let name = input.expect_function()?.to_ascii_lowercase();
-        let t = input.parse_nested_block(|i| {
+        let op = input.parse_nested_block(|i| {
             let zero = || LengthPercentage::ZERO;
-            let t = match name.as_str() {
+            let comma = |i: &mut Parser<'i>| i.expect_comma().map_err(PErr::from);
+            let num = |i: &mut Parser<'i>| -> Result<f32, PErr> {
+                let v = i.expect_number()?;
+                if v.is_finite() { Ok(v) } else { Err(err(i)) }
+            };
+            let op = match name.as_str() {
                 "translate" => {
                     let x = parse_lp_any(i)?;
                     let y = if i.try_parse(|i| i.expect_comma()).is_ok() { parse_lp_any(i)? } else { zero() };
-                    Some([x, y])
+                    TransformOp::Translate([x, y])
                 }
-                "translatex" => Some([parse_lp_any(i)?, zero()]),
-                "translatey" => Some([zero(), parse_lp_any(i)?]),
+                "translatex" => TransformOp::Translate([parse_lp_any(i)?, zero()]),
+                "translatey" => TransformOp::Translate([zero(), parse_lp_any(i)?]),
                 "translatez" => {
                     parse_length(i)?;
-                    Some([zero(), zero()])
+                    TransformOp::Translate([zero(), zero()])
                 }
                 "translate3d" => {
                     let x = parse_lp_any(i)?;
-                    i.expect_comma()?;
+                    comma(i)?;
                     let y = parse_lp_any(i)?;
-                    i.expect_comma()?;
+                    comma(i)?;
                     parse_length(i)?;
-                    Some([x, y])
+                    TransformOp::Translate([x, y])
                 }
-                _ => {
-                    // Not supported: skip the arguments.
-                    while i.next_including_whitespace_and_comments().is_ok() {}
-                    None
+                "scale" => {
+                    let x = num(i)?;
+                    let y = if i.try_parse(|i| i.expect_comma()).is_ok() { num(i)? } else { x };
+                    TransformOp::Matrix([x, 0.0, 0.0, y, 0.0, 0.0])
                 }
+                "scalex" => TransformOp::Matrix([num(i)?, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                "scaley" => TransformOp::Matrix([1.0, 0.0, 0.0, num(i)?, 0.0, 0.0]),
+                "scalez" => {
+                    num(i)?;
+                    TransformOp::Matrix(IDENTITY)
+                }
+                "scale3d" => {
+                    let x = num(i)?;
+                    comma(i)?;
+                    let y = num(i)?;
+                    comma(i)?;
+                    num(i)?;
+                    TransformOp::Matrix([x, 0.0, 0.0, y, 0.0, 0.0])
+                }
+                "rotate" | "rotatez" => TransformOp::Matrix(rotation(parse_transform_angle(i)?)),
+                "rotatex" | "rotatey" => {
+                    parse_transform_angle(i)?;
+                    TransformOp::Matrix(IDENTITY)
+                }
+                "rotate3d" => {
+                    let (x, y, z) = (num(i)?, { comma(i)?; num(i)? }, { comma(i)?; num(i)? });
+                    comma(i)?;
+                    let a = parse_transform_angle(i)?;
+                    // Only a turn about the z axis shows in 2D.
+                    TransformOp::Matrix(if x == 0.0 && y == 0.0 && z != 0.0 { rotation(a * z.signum()) } else { IDENTITY })
+                }
+                "skew" => {
+                    let ax = parse_transform_angle(i)?;
+                    let ay = if i.try_parse(|i| i.expect_comma()).is_ok() { parse_transform_angle(i)? } else { 0.0 };
+                    TransformOp::Matrix([1.0, ay.to_radians().tan(), ax.to_radians().tan(), 1.0, 0.0, 0.0])
+                }
+                "skewx" => TransformOp::Matrix([1.0, 0.0, parse_transform_angle(i)?.to_radians().tan(), 1.0, 0.0, 0.0]),
+                "skewy" => TransformOp::Matrix([1.0, parse_transform_angle(i)?.to_radians().tan(), 0.0, 1.0, 0.0, 0.0]),
+                "matrix" => {
+                    let mut m = [0.0; 6];
+                    for (k, v) in m.iter_mut().enumerate() {
+                        if k > 0 {
+                            comma(i)?;
+                        }
+                        *v = num(i)?;
+                    }
+                    TransformOp::Matrix(m)
+                }
+                "matrix3d" => {
+                    let mut m = [0.0; 16];
+                    for (k, v) in m.iter_mut().enumerate() {
+                        if k > 0 {
+                            comma(i)?;
+                        }
+                        *v = num(i)?;
+                    }
+                    TransformOp::Matrix([m[0], m[1], m[4], m[5], m[12], m[13]])
+                }
+                "perspective" => {
+                    parse_length(i)?;
+                    TransformOp::Matrix(IDENTITY)
+                }
+                _ => return Err(err(i)),
             };
-            if t.is_some() {
-                i.expect_exhausted()?;
-            }
-            Ok::<_, PErr>(t)
+            i.expect_exhausted()?;
+            Ok::<_, PErr>(op)
         })?;
-        match t {
-            Some(t) => out.push(t),
-            None => only_translate = false,
-        }
+        out.push(op);
         if input.is_exhausted() {
             break;
         }
     }
-    Ok(if only_translate { out } else { vec![[LengthPercentage::ZERO; 2]] })
+    Ok(out)
+}
+
+/// `transform-origin`: one to three of the keywords `left` `center` `right` `top` `bottom` and lengths or
+/// percentages (the third, z, is ignored). Default `50% 50%`.
+fn parse_transform_origin<'i>(input: &mut Parser<'i>) -> Result<[LengthPercentage; 2], PErr> {
+    #[derive(PartialEq, Clone, Copy)]
+    enum Kw {
+        Left,
+        Right,
+        Top,
+        Bottom,
+        Center,
+    }
+    enum It {
+        K(Kw),
+        L(LengthPercentage),
+    }
+    let mut items = Vec::new();
+    while items.len() < 3 {
+        let it = input.try_parse(|i| -> Result<It, PErr> {
+            if let Ok(id) = i.try_parse(|i| i.expect_ident().map(|s| s.to_ascii_lowercase())) {
+                return match id.as_str() {
+                    "left" => Ok(It::K(Kw::Left)),
+                    "right" => Ok(It::K(Kw::Right)),
+                    "top" => Ok(It::K(Kw::Top)),
+                    "bottom" => Ok(It::K(Kw::Bottom)),
+                    "center" => Ok(It::K(Kw::Center)),
+                    _ => Err(err(i)),
+                };
+            }
+            parse_lp_any(i).map(It::L)
+        });
+        match it {
+            Ok(it) => items.push(it),
+            Err(_) => break,
+        }
+    }
+    if items.is_empty() {
+        return Err(err(input));
+    }
+    let pct = |p: f32| LengthPercentage::Percent(p);
+    let kw_x = |k: Kw| match k {
+        Kw::Left => Some(pct(0.0)),
+        Kw::Right => Some(pct(100.0)),
+        Kw::Center => Some(pct(50.0)),
+        _ => None,
+    };
+    let kw_y = |k: Kw| match k {
+        Kw::Top => Some(pct(0.0)),
+        Kw::Bottom => Some(pct(100.0)),
+        Kw::Center => Some(pct(50.0)),
+        _ => None,
+    };
+    let mut it = items.into_iter();
+    let (a, b) = (it.next(), it.next());
+    // A third value is the z offset: it has to be a length and does not show in 2D.
+    if let Some(z) = it.next() && !matches!(z, It::L(_)) {
+        return Err(err(input));
+    }
+    let bad = || err(input);
+    match (a, b) {
+        (Some(It::L(x)), None) => Ok([x, pct(50.0)]),
+        (Some(It::K(k)), None) => match k {
+            Kw::Top | Kw::Bottom => Ok([pct(50.0), kw_y(k).ok_or_else(bad)?]),
+            _ => Ok([kw_x(k).ok_or_else(bad)?, pct(50.0)]),
+        },
+        (Some(a), Some(b)) => {
+            // Keywords of the vertical axis first: `top left`, `bottom center`.
+            let swap = matches!(&a, It::K(Kw::Top | Kw::Bottom)) || matches!(&b, It::K(Kw::Left | Kw::Right));
+            let (a, b) = if swap { (b, a) } else { (a, b) };
+            let x = match a {
+                It::L(l) => l,
+                It::K(k) => kw_x(k).ok_or_else(bad)?,
+            };
+            let y = match b {
+                It::L(l) => l,
+                It::K(k) => kw_y(k).ok_or_else(bad)?,
+            };
+            Ok([x, y])
+        }
+        _ => Err(err(input)),
+    }
 }
 
 /// `tab-size`: a number of space widths, 0 or more; larger than 1000 counts as 1000 (as in Chrome).

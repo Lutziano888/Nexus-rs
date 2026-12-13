@@ -283,6 +283,10 @@ pub struct ResetStyle {
     pub content: ContentC,
     /// `transform: translate…` as (x, y); other transforms are not applied.
     pub translate: [LP; 2],
+    /// A `transform` with more than translations, to apply when painting (see [`transform_matrix`]); empty else.
+    pub transform: Arc<[TransformOpC]>,
+    /// `transform-origin` as (x, y) in the border box.
+    pub transform_origin: [LP; 2],
     /// `transform` is not `none` (even if it has no visible effect here): a containing block for
     /// absolute and fixed descendants.
     pub transformed: bool,
@@ -511,6 +515,8 @@ impl ResetStyle {
             counter_set: empty_list(),
             content: ContentC::Normal,
             translate: [LP::ZERO; 2],
+            transform: empty_list(),
+            transform_origin: [LP { px: F32(0.0), pct: F32(50.0) }; 2],
             transformed: false,
         }
     }
@@ -689,4 +695,42 @@ impl ComputedStyle {
         );
         s
     }
+}
+
+/// One function of a computed `transform` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TransformOpC {
+    Translate([LP; 2]),
+    /// The matrix (a, b, c, d, e, f) of `matrix()`.
+    Matrix([F32; 6]),
+}
+
+/// The matrix (a, b, c, d, e, f) that maps a point of the page to where `ops` put it, for the border box
+/// `(x, y, width, height)` whose `transform-origin` is `origin`: x' = a·x + c·y + e, y' = b·x + d·y + f.
+pub fn transform_matrix(ops: &[TransformOpC], origin: [LP; 2], bx: (f32, f32, f32, f32)) -> [f32; 6] {
+    let (x, y, w, h) = bx;
+    let ox = x + origin[0].px.0 + origin[0].pct.0 / 100.0 * w;
+    let oy = y + origin[1].px.0 + origin[1].pct.0 / 100.0 * h;
+    // m = T(origin) · op1 · op2 … · T(-origin), as a 3×3 affine matrix in column form (a b c d e f).
+    let mul = |p: [f32; 6], q: [f32; 6]| {
+        [
+            p[0] * q[0] + p[2] * q[1],
+            p[1] * q[0] + p[3] * q[1],
+            p[0] * q[2] + p[2] * q[3],
+            p[1] * q[2] + p[3] * q[3],
+            p[0] * q[4] + p[2] * q[5] + p[4],
+            p[1] * q[4] + p[3] * q[5] + p[5],
+        ]
+    };
+    let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
+    for op in ops {
+        let o = match op {
+            TransformOpC::Translate([tx, ty]) => {
+                [1.0, 0.0, 0.0, 1.0, tx.px.0 + tx.pct.0 / 100.0 * w, ty.px.0 + ty.pct.0 / 100.0 * h]
+            }
+            TransformOpC::Matrix(a) => a.map(|f| f.0),
+        };
+        m = mul(m, o);
+    }
+    mul(m, [1.0, 0.0, 0.0, 1.0, -ox, -oy])
 }
