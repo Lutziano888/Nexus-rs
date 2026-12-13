@@ -617,12 +617,19 @@ zählen in Baumreihenfolge; `decimal`, `decimal-leading-zero`, `lower/upper-alph
 `text-decoration` setzt Linie, Stil, Farbe und Dicke.
 
 Grenzen (M14, Stand jetzt): Schriften laden beim Seitenaufbau, nicht nebenher; eine Datei je Familie/Gewicht;
-`font-display` ohne Wirkung (die Schrift liegt vor dem ersten Bild vor); die Datei bleibt im Speicher der Seite;
+`font-display` ohne Wirkung (die Schrift liegt vor dem ersten Bild vor); eine geladene Schriftdatei bleibt bis zum
+Beenden im Speicher (einmal je Datei);
 `tab-size` nur als Zahl, nicht als Länge; `word-break: keep-all` wirkt wie `normal` bei lateinischer Schrift;
 verschachtelte Zitate nehmen immer das erste Zeichenpaar; `text-wrap: pretty` wirkt wie `wrap`; `hyphens: auto` hat
 kein Wörterbuch, und der Bindestrich nutzt die Schrift des Blocks statt die am Bruchpunkt; `columns` kennt kein
 `column-rule`, `column-span` oder `column-fill`; ein Absatz wird zwischen seinen Zeilen getrennt, ein Kind mit
 Rahmen, Hintergrund, Innenabstand, fester Höhe oder atomarem Inhalt bleibt ganz, und schwebende Boxen in
-Inline-Spalten bleiben in Spalte eins; `counters()` und `reversed()` fehlen, und Kinder, die denselben Zähler
+Inline-Spalten bleiben in Spalte eins; `orphans`/`widows` fehlen, sodass eine einzelne Absatzzeile am Spaltenende
+stehen kann; `counters()` und `reversed()` fehlen, und Kinder, die denselben Zähler
 erhöhen, teilen ihn (kein eigener Bereich je Element); `font-variant: small-caps` wirkt nur, wenn die Schrift `smcp`
 hat (keine Ersatz-Kapitälchen), und `font-variant-east-asian`/`-position` werden nicht gelesen.
+
+Nachbesserung (2026-12-13): Spalten werden wie in Blink ausgeglichen (gleicher Anteil, nur so weit erhöht, bis alles
+passt); Außenabstände der Kinder fallen zusammen und entfallen am Spaltenumbruch. `@font-face`-Schriften gelten nur
+für ihre Seite und sind nur unter ihrem CSS-Namen erreichbar. Seiten ohne Web-Schrift rufen kein leeres `prefetch`
+mehr auf. Windows-Abnahme von M14: **offen**.
