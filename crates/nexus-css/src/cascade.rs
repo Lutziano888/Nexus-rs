@@ -1434,6 +1434,10 @@ fn set_value(
             }
             reset.transformed = !v.is_empty();
         }
+        P::TransitionProperty(v) => reset.transition_property = v.iter().cloned().collect(),
+        P::TransitionDuration(v) => reset.transition_duration = v.iter().map(|f| F32(*f)).collect(),
+        P::TransitionDelay(v) => reset.transition_delay = v.iter().map(|f| F32(*f)).collect(),
+        P::TransitionTimingFunction(v) => reset.transition_timing = v.iter().copied().collect(),
         P::TransformOrigin(v) => reset.transform_origin = [lp(&v[0]), lp(&v[1])],
         P::CssWide(..) | P::Unparsed(..) | P::Custom(..) => {}
     }
@@ -1598,5 +1602,9 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
             dr.transformed = sr.transformed;
         }
         L::TransformOrigin => dr.transform_origin = sr.transform_origin,
+        L::TransitionProperty => dr.transition_property = sr.transition_property.clone(),
+        L::TransitionDuration => dr.transition_duration = sr.transition_duration.clone(),
+        L::TransitionDelay => dr.transition_delay = sr.transition_delay.clone(),
+        L::TransitionTimingFunction => dr.transition_timing = sr.transition_timing.clone(),
     }
 }

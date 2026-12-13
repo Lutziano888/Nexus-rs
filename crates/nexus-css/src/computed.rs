@@ -290,6 +290,64 @@ pub struct ResetStyle {
     /// `transform` is not `none` (even if it has no visible effect here): a containing block for
     /// absolute and fixed descendants.
     pub transformed: bool,
+    /// `transition-property`: names, `all` among them; empty for `none`.
+    pub transition_property: Arc<[Arc<str>]>,
+    /// `transition-duration` and `transition-delay` in seconds, `transition-timing-function`: each a list that
+    /// repeats to the length of the property list.
+    pub transition_duration: Arc<[F32]>,
+    pub transition_delay: Arc<[F32]>,
+    pub transition_timing: Arc<[Timing]>,
+}
+
+/// A timing function: the cubic Bézier through (0, 0), (x1, y1), (x2, y2), (1, 1), or a staircase of `n` steps
+/// that jumps at the start of each step (`true`) or at its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Timing {
+    Bezier([F32; 4]),
+    Steps(u32, bool),
+}
+
+impl Timing {
+    pub const EASE: Timing = Timing::Bezier([F32(0.25), F32(0.1), F32(0.25), F32(1.0)]);
+
+    /// The progress for the elapsed fraction `x` of the duration: 0 at 0, 1 at 1, outside that clamped.
+    pub fn at(&self, x: f32) -> f32 {
+        let x = if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
+        match *self {
+            Timing::Steps(n, start) => {
+                let n = n.max(1) as f32;
+                let k = (x * n).floor() + if start { 1.0 } else { 0.0 };
+                if x >= 1.0 { 1.0 } else { (k / n).clamp(0.0, 1.0) }
+            }
+            Timing::Bezier(_) if x <= 0.0 => 0.0,
+            Timing::Bezier(_) if x >= 1.0 => 1.0,
+            Timing::Bezier([x1, y1, x2, y2]) => {
+                let (x1, y1, x2, y2) = (x1.0 as f64, y1.0 as f64, x2.0 as f64, y2.0 as f64);
+                let bez = |a: f64, b: f64, t: f64| 3.0 * a * (1.0 - t) * (1.0 - t) * t + 3.0 * b * (1.0 - t) * t * t + t * t * t;
+                // Solve bezier_x(t) = x by bisection: x1 and x2 are in 0 ..= 1, so it grows with t.
+                let (mut lo, mut hi) = (0.0f64, 1.0f64);
+                for _ in 0..40 {
+                    let mid = (lo + hi) / 2.0;
+                    if bez(x1, x2, mid) < x as f64 { lo = mid } else { hi = mid }
+                }
+                bez(y1, y2, (lo + hi) / 2.0) as f32
+            }
+        }
+    }
+}
+
+impl ResetStyle {
+    /// How `prop` (a lowercase property name) transitions: duration and delay in seconds and the timing function;
+    /// `None` if it does not (not listed, or a zero duration and a delay that is not positive).
+    pub fn transition_for(&self, prop: &str) -> Option<(f32, f32, Timing)> {
+        let n = self.transition_property.len();
+        let i = (0..n).rev().find(|&i| matches!(&*self.transition_property[i], "all") || &*self.transition_property[i] == prop)?;
+        let at = |len: usize| i % len.max(1);
+        let dur = self.transition_duration.get(at(self.transition_duration.len())).map_or(0.0, |v| v.0);
+        let delay = self.transition_delay.get(at(self.transition_delay.len())).map_or(0.0, |v| v.0);
+        let timing = self.transition_timing.get(at(self.transition_timing.len())).copied().unwrap_or(Timing::EASE);
+        (dur > 0.0).then_some((dur, delay, timing))
+    }
 }
 
 /// OpenType features of an inherited style, as (tag, value) pairs; at most 8 pairs.
@@ -518,6 +576,10 @@ impl ResetStyle {
             transform: empty_list(),
             transform_origin: [LP { px: F32(0.0), pct: F32(50.0) }; 2],
             transformed: false,
+            transition_property: empty_list(),
+            transition_duration: Arc::from([F32(0.0)]),
+            transition_delay: Arc::from([F32(0.0)]),
+            transition_timing: Arc::from([Timing::EASE]),
         }
     }
 }

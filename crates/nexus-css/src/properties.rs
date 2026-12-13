@@ -5,6 +5,8 @@ use std::sync::Arc;
 use cssparser::{Delimiter, Parser, Token};
 use nexus_dom::LocalName;
 
+use crate::computed::Timing;
+use crate::values::F32;
 use crate::values::{
     err, parse_color, parse_length, parse_length_percentage, AllowNegative, Color, Context, Length, LengthPercentage, PErr,
     Rgba,
@@ -751,6 +753,10 @@ longhands! {
     Content: "content", Content, inherited = false, parse_content;
     Transform: "transform", Vec<TransformOp>, inherited = false, parse_transform;
     TransformOrigin: "transform-origin", [LengthPercentage; 2], inherited = false, parse_transform_origin;
+    TransitionProperty: "transition-property", Vec<Arc<str>>, inherited = false, parse_transition_property;
+    TransitionDuration: "transition-duration", Vec<f32>, inherited = false, parse_transition_durations;
+    TransitionDelay: "transition-delay", Vec<f32>, inherited = false, parse_transition_delays;
+    TransitionTimingFunction: "transition-timing-function", Vec<Timing>, inherited = false, parse_transition_timings;
 }
 
 use LonghandId as L;
@@ -784,6 +790,7 @@ pub enum ShorthandId {
     GridRow,
     GridArea,
     Columns,
+    Transition,
 }
 
 impl ShorthandId {
@@ -814,6 +821,7 @@ impl ShorthandId {
         ShorthandId::GridRow,
         ShorthandId::GridArea,
         ShorthandId::Columns,
+        ShorthandId::Transition,
     ];
 
     pub fn name(self) -> &'static str {
@@ -844,6 +852,7 @@ impl ShorthandId {
             ShorthandId::GridRow => "grid-row",
             ShorthandId::GridArea => "grid-area",
             ShorthandId::Columns => "columns",
+            ShorthandId::Transition => "transition",
         }
     }
 
@@ -908,6 +917,9 @@ impl ShorthandId {
             ShorthandId::GridRow => &[L::GridRowStart, L::GridRowEnd],
             ShorthandId::GridArea => &[L::GridRowStart, L::GridColumnStart, L::GridRowEnd, L::GridColumnEnd, L::GridAreaName],
             ShorthandId::Columns => &[L::ColumnCount, L::ColumnWidth],
+            ShorthandId::Transition => {
+                &[L::TransitionProperty, L::TransitionDuration, L::TransitionTimingFunction, L::TransitionDelay]
+            }
         }
     }
 }
@@ -1585,6 +1597,152 @@ fn parse_transform_origin<'i>(input: &mut Parser<'i>) -> Result<[LengthPercentag
         }
         _ => Err(err(input)),
     }
+}
+
+/// A time: `<number>s` or `<number>ms`, in seconds.
+fn parse_time<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    let tok = input.next()?.clone();
+    let secs = match tok {
+        Token::Dimension { value, ref unit, .. } if unit.eq_ignore_ascii_case("s") => value,
+        Token::Dimension { value, ref unit, .. } if unit.eq_ignore_ascii_case("ms") => value / 1000.0,
+        _ => return Err(err(input)),
+    };
+    if secs.is_finite() { Ok(secs) } else { Err(err(input)) }
+}
+
+fn parse_transition_durations<'i>(input: &mut Parser<'i>) -> Result<Vec<f32>, PErr> {
+    input.parse_comma_separated(|i| {
+        let v = parse_time(i)?;
+        if v < 0.0 { Err(err(i)) } else { Ok(v) }
+    })
+}
+
+fn parse_transition_delays<'i>(input: &mut Parser<'i>) -> Result<Vec<f32>, PErr> {
+    input.parse_comma_separated(parse_time)
+}
+
+fn bezier(a: f32, b: f32, c: f32, d: f32) -> Timing {
+    Timing::Bezier([F32(a), F32(b), F32(c), F32(d)])
+}
+
+/// One timing function, `None` if the next token is not one.
+fn parse_timing_function<'i>(input: &mut Parser<'i>) -> Result<Timing, PErr> {
+    if let Ok(id) = input.try_parse(|i| i.expect_ident().map(|s| s.to_ascii_lowercase())) {
+        return match id.as_str() {
+            "linear" => Ok(bezier(0.0, 0.0, 1.0, 1.0)),
+            "ease" => Ok(Timing::EASE),
+            "ease-in" => Ok(bezier(0.42, 0.0, 1.0, 1.0)),
+            "ease-out" => Ok(bezier(0.0, 0.0, 0.58, 1.0)),
+            "ease-in-out" => Ok(bezier(0.42, 0.0, 0.58, 1.0)),
+            "step-start" => Ok(Timing::Steps(1, true)),
+            "step-end" => Ok(Timing::Steps(1, false)),
+            _ => Err(err(input)),
+        };
+    }
+    let name = input.expect_function()?.to_ascii_lowercase();
+    input.parse_nested_block(|i| match name.as_str() {
+        "cubic-bezier" => {
+            let mut v = [0.0f32; 4];
+            for (k, slot) in v.iter_mut().enumerate() {
+                if k > 0 {
+                    i.expect_comma()?;
+                }
+                *slot = i.expect_number()?;
+            }
+            i.expect_exhausted()?;
+            if !(0.0..=1.0).contains(&v[0]) || !(0.0..=1.0).contains(&v[2]) || v.iter().any(|f| !f.is_finite()) {
+                return Err(err(i));
+            }
+            Ok(bezier(v[0], v[1], v[2], v[3]))
+        }
+        "steps" => {
+            let n = i.expect_integer()?;
+            let start = if i.try_parse(|i| i.expect_comma()).is_ok() {
+                let kw = i.expect_ident()?.to_ascii_lowercase();
+                match kw.as_str() {
+                    "start" | "jump-start" => true,
+                    "end" | "jump-end" => false,
+                    _ => return Err(err(i)),
+                }
+            } else {
+                false
+            };
+            i.expect_exhausted()?;
+            if n < 1 { Err(err(i)) } else { Ok(Timing::Steps(n as u32, start)) }
+        }
+        _ => Err(err(i)),
+    })
+}
+
+fn parse_transition_timings<'i>(input: &mut Parser<'i>) -> Result<Vec<Timing>, PErr> {
+    input.parse_comma_separated(parse_timing_function)
+}
+
+/// A property name for `transition-property`: `all` or an identifier, lowercase.
+fn parse_transition_name<'i>(input: &mut Parser<'i>) -> Result<Arc<str>, PErr> {
+    let id = input.expect_ident()?.to_ascii_lowercase();
+    if matches!(id.as_str(), "none" | "inherit" | "initial" | "unset" | "revert") {
+        return Err(err(input));
+    }
+    Ok(Arc::from(id.as_str()))
+}
+
+fn parse_transition_property<'i>(input: &mut Parser<'i>) -> Result<Vec<Arc<str>>, PErr> {
+    if try_ident(input, "none") {
+        return Ok(Vec::new());
+    }
+    input.parse_comma_separated(parse_transition_name)
+}
+
+/// `transition: <property> <duration> <timing> <delay>, …` in any order; the first time is the duration.
+fn parse_transition_shorthand<'i>(input: &mut Parser<'i>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {
+    use PropertyDeclaration as P;
+    if try_ident(input, "none") && input.is_exhausted() {
+        out.push(P::TransitionProperty(Vec::new()));
+        out.push(P::TransitionDuration(vec![0.0]));
+        out.push(P::TransitionTimingFunction(vec![Timing::EASE]));
+        out.push(P::TransitionDelay(vec![0.0]));
+        return Ok(());
+    }
+    let items = input.parse_comma_separated(|i| {
+        let (mut prop, mut dur, mut timing, mut delay) = (None, None, None, None);
+        let mut any = false;
+        while !i.is_exhausted() {
+            if let Ok(t) = i.try_parse(parse_time) {
+                if dur.is_none() {
+                    if t < 0.0 {
+                        return Err(err(i));
+                    }
+                    dur = Some(t);
+                } else if delay.is_none() {
+                    delay = Some(t);
+                } else {
+                    return Err(err(i));
+                }
+            } else if timing.is_none() && let Ok(t) = i.try_parse(parse_timing_function) {
+                timing = Some(t);
+            } else if prop.is_none() && let Ok(p) = i.try_parse(parse_transition_name) {
+                prop = Some(p);
+            } else {
+                return Err(err(i));
+            }
+            any = true;
+        }
+        if !any {
+            return Err(err(i));
+        }
+        Ok((
+            prop.unwrap_or_else(|| Arc::from("all")),
+            dur.unwrap_or(0.0),
+            timing.unwrap_or(Timing::EASE),
+            delay.unwrap_or(0.0),
+        ))
+    })?;
+    out.push(P::TransitionProperty(items.iter().map(|t| t.0.clone()).collect()));
+    out.push(P::TransitionDuration(items.iter().map(|t| t.1).collect()));
+    out.push(P::TransitionTimingFunction(items.iter().map(|t| t.2).collect()));
+    out.push(P::TransitionDelay(items.iter().map(|t| t.3).collect()));
+    Ok(())
 }
 
 /// `tab-size`: a number of space widths, 0 or more; larger than 1000 counts as 1000 (as in Chrome).
@@ -2276,6 +2434,7 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             Ok(())
         }
         ShorthandId::TextDecoration => parse_text_decoration(input, out),
+        ShorthandId::Transition => parse_transition_shorthand(input, out),
         ShorthandId::Outline => parse_outline_shorthand(input, out),
         ShorthandId::GridColumn | ShorthandId::GridRow | ShorthandId::GridArea => {
             // `a / b / c / d`; missing ones are `auto`, except that a missing end is `span 1` when the start is
