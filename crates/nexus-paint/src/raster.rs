@@ -104,6 +104,19 @@ pub(crate) fn render_range(
                 }
             }
             Item::PopOpacity | Item::PopClip => sf.pop(),
+            Item::PushTransform { m, src, end } => {
+                let e = *end as usize;
+                // A bad end: the items are painted as they are.
+                if e > i && e < n {
+                    if visible {
+                        let sub = transformed(list, i + 1..e, m, src, &mut sf, top, scale, fonts, glyphs, images);
+                        stats.items += sub.items;
+                        stats.max_layers = stats.max_layers.max(sub.max_layers + sf.layers.len() as u32);
+                    }
+                    i = e;
+                }
+            }
+            Item::PopTransform => {}
             Item::PushClip { rect: clip, radii, end } => {
                 let e = *end as usize;
                 let group = group_rect(list.bounds.get(i), top, s, sf.base.width(), sf.base.height());
@@ -205,6 +218,105 @@ pub(crate) fn render_range(
     // Groups the list left open still count.
     while !sf.groups.is_empty() {
         sf.pop();
+    }
+    stats
+}
+
+/// The group of items `range` painted as it is and then put on `sf`'s target through the matrix `m` (document px →
+/// document px), smoothed bilinearly. Only the part that lands in the rows of the target is painted.
+#[allow(clippy::too_many_arguments)]
+fn transformed(
+    list: &DisplayList,
+    range: std::ops::Range<usize>,
+    m: &[f32; 6],
+    src: &Rect,
+    sf: &mut Surfaces<'_, '_>,
+    top: i32,
+    scale: f32,
+    fonts: &Fonts,
+    glyphs: &mut GlyphCache,
+    images: &dyn Bitmaps,
+) -> RenderStats {
+    let none = RenderStats::default();
+    let s = scale as f64;
+    let m = m.map(|v| v as f64);
+    let det = m[0] * m[3] - m[1] * m[2];
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return none;
+    }
+    let (tw, th) = (sf.base.width() as i64, sf.base.height() as i64);
+    // The inverse: target document px → group document px.
+    let inv = [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
+    let back = |x: f64, y: f64| (inv[0] * x + inv[2] * y + inv[4], inv[1] * x + inv[3] * y + inv[5]);
+    // What of the target the group lands on: its device box, cut to the rows of the target.
+    let corners = [(src.x, src.y), (src.x + src.width, src.y), (src.x, src.y + src.height), (src.x + src.width, src.y + src.height)];
+    let (mut dx0, mut dy0, mut dx1, mut dy1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for (x, y) in corners {
+        let (x, y) = (x as f64, y as f64);
+        let (px, py) = (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        (dx0, dy0, dx1, dy1) = (dx0.min(px), dy0.min(py), dx1.max(px), dy1.max(py));
+    }
+    let dev = |v: f64, off: i64| ((v * s).floor() as i64 - off).clamp(-1, 1 << 30);
+    let (x0, x1) = (dev(dx0, 0).max(0) - 1, (dev(dx1, 0) + 2).min(tw));
+    let (y0, y1) = ((dev(dy0, top as i64) - 1).max(0), (dev(dy1, top as i64) + 2).min(th));
+    if !(dx0.is_finite() && dx1.is_finite() && dy0.is_finite() && dy1.is_finite()) || x1 <= x0.max(0) || y1 <= y0 {
+        return none;
+    }
+    let x0 = x0.max(0);
+    // The part of the group that those target pixels come from.
+    let mut need = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for (px, py) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let (gx, gy) = back(px as f64 / s, (py + top as i64) as f64 / s);
+        need = (need.0.min(gx), need.1.min(gy), need.2.max(gx), need.3.max(gy));
+    }
+    let gx0 = (need.0.max(src.x as f64) * s).floor() as i64 - 2;
+    let gx1 = (need.2.min((src.x + src.width) as f64) * s).ceil() as i64 + 2;
+    let gy0 = (need.1.max(src.y as f64) * s).floor() as i64 - 2;
+    let gy1 = (need.3.min((src.y + src.height) as f64) * s).ceil() as i64 + 2;
+    let (gw, gh) = (gx1.max(0), gy1 - gy0);
+    // Too large to paint (a huge scale of a huge box): nothing is painted.
+    if gw <= 0 || gh <= 0 || gw > 16384 || gh > 16384 || gw * gh > 48_000_000 {
+        return none;
+    }
+    let Some(mut layer) = Pixmap::new(gw as u32, gh as u32) else { return none };
+    let stats = render_range(list, range, &mut layer.as_mut(), gy0 as i32, scale, fonts, glyphs, images);
+    let (lw, lh) = (layer.width() as i64, layer.height() as i64);
+    let ld = layer.data();
+    let mul = sf.mul.clamp(0.0, 1.0);
+    let mut target = sf.target();
+    let td = target.data_mut();
+    for py in y0..y1 {
+        for px in x0..x1 {
+            // The pixel center of the target in the group's device px, minus the half pixel of the sampling grid.
+            let (gx, gy) = back((px as f64 + 0.5) / s, (py + top as i64) as f64 / s + 0.5 / s);
+            let (u, v) = (gx * s - 0.5, gy * s - gy0 as f64 - 0.5);
+            let (iu, iv) = (u.floor(), v.floor());
+            let (fu, fv) = ((u - iu) as f32, (v - iv) as f32);
+            let (iu, iv) = (iu as i64, iv as i64);
+            let mut acc = [0f32; 4];
+            for (dy, wy) in [(0, 1.0 - fv), (1, fv)] {
+                for (dx, wx) in [(0, 1.0 - fu), (1, fu)] {
+                    let (sx, sy) = (iu + dx, iv + dy);
+                    if sx < 0 || sy < 0 || sx >= lw || sy >= lh {
+                        continue;
+                    }
+                    let k = (sy * lw + sx) as usize * 4;
+                    let w = wx * wy;
+                    for c in 0..4 {
+                        acc[c] += ld[k + c] as f32 * w;
+                    }
+                }
+            }
+            if acc[3] <= 0.0 {
+                continue;
+            }
+            let k = (py * tw + px) as usize * 4;
+            let inv_a = 1.0 - acc[3] * mul / 255.0;
+            for c in 0..4 {
+                let v = acc[c] * mul + td[k + c] as f32 * inv_a;
+                td[k + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
     }
     stats
 }

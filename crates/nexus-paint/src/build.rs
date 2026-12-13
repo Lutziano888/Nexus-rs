@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use nexus_css::{bg_layer, Appearance, BorderStyle, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
+use nexus_css::{transform_matrix, bg_layer, Appearance, BorderStyle, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
 use nexus_dom::Document;
 use nexus_layout::{BoxId, BoxKind, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
 use nexus_text::Fonts;
@@ -123,6 +123,8 @@ struct Context {
     waiting: Vec<Waiting>,
     /// Index of its [`Item::PushOpacity`], if it is in an opacity group.
     group: Option<usize>,
+    /// Index of its [`Item::PushTransform`] (inside the opacity group), if its box has a transform.
+    transform: Option<usize>,
     /// The overlays begun in it (indexes into the page list's overlays): their rest ends with the context.
     overlays: Vec<usize>,
 }
@@ -196,6 +198,14 @@ impl Builder<'_> {
             return;
         }
         let group = (alpha < 1.0).then(|| self.list.push_opacity(alpha));
+        let transform = {
+            let b = self.tree.get(id);
+            has_matrix(b).then(|| {
+                let r = b.geo.border_box();
+                let m = transform_matrix(&b.style.reset.transform, b.style.reset.transform_origin, (r.x, r.y, r.width, r.height));
+                self.list.push_transform(m)
+            })
+        };
         let mut found = self.positioned(id, chain);
         let negative = sort_by_z(self.tree, &mut found);
         let mut waiting: Vec<Waiting> = found.drain(..negative).map(|(b, c)| Waiting::Box(b, c)).collect();
@@ -205,7 +215,7 @@ impl Builder<'_> {
         // The box itself first; boxes below the content come right after it.
         let b = self.tree.get(id);
         self.block_box(id, b);
-        self.contexts.push(Context { id, chain, waiting, group, overlays: Vec::new() });
+        self.contexts.push(Context { id, chain, waiting, group, transform, overlays: Vec::new() });
         self.work.push(Task::Deferred);
     }
 
@@ -225,6 +235,9 @@ impl Builder<'_> {
             // the overlay too, so the parent takes the overlay over and extends `until` when it ends.
             if let Some(parent) = self.contexts.last_mut() {
                 parent.overlays.extend(done.overlays);
+            }
+            if let Some(push) = done.transform {
+                self.list.pop_transform(push);
             }
             if let Some(push) = done.group {
                 self.list.pop_opacity(push);
@@ -297,8 +310,19 @@ impl Builder<'_> {
         let mut add = |x0: f32, y0: f32, x1: f32, y1: f32| {
             e = Some(e.map_or((x0, y0, x1, y1), |e| (e.0.min(x0), e.1.min(y0), e.2.max(x1), e.3.max(y1))));
         };
-        for item in list.items.get(push + 1..)? {
+        let mut skip_to = 0;
+        for (k, item) in list.items.iter().enumerate().skip(push + 1) {
+            if k < skip_to {
+                continue;
+            }
             match item {
+                // A transformed group lies where its bounds say, not where its items are.
+                Item::PushTransform { end, .. } => {
+                    if let Some(r) = list.bounds.get(k) {
+                        add(r.x, r.y, r.x + r.width, r.y + r.height);
+                    }
+                    skip_to = *end as usize + 1;
+                }
                 Item::Rect { rect, .. } | Item::Border { rect, .. } => add(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
                 Item::Image { clip, .. } | Item::Gradient { clip, .. } => add(clip.x, clip.y, clip.x + clip.width, clip.y + clip.height),
                 Item::Decoration { x, width, baseline, ascent, font_size, thickness, offset, .. } => {
@@ -317,7 +341,7 @@ impl Builder<'_> {
                 }
                 // A shadow is not content: it does not grow the extent of the group.
                 Item::Shadow { .. } | Item::InsetShadow { .. } | Item::TextShadow { .. } | Item::Polygon { .. }
-                | Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip => {}
+                | Item::PushOpacity { .. } | Item::PopOpacity | Item::PushClip { .. } | Item::PopClip | Item::PopTransform => {}
             }
         }
         e
@@ -754,7 +778,12 @@ fn has_mask(style: &ComputedStyle) -> bool {
 
 /// Painted at the end of its stacking context, whole: positioned or with `alpha` (see [`Builder::alpha`]) < 1.
 pub(crate) fn deferred(b: &LayoutBox, alpha: f32) -> bool {
-    b.level == Level::OutOfFlow || b.style.reset.position != Position::Static || alpha < 1.0
+    b.level == Level::OutOfFlow || b.style.reset.position != Position::Static || alpha < 1.0 || has_matrix(b)
+}
+
+/// A box with a `transform` that is more than translations: it is painted as a group put on the page through a matrix.
+pub(crate) fn has_matrix(b: &LayoutBox) -> bool {
+    !b.style.reset.transform.is_empty()
 }
 
 /// A box for screen readers only, neither painted nor hit, with its subtree: `absolute` or `fixed`, clipping
@@ -772,7 +801,7 @@ pub(crate) fn screen_reader_only(b: &LayoutBox) -> bool {
 /// `z-index` other than `auto`. Positioned boxes inside it are painted in it, not in the context around it.
 pub(crate) fn own_context(b: &LayoutBox, alpha: f32) -> bool {
     let style = &b.style;
-    alpha < 1.0 || (style.reset.position != Position::Static && style.reset.z_index != ZIndex::Auto)
+    alpha < 1.0 || has_matrix(b) || (style.reset.position != Position::Static && style.reset.z_index != ZIndex::Auto)
 }
 
 /// Pushes the child boxes of `id` onto `stack` with `chain` (the decorations of `id`, or what else goes with

@@ -104,6 +104,12 @@ pub enum Item {
     /// Start of a group composited with `alpha`; `end` is the index of its [`Item::PopOpacity`].
     PushOpacity { alpha: f32, end: u32 },
     PopOpacity,
+    /// Start of a group painted as it is, then put on the page through the matrix `m` = (a, b, c, d, e, f):
+    /// (x, y) → (a·x + c·y + e, b·x + d·y + f). `src` is where the group paints before the transformation (the
+    /// union of its items' bounds); `end` is the index of its [`Item::PopTransform`]. The bounds of the group are
+    /// those of `src` after the matrix.
+    PushTransform { m: [f32; 6], src: Rect, end: u32 },
+    PopTransform,
     /// Start of a group whose items are painted only inside `rect` rounded by `radii` (the padding box of a box
     /// with `overflow` other than `visible`); `end` is the index of its [`Item::PopClip`]. Clips nest.
     PushClip { rect: Rect, radii: Radii, end: u32 },
@@ -174,6 +180,17 @@ fn ltrb(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
 
 fn union(a: Rect, b: Rect) -> Rect {
     ltrb(a.x.min(b.x), a.y.min(b.y), (a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height))
+}
+
+/// The box around `r` after the matrix `m`, with a margin of 1 px for the smoothing at its edges.
+fn transformed_bounds(m: &[f32; 6], r: Rect) -> Rect {
+    let corners = [(r.x, r.y), (r.x + r.width, r.y), (r.x, r.y + r.height), (r.x + r.width, r.y + r.height)];
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for (x, y) in corners {
+        let (px, py) = (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        b = [b[0].min(px), b[1].min(py), b[2].max(px), b[3].max(py)];
+    }
+    clamp_rect(ltrb(b[0] - 1.0, b[1] - 1.0, b[2] + 1.0, b[3] + 1.0))
 }
 
 fn clamp_radii(r: Radii) -> Radii {
@@ -320,6 +337,11 @@ impl DisplayList {
             }
             Item::PushOpacity { alpha, end } => (Item::PushOpacity { alpha: clamp_alpha(alpha), end }, EVERYWHERE),
             Item::PopOpacity => (Item::PopOpacity, EVERYWHERE),
+            Item::PushTransform { m, src, end } => {
+                let m = if m.iter().all(|v| v.is_finite()) { m } else { [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
+                (Item::PushTransform { m, src: clamp_rect(src), end }, EVERYWHERE)
+            }
+            Item::PopTransform => (Item::PopTransform, EVERYWHERE),
             Item::PushClip { rect, radii, end } => {
                 (Item::PushClip { rect: clamp_rect(rect), radii: clamp_radii(radii), end }, EVERYWHERE)
             }
@@ -388,6 +410,22 @@ impl DisplayList {
         self.items.len() - 1
     }
 
+    /// Starts a group put on the page through the matrix `m` (see [`Item::PushTransform`]); returns the index to pass to
+    /// [`DisplayList::pop_transform`].
+    pub fn push_transform(&mut self, m: [f32; 6]) -> usize {
+        let src = Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
+        self.push(Item::PushTransform { m, src, end: 0 });
+        self.items.len() - 1
+    }
+
+    /// Ends the group started at index `push` by [`DisplayList::push_transform`].
+    pub fn pop_transform(&mut self, push: usize) {
+        if !matches!(self.items.get(push), Some(Item::PushTransform { .. })) {
+            return;
+        }
+        self.close_group(push);
+    }
+
     /// Starts a group painted only inside `rect` rounded by `radii`; returns the index to pass to
     /// [`DisplayList::pop_clip`].
     pub fn push_clip(&mut self, rect: Rect, radii: Radii) -> usize {
@@ -427,17 +465,25 @@ impl DisplayList {
         while i < end {
             b = Some(b.map_or(self.bounds[i], |b| union(b, self.bounds[i])));
             i = match self.items[i] {
-                Item::PushOpacity { end: e, .. } | Item::PushClip { end: e, .. } if e as usize > i && (e as usize) < end => {
+                Item::PushOpacity { end: e, .. } | Item::PushClip { end: e, .. } | Item::PushTransform { end: e, .. }
+                    if e as usize > i && (e as usize) < end => {
                     e as usize + 1
                 }
                 _ => i + 1,
             };
         }
         let b = b.unwrap_or(Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 });
+        let mut b = b;
         let pop = match &mut self.items[push] {
             Item::PushOpacity { end, .. } => {
                 *end = end32;
                 Item::PopOpacity
+            }
+            Item::PushTransform { m, src, end } => {
+                *end = end32;
+                *src = b;
+                b = transformed_bounds(m, b);
+                Item::PopTransform
             }
             Item::PushClip { end, .. } => {
                 *end = end32;
@@ -562,6 +608,10 @@ impl DisplayList {
             }
             Item::PushOpacity { alpha, .. } => write!(out, "push {}", N(*alpha)),
             Item::PopOpacity => write!(out, "pop"),
+            Item::PushTransform { m, .. } => {
+                write!(out, "transform {} {} {} {} {} {}", N(m[0]), N(m[1]), N(m[2]), N(m[3]), N(m[4]), N(m[5]))
+            }
+            Item::PopTransform => write!(out, "endtransform"),
             Item::PushClip { rect, radii, .. } => write!(out, "clip {}{}", Geo(rect), Rad(radii)),
             Item::PopClip => write!(out, "endclip"),
         }
