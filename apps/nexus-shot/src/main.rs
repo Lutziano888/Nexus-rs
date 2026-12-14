@@ -198,15 +198,23 @@ fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Clien
     let view = (Device::DESKTOP.width, Device::DESKTOP.height);
     let end = Instant::now() + limit;
     let mut dirty = true;
+    // Where the time goes (reported with `NEXUS_JS_CONSOLE`): relayout, style snapshots, requests, timers.
+    let (mut t_layout, mut t_styles, mut t_net, mut t_timers, mut rounds) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0u32);
     while Instant::now() < end {
+        rounds += 1;
+        let t0 = Instant::now();
         if dirty {
             page.restyle_quiet();
             page.layout(fonts);
             js.set_layout(page.node_rects(), view);
         }
+        t_layout += t0.elapsed().as_secs_f64();
+        let t0 = Instant::now();
         if js.wants_styles() {
             js.set_styles(page.style_snapshot());
         }
+        t_styles += t0.elapsed().as_secs_f64();
+        let t0 = Instant::now();
         let requests = js.take_requests();
         let idle = requests.is_empty();
         for r in requests {
@@ -224,8 +232,11 @@ fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Clien
                 .map_err(|_| ());
             js.net_done(&mut page.doc, r.id, reply);
         }
+        t_net += t0.elapsed().as_secs_f64();
+        let t0 = Instant::now();
         // A timer may start a request: it is only idle after a round in which no timer ran either.
         let ran = js.run_due_timers(&mut page.doc, Instant::now());
+        t_timers += t0.elapsed().as_secs_f64();
         if report {
             for line in js.take_console() {
                 eprintln!("js: {line}");
@@ -238,6 +249,9 @@ fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Clien
                 _ => break,
             }
         }
+    }
+    if report {
+        eprintln!("settle: rounds={rounds} layout={t_layout:.1}s styles={t_styles:.1}s net={t_net:.1}s timers={t_timers:.1}s");
     }
     if dirty {
         page.restyle_quiet();
