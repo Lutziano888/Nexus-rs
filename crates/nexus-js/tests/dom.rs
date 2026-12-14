@@ -416,3 +416,25 @@ fn anchor_url_properties_resolve_href() {
     .unwrap();
     assert_eq!(s.console(), ["", "https://a.test/x/y?q=1#h /x/y a.test ?q=1 #h https: https://a.test"]);
 }
+
+#[test]
+fn dom_collections_are_iterable() {
+    let mut doc = nexus_dom::parse_html("<body><form id=f><input name=a></form><p class='x y'>t</p></body>");
+    let mut s = nexus_js::Scripting::new();
+    s.set_location("https://a.test/");
+    s.run(
+        &mut doc,
+        "var p = document.querySelector('p'), bad = [];
+         var c = { childNodes: document.body.childNodes, children: document.body.children, attributes: p.attributes, classList: p.classList,
+           qsa: document.querySelectorAll('p'), gebt: document.getElementsByTagName('p'), gebc: document.getElementsByClassName('x'),
+           styles: document.styleSheets, forms: document.forms, images: document.images,
+           links: document.links, scripts: document.scripts, formData: new FormData(),
+           headers: new Headers(), usp: new URLSearchParams('a=1'), mapSetEntries: new Map().entries(), fonts: document.fonts, cookieKeys: Object.keys({}),
+           ranges: document.createRange().getClientRects() };
+         for (var k in c) { var o = c[k]; if (o === undefined || o === null) { bad.push(k + ':missing'); continue; }
+           try { var n = 0; for (var x of o) n++; } catch (e) { bad.push(k + ':' + e.message); } }
+         console.log(bad.join(' | '));",
+    )
+    .unwrap();
+    assert_eq!(s.console(), [""]);
+}

@@ -528,6 +528,11 @@ fn class_list(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsVal
     Ok(o.into())
 }
 
+fn cl_value(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    Ok(JsValue::from(boa_engine::JsString::from(classes(id)?.join(" ").as_str())))
+}
+
 fn cl_add(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let id = node_of(this, cx)?;
     let mut list = classes(id)?;
@@ -783,8 +788,10 @@ impl Scripting {
             .function(NativeFunction::from_fn_ptr(select_control), js_string!("select"), 0);
         let proto = proto.build();
 
+        let cl_value_g = func(cl_value, &mut cx);
         let mut cl = ObjectInitializer::new(&mut cx);
-        cl.function(NativeFunction::from_fn_ptr(cl_add), js_string!("add"), 1)
+        cl.accessor(js_string!("value"), Some(cl_value_g), None, Attribute::CONFIGURABLE)
+            .function(NativeFunction::from_fn_ptr(cl_add), js_string!("add"), 1)
             .function(NativeFunction::from_fn_ptr(cl_remove), js_string!("remove"), 1)
             .function(NativeFunction::from_fn_ptr(cl_toggle), js_string!("toggle"), 2)
             .function(NativeFunction::from_fn_ptr(cl_contains), js_string!("contains"), 1);
@@ -792,8 +799,14 @@ impl Scripting {
         {
             let mut s = st(&cx).borrow_mut();
             s.node_proto = Some(proto);
-            s.list_proto = Some(cl);
+            s.list_proto = Some(cl.clone());
         }
+        cx.global_object().define_property_or_throw(
+            js_string!("__DOMTokenListProto"),
+            PropertyDescriptor::builder().value(cl).writable(true).enumerable(false).configurable(true),
+            &mut cx,
+        )
+        .ok();
 
         let console_f = |cx: &mut Context| {
             let mut c = ObjectInitializer::new(cx);

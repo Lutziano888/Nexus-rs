@@ -245,7 +245,7 @@
   def(doc, 'referrer', ''); def(doc, 'characterSet', 'UTF-8'); def(doc, 'charset', 'UTF-8'); def(doc, 'contentType', 'text/html');
   def(doc, 'compatMode', 'CSS1Compat'); def(doc, 'visibilityState', 'visible'); def(doc, 'doctype', null); def(doc, 'currentScript', null);
   def(doc, 'fullscreenElement', null); def(doc, 'styleSheets', []); def(doc, 'defaultView', g);
-  def(doc, 'fonts', { ready: Promise.resolve(), load: function () { return Promise.resolve([]); }, check: function () { return true; }, addEventListener: noop, forEach: noop });
+  def(doc, 'fonts', { ready: Promise.resolve(), load: function () { return Promise.resolve([]); }, check: function () { return true; }, addEventListener: noop, forEach: noop, values: function () { return [][Symbol.iterator](); }, entries: function () { return [][Symbol.iterator](); }, keys: function () { return [][Symbol.iterator](); }, [Symbol.iterator]: function () { return [][Symbol.iterator](); }, size: 0, status: 'loaded' });
   getter(doc, 'URL', function () { return g.location ? g.location.href : ''; });
   getter(doc, 'documentURI', function () { return g.location ? g.location.href : ''; });
   getter(doc, 'domain', function () { return g.location ? g.location.hostname : ''; });
@@ -456,6 +456,24 @@
   UL.toString = UL.toJSON = function () { return this.href; };
   URLC.canParse = function (u, b) { try { new URLC(u, b); return true; } catch (e) { return false; } };
   g.URL = g.URL || URLC;
+  // DOMTokenList (classList): reading helpers and iteration over the class names.
+  (function () {
+    var LP = g.__DOMTokenListProto; delete g.__DOMTokenListProto;
+    if (!LP) return;
+    var own = function (n) { return Object.prototype.hasOwnProperty.call(LP, n); };
+    function def(n, v) { if (!own(n)) Object.defineProperty(LP, n, { value: v, configurable: true, writable: true, enumerable: false }); }
+    function toks(l) { return String(l.value).split(/\s+/).filter(Boolean); }
+    if (!own('length')) Object.defineProperty(LP, 'length', { get: function () { return toks(this).length; }, configurable: true });
+    def('item', function (i) { var t = toks(this)[i]; return t === undefined ? null : t; });
+    def('forEach', function (f, th) { toks(this).forEach(function (t, i) { f.call(th, t, i, this); }, this); });
+    def('values', function () { return toks(this)[Symbol.iterator](); });
+    def('keys', function () { return toks(this).keys(); });
+    def('entries', function () { return toks(this).entries(); });
+    def(Symbol.iterator, function () { return toks(this)[Symbol.iterator](); });
+    def('replace', function (a, b) { if (!this.contains(a)) return false; this.remove(a); this.add(b); return true; });
+    def('toString', function () { return this.value; });
+    def('supports', function () { return true; });
+  })();
   // URL decomposition of <a>/<area>: `href` resolves against the page, the parts read from that.
   (function () {
     var EP = P;
@@ -501,7 +519,7 @@
     this.get = function (k) { for (var i = 0; i < l.length; i++) if (l[i][0] === k) return l[i][1]; return null; };
     this.getAll = function (k) { return l.filter(function (p) { return p[0] === k; }).map(function (p) { return p[1]; }); };
     this.has = function (k) { return self.get(k) !== null; }; this.delete = function (k) { self._l = l = l.filter(function (p) { return p[0] !== k; }); };
-    this.entries = function () { return l[Symbol.iterator](); }; this.forEach = function (f) { l.forEach(function (p) { f(p[1], p[0]); }); };
+    this.entries = function () { return l.map(function (p) { return [p[0], p[1]]; })[Symbol.iterator](); }; this[Symbol.iterator] = this.entries; this.keys = function () { return l.map(function (p) { return p[0]; })[Symbol.iterator](); }; this.values = function () { return l.map(function (p) { return p[1]; })[Symbol.iterator](); }; this.forEach = function (f) { l.forEach(function (p) { f(p[1], p[0]); }); };
   };
   g.Blob = g.Blob || function (parts, opts) { this._s = (parts || []).join(''); this.size = this._s.length; this.type = (opts && opts.type) || ''; this.text = function () { return Promise.resolve(this._s); }; this.slice = function () { return this; }; };
   g.File = g.File || function (parts, name, opts) { g.Blob.call(this, parts, opts); this.name = name; this.lastModified = 0; };

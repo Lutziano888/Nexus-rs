@@ -15,6 +15,11 @@
   Headers.prototype.append = function (k, v) { k = String(k).toLowerCase(); this._m[k] = k in this._m ? this._m[k] + ', ' + v : String(v); };
   Headers.prototype.delete = function (k) { delete this._m[String(k).toLowerCase()]; };
   Headers.prototype.forEach = function (f) { for (var k in this._m) f(this._m[k], k, this); };
+  function sortedKeys(h) { return Object.keys(h._m).sort(); }
+  Headers.prototype.keys = function () { return sortedKeys(this)[Symbol.iterator](); };
+  Headers.prototype.values = function () { var m = this._m; return sortedKeys(this).map(function (k) { return m[k]; })[Symbol.iterator](); };
+  Headers.prototype.entries = function () { var m = this._m; return sortedKeys(this).map(function (k) { return [k, m[k]]; })[Symbol.iterator](); };
+  Headers.prototype[Symbol.iterator] = Headers.prototype.entries;
   g.Headers = Headers;
 
   function originOf(u) { var m = /^(https?:\/\/[^\/?#]+)/i.exec(u); return m ? m[1].toLowerCase() : ''; }
