@@ -288,7 +288,7 @@
   });
   g.NodeFilter = g.NodeFilter || { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_COMMENT: 0x80, SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_FRAGMENT: 0x400 };
   g.Range = g.Range || function () { return doc.createRange(); }; g.Selection = g.Selection || function () {};
-  g.Request = g.Request || function (u, o) { o = o || {}; this.url = typeof u === 'string' ? u : u.url; this.method = (o.method || 'GET').toUpperCase(); this.headers = new g.Headers(o.headers); this.body = o.body; };
+  g.Request = g.Request || function (u, o) { o = o || {}; var r = u && typeof u === 'object' ? u : {}; this.url = typeof u === 'string' ? u : String(r.url || u); this.method = String(o.method || r.method || 'GET').toUpperCase(); this.headers = new g.Headers(o.headers || r.headers); this.body = o.body !== undefined ? o.body : (r.body === undefined ? null : r.body); };
   g.EventTarget = g.EventTarget || function EventTarget() {};
   // The browser's chain, which polyfills copy the native methods from: nodes and the window inherit them from
   // `EventTarget.prototype`.

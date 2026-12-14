@@ -74,7 +74,7 @@
     var url = isReq ? (input.url || String(input)) : String(input);
     var method = String(init.method || (isReq && input.method) || 'GET').toUpperCase();
     var hs = new Headers(init.headers || (isReq && input.headers));
-    var body = init.body === undefined ? null : init.body;
+    var body = init.body !== undefined ? init.body : (isReq && input.body !== undefined ? input.body : null);
     return new Promise(function (resolve, reject) {
       send(method, url, hs._m, method === 'GET' || method === 'HEAD' ? null : body, function (ok, r) {
         if (!ok) return reject(new TypeError('Failed to fetch'));

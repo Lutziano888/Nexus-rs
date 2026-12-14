@@ -64,3 +64,15 @@ fn inserted_scripts_are_fetched_and_run_and_fire_load() {
     s.net_done(&mut doc, reqs[1].id, reply(404, &[], "nope"));
     assert_eq!(s.console(), ["inline 7", "load number null", "error2"]);
 }
+
+#[test]
+fn fetch_with_a_request_object_keeps_method_headers_and_body() {
+    let mut doc = parse_html("<body></body>");
+    let mut s = Scripting::new();
+    s.set_location("https://a.test/");
+    s.run(&mut doc, "fetch(new Request('/p', { method: 'POST', headers: { 'X-T': 'k' }, body: '{\"a\":1}' }));").unwrap();
+    let reqs = s.take_requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!((reqs[0].method.as_str(), reqs[0].body.as_str()), ("POST", "{\"a\":1}"));
+    assert_eq!(reqs[0].headers, [("x-t".to_string(), "k".to_string())]);
+}
