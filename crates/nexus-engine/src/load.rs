@@ -88,6 +88,7 @@ fn load_post(url: &Url, body: &[u8], device: &Device, client: &Client) -> Result
     if !is_page(content_type.as_deref(), &res.body) {
         return Err(LoadError::new(url.as_str(), NOT_A_PAGE));
     }
+    dump_html(&res.url, &res.body);
     let encoding = nexus_dom::decode_html(&res.body, content_type.as_deref()).encoding.name();
     let loader = NetLoader::new(client);
     let mut page = Page::load(&res.body, content_type.as_deref(), Some(&res.url), &loader, device);
@@ -118,6 +119,18 @@ fn load_file(path: &Path, requested: &str, query: Option<&str>, device: &Device,
     }
 }
 
+/// Diagnostics: with `NEXUS_DUMP_HTML=<dir>` every loaded document is saved there as `<n>.html` (and its URL in `<n>.url`).
+fn dump_html(url: &Url, body: &[u8]) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let Some(dir) = std::env::var_os("NEXUS_DUMP_HTML") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let _ = std::fs::write(dir.join(format!("{n}.html")), body);
+    let _ = std::fs::write(dir.join(format!("{n}.url")), url.as_str());
+}
+
 fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
     let t = Instant::now();
     let res = client.fetch(url, Kind::Document).map_err(|e| LoadError::new(url.as_str(), e.message()))?;
@@ -125,6 +138,7 @@ fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadE
     if !is_page(res.content_type.as_deref(), &res.body) {
         return Err(LoadError::new(url.as_str(), NOT_A_PAGE));
     }
+    dump_html(&res.url, &res.body);
     let content_type = res.content_type.as_deref();
     let encoding = nexus_dom::decode_html(&res.body, content_type).encoding.name();
     let loader = NetLoader::new(client);
