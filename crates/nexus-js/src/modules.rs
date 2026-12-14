@@ -195,7 +195,8 @@ impl Loader {
             let chars: Vec<char> = line.chars().collect();
             let c = c.saturating_sub(1).min(chars.len());
             let before: String = chars[c.saturating_sub(100)..c].iter().collect();
-            let after: String = chars[c..(c + 60).min(chars.len())].iter().collect();
+            let reach = if seen.len() == 1 { 900 } else { 60 };
+            let after: String = chars[c..(c + reach).min(chars.len())].iter().collect();
             out.push_str(&format!("\n  [{l}:{}] {before}⟦HERE⟧{after}", c + 1));
         }
         out
