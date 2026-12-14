@@ -9,6 +9,7 @@ mod events;
 mod modules;
 mod net;
 
+pub use modules::set_module_fetch;
 pub use bridge::{set_cookie_hooks, set_storage_dir, Scripting};
 pub use modules::{import_specifiers, ImportMap, ModuleSet};
 pub use net::{NetReply, NetRequest};

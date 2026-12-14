@@ -143,6 +143,15 @@ pub fn import_specifiers(src: &str) -> Vec<String> {
     out
 }
 
+type ModuleFetch = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+static MODULE_FETCH: std::sync::OnceLock<ModuleFetch> = std::sync::OnceLock::new();
+
+/// Lets the realm fetch a module nobody asked for up front (a computed `import()`, a lazy route): `fetch(url)` gives
+/// its text. It blocks the script that imports it. Without it such an import fails.
+pub fn set_module_fetch(fetch: ModuleFetch) {
+    let _ = MODULE_FETCH.set(fetch);
+}
+
 /// The realm's module loader.
 pub(crate) struct Loader {
     sources: RefCell<HashMap<String, String>>,
@@ -167,7 +176,12 @@ impl Loader {
         if let Some(m) = self.cache.borrow().get(key) {
             return Ok(m.clone());
         }
-        let text = self.sources.borrow().get(key).cloned().ok_or_else(|| JsNativeError::typ().with_message(format!("module not found: {key}")))?;
+        let known = self.sources.borrow().get(key).cloned();
+        let fetched = || MODULE_FETCH.get().filter(|_| key.starts_with("http")).and_then(|f| f(key));
+        let text = known
+            .or_else(fetched)
+            .ok_or_else(|| JsNativeError::typ().with_message(format!("module not found: {key}")))?;
+        self.sources.borrow_mut().insert(key.to_string(), text.clone());
         let m = if json {
             Module::parse_json(JsString::from(text.as_str()), cx)?
         } else {
