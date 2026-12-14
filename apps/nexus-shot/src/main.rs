@@ -4,6 +4,9 @@
 //! If `url.txt` and `resources.txt` lie next to the file (a saved corpus page), linked
 //! stylesheets and images are loaded from there and `content-type.txt` is honored.
 //!
+//! With `--settle <s>` the timers and `fetch`/XHR requests of the scripts run for up to `s` seconds before the
+//! frame, like in the window (requests one after another).
+//!
 //! After the first frame (`first_paint_ms`) it waits for the images of the first screen and the ones not
 //! `loading=lazy`, lays out again and renders the frame that `--png` writes with them. It reads the headers of all
 //! of them but decodes only those painted in the frame, so on image-heavy pages the decoded cache keeps them all.
@@ -19,15 +22,16 @@ use std::time::{Duration, Instant};
 use nexus_css::{ua_stylesheet, Device};
 use nexus_engine::{
     load_target, open_file, Client, CorpusLoader, ImageEvent, ImageService, ImageSource, Page, Probe, Target, Update,
-    Url,
+    NetReply, Scripting, Url,
 };
 use nexus_image::{DecodedCache, DECODED_BUDGET};
+use nexus_net::ScriptRequest;
 use nexus_paint::{Bitmaps, Frame};
 use nexus_text::{Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
 
 const USAGE: &str = concat!(
     "usage: nexus-shot <file.html|url> [--dump] [--styles] [--layout] [--rects] [--png <file>] [--scale <s>]",
-    " [--scroll <css-px>] [--bench-scroll] [--images]"
+    " [--scroll <css-px>] [--bench-scroll] [--images] [--settle <seconds>]"
 );
 
 /// Rounds of fetching, laying out and decoding: a new layout can bring new images into the first screen.
@@ -48,6 +52,7 @@ struct Args {
     scroll: f32,
     bench_scroll: bool,
     images: bool,
+    settle: f32,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -62,6 +67,7 @@ fn parse_args() -> Result<Args, String> {
         scroll: 0.0,
         bench_scroll: false,
         images: false,
+        settle: 0.0,
     };
     let mut path = None;
     let mut it = std::env::args().skip(1);
@@ -86,6 +92,13 @@ fn parse_args() -> Result<Args, String> {
                 args.scroll = match v.parse::<f32>() {
                     Ok(s) if s.is_finite() => s,
                     _ => return Err(format!("--scroll must be a finite number of CSS px, got {v}")),
+                };
+            }
+            "--settle" => {
+                let v = it.next().ok_or_else(|| format!("--settle needs a number\n{USAGE}"))?;
+                args.settle = match v.parse::<f32>() {
+                    Ok(s) if (0.0..=60.0).contains(&s) => s,
+                    _ => return Err(format!("--settle must be seconds from 0 to 60, got {v}")),
                 };
             }
             s if s.starts_with("--") => return Err(format!("unknown option {s}\n{USAGE}")),
@@ -178,13 +191,66 @@ fn is_url(arg: &str) -> bool {
     arg.starts_with("http://") || arg.starts_with("https://")
 }
 
+/// Runs what the scripts left to do, like the window does between frames: their requests (one after another) and
+/// the timers that come due within `limit`. Changes to the document are styled and laid out again.
+fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Client, limit: Duration) {
+    let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
+    let view = (Device::DESKTOP.width, Device::DESKTOP.height);
+    let end = Instant::now() + limit;
+    let mut dirty = true;
+    while Instant::now() < end {
+        if dirty {
+            page.restyle_quiet();
+            page.layout(fonts);
+            js.set_layout(page.node_rects(), view);
+        }
+        if js.wants_styles() {
+            js.set_styles(page.style_snapshot());
+        }
+        let requests = js.take_requests();
+        let idle = requests.is_empty();
+        for r in requests {
+            let Ok(url) = Url::parse(&r.url) else { continue };
+            let req = ScriptRequest { method: r.method, url, headers: r.headers, body: r.body.into_bytes() };
+            let answer = client.send(&req);
+            if report {
+                match &answer {
+                    Ok(a) => eprintln!("net: {} {} -> {} ({} bytes)", req.method, req.url, a.status, a.body.len()),
+                    Err(e) => eprintln!("net: {} {} failed: {e:?}", req.method, req.url),
+                }
+            }
+            let reply = answer
+                .map(|a| NetReply { status: a.status, url: a.url.to_string(), headers: a.headers, body: a.body })
+                .map_err(|_| ());
+            js.net_done(&mut page.doc, r.id, reply);
+        }
+        // A timer may start a request: it is only idle after a round in which no timer ran either.
+        let ran = js.run_due_timers(&mut page.doc, Instant::now());
+        if report {
+            for line in js.take_console() {
+                eprintln!("js: {line}");
+            }
+        }
+        dirty = js.take_dirty();
+        if idle && ran == 0 && !dirty {
+            match js.next_timer_due() {
+                Some(due) if due < end => std::thread::sleep(due.saturating_duration_since(Instant::now())),
+                _ => break,
+            }
+        }
+    }
+    if dirty {
+        page.restyle_quiet();
+    }
+}
+
 /// Loads `arg`: an `http(s)` URL over the network, anything else as a file. Also returns where the images of an
 /// `http(s)` page come from (`None` for a file: see [`file_images`]).
-fn open(arg: &str, device: &Device) -> Result<(Page, &'static str, Option<ImageSource>), String> {
+fn open(arg: &str, device: &Device, client: &Client) -> Result<(Page, &'static str, Option<ImageSource>), String> {
     if is_url(arg) {
         let mut url = Url::parse(arg).map_err(|e| format!("invalid URL {arg}: {e}"))?;
         url.set_fragment(None);
-        let loaded = load_target(&Target::Url(url), device, &Client::new())
+        let loaded = load_target(&Target::Url(url), device, client)
             .map_err(|e| format!("{} ({})", e.message, e.url))?;
         return Ok((loaded.page, loaded.encoding, Some(loaded.images)));
     }
@@ -311,16 +377,33 @@ fn run(start: Instant) -> Result<(), String> {
     // The font scan runs in the background while the page loads.
     let mut fonts = Fonts::system();
     let args = parse_args()?;
-    let (mut page, encoding, source) = open(&args.path, &Device { scale: args.scale, ..Device::DESKTOP })?;
+    // Shared with the scripts' requests of `--settle`: they send the cookies of the page load.
+    let client = Client::new();
+    let modules = client.clone();
+    // A computed `import()` (lazy routes) fetches its module like in the window.
+    nexus_js::set_module_fetch(Box::new(move |url| {
+        let req = ScriptRequest { method: "GET".into(), url: Url::parse(url).ok()?, headers: Vec::new(), body: Vec::new() };
+        let reply = modules.send(&req).ok().filter(|r| (200..300).contains(&r.status));
+        if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+            eprintln!("load: module on demand {url} ok={}", reply.is_some());
+        }
+        Some(String::from_utf8_lossy(&reply?.body).into_owned())
+    }));
+    let (mut page, encoding, source) = open(&args.path, &Device { scale: args.scale, ..Device::DESKTOP }, &client)?;
 
     let t = Instant::now();
     fonts.ready();
     let fonts_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let realm = page.run_scripts();
+    let mut realm = page.run_scripts();
     if let (Some(js), true) = (&realm, std::env::var_os("NEXUS_JS_CONSOLE").is_some()) {
         for line in js.console() {
             eprintln!("js: {line}");
         }
+    }
+    if let Some(js) = &mut realm
+        && args.settle > 0.0
+    {
+        settle(&mut page, js, &mut fonts, &client, Duration::from_secs_f32(args.settle));
     }
     page.layout(&mut fonts);
     page.paint(&fonts);

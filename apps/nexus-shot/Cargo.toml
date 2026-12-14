@@ -13,6 +13,7 @@ nexus-text.workspace = true
 nexus-paint.workspace = true
 nexus-net.workspace = true
 nexus-image.workspace = true
+nexus-js.workspace = true
 
 [dev-dependencies]
 nexus-net = { workspace = true, features = ["test-server"] }

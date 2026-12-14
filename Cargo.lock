@@ -1791,6 +1791,7 @@ dependencies = [
  "nexus-dom",
  "nexus-engine",
  "nexus-image",
+ "nexus-js",
  "nexus-net",
  "nexus-paint",
  "nexus-sys",

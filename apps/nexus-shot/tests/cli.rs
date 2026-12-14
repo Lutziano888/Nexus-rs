@@ -361,3 +361,37 @@ fn images_option_skips_data_urls() {
     let listed: Vec<&str> = s.lines().filter(|l| l.starts_with("image ")).collect();
     assert_eq!(listed, [format!("image {}", server.url("/a.png"))], "{s}");
 }
+
+#[test]
+fn settle_runs_requests_started_by_timers() {
+    let server = nexus_net::TestServer::start(|r| {
+        use nexus_net::Reply;
+        if r.path == "/data" {
+            return Reply::Normal { status: 200, headers: Vec::new(), body: b"late".to_vec() };
+        }
+        let page = b"<div id=d></div><script>setTimeout(()=>fetch('/data').then(r=>r.text())\
+                     .then(t=>{document.getElementById('d').textContent=t}),0)</script>";
+        Reply::Normal { status: 200, headers: vec![("content-type".into(), "text/html".into())], body: page.to_vec() }
+    });
+    let out = run(&[server.url("/").as_str(), "--settle", "5", "--dump"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("\"late\""), "{}", stdout(&out));
+}
+
+#[test]
+fn a_script_larger_than_a_stylesheet_may_be_runs() {
+    let server = nexus_net::TestServer::start(|r| {
+        use nexus_net::Reply;
+        let (kind, body) = if r.path == "/big.js" {
+            let mut js = vec![b' '; 5 << 20];
+            js.extend_from_slice(b"document.getElementById('d').textContent='big ran'");
+            ("text/javascript", js)
+        } else {
+            ("text/html", b"<div id=d></div><script src=/big.js></script>".to_vec())
+        };
+        Reply::Normal { status: 200, headers: vec![("content-type".into(), kind.into())], body }
+    });
+    let out = run(&[server.url("/").as_str(), "--dump"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("big ran"), "{}\n{}", stdout(&out), stderr(&out));
+}
