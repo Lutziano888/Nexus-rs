@@ -1,0 +1,308 @@
+//! The effects of a group: `filter` functions, `clip-path` masks and `mix-blend-mode` on premultiplied RGBA8 pixels.
+
+use nexus_css::{BlendMode, Color, FilterOpC, Rgba};
+
+use crate::list::Clip;
+
+fn unpremul(p: &[u8]) -> [f32; 4] {
+    let a = p[3] as f32 / 255.0;
+    if a <= 0.0 {
+        return [0.0; 4];
+    }
+    [p[0] as f32 / 255.0 / a, p[1] as f32 / 255.0 / a, p[2] as f32 / 255.0 / a, a]
+}
+
+fn store(p: &mut [u8], c: [f32; 4]) {
+    let a = c[3].clamp(0.0, 1.0);
+    for k in 0..3 {
+        p[k] = (c[k].clamp(0.0, 1.0) * a * 255.0 + 0.5) as u8;
+    }
+    p[3] = (a * 255.0 + 0.5) as u8;
+}
+
+/// One color function on an unpremultiplied pixel; `None` for the functions that are not per pixel.
+fn color_fn(op: &FilterOpC, c: [f32; 4]) -> Option<[f32; 4]> {
+    let [r, g, b, a] = c;
+    let mix = |m: [f32; 9]| [m[0] * r + m[1] * g + m[2] * b, m[3] * r + m[4] * g + m[5] * b, m[6] * r + m[7] * g + m[8] * b, a];
+    Some(match *op {
+        FilterOpC::Brightness(v) => [r * v.0, g * v.0, b * v.0, a],
+        FilterOpC::Contrast(v) => [(r - 0.5) * v.0 + 0.5, (g - 0.5) * v.0 + 0.5, (b - 0.5) * v.0 + 0.5, a],
+        FilterOpC::Invert(v) => {
+            let v = v.0.clamp(0.0, 1.0);
+            [r * (1.0 - v) + (1.0 - r) * v, g * (1.0 - v) + (1.0 - g) * v, b * (1.0 - v) + (1.0 - b) * v, a]
+        }
+        FilterOpC::Opacity(v) => [r, g, b, a * v.0.clamp(0.0, 1.0)],
+        FilterOpC::Grayscale(v) => {
+            let k = 1.0 - v.0.clamp(0.0, 1.0);
+            mix([
+                0.2126 + 0.7874 * k, 0.7152 - 0.7152 * k, 0.0722 - 0.0722 * k,
+                0.2126 - 0.2126 * k, 0.7152 + 0.2848 * k, 0.0722 - 0.0722 * k,
+                0.2126 - 0.2126 * k, 0.7152 - 0.7152 * k, 0.0722 + 0.9278 * k,
+            ])
+        }
+        FilterOpC::Sepia(v) => {
+            let k = 1.0 - v.0.clamp(0.0, 1.0);
+            mix([
+                0.393 + 0.607 * k, 0.769 - 0.769 * k, 0.189 - 0.189 * k,
+                0.349 - 0.349 * k, 0.686 + 0.314 * k, 0.168 - 0.168 * k,
+                0.272 - 0.272 * k, 0.534 - 0.534 * k, 0.131 + 0.869 * k,
+            ])
+        }
+        FilterOpC::Saturate(v) => {
+            let s = v.0;
+            mix([
+                0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s,
+                0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s,
+                0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s,
+            ])
+        }
+        FilterOpC::HueRotate(deg) => {
+            let (s, c) = deg.0.to_radians().sin_cos();
+            mix([
+                0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928,
+                0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283,
+                0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072,
+            ])
+        }
+        FilterOpC::Blur(_) | FilterOpC::DropShadow { .. } => return None,
+    })
+}
+
+/// Box sizes whose three passes approximate a Gaussian of standard deviation `sigma` (px).
+fn box_sizes(sigma: f32) -> [usize; 3] {
+    let w = ((12.0 * sigma * sigma / 3.0 + 1.0).sqrt()).floor();
+    let wl = if (w as i64) % 2 == 0 { w - 1.0 } else { w }.max(1.0);
+    let wu = wl + 2.0;
+    let m = ((12.0 * sigma * sigma - 3.0 * wl * wl - 4.0 * 3.0 * wl - 3.0 * 3.0) / (-4.0 * wl - 4.0)).round();
+    let mut out = [0; 3];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = if (i as f32) < m { wl } else { wu } as usize;
+    }
+    out
+}
+
+/// One horizontal box blur of radius `r` of `w` × `h` premultiplied pixels (outside is transparent).
+fn box_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
+    let div = (2 * r + 1) as u32;
+    for y in 0..h {
+        let row = &src[y * w * 4..(y + 1) * w * 4];
+        let out = &mut dst[y * w * 4..(y + 1) * w * 4];
+        let mut acc = [0u32; 4];
+        for x in 0..=r.min(w.saturating_sub(1)) {
+            for c in 0..4 {
+                acc[c] += row[x * 4 + c] as u32;
+            }
+        }
+        for x in 0..w {
+            for c in 0..4 {
+                out[x * 4 + c] = ((acc[c] + div / 2) / div) as u8;
+            }
+            let add = x + r + 1;
+            if add < w {
+                for c in 0..4 {
+                    acc[c] += row[add * 4 + c] as u32;
+                }
+            }
+            if x >= r {
+                let sub = x - r;
+                for c in 0..4 {
+                    acc[c] -= row[sub * 4 + c] as u32;
+                }
+            }
+        }
+    }
+}
+
+fn transpose(src: &[u8], dst: &mut [u8], w: usize, h: usize) {
+    for y in 0..h {
+        for x in 0..w {
+            let (a, b) = ((y * w + x) * 4, (x * h + y) * 4);
+            dst[b..b + 4].copy_from_slice(&src[a..a + 4]);
+        }
+    }
+}
+
+/// Blurs premultiplied RGBA8 `data` (`w` × `h`) with a Gaussian of standard deviation `sigma` device px.
+pub(crate) fn blur(data: &mut [u8], w: usize, h: usize, sigma: f32) {
+    if !(sigma.is_finite() && sigma > 0.05) || w == 0 || h == 0 || data.len() != w * h * 4 {
+        return;
+    }
+    let sizes = box_sizes(sigma.min(500.0));
+    let mut tmp = vec![0u8; data.len()];
+    for pass in 0..2 {
+        let (rw, rh) = if pass == 0 { (w, h) } else { (h, w) };
+        for size in sizes {
+            box_h(data, &mut tmp, rw, rh, (size - 1) / 2);
+            data.copy_from_slice(&tmp);
+        }
+        transpose(data, &mut tmp, rw, rh);
+        data.copy_from_slice(&tmp);
+    }
+}
+
+/// Applies `ops` in order to the premultiplied RGBA8 pixels `data` (`w` × `h`); lengths are scaled by `scale`
+/// (device px per CSS px).
+pub(crate) fn apply_filters(data: &mut [u8], w: usize, h: usize, ops: &[FilterOpC], scale: f32) {
+    for op in ops {
+        match *op {
+            FilterOpC::Blur(s) => blur(data, w, h, s.0 * scale),
+            FilterOpC::DropShadow { dx, dy, blur: b, color } => {
+                let c = match color {
+                    Color::Rgba(c) => c,
+                    Color::CurrentColor => Rgba { r: 0, g: 0, b: 0, a: 255 },
+                };
+                let (ox, oy) = ((dx.0 * scale).round() as i64, (dy.0 * scale).round() as i64);
+                let mut shadow = vec![0u8; data.len()];
+                for y in 0..h as i64 {
+                    for x in 0..w as i64 {
+                        let (sx, sy) = (x - ox, y - oy);
+                        if sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
+                            continue;
+                        }
+                        let a = data[(sy as usize * w + sx as usize) * 4 + 3] as f32 / 255.0 * (c.a as f32 / 255.0);
+                        let k = (y as usize * w + x as usize) * 4;
+                        store(&mut shadow[k..k + 4], [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0, a]);
+                    }
+                }
+                blur(&mut shadow, w, h, b.0 * scale);
+                // The element over its shadow.
+                for k in (0..data.len()).step_by(4) {
+                    let inv = 1.0 - data[k + 3] as f32 / 255.0;
+                    for c in 0..4 {
+                        data[k + c] = (data[k + c] as f32 + shadow[k + c] as f32 * inv + 0.5).min(255.0) as u8;
+                    }
+                }
+            }
+            _ => {
+                for p in data.chunks_exact_mut(4) {
+                    if let Some(c) = color_fn(op, unpremul(p)) {
+                        store(p, c);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn in_clip(clip: &Clip, x: f32, y: f32) -> bool {
+    match clip {
+        Clip::Inset { rect, radius } => {
+            if x < rect.x || y < rect.y || x > rect.x + rect.width || y > rect.y + rect.height {
+                return false;
+            }
+            let r = radius.max(0.0).min(rect.width / 2.0).min(rect.height / 2.0);
+            if r <= 0.0 {
+                return true;
+            }
+            let (cx, cy) = (x.clamp(rect.x + r, rect.x + rect.width - r), y.clamp(rect.y + r, rect.y + rect.height - r));
+            (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+        }
+        Clip::Ellipse { cx, cy, rx, ry } => {
+            if *rx <= 0.0 || *ry <= 0.0 {
+                return false;
+            }
+            ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0
+        }
+        Clip::Polygon(p) => {
+            let mut inside = false;
+            let n = p.len();
+            for i in 0..n {
+                let (a, b) = (p[i], p[(i + 1) % n]);
+                if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
+                    inside = !inside;
+                }
+            }
+            inside
+        }
+    }
+}
+
+/// Keeps of the pixels `data` (`w` × `h`; pixel (0, 0) is device (`x0`, `y0`)) only what lies inside `clip`
+/// (document px; `scale` device px per px), smoothed by sampling 2 × 2 points per pixel.
+pub(crate) fn clip_to(data: &mut [u8], w: usize, h: usize, clip: &Clip, scale: f32, x0: f32, y0: f32) {
+    if data.len() != w * h * 4 || !(scale > 0.0) {
+        return;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let k = (y * w + x) * 4;
+            if data[k + 3] == 0 {
+                continue;
+            }
+            let mut hits = 0;
+            for (sx, sy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                if in_clip(clip, (x0 + x as f32 + sx) / scale, (y0 + y as f32 + sy) / scale) {
+                    hits += 1;
+                }
+            }
+            match hits {
+                4 => {}
+                0 => data[k..k + 4].fill(0),
+                n => {
+                    for c in 0..4 {
+                        data[k + c] = (data[k + c] as u32 * n / 4) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn channel(mode: BlendMode, cb: f32, cs: f32) -> f32 {
+    let hard = |cb: f32, cs: f32| if cs <= 0.5 { cb * 2.0 * cs } else { cb + (2.0 * cs - 1.0) - cb * (2.0 * cs - 1.0) };
+    match mode {
+        BlendMode::Normal => cs,
+        BlendMode::Multiply => cb * cs,
+        BlendMode::Screen => cb + cs - cb * cs,
+        BlendMode::Overlay => hard(cs, cb),
+        BlendMode::Darken => cb.min(cs),
+        BlendMode::Lighten => cb.max(cs),
+        BlendMode::ColorDodge => {
+            if cb <= 0.0 { 0.0 } else if cs >= 1.0 { 1.0 } else { (cb / (1.0 - cs)).min(1.0) }
+        }
+        BlendMode::ColorBurn => {
+            if cb >= 1.0 { 1.0 } else if cs <= 0.0 { 0.0 } else { 1.0 - ((1.0 - cb) / cs).min(1.0) }
+        }
+        BlendMode::HardLight => hard(cb, cs),
+        BlendMode::SoftLight => {
+            if cs <= 0.5 {
+                cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)
+            } else {
+                let d = if cb <= 0.25 { ((16.0 * cb - 12.0) * cb + 4.0) * cb } else { cb.sqrt() };
+                cb + (2.0 * cs - 1.0) * (d - cb)
+            }
+        }
+        BlendMode::Difference => (cb - cs).abs(),
+        BlendMode::Exclusion => cb + cs - 2.0 * cb * cs,
+    }
+}
+
+/// Puts the premultiplied source pixel `src` (0 ..= 255 per channel, already times the group's opacity) on the
+/// premultiplied backdrop pixel `dst` with `mode` (W3C Compositing and Blending, source-over with a blend).
+pub(crate) fn composite(mode: BlendMode, src: [f32; 4], dst: &mut [u8]) {
+    let a_s = src[3] / 255.0;
+    if a_s <= 0.0 {
+        return;
+    }
+    if mode == BlendMode::Normal {
+        let inv = 1.0 - a_s;
+        for c in 0..4 {
+            dst[c] = (src[c] + dst[c] as f32 * inv + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        return;
+    }
+    let b = unpremul(dst);
+    let a_b = b[3];
+    let cs = [src[0] / 255.0 / a_s, src[1] / 255.0 / a_s, src[2] / 255.0 / a_s];
+    let a_r = a_s + a_b * (1.0 - a_s);
+    let mut out = [0.0; 4];
+    for c in 0..3 {
+        let mixed = (1.0 - a_b) * cs[c] + a_b * channel(mode, b[c], cs[c]);
+        // Premultiplied result: αs·mixed + (1 − αs)·αb·Cb.
+        out[c] = a_s * mixed + (1.0 - a_s) * a_b * b[c];
+    }
+    out[3] = a_r;
+    for c in 0..4 {
+        dst[c] = (out[c] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    }
+}

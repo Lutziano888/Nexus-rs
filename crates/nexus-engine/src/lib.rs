@@ -818,6 +818,10 @@ fn copy_paint(dst: &mut ComputedStyle, src: &ComputedStyle) {
     r.translate = src.reset.translate;
     r.transformed = src.reset.transformed;
     r.border_color = src.reset.border_color;
+    r.filter = src.reset.filter.clone();
+    r.backdrop_filter = src.reset.backdrop_filter.clone();
+    r.mix_blend_mode = src.reset.mix_blend_mode;
+    r.clip_path = src.reset.clip_path.clone();
     r.outline_color = src.reset.outline_color;
     r.text_decoration_color = src.reset.text_decoration_color;
     Arc::make_mut(&mut dst.inherited).color = src.inherited.color;

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use nexus_css::{transform_matrix, bg_layer, Appearance, BorderStyle, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
+use nexus_css::{transform_matrix, BlendMode, ClipShapeC, Color, FilterOpC, bg_layer, Appearance, BorderStyle, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
 use nexus_dom::Document;
 use nexus_layout::{BoxId, BoxKind, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
 use nexus_text::Fonts;
@@ -203,7 +203,7 @@ impl Builder<'_> {
             has_matrix(b).then(|| {
                 let r = b.geo.border_box();
                 let m = transform_matrix(&b.style.reset.transform, b.style.reset.transform_origin, (r.x, r.y, r.width, r.height));
-                self.list.push_transform(m)
+                self.list.push_group(m, effects_of(&b.style, r))
             })
         };
         let mut found = self.positioned(id, chain);
@@ -781,9 +781,73 @@ pub(crate) fn deferred(b: &LayoutBox, alpha: f32) -> bool {
     b.level == Level::OutOfFlow || b.style.reset.position != Position::Static || alpha < 1.0 || has_matrix(b)
 }
 
-/// A box with a `transform` that is more than translations: it is painted as a group put on the page through a matrix.
+/// A box with a `transform` that is more than translations, a `filter`, `backdrop-filter`, `mix-blend-mode` or
+/// `clip-path`: it is painted as a group (put on the page through a matrix, with effects) and is a stacking context.
 pub(crate) fn has_matrix(b: &LayoutBox) -> bool {
-    !b.style.reset.transform.is_empty()
+    let r = &b.style.reset;
+    !r.transform.is_empty()
+        || !r.filter.is_empty()
+        || !r.backdrop_filter.is_empty()
+        || r.mix_blend_mode != BlendMode::Normal
+        || r.clip_path.is_some()
+}
+
+/// The effects of a box with border box `r`, if it has any.
+fn effects_of(style: &ComputedStyle, r: Rect) -> Option<crate::Effects> {
+    let reset = &style.reset;
+    if reset.filter.is_empty() && reset.backdrop_filter.is_empty() && reset.mix_blend_mode == BlendMode::Normal && reset.clip_path.is_none() {
+        return None;
+    }
+    let current = style.inherited.color;
+    let resolve = |list: &[FilterOpC]| -> Vec<FilterOpC> {
+        list.iter()
+            .map(|f| match *f {
+                FilterOpC::DropShadow { dx, dy, blur, color } => {
+                    FilterOpC::DropShadow { dx, dy, blur, color: Color::Rgba(color.resolve(current)) }
+                }
+                other => other,
+            })
+            .collect()
+    };
+    let mut fx = crate::Effects::new(r);
+    fx.filter = resolve(&reset.filter);
+    fx.backdrop = resolve(&reset.backdrop_filter);
+    fx.blend = reset.mix_blend_mode;
+    fx.clip = reset.clip_path.as_deref().map(|c| clip_in(c, r));
+    Some(fx)
+}
+
+/// A `clip-path` shape in document px for the border box `r`.
+fn clip_in(shape: &ClipShapeC, r: Rect) -> crate::Clip {
+    let (x, y, w, h) = (r.x, r.y, r.width, r.height);
+    let px = |v: &LP, basis: f32| v.px.0 + v.pct.0 * basis / 100.0;
+    match shape {
+        ClipShapeC::Inset { sides, radius } => {
+            let (t, rt, b, l) = (px(&sides[0], h), px(&sides[1], w), px(&sides[2], h), px(&sides[3], w));
+            crate::Clip::Inset {
+                rect: Rect { x: x + l, y: y + t, width: (w - l - rt).max(0.0), height: (h - t - b).max(0.0) },
+                radius: px(radius, w.min(h)).max(0.0),
+            }
+        }
+        ClipShapeC::Circle { r: radius, at } => {
+            let (cx, cy) = (x + px(&at[0], w), y + px(&at[1], h));
+            let rr = match radius {
+                Some(v) => px(v, ((w * w + h * h) / 2.0).sqrt()),
+                None => (cx - x).min(x + w - cx).min(cy - y).min(y + h - cy),
+            }
+            .max(0.0);
+            crate::Clip::Ellipse { cx, cy, rx: rr, ry: rr }
+        }
+        ClipShapeC::Ellipse { r: radii, at } => {
+            let (cx, cy) = (x + px(&at[0], w), y + px(&at[1], h));
+            let (rx, ry) = match radii {
+                Some(v) => (px(&v[0], w), px(&v[1], h)),
+                None => ((cx - x).min(x + w - cx), (cy - y).min(y + h - cy)),
+            };
+            crate::Clip::Ellipse { cx, cy, rx: rx.max(0.0), ry: ry.max(0.0) }
+        }
+        ClipShapeC::Polygon(p) => crate::Clip::Polygon(p.iter().map(|q| (x + px(&q[0], w), y + px(&q[1], h))).collect()),
+    }
 }
 
 /// A box for screen readers only, neither painted nor hit, with its subtree: `absolute` or `fixed`, clipping

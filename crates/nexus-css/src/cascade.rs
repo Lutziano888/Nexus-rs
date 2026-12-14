@@ -1600,6 +1600,10 @@ fn set_value(
         P::TransitionDelay(v) => reset.transition_delay = v.iter().map(|f| F32(*f)).collect(),
         P::TransitionTimingFunction(v) => reset.transition_timing = v.iter().copied().collect(),
         P::TransformOrigin(v) => reset.transform_origin = [lp(&v[0]), lp(&v[1])],
+        P::Filter(v) => reset.filter = v.iter().map(|f| filter_c(f, ctx)).collect(),
+        P::BackdropFilter(v) => reset.backdrop_filter = v.iter().map(|f| filter_c(f, ctx)).collect(),
+        P::MixBlendMode(v) => reset.mix_blend_mode = *v,
+        P::ClipPath(v) => reset.clip_path = v.as_ref().map(|s| Arc::new(clip_shape_c(s, ctx))),
         P::CssWide(..) | P::Unparsed(..) | P::Custom(..) => {}
     }
 }
@@ -1781,6 +1785,10 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
             dr.transformed = sr.transformed;
         }
         L::TransformOrigin => dr.transform_origin = sr.transform_origin,
+        L::Filter => dr.filter = sr.filter.clone(),
+        L::BackdropFilter => dr.backdrop_filter = sr.backdrop_filter.clone(),
+        L::MixBlendMode => dr.mix_blend_mode = sr.mix_blend_mode,
+        L::ClipPath => dr.clip_path = sr.clip_path.clone(),
         L::AnimationName => dr.animation_name = sr.animation_name.clone(),
         L::AnimationDuration => dr.animation_duration = sr.animation_duration.clone(),
         L::AnimationTimingFunction => dr.animation_timing = sr.animation_timing.clone(),
@@ -1793,5 +1801,36 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::TransitionDuration => dr.transition_duration = sr.transition_duration.clone(),
         L::TransitionDelay => dr.transition_delay = sr.transition_delay.clone(),
         L::TransitionTimingFunction => dr.transition_timing = sr.transition_timing.clone(),
+    }
+}
+
+/// The computed form of one `filter` function.
+fn filter_c(f: &crate::FilterFn, ctx: &Context) -> crate::FilterOpC {
+    use crate::{FilterFn as S, FilterOpC as C};
+    let px = |l: &LengthPercentage| F32(l.compute(ctx).map_or(0.0, |v| v.px.0).clamp(-1e6, 1e6));
+    let n = |v: f32| F32(if v.is_finite() { v.clamp(0.0, 1e6) } else { 0.0 });
+    match f {
+        S::Blur(l) => C::Blur(F32(px(l).0.max(0.0))),
+        S::Brightness(v) => C::Brightness(n(*v)),
+        S::Contrast(v) => C::Contrast(n(*v)),
+        S::Grayscale(v) => C::Grayscale(n(*v)),
+        S::HueRotate(v) => C::HueRotate(F32(if v.is_finite() { *v } else { 0.0 })),
+        S::Invert(v) => C::Invert(n(*v)),
+        S::Opacity(v) => C::Opacity(n(*v)),
+        S::Saturate(v) => C::Saturate(n(*v)),
+        S::Sepia(v) => C::Sepia(n(*v)),
+        S::DropShadow { dx, dy, blur, color } => C::DropShadow { dx: px(dx), dy: px(dy), blur: F32(px(blur).0.max(0.0)), color: *color },
+    }
+}
+
+/// The computed form of a `clip-path` shape.
+fn clip_shape_c(s: &crate::ClipShape, ctx: &Context) -> crate::ClipShapeC {
+    use crate::{ClipShape as S, ClipShapeC as C};
+    let lp = |v: &LengthPercentage| v.compute(ctx).unwrap_or(LP::ZERO);
+    match s {
+        S::Inset { sides, radius } => C::Inset { sides: [lp(&sides[0]), lp(&sides[1]), lp(&sides[2]), lp(&sides[3])], radius: lp(radius) },
+        S::Circle { r, at } => C::Circle { r: r.as_ref().map(lp), at: [lp(&at[0]), lp(&at[1])] },
+        S::Ellipse { r, at } => C::Ellipse { r: r.as_ref().map(|r| [lp(&r[0]), lp(&r[1])]), at: [lp(&at[0]), lp(&at[1])] },
+        S::Polygon(p) => C::Polygon(p.iter().map(|q| [lp(&q[0]), lp(&q[1])]).collect()),
     }
 }

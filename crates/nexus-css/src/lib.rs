@@ -16,13 +16,13 @@ mod values;
 
 pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
 pub use cascade::{apply_declarations, compute_styles_in, recompute_styles, state_changed_nodes, Interaction, compute_styles, compute_styles_with, StyleMap};
-pub use computed::{transform_matrix, AnimationC, Timing, TransformOpC, ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
+pub use computed::{transform_matrix, ClipShapeC, FilterOpC, AnimationC, Timing, TransformOpC, ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, font_features, BgSizeC, ComputedStyle, ContentC, CustomProps, DecoThicknessC, InheritedStyle, LineHeightC, MaxSizeC,
     ResetStyle, SizeC, UnderlineOffsetC, VerticalAlignC,
 };
 pub use declarations::{parse_declaration_block, Declaration, DeclarationBlock};
 pub use hints::parse_legacy_color;
-pub use properties::{GRADIENT_MARK, 
+pub use properties::{BlendMode, ClipShape, FilterFn, GRADIENT_MARK, 
     text_decoration, format_counter, BgPos, BgSize, BorderCollapse, BorderStyle, BoxSizing, Clear, Content, ContentItem, CounterStyle,
     CssWideKeyword, Display, Float, FontFamily, FontVariantCaps, LigatureVariant, NumericVariant,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,

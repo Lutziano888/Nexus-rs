@@ -94,3 +94,13 @@ und dann **F9** im Fenster führt den Ausdruck auf der Seite aus.
 - `customElements.define/get/whenDefined/upgrade`: autonome Elemente, `new Ctor()`, `connectedCallback`, `disconnectedCallback`,
   `attributeChangedCallback` (`observedAttributes`); Upgrade bei `define`, `createElement`, `appendChild`/`insertBefore`/`append`/`prepend`/
   `innerHTML`/`insertAdjacentHTML`. Offen: `extends`-Elemente (customized built-ins), Shadow-DOM-Verhalten, `adoptedCallback`, Upgrade bei `outerHTML`/`cloneNode`.
+
+## M15.3 filter / backdrop-filter / mix-blend-mode / clip-path (`nexus-paint/src/effects.rs`)
+- CSS: `filter` (blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, saturate, sepia, drop-shadow), `backdrop-filter`
+  (gleiche Funktionen), `mix-blend-mode` (alle 11 trennbaren Modi), `clip-path` (inset/circle/ellipse/polygon); `-webkit-`-Namen.
+- Paint: Elemente damit sind Stapelkontexte und Gruppen (`Item::PushTransform` traegt `fx: Option<Arc<Effects>>`); die Gruppe wird
+  in eine Ebene gemalt, gefiltert (Farbmatrix, 3-Box-Blur), mit `clip-path` maskiert (2x2-Samples) und mit dem Mischmodus auf die Seite
+  gelegt. `backdrop-filter` bearbeitet vor dem Auflegen das schon Gemalte hinter der Border-Box (Rand wird mitgelesen).
+- Offen: Trefferpruefung ignoriert `clip-path`; `backdrop-filter` ignoriert `border-radius`; keine Transitions fuer `filter`;
+  `clip-path: url()`/`<geometry-box>`, `mask-*` Kanten; nicht-trennbare Modi (hue, saturation, color, luminosity) fehlen.
+  Probe: `corpus/probe/effects.html`.

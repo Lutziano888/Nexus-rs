@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nexus_css::{BorderStyle, Rgba};
+use nexus_css::{BlendMode, BorderStyle, FilterOpC, Rgba};
 use nexus_layout::{Anchor, Rect};
 use nexus_text::{FaceId, Fonts};
 
@@ -59,6 +59,45 @@ impl DecoStyle {
     }
 }
 
+/// What a group does to its picture besides the matrix: `filter`, `backdrop-filter`, `mix-blend-mode`, `clip-path`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Effects {
+    pub filter: Vec<FilterOpC>,
+    /// Applied to what is on the page behind `border_box` before the group is put there.
+    pub backdrop: Vec<FilterOpC>,
+    pub blend: BlendMode,
+    pub clip: Option<Clip>,
+    /// The border box of the element in document px (the reference of `backdrop-filter`).
+    pub border_box: Rect,
+}
+
+impl Effects {
+    pub fn new(border_box: Rect) -> Effects {
+        Effects { filter: Vec::new(), backdrop: Vec::new(), blend: BlendMode::Normal, clip: None, border_box }
+    }
+
+    /// How far the filters paint beyond the items (blur and drop shadow), in px.
+    pub(crate) fn reach(&self) -> f32 {
+        let mut r = 0.0f32;
+        for f in &self.filter {
+            match f {
+                FilterOpC::Blur(s) => r += 3.0 * s.0.max(0.0),
+                FilterOpC::DropShadow { dx, dy, blur, .. } => r += dx.0.abs().max(dy.0.abs()) + 3.0 * blur.0.max(0.0),
+                _ => {}
+            }
+        }
+        if r.is_finite() { r.min(2000.0) } else { 0.0 }
+    }
+}
+
+/// A `clip-path` shape in document px.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Clip {
+    Inset { rect: Rect, radius: f32 },
+    Ellipse { cx: f32, cy: f32, rx: f32, ry: f32 },
+    Polygon(Vec<(f32, f32)>),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     /// A filled border box, clipped to its radii.
@@ -108,7 +147,7 @@ pub enum Item {
     /// (x, y) → (a·x + c·y + e, b·x + d·y + f). `src` is where the group paints before the transformation (the
     /// union of its items' bounds); `end` is the index of its [`Item::PopTransform`]. The bounds of the group are
     /// those of `src` after the matrix.
-    PushTransform { m: [f32; 6], src: Rect, end: u32 },
+    PushTransform { m: [f32; 6], src: Rect, fx: Option<Arc<Effects>>, end: u32 },
     PopTransform,
     /// Start of a group whose items are painted only inside `rect` rounded by `radii` (the padding box of a box
     /// with `overflow` other than `visible`); `end` is the index of its [`Item::PopClip`]. Clips nest.
@@ -337,9 +376,9 @@ impl DisplayList {
             }
             Item::PushOpacity { alpha, end } => (Item::PushOpacity { alpha: clamp_alpha(alpha), end }, EVERYWHERE),
             Item::PopOpacity => (Item::PopOpacity, EVERYWHERE),
-            Item::PushTransform { m, src, end } => {
+            Item::PushTransform { m, src, fx, end } => {
                 let m = if m.iter().all(|v| v.is_finite()) { m } else { [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
-                (Item::PushTransform { m, src: clamp_rect(src), end }, EVERYWHERE)
+                (Item::PushTransform { m, src: clamp_rect(src), fx, end }, EVERYWHERE)
             }
             Item::PopTransform => (Item::PopTransform, EVERYWHERE),
             Item::PushClip { rect, radii, end } => {
@@ -413,8 +452,13 @@ impl DisplayList {
     /// Starts a group put on the page through the matrix `m` (see [`Item::PushTransform`]); returns the index to pass to
     /// [`DisplayList::pop_transform`].
     pub fn push_transform(&mut self, m: [f32; 6]) -> usize {
+        self.push_group(m, None)
+    }
+
+    /// Like [`DisplayList::push_transform`], with effects (`filter` …) applied to the group.
+    pub fn push_group(&mut self, m: [f32; 6], fx: Option<Effects>) -> usize {
         let src = Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
-        self.push(Item::PushTransform { m, src, end: 0 });
+        self.push(Item::PushTransform { m, src, fx: fx.map(Arc::new), end: 0 });
         self.items.len() - 1
     }
 
@@ -479,8 +523,17 @@ impl DisplayList {
                 *end = end32;
                 Item::PopOpacity
             }
-            Item::PushTransform { m, src, end } => {
+            Item::PushTransform { m, src, fx, end } => {
                 *end = end32;
+                if let Some(fx) = fx {
+                    // Blur and shadows paint around the items; a backdrop filter paints over the whole border box.
+                    let r = fx.reach();
+                    b = ltrb(b.x - r, b.y - r, b.x + b.width + r, b.y + b.height + r);
+                    if !fx.backdrop.is_empty() {
+                        b = union(b, fx.border_box);
+                    }
+                    b = clamp_rect(b);
+                }
                 *src = b;
                 b = transformed_bounds(m, b);
                 Item::PopTransform
@@ -608,8 +661,12 @@ impl DisplayList {
             }
             Item::PushOpacity { alpha, .. } => write!(out, "push {}", N(*alpha)),
             Item::PopOpacity => write!(out, "pop"),
-            Item::PushTransform { m, .. } => {
-                write!(out, "transform {} {} {} {} {} {}", N(m[0]), N(m[1]), N(m[2]), N(m[3]), N(m[4]), N(m[5]))
+            Item::PushTransform { m, fx, .. } => {
+                write!(out, "transform {} {} {} {} {} {}", N(m[0]), N(m[1]), N(m[2]), N(m[3]), N(m[4]), N(m[5]))?;
+                if let Some(fx) = fx {
+                    write!(out, " fx filters={} backdrop={} blend={:?} clip={}", fx.filter.len(), fx.backdrop.len(), fx.blend, fx.clip.is_some())?;
+                }
+                Ok(())
             }
             Item::PopTransform => write!(out, "endtransform"),
             Item::PushClip { rect, radii, .. } => write!(out, "clip {}{}", Geo(rect), Rad(radii)),

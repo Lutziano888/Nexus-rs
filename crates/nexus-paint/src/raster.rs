@@ -1,14 +1,15 @@
 //! The rasterizer: paints a display list into a band of device rows of the document.
 
-use nexus_css::Rgba;
+use nexus_css::{BlendMode, FilterOpC, Rgba};
 use nexus_image::Bitmap;
 use nexus_layout::Rect;
 use nexus_text::{FaceId, Fonts, GlyphCache, GlyphImage, PathCmd, MAX_MASK_SIZE};
 use tiny_skia::{Pixmap, PixmapMut};
 
 use crate::border;
+use crate::effects;
 use crate::image::{Bitmaps, NoImages};
-use crate::list::{clamp_len, Deco, DisplayList, Item, PlacedGlyph, Radii};
+use crate::list::{clamp_len, Deco, DisplayList, Effects, Item, PlacedGlyph, Radii};
 use crate::path::{blend, device_radii, fill_irect, is_square, over, window, DRect, Scratch};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -104,12 +105,12 @@ pub(crate) fn render_range(
                 }
             }
             Item::PopOpacity | Item::PopClip => sf.pop(),
-            Item::PushTransform { m, src, end } => {
+            Item::PushTransform { m, src, fx, end } => {
                 let e = *end as usize;
                 // A bad end: the items are painted as they are.
                 if e > i && e < n {
                     if visible {
-                        let sub = transformed(list, i + 1..e, m, src, &mut sf, top, scale, fonts, glyphs, images);
+                        let sub = transformed(list, i + 1..e, m, src, fx.as_deref(), &mut sf, top, scale, fonts, glyphs, images);
                         stats.items += sub.items;
                         stats.max_layers = stats.max_layers.max(sub.max_layers + sf.layers.len() as u32);
                     }
@@ -230,6 +231,7 @@ fn transformed(
     range: std::ops::Range<usize>,
     m: &[f32; 6],
     src: &Rect,
+    fx: Option<&Effects>,
     sf: &mut Surfaces<'_, '_>,
     top: i32,
     scale: f32,
@@ -269,9 +271,11 @@ fn transformed(
         let (gx, gy) = back(px as f64 / s, (py + top as i64) as f64 / s);
         need = (need.0.min(gx), need.1.min(gy), need.2.max(gx), need.3.max(gy));
     }
-    let gx1 = (need.2.min((src.x + src.width) as f64) * s).ceil() as i64 + 2;
-    let gy0 = (need.1.max(src.y as f64) * s).floor() as i64 - 2;
-    let gy1 = (need.3.min((src.y + src.height) as f64) * s).ceil() as i64 + 2;
+    // Blurs read around the pixels they make.
+    let reach = fx.map_or(0.0, |f| f.reach() as f64);
+    let gx1 = ((need.2 + reach).min((src.x + src.width) as f64) * s).ceil() as i64 + 2;
+    let gy0 = ((need.1 - reach).max(src.y as f64) * s).floor() as i64 - 2;
+    let gy1 = ((need.3 + reach).min((src.y + src.height) as f64) * s).ceil() as i64 + 2;
     let (gw, gh) = (gx1.max(0), gy1 - gy0);
     // Too large to paint (a huge scale of a huge box): nothing is painted.
     if gw <= 0 || gh <= 0 || gw > 16384 || gh > 16384 || gw * gh > 48_000_000 {
@@ -280,12 +284,35 @@ fn transformed(
     let Some(mut layer) = Pixmap::new(gw as u32, gh as u32) else { return none };
     let stats = render_range(list, range, &mut layer.as_mut(), gy0 as i32, scale, fonts, glyphs, images);
     let (lw, lh) = (layer.width() as i64, layer.height() as i64);
+    if let Some(fx) = fx {
+        effects::apply_filters(layer.data_mut(), lw as usize, lh as usize, &fx.filter, scale);
+        if let Some(clip) = &fx.clip {
+            effects::clip_to(layer.data_mut(), lw as usize, lh as usize, clip, scale, 0.0, gy0 as f32);
+        }
+    }
+    let mode = fx.map_or(BlendMode::Normal, |f| f.blend);
     let ld = layer.data();
     let mul = sf.mul.clamp(0.0, 1.0);
     let mut target = sf.target();
     let td = target.data_mut();
+    if let Some(fx) = fx.filter(|f| !f.backdrop.is_empty()) {
+        backdrop_filter(td, tw as usize, th as usize, fx, s, top);
+    }
+    let identity = m.iter().zip([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-9);
     for py in y0..y1 {
         for px in x0..x1 {
+            if identity {
+                // Same grid: the pixel as it is.
+                let (sx, sy) = (px, py + top as i64 - gy0);
+                if sx < 0 || sy < 0 || sx >= lw || sy >= lh {
+                    continue;
+                }
+                let k = (sy * lw + sx) as usize * 4;
+                let acc = [ld[k] as f32 * mul, ld[k + 1] as f32 * mul, ld[k + 2] as f32 * mul, ld[k + 3] as f32 * mul];
+                let t = (py * tw + px) as usize * 4;
+                effects::composite(mode, acc, &mut td[t..t + 4]);
+                continue;
+            }
             // The pixel center of the target in the group's device px, minus the half pixel of the sampling grid.
             let (gx, gy) = back((px as f64 + 0.5) / s, (py + top as i64) as f64 / s + 0.5 / s);
             let (u, v) = (gx * s - 0.5, gy * s - gy0 as f64 - 0.5);
@@ -310,14 +337,45 @@ fn transformed(
                 continue;
             }
             let k = (py * tw + px) as usize * 4;
-            let inv_a = 1.0 - acc[3] * mul / 255.0;
-            for c in 0..4 {
-                let v = acc[c] * mul + td[k + c] as f32 * inv_a;
-                td[k + c] = v.round().clamp(0.0, 255.0) as u8;
-            }
+            effects::composite(mode, [acc[0] * mul, acc[1] * mul, acc[2] * mul, acc[3] * mul], &mut td[k..k + 4]);
         }
     }
     stats
+}
+
+/// Applies the `backdrop-filter` of `fx` to what is on the target (`tw` × `th` premultiplied pixels, the first row
+/// is device row `top`) behind the border box of the element; the edge pixels are read from outside the box.
+fn backdrop_filter(td: &mut [u8], tw: usize, th: usize, fx: &Effects, s: f64, top: i32) {
+    let b = fx.border_box;
+    let reach = fx
+        .backdrop
+        .iter()
+        .map(|f| if let FilterOpC::Blur(v) = f { 3.0 * v.0.max(0.0) as f64 } else { 0.0 })
+        .sum::<f64>();
+    let pad = (reach * s).ceil() as i64;
+    let (ix0, iy0) = ((b.x as f64 * s).floor() as i64, (b.y as f64 * s).floor() as i64 - top as i64);
+    let (ix1, iy1) = (((b.x + b.width) as f64 * s).ceil() as i64, ((b.y + b.height) as f64 * s).ceil() as i64 - top as i64);
+    let (ix0, iy0, ix1, iy1) = (ix0.clamp(0, tw as i64), iy0.clamp(0, th as i64), ix1.clamp(0, tw as i64), iy1.clamp(0, th as i64));
+    if ix1 <= ix0 || iy1 <= iy0 {
+        return;
+    }
+    let (ex0, ey0, ex1, ey1) = ((ix0 - pad).max(0), (iy0 - pad).max(0), (ix1 + pad).min(tw as i64), (iy1 + pad).min(th as i64));
+    let (ew, eh) = ((ex1 - ex0) as usize, (ey1 - ey0) as usize);
+    if ew * eh > 48_000_000 {
+        return;
+    }
+    let mut tmp = Vec::with_capacity(ew * eh * 4);
+    for y in ey0..ey1 {
+        let k = (y as usize * tw + ex0 as usize) * 4;
+        tmp.extend_from_slice(&td[k..k + ew * 4]);
+    }
+    effects::apply_filters(&mut tmp, ew, eh, &fx.backdrop, s as f32);
+    for y in iy0..iy1 {
+        let from = ((y - ey0) as usize * ew + (ix0 - ex0) as usize) * 4;
+        let to = (y as usize * tw + ix0 as usize) * 4;
+        let n = (ix1 - ix0) as usize * 4;
+        td[to..to + n].copy_from_slice(&tmp[from..from + n]);
+    }
 }
 
 /// The target pixels x0, y0, x1, y1 a group with `bounds` (px) can paint on, with a margin of

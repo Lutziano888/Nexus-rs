@@ -51,6 +51,20 @@ keywords!(TextAlign {
     WebkitCenter = "-webkit-center" | "-moz-center",
     Justify = "justify"
 });
+keywords!(BlendMode {
+    Normal = "normal",
+    Multiply = "multiply",
+    Screen = "screen",
+    Overlay = "overlay",
+    Darken = "darken",
+    Lighten = "lighten",
+    ColorDodge = "color-dodge",
+    ColorBurn = "color-burn",
+    HardLight = "hard-light",
+    SoftLight = "soft-light",
+    Difference = "difference",
+    Exclusion = "exclusion"
+});
 keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
 keywords!(WhiteSpace {
     Normal = "normal",
@@ -587,6 +601,16 @@ macro_rules! longhands {
                 // `-webkit-line-clamp` is an alias of `line-clamp`, `word-wrap` of `overflow-wrap`.
                 let name = if name.eq_ignore_ascii_case("-webkit-line-clamp") { "line-clamp" } else { name };
                 let name = if name.eq_ignore_ascii_case("word-wrap") { "overflow-wrap" } else { name };
+                // Prefixed forms that are still common: `-webkit-backdrop-filter`, `-webkit-filter`, `-webkit-clip-path`,
+                // `-webkit-transform`, `-webkit-transform-origin`.
+                let name = match name.to_ascii_lowercase().as_str() {
+                    "-webkit-backdrop-filter" => "backdrop-filter",
+                    "-webkit-filter" => "filter",
+                    "-webkit-clip-path" => "clip-path",
+                    "-webkit-transform" => "transform",
+                    "-webkit-transform-origin" => "transform-origin",
+                    _ => name,
+                };
                 Self::ALL.iter().copied().find(|id| id.name().eq_ignore_ascii_case(name))
             }
 
@@ -754,6 +778,10 @@ longhands! {
     CounterSet: "counter-set", Vec<(Arc<str>, i64)>, inherited = false, parse_counter_set;
     Content: "content", Content, inherited = false, parse_content;
     Transform: "transform", Vec<TransformOp>, inherited = false, parse_transform;
+    Filter: "filter", Vec<FilterFn>, inherited = false, parse_filter;
+    BackdropFilter: "backdrop-filter", Vec<FilterFn>, inherited = false, parse_filter;
+    MixBlendMode: "mix-blend-mode", BlendMode, inherited = false, BlendMode::parse;
+    ClipPath: "clip-path", Option<ClipShape>, inherited = false, parse_clip_path;
     TransformOrigin: "transform-origin", [LengthPercentage; 2], inherited = false, parse_transform_origin;
     AnimationName: "animation-name", Vec<Arc<str>>, inherited = false, parse_animation_names;
     AnimationDuration: "animation-duration", Vec<f32>, inherited = false, parse_transition_durations;
@@ -1421,6 +1449,168 @@ fn parse_transform_angle<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
         _ => return Err(err(input)),
     };
     if deg.is_finite() { Ok(deg) } else { Err(err(input)) }
+}
+
+/// One function of a `filter` / `backdrop-filter` list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilterFn {
+    Blur(LengthPercentage),
+    Brightness(f32),
+    Contrast(f32),
+    Grayscale(f32),
+    /// Degrees.
+    HueRotate(f32),
+    Invert(f32),
+    Opacity(f32),
+    Saturate(f32),
+    Sepia(f32),
+    DropShadow { dx: LengthPercentage, dy: LengthPercentage, blur: LengthPercentage, color: Color },
+}
+
+/// The shape of a `clip-path`; percentages refer to the border box.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClipShape {
+    Inset { sides: [LengthPercentage; 4], radius: LengthPercentage },
+    Circle { r: Option<LengthPercentage>, at: [LengthPercentage; 2] },
+    Ellipse { r: Option<[LengthPercentage; 2]>, at: [LengthPercentage; 2] },
+    Polygon(Vec<[LengthPercentage; 2]>),
+}
+
+/// A number or a percentage as a factor (`150%` is 1.5); `default` when there is none.
+fn parse_amount<'i>(input: &mut Parser<'i>, default: f32) -> Result<f32, PErr> {
+    if input.is_exhausted() {
+        return Ok(default);
+    }
+    let v = match *input.next()? {
+        Token::Number { value, .. } => value,
+        Token::Percentage { unit_value, .. } => unit_value,
+        _ => return Err(err(input)),
+    };
+    if v.is_finite() && v >= 0.0 { Ok(v) } else { Err(err(input)) }
+}
+
+fn parse_filter<'i>(input: &mut Parser<'i>) -> Result<Vec<FilterFn>, PErr> {
+    if try_ident(input, "none") {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    while !input.is_exhausted() {
+        let name = input.expect_function()?.to_ascii_lowercase();
+        let op = input.parse_nested_block(|i| {
+            let op = match name.as_str() {
+                "blur" => FilterFn::Blur(if i.is_exhausted() { LengthPercentage::ZERO } else { parse_lp_nonneg(i)? }),
+                "brightness" => FilterFn::Brightness(parse_amount(i, 1.0)?),
+                "contrast" => FilterFn::Contrast(parse_amount(i, 1.0)?),
+                "grayscale" => FilterFn::Grayscale(parse_amount(i, 1.0)?.min(1.0)),
+                "invert" => FilterFn::Invert(parse_amount(i, 1.0)?.min(1.0)),
+                "opacity" => FilterFn::Opacity(parse_amount(i, 1.0)?.min(1.0)),
+                "saturate" => FilterFn::Saturate(parse_amount(i, 1.0)?),
+                "sepia" => FilterFn::Sepia(parse_amount(i, 1.0)?.min(1.0)),
+                "hue-rotate" => FilterFn::HueRotate(if i.is_exhausted() { 0.0 } else { parse_transform_angle(i)? }),
+                "drop-shadow" => {
+                    let color_first = i.try_parse(parse_color).ok();
+                    let dx = parse_lp_any(i)?;
+                    let dy = parse_lp_any(i)?;
+                    let blur = i.try_parse(parse_lp_nonneg).unwrap_or(LengthPercentage::ZERO);
+                    let color = match color_first {
+                        Some(c) => c,
+                        None => i.try_parse(parse_color).unwrap_or(Color::CurrentColor),
+                    };
+                    FilterFn::DropShadow { dx, dy, blur, color }
+                }
+                _ => return Err(err(i)),
+            };
+            i.expect_exhausted()?;
+            Ok::<_, PErr>(op)
+        })?;
+        out.push(op);
+    }
+    if out.is_empty() { Err(err(input)) } else { Ok(out) }
+}
+
+/// `clip-path`: `none` or one basic shape (`inset`, `circle`, `ellipse`, `polygon`); `url()` and boxes are not supported.
+fn parse_clip_path<'i>(input: &mut Parser<'i>) -> Result<Option<ClipShape>, PErr> {
+    if try_ident(input, "none") {
+        return Ok(None);
+    }
+    let name = input.expect_function()?.to_ascii_lowercase();
+    let shape = input.parse_nested_block(|i| {
+        // `at <x> <y>`, 50% 50% by default.
+        let position = |i: &mut Parser<'i>| -> Result<[LengthPercentage; 2], PErr> {
+            let half = || LengthPercentage::Percent(50.0);
+            if !try_ident(i, "at") {
+                return Ok([half(), half()]);
+            }
+            let mut axis = |i: &mut Parser<'i>| -> Result<LengthPercentage, PErr> {
+                if try_ident(i, "left") || try_ident(i, "top") {
+                    Ok(LengthPercentage::Percent(0.0))
+                } else if try_ident(i, "right") || try_ident(i, "bottom") {
+                    Ok(LengthPercentage::Percent(100.0))
+                } else if try_ident(i, "center") {
+                    Ok(half())
+                } else {
+                    parse_lp_any(i)
+                }
+            };
+            let x = axis(i)?;
+            let y = i.try_parse(&mut axis).unwrap_or_else(|_| half());
+            Ok([x, y])
+        };
+        let shape = match name.as_str() {
+            "inset" => {
+                let mut v = Vec::new();
+                while v.len() < 4 {
+                    match i.try_parse(parse_lp_any) {
+                        Ok(x) => v.push(x),
+                        Err(_) => break,
+                    }
+                }
+                if v.is_empty() {
+                    return Err(err(i));
+                }
+                let get = |k: usize| v.get(k).cloned();
+                let t = v[0].clone();
+                let r = get(1).unwrap_or_else(|| t.clone());
+                let b = get(2).unwrap_or_else(|| t.clone());
+                let l = get(3).unwrap_or_else(|| r.clone());
+                let radius = if try_ident(i, "round") { parse_lp_nonneg(i)? } else { LengthPercentage::ZERO };
+                ClipShape::Inset { sides: [t, r, b, l], radius }
+            }
+            "circle" => {
+                let r = i.try_parse(parse_lp_nonneg).ok();
+                ClipShape::Circle { r, at: position(i)? }
+            }
+            "ellipse" => {
+                let rx = i.try_parse(parse_lp_nonneg).ok();
+                let r = match rx {
+                    Some(rx) => Some([rx, parse_lp_nonneg(i)?]),
+                    None => None,
+                };
+                ClipShape::Ellipse { r, at: position(i)? }
+            }
+            "polygon" => {
+                // An optional fill rule, then comma separated points.
+                let _ = i.try_parse(|i| {
+                    let id = i.expect_ident()?.clone();
+                    if id.eq_ignore_ascii_case("nonzero") || id.eq_ignore_ascii_case("evenodd") { i.expect_comma().map_err(PErr::from) } else { Err(err(i)) }
+                });
+                let mut pts = Vec::new();
+                loop {
+                    let x = parse_lp_any(i)?;
+                    let y = parse_lp_any(i)?;
+                    pts.push([x, y]);
+                    if pts.len() > 256 || i.try_parse(|i| i.expect_comma()).is_err() {
+                        break;
+                    }
+                }
+                ClipShape::Polygon(pts)
+            }
+            _ => return Err(err(i)),
+        };
+        i.expect_exhausted()?;
+        Ok::<_, PErr>(shape)
+    })?;
+    Ok(Some(shape))
 }
 
 const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];

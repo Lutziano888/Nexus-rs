@@ -287,6 +287,11 @@ pub struct ResetStyle {
     pub transform: Arc<[TransformOpC]>,
     /// `transform-origin` as (x, y) in the border box.
     pub transform_origin: [LP; 2],
+    /// `filter` and `backdrop-filter`, applied when painting; empty for `none`.
+    pub filter: Arc<[FilterOpC]>,
+    pub backdrop_filter: Arc<[FilterOpC]>,
+    pub mix_blend_mode: crate::properties::BlendMode,
+    pub clip_path: Option<Arc<ClipShapeC>>,
     /// `transform` is not `none` (even if it has no visible effect here): a containing block for
     /// absolute and fixed descendants.
     pub transformed: bool,
@@ -625,6 +630,10 @@ impl ResetStyle {
             translate: [LP::ZERO; 2],
             transform: empty_list(),
             transform_origin: [LP { px: F32(0.0), pct: F32(50.0) }; 2],
+            filter: empty_list(),
+            backdrop_filter: empty_list(),
+            mix_blend_mode: crate::properties::BlendMode::Normal,
+            clip_path: None,
             transformed: false,
             transition_property: empty_list(),
             transition_duration: Arc::from([F32(0.0)]),
@@ -826,6 +835,33 @@ impl ComputedStyle {
         );
         s
     }
+}
+
+/// One function of a computed `filter` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FilterOpC {
+    /// Standard deviation in px.
+    Blur(F32),
+    Brightness(F32),
+    Contrast(F32),
+    Grayscale(F32),
+    /// Degrees.
+    HueRotate(F32),
+    Invert(F32),
+    Opacity(F32),
+    Saturate(F32),
+    Sepia(F32),
+    DropShadow { dx: F32, dy: F32, blur: F32, color: Color },
+}
+
+/// A computed `clip-path` shape; percentages refer to the border box.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ClipShapeC {
+    Inset { sides: [LP; 4], radius: LP },
+    /// `None`: `closest-side`.
+    Circle { r: Option<LP>, at: [LP; 2] },
+    Ellipse { r: Option<[LP; 2]>, at: [LP; 2] },
+    Polygon(Vec<[LP; 2]>),
 }
 
 /// One function of a computed `transform` list.
