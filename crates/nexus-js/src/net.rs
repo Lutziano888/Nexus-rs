@@ -17,6 +17,16 @@ pub struct NetRequest {
     pub body: String,
 }
 
+impl NetRequest {
+    /// The request body as bytes: binary bodies (typed arrays) arrive as a marker plus one char per byte.
+    pub fn body_bytes(&self) -> Vec<u8> {
+        match self.body.strip_prefix("\u{0}\u{1}bin:") {
+            Some(rest) => rest.chars().map(|c| c as u32 as u8).collect(),
+            None => self.body.clone().into_bytes(),
+        }
+    }
+}
+
 /// The answer to a [`NetRequest`].
 #[derive(Clone, Debug)]
 pub struct NetReply {

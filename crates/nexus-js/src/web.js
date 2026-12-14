@@ -197,7 +197,7 @@
       };
       var started = false, pulling = false;
       function pull() {
-        if (pulling || closed || err) return; pulling = true;
+        if (!src.pull || pulling || closed || err) return; pulling = true; // without a pull source the data comes from enqueue()
         Promise.resolve(src.pull ? src.pull(ctl) : undefined).then(function () { pulling = false; if (waiting.length && !q.length && !closed) pull(); }, function (e) { pulling = false; ctl.error(e); });
       }
       var startP = Promise.resolve(src.start ? src.start(ctl) : undefined);

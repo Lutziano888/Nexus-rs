@@ -642,7 +642,8 @@ impl App {
                 eprintln!("net: #{} {} {}", r.id, r.method, url);
             }
             let (client, proxy, generation, id) = (self.client.clone(), self.proxy.clone(), s.generation, r.id);
-            let req = nexus_net::ScriptRequest { method: r.method, url, headers: r.headers, body: r.body.into_bytes() };
+            let body = r.body_bytes();
+            let req = nexus_net::ScriptRequest { method: r.method, url, headers: r.headers, body };
             let _ = std::thread::Builder::new().name("script-net".into()).spawn(move || {
                 let result = client
                     .send(&req)

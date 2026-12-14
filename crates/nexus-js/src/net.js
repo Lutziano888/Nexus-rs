@@ -29,10 +29,49 @@
     var a = r.headers['access-control-allow-origin'];
     return a === '*' || (a !== undefined && a.toLowerCase() === here);
   }
+  // A request body as the host takes it: text as is, bytes (typed arrays, ArrayBuffer) as a marker plus one char per byte.
+  function encodeBody(b) {
+    if (b === null || b === undefined) return '';
+    if (typeof b === 'string') return b;
+    var bytes = null;
+    if (typeof ArrayBuffer !== 'undefined') {
+      if (b instanceof ArrayBuffer) bytes = new Uint8Array(b);
+      else if (ArrayBuffer.isView(b)) bytes = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    }
+    if (bytes) {
+      var out = ['\u0000\u0001bin:'];
+      for (var i = 0; i < bytes.length; i += 8192) out.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)));
+      return out.join('');
+    }
+    if (typeof b._s === 'string') return b._s; // Blob
+    return String(b);
+  }
+  // A ReadableStream body is read to the end first; text chunks join as text, anything else as bytes.
+  function drainBody(stream) {
+    var r = stream.getReader(), parts = [], bytes = 0;
+    return (function loop() {
+      return r.read().then(function (x) {
+        if (!x.done) {
+          // A stream that never ends must not keep the page busy forever.
+          bytes += x.value && (x.value.length || x.value.byteLength) || 0;
+          if (parts.length >= 4096 || bytes > 16777216) { r.cancel(); throw new TypeError('request body stream is too long'); }
+          parts.push(x.value); return loop();
+        }
+        if (parts.every(function (p) { return typeof p === 'string'; })) return parts.join('');
+        var enc = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null, chunks = parts.map(function (p) {
+          if (typeof p === 'string') return enc ? enc.encode(p) : new Uint8Array(0);
+          return p instanceof ArrayBuffer ? new Uint8Array(p) : new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+        });
+        var total = chunks.reduce(function (n, c) { return n + c.length; }, 0), all = new Uint8Array(total), at = 0;
+        chunks.forEach(function (c) { all.set(c, at); at += c.length; });
+        return all;
+      });
+    })();
+  }
   function send(method, url, headers, body, done, noCors) {
     var id = next++, text = '';
     for (var k in headers) text += k + ':' + headers[k] + '\n';
-    var abs = __netSend(id, method, String(url), text, body === null || body === undefined ? '' : String(body));
+    var abs = __netSend(id, method, String(url), text, encodeBody(body));
     if (!abs) { setTimeout(function () { done(false); }, 0); return; }
     pending[id] = { done: done, abs: abs, noCors: !!noCors };
   }
@@ -80,12 +119,15 @@
     var method = String(init.method || (isReq && input.method) || 'GET').toUpperCase();
     var hs = new Headers(init.headers || (isReq && input.headers));
     var body = init.body !== undefined ? init.body : (isReq && input.body !== undefined ? input.body : null);
-    return new Promise(function (resolve, reject) {
-      send(method, url, hs._m, method === 'GET' || method === 'HEAD' ? null : body, function (ok, r) {
+    function go(b, resolve, reject) {
+      send(method, url, hs._m, method === 'GET' || method === 'HEAD' ? null : b, function (ok, r) {
         if (!ok) return reject(new TypeError('Failed to fetch'));
         resolve(new Response(r.body, { status: r.status, headers: r.headers, url: r.url }));
       });
-    });
+    }
+    // Only a stream body has to be read first; everything else is queued right away.
+    if (body && typeof body.getReader === 'function') return drainBody(body).then(function (b) { return new Promise(function (res, rej) { go(b, res, rej); }); });
+    return new Promise(function (res, rej) { go(body, res, rej); });
   };
 
   function XHR() {

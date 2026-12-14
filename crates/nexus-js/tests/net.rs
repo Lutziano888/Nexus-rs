@@ -76,3 +76,56 @@ fn fetch_with_a_request_object_keeps_method_headers_and_body() {
     assert_eq!((reqs[0].method.as_str(), reqs[0].body.as_str()), ("POST", "{\"a\":1}"));
     assert_eq!(reqs[0].headers, [("x-t".to_string(), "k".to_string())]);
 }
+
+#[test]
+fn binary_and_blob_bodies_reach_the_host_as_bytes() {
+    let mut doc = parse_html("<body></body>");
+    let mut s = Scripting::new();
+    s.set_location("https://a.test/");
+    s.run(
+        &mut doc,
+        "fetch('/a', { method: 'POST', body: new Uint8Array([31, 139, 8, 0, 255]) });
+         fetch('/b', { method: 'POST', body: new Blob(['{\"x\":1}']) });
+         fetch('/c', { method: 'POST', body: new Uint8Array([65, 66]).buffer });",
+    )
+    .unwrap();
+    let reqs = s.take_requests();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs[0].body_bytes(), vec![31, 139, 8, 0, 255]);
+    assert_eq!(reqs[1].body_bytes(), b"{\"x\":1}".to_vec());
+    assert_eq!(reqs[2].body_bytes(), b"AB".to_vec());
+}
+
+#[test]
+fn a_stream_body_is_read_before_it_is_sent() {
+    let mut doc = parse_html("<body></body>");
+    let mut s = Scripting::new();
+    s.set_location("https://a.test/");
+    s.run(
+        &mut doc,
+        "var st = new ReadableStream({ start: function (c) { c.enqueue('ab'); c.enqueue('cd'); c.close(); } });
+         fetch('/s', { method: 'POST', body: st });",
+    )
+    .unwrap();
+    s.run_due_timers(&mut doc, std::time::Instant::now());
+    let reqs = s.take_requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].body_bytes(), b"abcd".to_vec());
+}
+
+#[test]
+fn reading_a_stream_that_is_filled_later_does_not_spin() {
+    let mut doc = parse_html("<body></body>");
+    let mut s = Scripting::new();
+    s.set_location("https://a.test/");
+    // The reader waits for `enqueue`; the page must still get to run the timer (no endless promise loop).
+    s.run(
+        &mut doc,
+        "var ctl; var st = new ReadableStream({ start: function (c) { ctl = c; } });
+         st.getReader().read().then(function (x) { console.log('got', x.value, x.done); });
+         setTimeout(function () { ctl.enqueue('late'); }, 5);",
+    )
+    .unwrap();
+    s.run_due_timers(&mut doc, std::time::Instant::now() + std::time::Duration::from_millis(50));
+    assert_eq!(s.console(), ["got late false"]);
+}

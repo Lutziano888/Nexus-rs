@@ -219,11 +219,18 @@ fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Clien
         let idle = requests.is_empty();
         for r in requests {
             let Ok(url) = Url::parse(&r.url) else { continue };
-            let req = ScriptRequest { method: r.method, url, headers: r.headers, body: r.body.into_bytes() };
+            let body = r.body_bytes();
+            let req = ScriptRequest { method: r.method, url, headers: r.headers, body };
             let answer = client.send(&req);
             if report {
                 match &answer {
-                    Ok(a) => eprintln!("net: {} {} -> {} ({} bytes)", req.method, req.url, a.status, a.body.len()),
+                    Ok(a) => {
+                        eprintln!("net: {} {} -> {} ({} bytes)", req.method, req.url, a.status, a.body.len());
+                        if a.status >= 400 {
+                            let body = String::from_utf8_lossy(&a.body[..a.body.len().min(300)]).replace('\n', " ");
+                            eprintln!("net:   request body {} bytes, headers {:?}; reply: {body}", req.body.len(), req.headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
+                        }
+                    }
                     Err(e) => eprintln!("net: {} {} failed: {e:?}", req.method, req.url),
                 }
             }
