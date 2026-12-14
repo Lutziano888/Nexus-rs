@@ -61,3 +61,13 @@ fn document_cookie_without_a_jar_lives_in_the_realm() {
     );
     assert_eq!(out, ["a=1; b=2 true", "b=2"]);
 }
+
+#[test]
+fn text_decoder_honours_the_view_window() {
+    let out = run(
+        "<body></body>",
+        "var b = new TextEncoder().encode('hello world'); var d = new TextDecoder();
+         console.log(d.decode(b.subarray(6, 11)), d.decode(b.buffer.slice(0, 5)), d.decode(new DataView(b.buffer, 0, 5)), d.decode(new Uint8Array([0xc3, 0xa4])));",
+    );
+    assert_eq!(out, ["world hello hello ä"]);
+}

@@ -313,7 +313,7 @@
   g.TextDecoder = g.TextDecoder || function () {
     this.encoding = 'utf-8';
     this.decode = function (b) {
-      if (!b) return ''; var a = new Uint8Array(b.buffer || b), s = '';
+      if (!b) return ''; var a = ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b), s = '';
       for (var i = 0; i < a.length; i++) s += '%' + (a[i] < 16 ? '0' : '') + a[i].toString(16);
       try { return decodeURIComponent(s); } catch (e) { return s; }
     };
