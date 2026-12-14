@@ -278,7 +278,7 @@ fn transformed(
     let gy1 = ((need.3 + reach).min((src.y + src.height) as f64) * s).ceil() as i64 + 2;
     let (gw, gh) = (gx1.max(0), gy1 - gy0);
     // Too large to paint (a huge scale of a huge box): nothing is painted.
-    if gw <= 0 || gh <= 0 || gw > 16384 || gh > 16384 || gw * gh > 48_000_000 {
+    if gw <= 0 || gh <= 0 || gw > 16384 || gh > 16384 || gw * gh > 16_000_000 {
         return none;
     }
     let Some(mut layer) = Pixmap::new(gw as u32, gh as u32) else { return none };
@@ -361,7 +361,7 @@ fn backdrop_filter(td: &mut [u8], tw: usize, th: usize, fx: &Effects, s: f64, to
     }
     let (ex0, ey0, ex1, ey1) = ((ix0 - pad).max(0), (iy0 - pad).max(0), (ix1 + pad).min(tw as i64), (iy1 + pad).min(th as i64));
     let (ew, eh) = ((ex1 - ex0) as usize, (ey1 - ey0) as usize);
-    if ew * eh > 48_000_000 {
+    if ew * eh > 16_000_000 {
         return;
     }
     let mut tmp = Vec::with_capacity(ew * eh * 4);

@@ -3,8 +3,8 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub const DECODED_BUDGET: usize = 64 << 20;
-pub const PACKED_BUDGET: usize = 32 << 20;
+pub const DECODED_BUDGET: usize = 48 << 20;
+pub const PACKED_BUDGET: usize = 16 << 20;
 
 struct Entry<T> {
     value: T,

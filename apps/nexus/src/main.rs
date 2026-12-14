@@ -114,6 +114,8 @@ struct App {
     frame_ms: f64,
     /// When the wheel glide last advanced.
     last_glide: Option<Instant>,
+    /// A script changed the document since the last frame: restyle and layout happen once, before the next frame.
+    script_dirty: bool,
 }
 
 /// The window's scale factor; anything that is not finite and positive counts as 1.
@@ -323,6 +325,7 @@ impl App {
             first_frame_ms: None,
             frame_ms: 0.0,
             last_glide: None,
+            script_dirty: false,
         }
     }
 
@@ -427,6 +430,7 @@ impl App {
         // From here on only results for this page count; work for the old one is dropped.
         self.images.start_page(generation, source);
         self.pending = Update::None;
+        self.script_dirty = false;
         self.decoding.clear();
         self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame }));
         self.pump_net();
@@ -526,7 +530,21 @@ impl App {
         }
         let first = self.first_frame_ms.map_or(String::from("…"), |ms| format!("{ms:.0} ms"));
         let net = s.net_ms.map_or(String::new(), |ms| format!(" — Netz {ms:.0} ms"));
-        format!("Nexus — {} — RAM {ram:.1} MB — Bild {:.1} ms — erstes Bild {first}{net}", s.name, self.frame_ms)
+        // `NEXUS_MEM=1`: where the memory goes (decoded bitmaps, nodes, boxes, display list items).
+        let mem = if std::env::var_os("NEXUS_MEM").is_some() {
+            let p = &s.page;
+            let nodes = p.doc.descendants(p.doc.root()).count();
+            let boxes = p.boxes.as_ref().map_or(0, |b| b.boxes.len());
+            let items = p.display.as_ref().map_or(0, |d| d.items.len());
+            format!(
+                " — Bitmaps {:.1} MB — Knoten {nodes} — Boxen {boxes} — Items {items} — Skript {}",
+                self.bitmaps.bytes() as f64 / (1024.0 * 1024.0),
+                if s.js.is_some() { "ja" } else { "nein" }
+            )
+        } else {
+            String::new()
+        };
+        format!("Nexus — {} — RAM {ram:.1} MB — Bild {:.1} ms — erstes Bild {first}{net}{mem}", s.name, self.frame_ms)
     }
 
     fn refresh_title(&self) {
@@ -571,6 +589,7 @@ impl App {
         self.sync_size();
         self.glide();
         self.animate();
+        self.flush_script();
         self.image_work();
         let Some(gfx) = &mut self.gfx else { return };
         let size = gfx.window.inner_size();
@@ -860,6 +879,17 @@ impl App {
             self.request_redraw();
             return;
         }
+        // Many events can come before the next frame: the work waits for it and is done once.
+        self.script_dirty = true;
+        self.request_redraw();
+    }
+
+    /// Restyles, lays out and paints once for all script changes since the last frame.
+    fn flush_script(&mut self) {
+        if !std::mem::take(&mut self.script_dirty) {
+            return;
+        }
+        let Some(s) = &mut self.shown else { return };
         s.page.restyle();
         s.page.layout(&mut self.fonts);
         s.page.paint(&self.fonts);
@@ -872,7 +902,6 @@ impl App {
         s.scroll.set_extent(s.page.content_height(), self.device.height);
         s.frame = None;
         self.request_images();
-        self.request_redraw();
         self.update_cursor();
     }
 
