@@ -15,7 +15,7 @@ use nexus_dom::{Document, NodeData, NodeId};
 const MAX_LOG: usize = 500;
 /// Loop iterations one script may run before it is stopped.
 const LOOP_LIMIT: u64 = 3_000_000;
-const RECURSION_LIMIT: usize = 400;
+const RECURSION_LIMIT: usize = 1200;
 /// Scripts longer than this are not run.
 const MAX_SCRIPT: usize = 16 << 20;
 

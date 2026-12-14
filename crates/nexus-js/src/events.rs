@@ -56,7 +56,7 @@ const PRELUDE: &str = r#"
 (function (g) {
   function Event(type, init) {
     init = init || {};
-    this.type = String(type); this.bubbles = !!init.bubbles; this.cancelable = !!init.cancelable;
+    this.type = String(type); this.bubbles = !!init.bubbles; this.cancelable = !!init.cancelable; if (init.composed) this.composed = true;
     this.defaultPrevented = false; this.target = null; this.currentTarget = null; this.timeStamp = 0;
   }
   Event.prototype.preventDefault = function () { this.defaultPrevented = true; };
@@ -65,7 +65,7 @@ const PRELUDE: &str = r#"
     while (n) { out.push(n); n = n.parentNode || (n === g.document ? g : null); }
     return out;
   };
-  Event.prototype.composed = false; Event.prototype.isTrusted = false; Event.prototype.eventPhase = 0;
+  Object.defineProperty(Event.prototype, 'composed', { configurable: true, enumerable: true, get: function () { return this.__nxComposed === true; }, set: function (v) { Object.defineProperty(this, '__nxComposed', { value: !!v, writable: true, configurable: true, enumerable: false }); } }); Event.prototype.isTrusted = false; Event.prototype.eventPhase = 0;
   Event.prototype.stopPropagation = function () { this.__stop = true; };
   Event.prototype.stopImmediatePropagation = function () { this.__stop = true; this.__stopImm = true; };
   function sub(name, fields) {

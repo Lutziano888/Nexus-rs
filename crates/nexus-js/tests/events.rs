@@ -119,3 +119,17 @@ fn key_events_scroll_and_observers() {
     s.run_due_timers(&mut doc, Instant::now() + Duration::from_secs(1));
     assert_eq!(s.console(), ["key a true true", "scroll 40", "io true p"]);
 }
+
+#[test]
+fn composed_is_an_accessor_on_the_prototype_like_in_browsers() {
+    let mut doc = nexus_dom::parse_html("<body></body>");
+    let mut s = nexus_js::Scripting::new();
+    s.run(
+        &mut doc,
+        "var d = Object.getOwnPropertyDescriptor(Event.prototype, 'composed');
+         var e = new Event('x', { composed: true });
+         console.log(typeof d.get, d.get.call(e), new Event('y').composed, e.composed);",
+    )
+    .unwrap();
+    assert_eq!(s.console(), ["function true false true"]);
+}
