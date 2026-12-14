@@ -630,6 +630,52 @@ fn cookie_set(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsVal
     Ok(true.into())
 }
 
+thread_local! {
+    /// Promises rejected with no handler yet; a handler added later removes them.
+    static REJECTED: RefCell<Vec<boa_engine::JsObject<boa_engine::builtins::promise::Promise>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Notes promises rejected with nobody listening, so the console can report them as a browser does.
+struct Hooks;
+
+impl boa_engine::context::HostHooks for Hooks {
+    fn promise_rejection_tracker(
+        &self,
+        promise: &boa_engine::JsObject<boa_engine::builtins::promise::Promise>,
+        operation: boa_engine::builtins::promise::OperationType,
+        _cx: &mut Context,
+    ) {
+        use boa_engine::builtins::promise::OperationType;
+        REJECTED.with(|r| {
+            let mut r = r.borrow_mut();
+            match operation {
+                OperationType::Reject if r.len() < 200 => r.push(promise.clone()),
+                OperationType::Handle => r.retain(|p| p != promise),
+                _ => {}
+            }
+        });
+    }
+}
+
+/// Writes the rejections still unhandled to the console.
+fn report_rejections(cx: &mut Context) {
+    let pending = REJECTED.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    for p in pending {
+        let Ok(js) = boa_engine::object::builtins::JsPromise::from_object(p.upcast()) else { continue };
+        let boa_engine::builtins::promise::PromiseState::Rejected(v) = js.state() else { continue };
+        let text = match v.as_object() {
+            Some(o) => {
+                let get = |k, cx: &mut Context| o.get(k, cx).ok().filter(|v| !v.is_undefined()).and_then(|v| v.to_string(cx).ok()).map(|s| s.to_std_string_escaped());
+                let (name, msg) = (get(js_string!("name"), cx), get(js_string!("message"), cx));
+                let stack = get(js_string!("stack"), cx).unwrap_or_default();
+                format!("{}: {}\n{stack}", name.unwrap_or_default(), msg.unwrap_or_default())
+            }
+            None => v.to_string(cx).map(|s| s.to_std_string_escaped()).unwrap_or_default(),
+        };
+        log(cx, format!("unhandled rejection: {text}"));
+    }
+}
+
 /// A JavaScript realm for one page.
 pub struct Scripting {
     pub(crate) cx: Context,
@@ -646,7 +692,7 @@ impl Default for Scripting {
 impl Scripting {
     pub fn new() -> Scripting {
         let modules = Rc::new(crate::modules::Loader::new());
-        let mut cx = Context::builder().module_loader(modules.clone()).build().expect("a script context");
+        let mut cx = Context::builder().module_loader(modules.clone()).host_hooks(Rc::new(Hooks)).build().expect("a script context");
         cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, rects: HashMap::new(), styles: HashMap::new(), wants_styles: false, net_out: Vec::new(), base: String::new(), events: Default::default(), selection: None, pending_selection: None }));
         {
             let limits = cx.runtime_limits_mut();
@@ -1028,6 +1074,7 @@ impl Scripting {
 
     /// The console lines written since the last call (the log is emptied).
     pub fn take_console(&mut self) -> Vec<String> {
+        report_rejections(&mut self.cx);
         std::mem::take(&mut st(&self.cx).borrow_mut().log)
     }
 
