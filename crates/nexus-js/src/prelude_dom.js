@@ -75,7 +75,7 @@
     get: function () { return this.hasAttribute('hidden'); },
     set: function (v) { if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden'); }
   });
-  ['href', 'src', 'type', 'name', 'placeholder', 'title', 'alt', 'lang', 'rel', 'target', 'action', 'method'].forEach(function (n) {
+  ['src', 'type', 'name', 'placeholder', 'title', 'alt', 'lang', 'rel', 'target', 'action', 'method'].forEach(function (n) {
     Object.defineProperty(P, n, {
       configurable: true, enumerable: true,
       get: function () { var v = this.getAttribute(n); return v === null ? '' : v; },

@@ -456,6 +456,37 @@
   UL.toString = UL.toJSON = function () { return this.href; };
   URLC.canParse = function (u, b) { try { new URLC(u, b); return true; } catch (e) { return false; } };
   g.URL = g.URL || URLC;
+  // URL decomposition of <a>/<area>: `href` resolves against the page, the parts read from that.
+  (function () {
+    var EP = P;
+    function isLink(el) { return el.localName === 'a' || el.localName === 'area'; }
+    function parsed(el) {
+      var raw = el.getAttribute('href');
+      if (raw === null) return null;
+      try { return new URLC(raw, g.location.href); } catch (e) { return null; }
+    }
+    Object.defineProperty(EP, 'href', {
+      configurable: true, enumerable: true,
+      get: function () {
+        if (!isLink(this)) { var rv = this.getAttribute('href'); return rv === null ? '' : rv; }
+        var u = parsed(this), raw = this.getAttribute('href');
+        return u ? u.href : (raw === null ? '' : raw);
+      },
+      set: function (v) { this.setAttribute('href', String(v)); }
+    });
+    ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin', 'username', 'password'].forEach(function (n) {
+      Object.defineProperty(EP, n, {
+        configurable: true, enumerable: false,
+        get: function () { if (!isLink(this)) return undefined; var u = parsed(this); return u ? u[n] : ''; },
+        set: function (v) {
+          if (!isLink(this)) { Object.defineProperty(this, n, { value: v, writable: true, configurable: true, enumerable: true }); return; }
+          var u = parsed(this); if (!u) return;
+          u[n] = n === 'hash' && v && String(v)[0] !== '#' ? '#' + v : v;
+          this.setAttribute('href', u.href);
+        }
+      });
+    });
+  })();
   g.__setLocation = function (u) { var n = new URLC(u, g.location.href), l = g.location; l.pathname = n.pathname; l.search = n.search; l.hash = n.hash; l.href = n.href; };
 
   // ---- data

@@ -400,3 +400,19 @@ fn an_event_target_of_its_own_keeps_its_listeners_apart() {
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(s.console(), ["false true a,true,once,a,true", "window,true", "0"]);
 }
+
+#[test]
+fn anchor_url_properties_resolve_href() {
+    let mut doc = nexus_dom::parse_html("<body></body>");
+    let mut s = nexus_js::Scripting::new();
+    s.set_location("https://a.test/dir/page.html");
+    s.run(
+        &mut doc,
+        "var a = document.createElement('A');
+         console.log(String(a.pathname));
+         a.href = '/x/y?q=1#h';
+         console.log(a.href, a.pathname, a.hostname, a.search, a.hash, a.protocol, a.origin);",
+    )
+    .unwrap();
+    assert_eq!(s.console(), ["", "https://a.test/x/y?q=1#h /x/y a.test ?q=1 #h https: https://a.test"]);
+}
