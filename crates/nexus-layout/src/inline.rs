@@ -552,8 +552,7 @@ fn break_lines_with(
                 let w = style.inherited.white_space;
                 let (wrap, hang) = (wraps(w) && style.inherited.text_wrap != TextWrap::Nowrap, hangs(w));
                 let break_all = style.inherited.word_break == WordBreak::BreakAll;
-                b.break_word = style.inherited.overflow_wrap == OverflowWrap::BreakWord;
-                let anywhere = style.inherited.overflow_wrap == OverflowWrap::Anywhere;
+                b.break_word = matches!(style.inherited.overflow_wrap, OverflowWrap::BreakWord | OverflowWrap::Anywhere);
                 let mut last = item.start;
                 for g in &ifc.glyphs[glyph_range(ifc, runs)] {
                     while let Some(&(p, _)) = opps.get(next) {
@@ -569,9 +568,9 @@ fn break_lines_with(
                             }
                         }
                     }
-                    // `word-break: break-all` and `overflow-wrap: anywhere`: every character boundary may end
+                    // `word-break: break-all`: every character boundary may end
                     // the line (not before a space).
-                    if wrap && (break_all || anywhere) && g.cluster > last && text.get(g.cluster as usize) != Some(&b' ') {
+                    if wrap && break_all && g.cluster > last && text.get(g.cluster as usize) != Some(&b' ') {
                         b.opportunity(Pos { item: k, byte: g.cluster }, false);
                     }
                     last = g.cluster;

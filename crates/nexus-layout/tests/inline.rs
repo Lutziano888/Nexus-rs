@@ -84,6 +84,9 @@ fn overflow_wrap_break_word_only_breaks_words_that_do_not_fit() {
     // `anywhere` breaks at once, as `word-break: break-all` does.
     let l = lay("<div id=a style=\"width:50px;overflow-wrap:anywhere\">aaaaaaaaaa</div>");
     assert_eq!(line_texts(&l, "a"), ["aaaaa", "aaaaa"]);
+    // ...but a word that fits on the next line moves there whole (GitHub sidebar text).
+    let l = lay("<div id=a style=\"width:50px;overflow-wrap:anywhere\">aaa bbbbb</div>");
+    assert_eq!(line_texts(&l, "a"), ["aaa", "bbbbb"]);
 }
 
 #[test]
