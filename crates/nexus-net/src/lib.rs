@@ -191,6 +191,23 @@ impl Default for Client {
     }
 }
 
+/// Extra trust anchors from `NEXUS_CA_BUNDLE` / `SSL_CERT_FILE` (PEM), for TLS-intercepting proxies.
+fn tls_config() -> ureq::tls::TlsConfig {
+    let mut b = ureq::tls::TlsConfig::builder();
+    for var in ["NEXUS_CA_BUNDLE", "SSL_CERT_FILE"] {
+        let Ok(path) = std::env::var(var) else { continue };
+        let Ok(data) = std::fs::read(&path) else { continue };
+        let certs: Vec<_> = ureq::tls::parse_pem(&data)
+            .filter_map(|i| match i { Ok(ureq::tls::PemItem::Certificate(c)) => Some(c), _ => None })
+            .collect();
+        if !certs.is_empty() {
+            b = b.root_certs(ureq::tls::RootCerts::new_with_certs(&certs));
+            break;
+        }
+    }
+    b.build()
+}
+
 impl Client {
     pub fn new() -> Client {
         Client::with_limits(Limits::default())
@@ -204,6 +221,7 @@ impl Client {
             .timeout_connect(Some(limits.connect))
             .timeout_global(Some(limits.total))
             .user_agent(USER_AGENT)
+            .tls_config(tls_config())
             .build();
         Client { agent: ureq::Agent::new_with_config(config), limits, jar: Default::default() }
     }
