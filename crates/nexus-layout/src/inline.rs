@@ -307,7 +307,13 @@ fn clamp_lines(content: &mut InlineContent, avail: f32, count: usize) -> Option<
 fn ellipsize_line(content: &mut InlineContent, index: usize, avail: f32, always: bool) -> bool {
     let Some(e) = content.ellipsis.clone() else { return false };
     let line = content.lines[index].clone();
-    if !always && line.x + line.width <= avail + 0.01 {
+    // Each text fragment is rounded up to 1/64 px, the width a box shrinks to is not: that much
+    // may stick out without anything being too long.
+    let texts = content.frags[line.frags.start as usize..line.frags.end as usize]
+        .iter()
+        .filter(|f| matches!(f.kind, FragKind::Text { .. }))
+        .count();
+    if !always && line.x + line.width <= avail + SLACK + texts as f32 / 64.0 {
         return false;
     }
     let limit = (avail - e.width).max(0.0);
@@ -338,9 +344,13 @@ fn ellipsize_line(content: &mut InlineContent, index: usize, avail: f32, always:
                     glyphs.end = n;
                     f.width = x - f.x;
                 }
+                // The box of an inline element comes before its content, which is still to be cut.
                 FragKind::Box { end, .. } => {
                     f.width = (limit - f.x).max(0.0);
                     *end = false;
+                    end_x = limit;
+                    kept.push(f);
+                    continue;
                 }
                 FragKind::Atomic(_) => break,
             }

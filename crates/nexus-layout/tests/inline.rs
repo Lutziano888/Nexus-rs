@@ -371,6 +371,38 @@ fn text_overflow_ellipsis_cuts_the_line() {
 }
 
 #[test]
+fn text_overflow_ellipsis_keeps_the_text_of_inline_boxes() {
+    let l = lay(
+        "<div id=p style=\"width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">\
+         <a href=#>aaaa bbbb cccc dddd</a></div>",
+    );
+    let frags = frags_of(&l, "p");
+    let texts: Vec<usize> = frags
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FragKind::Text { glyphs, .. } => Some(glyphs.len()),
+            _ => None,
+        })
+        .collect();
+    // 9 characters of the link and the "…".
+    assert_eq!(texts, [9, 1]);
+    assert_eq!(frags.last().expect("fragments").x, 90.0);
+}
+
+#[test]
+fn text_overflow_ellipsis_spares_a_box_as_wide_as_its_text() {
+    // Fractional advances: line widths are rounded up to 1/64 px, the shrink-to-fit width is not.
+    for content in ["aaa", "<span>aaa</span><span>aaa</span><span>aaa</span>"] {
+        let l = lay(&format!(
+            "<div><div id=p style=\"display:inline-block;overflow:hidden;text-overflow:ellipsis;\
+             white-space:nowrap;font-size:10.1px\">{content}</div></div>"
+        ));
+        let texts = frags_of(&l, "p").iter().filter(|f| matches!(f.kind, FragKind::Text { .. })).count();
+        assert_eq!(texts, content.matches("aaa").count(), "no ellipsis for {content}");
+    }
+}
+
+#[test]
 fn text_overflow_leaves_short_text_and_other_boxes_alone() {
     let l = lay(
         "<div id=p style=\"width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">aaaa</div>\
