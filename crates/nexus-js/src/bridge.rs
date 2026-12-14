@@ -600,6 +600,36 @@ impl Drop for Scripting {
     }
 }
 
+type CookieGet = Box<dyn Fn(&str) -> String + Send + Sync>;
+type CookieSet = Box<dyn Fn(&str, &str) + Send + Sync>;
+static COOKIE_HOOKS: std::sync::OnceLock<(CookieGet, CookieSet)> = std::sync::OnceLock::new();
+
+/// Connects `document.cookie` to the browser's cookie jar: `get(url)` gives the readable cookies, `set(url, cookie)`
+/// stores one. Without it cookies live in the realm only.
+pub fn set_cookie_hooks(get: CookieGet, set: CookieSet) {
+    let _ = COOKIE_HOOKS.set((get, set));
+}
+
+fn cookie_get(_: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let Some((get, _)) = COOKIE_HOOKS.get() else { return Ok(JsValue::undefined()) };
+    let base = st(cx).borrow().base.clone();
+    if !base.starts_with("http") {
+        return Ok(JsValue::undefined());
+    }
+    Ok(boa_engine::JsString::from(get(&base).as_str()).into())
+}
+
+fn cookie_set(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let Some((_, set)) = COOKIE_HOOKS.get() else { return Ok(false.into()) };
+    let base = st(cx).borrow().base.clone();
+    if !base.starts_with("http") {
+        return Ok(false.into());
+    }
+    let text = args.first().map(|v| v.to_string(cx)).transpose()?.map(|s| s.to_std_string_escaped()).unwrap_or_default();
+    set(&base, &text);
+    Ok(true.into())
+}
+
 /// A JavaScript realm for one page.
 pub struct Scripting {
     pub(crate) cx: Context,
@@ -783,6 +813,8 @@ impl Scripting {
         crate::events::install(&mut cx);
         cx.register_global_builtin_callable(js_string!("__runScript"), 1, NativeFunction::from_fn_ptr(d2::run_script)).ok();
         cx.register_global_builtin_callable(js_string!("__attrNames"), 1, NativeFunction::from_fn_ptr(d2::attr_names)).ok();
+        cx.register_global_builtin_callable(js_string!("__cookieGet"), 0, NativeFunction::from_fn_ptr(cookie_get)).ok();
+        cx.register_global_builtin_callable(js_string!("__cookieSet"), 1, NativeFunction::from_fn_ptr(cookie_set)).ok();
         cx.register_global_builtin_callable(js_string!("__netSend"), 5, NativeFunction::from_fn_ptr(crate::net::net_send)).ok();
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("compat.js"))) {
             log(&cx, format!("compat: {e}"));
@@ -796,6 +828,9 @@ impl Scripting {
         }
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("observers.js"))) {
             log(&cx, format!("observers: {e}"));
+        }
+        if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("web.js"))) {
+            log(&cx, format!("web: {e}"));
         }
         let global = cx.global_object();
         cx.register_global_property(js_string!("window"), global.clone(), attr).ok();

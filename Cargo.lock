@@ -488,8 +488,10 @@ dependencies = [
  "cookie",
  "document-features",
  "idna",
- "indexmap",
  "log",
+ "serde",
+ "serde_derive",
+ "serde_json",
  "time",
  "url",
 ]
@@ -1761,6 +1763,7 @@ dependencies = [
 name = "nexus-net"
 version = "0.1.0"
 dependencies = [
+ "cookie_store",
  "flate2",
  "nexus-net",
  "ureq",
@@ -3347,14 +3350,12 @@ checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
 dependencies = [
  "base64",
  "brotli-decompressor 5.0.3",
- "cookie_store",
  "flate2",
  "log",
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
  "ureq-proto",
- "url",
  "utf8-zero",
  "webpki-roots",
 ]

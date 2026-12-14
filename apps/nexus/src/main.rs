@@ -302,7 +302,7 @@ impl App {
             start,
             fonts: Fonts::system(),
             glyphs: GlyphCache::new(DEFAULT_GLYPH_BUDGET),
-            client: Client::new(),
+            client: browser_client(),
             proxy,
             session: Session::new(),
             images: ImageService::new(Box::new(notify)),
@@ -885,6 +885,13 @@ impl App {
     }
 
     /// Restyles, lays out and paints once for all script changes since the last frame.
+    /// Writes the persistent cookies to the data directory.
+    fn save_cookies(&self) {
+        if let Some(d) = data_dir() {
+            self.client.save_cookies(&d.join("cookies.json"));
+        }
+    }
+
     fn flush_script(&mut self) {
         if !std::mem::take(&mut self.script_dirty) {
             return;
@@ -1562,7 +1569,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::Loaded { generation, result } => self.loaded(generation, result),
+            UserEvent::Loaded { generation, result } => {
+                self.loaded(generation, result);
+                self.save_cookies();
+            }
             UserEvent::Image(event) => self.image_event(event),
             UserEvent::Net { generation, id, result } => self.net_event(generation, id, result),
         }
@@ -1584,7 +1594,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.save_cookies();
+                event_loop.exit()
+            }
             WindowEvent::Resized(_) => {
                 self.sync_size();
                 self.request_redraw();
@@ -1656,6 +1669,24 @@ fn allows_keypress(key: &Key, ctrl: bool, alt: bool) -> bool {
         return false;
     }
     matches!(key, Key::Character(_) | Key::Named(NamedKey::Enter))
+}
+
+/// The HTTP client with the saved cookies loaded; `document.cookie` reads and writes the same jar.
+fn browser_client() -> Client {
+    let client = Client::new();
+    if let Some(d) = data_dir() {
+        client.load_cookies(&d.join("cookies.json"));
+    }
+    let (g, s) = (client.clone(), client.clone());
+    nexus_js::set_cookie_hooks(
+        Box::new(move |url| Url::parse(url).map(|u| g.script_cookies(&u)).unwrap_or_default()),
+        Box::new(move |url, cookie| {
+            if let Ok(u) = Url::parse(url) {
+                s.set_script_cookie(&u, cookie);
+            }
+        }),
+    );
+    client
 }
 
 /// Where the browser keeps its data: `%APPDATA%\\Nexus` on Windows, `$XDG_DATA_HOME/nexus` or `~/.local/share/nexus` elsewhere.

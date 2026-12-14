@@ -22,7 +22,7 @@ nexus-js = { path = "crates/nexus-js" }
 nexus-engine = { path = "crates/nexus-engine" }
 cssparser = "0.38.0"
 url = "2"
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "gzip", "brotli", "cookies"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "gzip", "brotli"] }
 fontdb = { version = "0.24.0", default-features = false, features = ["std", "fs", "memmap"] }
 rustybuzz = "0.20.1"
 wuff = "0.2.10"

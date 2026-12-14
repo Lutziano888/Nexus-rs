@@ -11,6 +11,7 @@ test-server = []
 [dependencies]
 ureq.workspace = true
 url.workspace = true
+cookie_store = { version = "0.22", default-features = false, features = ["serde_json"] }
 
 [dev-dependencies]
 nexus-net = { path = ".", features = ["test-server"] }

@@ -81,9 +81,15 @@ const PRELUDE: &str = r#"
     for (var k in props) if (k !== '__class') e[k] = /Key$/.test(k) ? !!props[k] : props[k];
     return e;
   };
-  g.navigator = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Nexus/0.1', language: 'de-DE', languages: ['de-DE', 'de', 'en'], platform: 'Win32', cookieEnabled: false, onLine: true };
+  g.navigator = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Nexus/0.1', language: 'de-DE', languages: ['de-DE', 'de', 'en'], platform: 'Win32', cookieEnabled: true, onLine: true };
   g.innerWidth = 1280; g.innerHeight = 800;
-  g.document.cookie = '';
+  (function () {
+    var jar = {};
+    Object.defineProperty(g.document, 'cookie', { configurable: true,
+      get: function () { var r = g.__cookieGet(); if (r !== undefined) return r; return Object.keys(jar).map(function (k) { return k + '=' + jar[k]; }).join('; '); },
+      set: function (v) { v = String(v); if (g.__cookieSet(v)) return; var kv = v.split(';')[0], i = kv.indexOf('='); if (i < 0) return; var k = kv.slice(0, i).trim(), val = kv.slice(i + 1).trim();
+        var m = /;\s*max-age\s*=\s*(-?\d+)/i.exec(v); if ((m && +m[1] <= 0) || /;\s*expires\s*=\s*[^;]*(1970|19[0-6]\d)/i.test(v)) delete jar[k]; else jar[k] = val; } });
+  })();
   function Storage(persist) { var d = Object.create(null), n = 0, self = this;
     function touch() { if (persist) g.__lsDirty = true; }
     function bytes() { var t = 0; for (var k in d) t += k.length + d[k].length; return t; }

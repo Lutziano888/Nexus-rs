@@ -233,3 +233,31 @@ fn sends_a_script_request_with_method_headers_and_body() {
     let seen = seen.lock().unwrap();
     assert_eq!(header(&seen[0], "content-type"), Some("text/plain"));
 }
+
+#[test]
+fn cookies_on_a_redirect_hop_are_kept_and_scripts_see_them() {
+    let (server, seen) = recording(|req| match req.path.as_str() {
+        "/hop" => Reply::Normal {
+            status: 302,
+            headers: vec![("location".into(), "/final".into()), ("set-cookie".into(), "hop=1; Path=/".into()), ("set-cookie".into(), "secret=2; Path=/; HttpOnly".into())],
+            body: vec![],
+        },
+        _ => ok(&[], b"final"),
+    });
+    let c = client();
+    let res = c.fetch(&server.url("/hop"), Kind::Document).unwrap();
+    assert_eq!(res.url.path(), "/final");
+    {
+        let seen = seen.lock().unwrap();
+        let last = seen.iter().find(|r| r.path == "/final").unwrap();
+        let cookie = header(last, "cookie").unwrap_or("");
+        assert!(cookie.contains("hop=1") && cookie.contains("secret=2"), "{cookie:?}");
+    }
+    // A script sees the cookie but not the HttpOnly one, and what it sets goes out with the next request.
+    assert_eq!(c.script_cookies(&server.url("/x")), "hop=1");
+    c.set_script_cookie(&server.url("/x"), "js=3; Path=/");
+    c.fetch(&server.url("/again"), Kind::Document).unwrap();
+    let seen = seen.lock().unwrap();
+    let again = seen.iter().find(|r| r.path == "/again").unwrap();
+    assert!(header(again, "cookie").unwrap_or("").contains("js=3"));
+}

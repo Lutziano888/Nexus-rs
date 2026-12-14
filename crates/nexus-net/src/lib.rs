@@ -7,7 +7,6 @@ use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ureq::ResponseExt;
 use url::Url;
 
 #[cfg(feature = "test-server")]
@@ -178,6 +177,7 @@ fn kind_of(err: &ureq::Error) -> NetErrorKind {
 pub struct Client {
     agent: ureq::Agent,
     limits: Limits,
+    jar: std::sync::Arc<std::sync::Mutex<cookie_store::CookieStore>>,
 }
 
 impl Default for Client {
@@ -194,13 +194,104 @@ impl Client {
     pub fn with_limits(limits: Limits) -> Client {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .max_redirects(limits.redirects)
-            .max_redirects_will_error(true)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
             .timeout_connect(Some(limits.connect))
             .timeout_global(Some(limits.total))
             .user_agent(USER_AGENT)
             .build();
-        Client { agent: ureq::Agent::new_with_config(config), limits }
+        Client { agent: ureq::Agent::new_with_config(config), limits, jar: Default::default() }
+    }
+
+    /// The `name=value; ...` string a script on `url` may read (no `HttpOnly` cookies).
+    pub fn script_cookies(&self, url: &Url) -> String {
+        let jar = self.jar.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<_> = jar.matches(url).into_iter().filter(|c| !c.http_only().unwrap_or(false)).collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c.path().map_or(0, str::len)));
+        list.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; ")
+    }
+
+    /// Stores a cookie a script set with `document.cookie = raw` (ignored when it is `HttpOnly` or invalid).
+    pub fn set_script_cookie(&self, url: &Url, raw: &str) {
+        if raw.to_ascii_lowercase().split(';').skip(1).any(|a| a.trim() == "httponly") {
+            return;
+        }
+        let mut jar = self.jar.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = jar.parse(raw, url);
+    }
+
+    /// Loads persistent cookies saved by [`Client::save_cookies`] (a missing or bad file changes nothing).
+    pub fn load_cookies(&self, path: &std::path::Path) {
+        let Ok(f) = std::fs::File::open(path) else { return };
+        if let Ok(store) = cookie_store::serde::json::load(std::io::BufReader::new(f)) {
+            *self.jar.lock().unwrap_or_else(|e| e.into_inner()) = store;
+        }
+    }
+
+    /// Writes the persistent (not session) cookies to `path`.
+    pub fn save_cookies(&self, path: &std::path::Path) {
+        let mut json = Vec::new();
+        let ok = cookie_store::serde::json::save(&self.jar.lock().unwrap_or_else(|e| e.into_inner()), &mut json).is_ok();
+        if !ok {
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    /// Runs one request with the jar's cookies, following redirects itself so that every `Set-Cookie` on the way is
+    /// kept. Returns the final response and its URL.
+    fn call(&self, method: &str, url: &Url, headers: &[(String, String)], body: &[u8]) -> Result<(ureq::http::Response<ureq::Body>, Url), NetError> {
+        let mut method = method.to_owned();
+        let mut body = body.to_vec();
+        let mut url = url.clone();
+        url.set_fragment(None);
+        let bad = |d: String| NetError { kind: NetErrorKind::Protocol, detail: d };
+        for _ in 0..=self.limits.redirects {
+            let mut b = ureq::http::Request::builder().method(method.as_str()).uri(url.as_str());
+            for (n, v) in headers {
+                b = b.header(n.as_str(), v.as_str());
+            }
+            let cookie = {
+                let jar = self.jar.lock().unwrap_or_else(|e| e.into_inner());
+                jar.get_request_values(&url).map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
+            };
+            if !cookie.is_empty() {
+                b = b.header("cookie", cookie);
+            }
+            let req = b.body(body.clone()).map_err(|e| bad(e.to_string()))?;
+            let res = self.agent.run(req).map_err(NetError::from_ureq)?;
+            {
+                let mut jar = self.jar.lock().unwrap_or_else(|e| e.into_inner());
+                for v in res.headers().get_all("set-cookie") {
+                    if let Ok(text) = v.to_str() {
+                        let _ = jar.parse(text, &url);
+                    }
+                }
+            }
+            let status = res.status().as_u16();
+            let location = res.headers().get("location").and_then(|v| v.to_str().ok()).and_then(|l| url.join(l).ok());
+            match (status, location) {
+                (301 | 302 | 303 | 307 | 308, Some(next)) => {
+                    if status == 303 || (matches!(status, 301 | 302) && method == "POST") {
+                        method = "GET".to_owned();
+                        body.clear();
+                    }
+                    url = next;
+                    url.set_fragment(None);
+                    if !matches!(url.scheme(), "http" | "https") {
+                        return Err(NetError { kind: NetErrorKind::Scheme, detail: format!("scheme {}", url.scheme()) });
+                    }
+                }
+                _ => return Ok((res, url)),
+            }
+        }
+        Err(NetError::from_ureq(ureq::Error::TooManyRedirects))
     }
 
     /// Fetches `url` (without its fragment) with GET, following redirects.
@@ -210,14 +301,8 @@ impl Client {
         }
         let mut target = url.clone();
         target.set_fragment(None);
-        let mut res = self
-            .agent
-            .get(target.as_str())
-            .header("accept", kind.accept())
-            .header("accept-language", ACCEPT_LANGUAGE)
-            .call()
-            .map_err(NetError::from_ureq)?;
-        let final_url = Url::parse(&res.get_uri().to_string()).unwrap_or(target);
+        let headers = vec![("accept".to_owned(), kind.accept().to_owned()), ("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned())];
+        let (mut res, final_url) = self.call("GET", &target, &headers, &[])?;
         let status = res.status().as_u16();
         let content_type = res.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
         let (body, truncated) = match kind {
@@ -252,19 +337,12 @@ impl Client {
         }
         let mut target = req.url.clone();
         target.set_fragment(None);
-        let bad = |d: String| NetError { kind: NetErrorKind::Protocol, detail: d };
-        let mut b = ureq::http::Request::builder().method(req.method.as_str()).uri(target.as_str());
-        let mut has_accept = false;
-        for (n, v) in &req.headers {
-            has_accept |= n.eq_ignore_ascii_case("accept");
-            b = b.header(n.as_str(), v.as_str());
+        let mut headers: Vec<(String, String)> = req.headers.clone();
+        if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept")) {
+            headers.push(("accept".to_owned(), "*/*".to_owned()));
         }
-        if !has_accept {
-            b = b.header("accept", "*/*");
-        }
-        let http = b.header("accept-language", ACCEPT_LANGUAGE).body(req.body.clone()).map_err(|e| bad(e.to_string()))?;
-        let mut res = self.agent.run(http).map_err(NetError::from_ureq)?;
-        let url = Url::parse(&res.get_uri().to_string()).unwrap_or(target);
+        headers.push(("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned()));
+        let (mut res, url) = self.call(&req.method, &target, &headers, &req.body)?;
         let status = res.status().as_u16();
         let headers = res
             .headers()
@@ -319,6 +397,29 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn script_cookies_follow_domain_path_secure_and_httponly() {
+        use super::*;
+        let c = Client::new();
+        let u = |s: &str| Url::parse(s).unwrap();
+        c.set_script_cookie(&u("https://www.a.test/x/y"), "a=1; Path=/");
+        c.set_script_cookie(&u("https://www.a.test/x/y"), "b=2; Domain=a.test; Path=/x; Max-Age=3600");
+        c.set_script_cookie(&u("https://www.a.test/x/y"), "h=3; HttpOnly");
+        c.set_script_cookie(&u("https://www.a.test/x/y"), "s=4; Secure");
+        assert_eq!(c.script_cookies(&u("https://www.a.test/x/z")), "b=2; a=1; s=4");
+        assert_eq!(c.script_cookies(&u("https://www.a.test/other")), "a=1");
+        assert_eq!(c.script_cookies(&u("http://www.a.test/x/z")), "b=2; a=1");
+        assert_eq!(c.script_cookies(&u("https://api.a.test/x")), "b=2");
+        assert_eq!(c.script_cookies(&u("https://b.test/")), "");
+        // Only persistent cookies survive a save and load.
+        let path = std::env::temp_dir().join(format!("nexus-cookies-{}.json", std::process::id()));
+        c.save_cookies(&path);
+        let d = Client::new();
+        d.load_cookies(&path);
+        assert_eq!(d.script_cookies(&u("https://www.a.test/x/z")), "b=2");
+        let _ = std::fs::remove_file(&path);
+    }
+
     use super::*;
 
     #[test]
