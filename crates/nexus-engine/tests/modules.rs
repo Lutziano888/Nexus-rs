@@ -59,3 +59,12 @@ fn a_module_error_names_the_position() {
     println!("{e}");
     assert!(e.contains("a.js") || e.contains(":2:"), "{e}");
 }
+
+#[test]
+fn template_content_is_a_fragment() {
+    let out = run(
+        "<template id=t><b>hi</b></template><script>var t = document.getElementById('t'); var c = t.content; console.log(c.nodeType, c.firstChild.tagName, document.importNode(c, true).firstChild.tagName); var n = document.createElement('template'); n.innerHTML = '<i>x</i>'; console.log(n.content.firstChild.tagName, typeof document.createElement('div').content)</script>",
+        &[],
+    );
+    assert_eq!(out, ["11 B B", "I undefined"]);
+}

@@ -180,6 +180,16 @@
     return { currentNode: root, nextNode: function () { i++; return list[i] || null; }, root: root };
   });
   def(doc, 'createRange', function () { return { setStart: noop, setEnd: noop, selectNode: noop, selectNodeContents: noop, collapse: noop, detach: noop, getBoundingClientRect: function () { return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }; }, getClientRects: function () { return []; }, createContextualFragment: function (h) { var d = doc.createElement('div'); d.innerHTML = h; var f = doc.createDocumentFragment(); while (d.firstChild) f.appendChild(d.firstChild); return f; }, commonAncestorContainer: doc.body }; });
+  // <template>.content: a fragment that takes over the template's parsed children on first use.
+  (function () {
+    var cache = new WeakMap();
+    getter(P, 'content', function () {
+      if (this.nodeType !== 1 || String(this.tagName).toLowerCase() !== 'template') return undefined;
+      var f = cache.get(this);
+      if (!f) { f = doc.createDocumentFragment(); this.__adoptTemplate(); while (this.firstChild) f.appendChild(this.firstChild); cache.set(this, f); }
+      return f;
+    });
+  })();
   def(doc, 'importNode', function (n, deep) { return n.cloneNode(!!deep); });
   def(doc, 'adoptNode', function (n) { return n; });
   def(doc, 'elementFromPoint', function () { return null; });

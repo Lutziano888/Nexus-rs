@@ -462,6 +462,21 @@ fn tag_name(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue
     Ok(t.map_or(JsValue::undefined(), |s| boa_engine::JsString::from(s.as_str()).into()))
 }
 
+/// Moves the parsed contents of a `<template>` into the element itself (where `template.content` picks them up).
+fn adopt_template(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let id = node_of(this, cx)?;
+    with_doc(|d| {
+        if let Some(c) = d.element(id).and_then(|e| e.template_contents) {
+            let kids: Vec<_> = d.children(c).collect();
+            for k in kids {
+                d.detach(k);
+                d.append(id, k);
+            }
+        }
+    })?;
+    Ok(JsValue::undefined())
+}
+
 fn parent_node(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let id = node_of(this, cx)?;
     let p = with_doc(|d| d.node(id).parent)?;
@@ -639,6 +654,7 @@ impl Scripting {
             .function(NativeFunction::from_fn_ptr(remove_child), js_string!("removeChild"), 1)
             .function(NativeFunction::from_fn_ptr(remove_self), js_string!("remove"), 0)
             .function(NativeFunction::from_fn_ptr(d2::insert_adjacent_html), js_string!("insertAdjacentHTML"), 2)
+            .function(NativeFunction::from_fn_ptr(adopt_template), js_string!("__adoptTemplate"), 0)
             .function(NativeFunction::from_fn_ptr(d2::clone_node), js_string!("cloneNode"), 1)
             .function(NativeFunction::from_fn_ptr(d2::replace_child), js_string!("replaceChild"), 2)
             .function(NativeFunction::from_fn_ptr(d2::matches_sel), js_string!("matches"), 1)
