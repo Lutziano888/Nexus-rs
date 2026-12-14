@@ -322,3 +322,25 @@ fn anchor_link_during_a_history_load_pushes_after_the_shown_entry() {
     assert_eq!(s.back(0.0), vec![Action::ScrollTo(300.0)]);
     assert_eq!(*load_target(&s.back(0.0)), target("https://x/b"));
 }
+
+#[test]
+fn a_suspended_session_resumes_its_entry_with_the_scroll_position() {
+    let mut s = Session::new();
+    let g = gen_of(&s.open(target("https://a.de/1"), None, 0.0));
+    s.loaded(g, url("https://a.de/1"), url("https://a.de/1")).unwrap();
+    let g = gen_of(&s.open(target("https://a.de/2"), None, 0.0));
+    s.loaded(g, url("https://a.de/2"), url("https://a.de/2")).unwrap();
+    s.suspend(340.0);
+    assert!(!s.loading());
+    assert_eq!(s.bar_text(), "https://a.de/2");
+    assert!(s.can_back());
+    let actions = s.resume();
+    assert!(matches!(&actions[..], [Action::Load { target: t, .. }] if *t == target("https://a.de/2")));
+    assert!(s.resume().is_empty(), "already loading");
+    let g = gen_of(&actions);
+    let after = s.loaded(g, url("https://a.de/2"), url("https://a.de/2")).unwrap();
+    assert_eq!(after, vec![Action::ScrollTo(340.0)]);
+    assert!(s.can_back() && !s.can_forward());
+    assert!(s.resume().is_empty(), "page on display");
+    assert!(Session::new().resume().is_empty());
+}

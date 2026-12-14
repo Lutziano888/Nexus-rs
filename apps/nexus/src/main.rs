@@ -31,7 +31,7 @@ mod bar;
 mod field;
 mod input;
 
-use bar::{bar_hit, Bar, BarPart, BarView, BAR_HEIGHT};
+use bar::{hit as bar_hit, Bar, BarPart, BarView, BAR_HEIGHT};
 use field::{classify_key, FieldKey, TextField};
 use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, Step};
 
@@ -79,7 +79,11 @@ struct App {
     glyphs: GlyphCache,
     client: Client,
     proxy: EventLoopProxy<UserEvent>,
+    /// The session of the active tab; the other tabs hold theirs in [`App::tabs`] (that of the active one is a
+    /// placeholder there).
     session: Session,
+    tabs: Vec<Tab>,
+    active: usize,
     /// Fetches and decodes the images of the page shown; its results come back as [`UserEvent::Image`].
     images: ImageService,
     /// Decoded images, kept across pages (Back shows them at once).
@@ -116,6 +120,34 @@ struct App {
     last_glide: Option<Instant>,
     /// A script changed the document since the last frame: restyle and layout happen once, before the next frame.
     script_dirty: bool,
+}
+
+/// A tab: its session while it is in the background, and the title shown in the strip.
+struct Tab {
+    session: Session,
+    title: String,
+}
+
+impl Tab {
+    fn new() -> Tab {
+        Tab { session: Session::new(), title: String::new() }
+    }
+}
+
+/// The text of the page's `<title>`, whitespace collapsed.
+fn page_title(page: &Page) -> Option<String> {
+    let doc = &page.doc;
+    let title = doc.descendants(doc.root()).find(|&n| doc.local_name(n) == Some("title"))?;
+    let text = doc.text_content(title).split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+/// What a tab without a title shows: the host of its address, else the address, else "Neuer Tab".
+fn tab_fallback(address: &str) -> String {
+    if address.is_empty() {
+        return "Neuer Tab".to_owned();
+    }
+    Url::parse(address).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| address.to_owned())
 }
 
 /// The window's scale factor; anything that is not finite and positive counts as 1.
@@ -305,6 +337,8 @@ impl App {
             client: browser_client(),
             proxy,
             session: Session::new(),
+            tabs: vec![Tab::new()],
+            active: 0,
             images: ImageService::new(Box::new(notify)),
             bitmaps: DecodedCache::new(DECODED_BUDGET),
             pending: Update::None,
@@ -338,6 +372,126 @@ impl App {
         if !opened {
             self.focused = true;
         }
+    }
+
+    /// The tab strip's labels: the title of each tab and whether it is the active one.
+    fn tab_labels(&self) -> Vec<(String, bool)> {
+        (0..self.tabs.len())
+            .map(|i| {
+                let (title, address) = if i == self.active {
+                    (self.shown.as_ref().and_then(|s| page_title(&s.page)), self.session.bar_text())
+                } else {
+                    (Some(self.tabs[i].title.clone()).filter(|t| !t.is_empty()), self.tabs[i].session.bar_text())
+                };
+                (title.unwrap_or_else(|| tab_fallback(&address)), i == self.active)
+            })
+            .collect()
+    }
+
+    /// Puts the active tab to the background: remembers its title and scroll position and drops its page (and
+    /// scripts), which frees the memory.
+    fn park_active(&mut self) {
+        let title = self.shown.as_ref().and_then(|s| page_title(&s.page)).unwrap_or_default();
+        self.tabs[self.active].title = title;
+        let scroll = self.scroll_y();
+        self.session.suspend(scroll);
+        self.shown = None;
+        self.pending = Update::None;
+        self.script_dirty = false;
+        self.decoding.clear();
+        self.last_load = None;
+        self.images.start_page(0, ImageSource::default());
+        let parked = std::mem::take(&mut self.session);
+        self.tabs[self.active].session = parked;
+    }
+
+    /// Makes tab `i` the active one: its page is loaded again from the history entry it was left at.
+    fn switch_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() || i == self.active {
+            return;
+        }
+        self.park_active();
+        self.active = i;
+        self.session = std::mem::take(&mut self.tabs[i].session);
+        let actions = self.session.resume();
+        self.run(actions);
+        self.focused = self.session.bar_text().is_empty();
+        self.field.set(&self.session.bar_text());
+        if self.focused {
+            self.field.select_all();
+        }
+        self.refresh_title();
+        self.update_cursor();
+        self.request_redraw();
+    }
+
+    /// Opens an empty tab after the active one and puts the focus into the address field.
+    fn new_tab(&mut self) {
+        self.park_active();
+        self.tabs.insert(self.active + 1, Tab::new());
+        self.active += 1;
+        self.session = Session::new();
+        self.field.set("");
+        self.focused = true;
+        self.refresh_title();
+        self.request_redraw();
+    }
+
+    /// Closes tab `i`; the last tab left is replaced by an empty one.
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            self.park_active();
+            self.tabs[0] = Tab::new();
+            self.session = Session::new();
+            self.field.set("");
+            self.focused = true;
+        } else if i == self.active {
+            self.park_active();
+            self.tabs.remove(i);
+            self.active = i.min(self.tabs.len() - 1);
+            self.session = std::mem::take(&mut self.tabs[self.active].session);
+            let actions = self.session.resume();
+            self.run(actions);
+            self.focused = self.session.bar_text().is_empty();
+            self.field.set(&self.session.bar_text());
+        } else {
+            self.tabs.remove(i);
+            if i < self.active {
+                self.active -= 1;
+            }
+        }
+        self.refresh_title();
+        self.update_cursor();
+        self.request_redraw();
+    }
+
+    /// Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+1…9; true if the key was one of them.
+    fn tab_key(&mut self, key: &Key) -> bool {
+        if !self.modifiers.control_key() || self.modifiers.alt_key() {
+            return false;
+        }
+        let n = self.tabs.len();
+        match key {
+            Key::Named(NamedKey::Tab) => {
+                let next = if self.modifiers.shift_key() { (self.active + n - 1) % n } else { (self.active + 1) % n };
+                self.switch_tab(next);
+            }
+            Key::Character(c) => match c.as_str() {
+                "t" | "T" => self.new_tab(),
+                "w" | "W" => self.close_tab(self.active),
+                d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => {
+                    // Ctrl+9 is the last tab, as in Chrome.
+                    let k = (d.as_bytes()[0] - b'1') as usize;
+                    self.switch_tab(if k == 8 { n - 1 } else { k.min(n - 1) });
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
     }
 
     /// Opens typed input in the session; false for empty input.
@@ -591,6 +745,7 @@ impl App {
         self.animate();
         self.flush_script();
         self.image_work();
+        let labels = self.tab_labels();
         let Some(gfx) = &mut self.gfx else { return };
         let size = gfx.window.inner_size();
         // Minimized windows report 0×0; softbuffer needs non-zero sizes.
@@ -613,6 +768,7 @@ impl App {
             can_back: self.session.can_back(),
             can_forward: self.session.can_forward(),
             loading: self.session.loading(),
+            tabs: &labels,
         };
         let list = self.bar.build(&view, css_px(w as f64, scale), &mut self.fonts);
         if !self.bar_list.as_ref().is_some_and(|old| same_list(old, &list)) {
@@ -1015,7 +1171,7 @@ impl App {
         let scale = sane_scale(gfx.window.scale_factor());
         let icon = if in_bar(self.cursor.1, scale) {
             let width = css_px(gfx.window.inner_size().width as f64, scale);
-            let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width);
+            let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width, self.tabs.len());
             bar_cursor(part, self.session.can_back(), self.session.can_forward())
         } else if self.over_text_control() {
             // A text field shows the I-beam, whatever its CSS `cursor` says (Chrome does the same).
@@ -1071,6 +1227,9 @@ impl App {
         }
         let (alt, ctrl) = (self.modifiers.alt_key(), self.modifiers.control_key());
         if event.repeat && ignores_repeat(&event.logical_key, alt, ctrl) {
+            return;
+        }
+        if self.tab_key(&event.logical_key) {
             return;
         }
         if self.focused {
@@ -1514,8 +1673,14 @@ impl App {
                 self.layout_now();
             }
         } else {
-            let part = bar_hit(x, y, width);
-            if part == BarPart::Field {
+            let part = bar_hit(x, y, width, self.tabs.len());
+            if let BarPart::Tab(i) = part {
+                self.switch_tab(i);
+            } else if let BarPart::CloseTab(i) = part {
+                self.close_tab(i);
+            } else if part == BarPart::NewTab {
+                self.new_tab();
+            } else if part == BarPart::Field {
                 self.focused = true;
                 let at = self.bar.caret_at(x, &self.field, &mut self.fonts);
                 self.field.set_caret(at);
@@ -1622,7 +1787,19 @@ impl ApplicationHandler<UserEvent> for App {
                     self.request_redraw();
                 }
             }
-            // Middle and right buttons do nothing (there are no tabs to open a link in).
+            // The middle button closes the tab under it; the right one does nothing.
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Middle, .. } => {
+                if let Some(gfx) = &self.gfx {
+                    let scale = sane_scale(gfx.window.scale_factor());
+                    if in_bar(self.cursor.1, scale) {
+                        let width = css_px(gfx.window.inner_size().width as f64, scale);
+                        let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width, self.tabs.len());
+                        if let BarPart::Tab(i) | BarPart::CloseTab(i) = part {
+                            self.close_tab(i);
+                        }
+                    }
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
                 (ElementState::Pressed, MouseButton::Left) => {
                     self.pressed = true;
@@ -1723,21 +1900,19 @@ mod tests {
 
     #[test]
     fn bar_height_in_device_px() {
-        assert_eq!(bar_px(1.0), 40);
-        assert_eq!(bar_px(1.25), 50);
-        assert_eq!(bar_px(1.5), 60);
-        assert_eq!(bar_px(1.75), 70);
-        assert_eq!(bar_px(1.1), 44);
-        assert_eq!(bar_px(1.3), 52);
+        assert_eq!(bar_px(1.0), 70);
+        assert_eq!(bar_px(1.25), 88);
+        assert_eq!(bar_px(1.5), 105);
+        assert_eq!(bar_px(2.0), 140);
     }
 
     #[test]
     fn page_viewport_lies_below_the_bar() {
-        assert_eq!(page_device(1280, 800, 1.0), Device { width: 1280.0, height: 760.0, scale: 1.0 });
-        assert_eq!(page_device(1600, 1000, 1.25), Device { width: 1280.0, height: 760.0, scale: 1.25 });
+        assert_eq!(page_device(1280, 800, 1.0), Device { width: 1280.0, height: 730.0, scale: 1.0 });
+        assert_eq!(page_device(1600, 1000, 1.25), Device { width: 1280.0, height: 912.0 / 1.25, scale: 1.25 });
         assert_eq!(page_device(1600, 1000, 1.25).scale, 1.25);
-        // At 1.1 the bar is 44 device px: (800 − 44) / 1.1 CSS px.
-        assert_eq!(page_device(1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 756.0 / 1.1, scale: 1.1 });
+        // At 1.1 the bar is 77 device px: (800 − 77) / 1.1 CSS px.
+        assert_eq!(page_device(1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 723.0 / 1.1, scale: 1.1 });
         // A window lower than the bar leaves no page.
         assert_eq!(page_device(800, 30, 1.0), Device { width: 800.0, height: 0.0, scale: 1.0 });
     }
@@ -1748,16 +1923,16 @@ mod tests {
         assert_eq!(new_viewport(current, 1280, 800, 1.0), None);
         assert_eq!(new_viewport(current, 0, 0, 1.0), None);
         assert_eq!(new_viewport(current, 1280, 0, 1.0), None);
-        assert_eq!(new_viewport(current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 860.0, scale: 1.0 }));
+        assert_eq!(new_viewport(current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 830.0, scale: 1.0 }));
         // Moving to a 125% monitor: winit keeps the logical size, so the CSS viewport stays the same, but the scale
         // is new (`resolution` queries): a real change. Once it is known, the same size is no change any more.
         let moved = new_viewport(current, 1600, 1000, 1.25).expect("scale changed");
-        assert_eq!((moved.width, moved.height, moved.scale), (1280.0, 760.0, 1.25));
+        assert_eq!((moved.width, moved.height, moved.scale), (1280.0, 912.0 / 1.25, 1.25));
         assert_eq!(new_viewport(moved, 1600, 1000, 1.25), None);
         // Inside `ScaleFactorChanged` the size is still the old one: that would be a different (wrong) width.
         assert_eq!(new_viewport(current, 1280, 800, 1.25).map(|d| d.width), Some(1024.0));
         // A scale change without a new physical size (no `Resized` follows) is a real change, synced by the frame.
-        assert_eq!(new_viewport(current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 360.0, scale: 2.0 }));
+        assert_eq!(new_viewport(current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 330.0, scale: 2.0 }));
     }
 
     #[test]
@@ -1774,10 +1949,10 @@ mod tests {
     #[test]
     fn clicks_map_to_css_px() {
         assert_eq!(css_px(500.0, 1.25), 400.0);
-        assert!(in_bar(0.0, 1.0) && in_bar(39.9, 1.0) && !in_bar(40.0, 1.0));
-        assert!(in_bar(49.9, 1.25) && !in_bar(50.0, 1.25));
+        assert!(in_bar(0.0, 1.0) && in_bar(69.9, 1.0) && !in_bar(70.0, 1.0));
+        assert!(in_bar(87.9, 1.25) && !in_bar(88.0, 1.25));
         // The bottom device row of the bar maps into the bar's 40 CSS px.
-        assert!(css_px(49.0, 1.25) < BAR_HEIGHT);
+        assert!(css_px(87.0, 1.25) < BAR_HEIGHT);
         assert_eq!(sane_scale(0.0), 1.0);
         assert_eq!(sane_scale(f64::NAN), 1.0);
         assert_eq!(sane_scale(1.5), 1.5);
@@ -1805,6 +1980,13 @@ mod tests {
     }
 
     #[test]
+    fn tab_titles() {
+        assert_eq!(tab_fallback(""), "Neuer Tab");
+        assert_eq!(tab_fallback("https://www.example.com/a?b"), "www.example.com");
+        assert_eq!(tab_fallback("C:\\x.html"), "C:\\x.html");
+    }
+
+    #[test]
     fn page_names() {
         let file = requested_url(&Target::File("Cargo.toml".into()));
         assert_eq!(page_name(&file), "Cargo.toml");
@@ -1817,7 +1999,7 @@ mod tests {
         let mut field = TextField::new();
         field.set("https://example.com/");
         let mut bar = Bar::new();
-        let mut view = BarView { field: &field, focused: false, can_back: false, can_forward: false, loading: false };
+        let mut view = BarView { field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[] };
         let a = bar.build(&view, 800.0, &mut fonts);
         let b = bar.build(&view, 800.0, &mut fonts);
         assert_ne!(a.generation(), b.generation());

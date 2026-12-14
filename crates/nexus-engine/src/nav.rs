@@ -351,13 +351,38 @@ impl Session {
             (None, Some(shown)) => {
                 (shown.load_url.as_str().to_owned(), self.history.current().and_then(|e| e.fragment.as_deref()))
             }
-            (None, None) => return String::new(),
+            // A suspended session still names its current entry.
+            (None, None) => match self.history.current() {
+                Some(e) => (target_text(&e.target), e.fragment.as_deref()),
+                None => return String::new(),
+            },
         };
         if let Some(fragment) = fragment {
             text.push('#');
             text.push_str(fragment);
         }
         text
+    }
+
+    /// The window switches to another tab: remembers the scroll position, drops the displayed page and any running
+    /// load. [`Session::resume`] brings the current entry back.
+    pub fn suspend(&mut self, scroll_y: f32) {
+        if self.shown.is_some() {
+            self.history.set_scroll(scroll_y);
+        }
+        self.cancel_load();
+        self.shown = None;
+    }
+
+    /// Loads the current history entry again after [`Session::suspend`] (scroll position restored); nothing to do
+    /// for an empty history or a page that is on display.
+    pub fn resume(&mut self) -> Vec<Action> {
+        if self.shown.is_some() || self.pending.is_some() {
+            return Vec::new();
+        }
+        let i = self.history.index;
+        let Some(entry) = self.history.at(i).cloned() else { return Vec::new() };
+        self.start_load(Pending { target: entry.target, fragment: entry.fragment, slot: Slot::Index(i) })
     }
 
     pub fn loading(&self) -> bool {

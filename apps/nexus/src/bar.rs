@@ -8,8 +8,17 @@ use nexus_text::{Family, Fonts, Glyph, GroupId, ShapeStyle, ShapedRun};
 
 use crate::field::TextField;
 
-/// Height of the bar in CSS px.
-pub const BAR_HEIGHT: f32 = 40.0;
+/// Height of the bar in CSS px: the row with the buttons and the field, then the strip with the tabs.
+pub const BAR_HEIGHT: f32 = ROW_HEIGHT + STRIP_HEIGHT;
+/// Height of the row with the buttons and the field.
+const ROW_HEIGHT: f32 = 40.0;
+/// Height of the tab strip below it.
+const STRIP_HEIGHT: f32 = 30.0;
+const TAB_MAX: f32 = 200.0;
+const TAB_MIN: f32 = 60.0;
+/// Width of the "new tab" button after the last tab, and of the close box at the right end of a tab.
+const NEW_W: f32 = 30.0;
+const CLOSE_W: f32 = 22.0;
 
 /// Top and bottom of the buttons and the field.
 const TOP: f32 = 6.0;
@@ -30,6 +39,7 @@ const ACCENT: Rgba = rgb(0x1a, 0x73, 0xe8);
 const TEXT: Rgba = rgb(0x20, 0x21, 0x24);
 const ARROW: Rgba = rgb(0x5f, 0x63, 0x68);
 const ARROW_OFF: Rgba = rgb(0xbd, 0xc1, 0xc6);
+const TAB_IDLE: Rgba = rgb(0xe3, 0xe5, 0xe8);
 const SELECTION: Rgba = rgb(0xc2, 0xdb, 0xff);
 
 const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
@@ -41,7 +51,39 @@ pub enum BarPart {
     Back,
     Forward,
     Field,
+    /// A tab, its close box, the "new tab" button.
+    Tab(usize),
+    CloseTab(usize),
+    NewTab,
     None,
+}
+
+/// Width of one of `n` tabs in a bar `width` px wide.
+fn tab_width(n: usize, width: f32) -> f32 {
+    ((sane(width) - NEW_W) / n.max(1) as f32).clamp(TAB_MIN, TAB_MAX)
+}
+
+/// The part of the tab strip at (x, y) (y counted from the top of the bar) for `n` tabs.
+pub fn tab_hit(x: f32, y: f32, width: f32, n: usize) -> BarPart {
+    if !(ROW_HEIGHT..BAR_HEIGHT).contains(&y) || !x.is_finite() || x < 0.0 {
+        return BarPart::None;
+    }
+    let w = tab_width(n, width);
+    let end = w * n as f32;
+    if x < end {
+        let i = (x / w) as usize;
+        let right = (i + 1) as f32 * w;
+        if x >= right - CLOSE_W { BarPart::CloseTab(i) } else { BarPart::Tab(i) }
+    } else if x < end + NEW_W {
+        BarPart::NewTab
+    } else {
+        BarPart::None
+    }
+}
+
+/// What a click at (x, y) in the bar hits, tabs included.
+pub fn hit(x: f32, y: f32, width: f32, tabs: usize) -> BarPart {
+    if y >= ROW_HEIGHT { tab_hit(x, y, width, tabs) } else { bar_hit(x, y, width) }
 }
 
 /// The part of the bar at (x, y) in CSS px for a bar `width` px wide. Ranges are half-open.
@@ -67,6 +109,8 @@ pub struct BarView<'a> {
     pub can_back: bool,
     pub can_forward: bool,
     pub loading: bool,
+    /// Title and whether it is the active tab, for each tab.
+    pub tabs: &'a [(String, bool)],
 }
 
 /// The bar's state that outlives a frame: how far the text is scrolled to keep the caret in view.
@@ -174,11 +218,43 @@ impl Bar {
             self.scroll_x = 0.0;
         }
 
-        fill(&mut list, 0.0, BAR_HEIGHT - 1.0, width, 1.0, LINE);
+        fill(&mut list, 0.0, ROW_HEIGHT - 1.0, width, 1.0, LINE);
         if view.loading {
-            fill(&mut list, 0.0, BAR_HEIGHT - 2.0, width, 2.0, ACCENT);
+            fill(&mut list, 0.0, ROW_HEIGHT - 2.0, width, 2.0, ACCENT);
         }
+        self.build_tabs(&mut list, view, fonts, group, width);
         list
+    }
+
+    /// The tab strip: one box per tab with its title and a close box, then the "new tab" button.
+    fn build_tabs(&self, list: &mut DisplayList, view: &BarView, fonts: &mut Fonts, group: GroupId, width: f32) {
+        let n = view.tabs.len();
+        let w = tab_width(n, width);
+        let face = fonts.primary(group);
+        let m = fonts.metrics(face, FONT_SIZE);
+        let baseline = (ROW_HEIGHT + (STRIP_HEIGHT - (m.ascent + m.descent)) / 2.0).round() + m.ascent.round();
+        let glyph_at = |list: &mut DisplayList, fonts: &mut Fonts, text: &str, x: f32, room: f32, color: Rgba| {
+            let line = Line::shape(fonts, group, text);
+            for run in &line.runs {
+                let (first, end) = (run.glyphs.start as usize, run.glyphs.end as usize);
+                let Some(start_pen) = line.pens.get(first) else { continue };
+                let placed: Vec<PlacedGlyph> = (first..end)
+                    .filter(|&i| line.glyphs[i].id != 0 && line.pens[i] + line.glyphs[i].advance <= room)
+                    .map(|i| PlacedGlyph { id: line.glyphs[i].id, x: line.pens[i] - start_pen, y: -line.glyphs[i].y_offset })
+                    .collect();
+                list.push_text(x + start_pen, baseline, run.face, FONT_SIZE, color, &placed);
+            }
+            line.width
+        };
+        for (i, (title, active)) in view.tabs.iter().enumerate() {
+            let x = i as f32 * w;
+            fill(list, x, ROW_HEIGHT, w, STRIP_HEIGHT - 1.0, if *active { WHITE } else { TAB_IDLE });
+            fill(list, x + w - 1.0, ROW_HEIGHT, 1.0, STRIP_HEIGHT - 1.0, LINE);
+            glyph_at(list, fonts, title, x + 8.0, w - CLOSE_W - 12.0, TEXT);
+            glyph_at(list, fonts, "\u{d7}", x + w - CLOSE_W + 5.0, CLOSE_W, ARROW);
+        }
+        glyph_at(list, fonts, "+", n as f32 * w + 10.0, NEW_W, ARROW);
+        fill(list, 0.0, BAR_HEIGHT - 1.0, width, 1.0, LINE);
     }
 
     /// Selection, text and caret. `(area_right, line_top, line_height, baseline)` place the line.
@@ -265,7 +341,35 @@ mod tests {
     }
 
     fn view(field: &TextField) -> BarView<'_> {
-        BarView { field, focused: false, can_back: true, can_forward: true, loading: false }
+        BarView { field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[] }
+    }
+
+    #[test]
+    fn tab_strip_hits_and_drawing() {
+        // Two tabs in 800 px: 200 px each (the maximum); close box = the last 22 px.
+        assert_eq!(hit(10.0, 50.0, 800.0, 2), BarPart::Tab(0));
+        assert_eq!(hit(177.9, 50.0, 800.0, 2), BarPart::Tab(0));
+        assert_eq!(hit(178.0, 50.0, 800.0, 2), BarPart::CloseTab(0));
+        assert_eq!(hit(250.0, 69.9, 800.0, 2), BarPart::Tab(1));
+        assert_eq!(hit(399.0, 50.0, 800.0, 2), BarPart::CloseTab(1));
+        assert_eq!(hit(410.0, 50.0, 800.0, 2), BarPart::NewTab);
+        assert_eq!(hit(430.0, 50.0, 800.0, 2), BarPart::None);
+        assert_eq!(hit(10.0, 70.0, 800.0, 2), BarPart::None);
+        assert_eq!(hit(400.0, 20.0, 800.0, 2), BarPart::Field, "the row above is unchanged");
+        // Many tabs shrink down to the minimum and never panic.
+        assert_eq!(hit(30.0, 50.0, 400.0, 10), BarPart::Tab(0));
+        assert_eq!(hit(f32::NAN, 50.0, 800.0, 2), BarPart::None);
+        assert_eq!(hit(5.0, 50.0, 0.0, 0), BarPart::NewTab);
+        let mut fonts = fonts();
+        let field = TextField::new();
+        let tabs = vec![("A".to_owned(), true), ("B".to_owned(), false)];
+        let mut v = view(&field);
+        v.tabs = &tabs;
+        let dump = Bar::new().build(&v, 800.0, &mut fonts).dump(&fonts);
+        assert!(dump.contains("rect 0,40 200x29 #ffffffff"), "{dump}");
+        assert!(dump.contains("rect 200,40 200x29 #e3e5e8ff"), "{dump}");
+        assert!(dump.contains("rect 0,69 800x1 #dadce0ff"), "{dump}");
+        assert!(dump.contains("text 8,"), "{dump}");
     }
 
     #[test]
@@ -306,7 +410,8 @@ mod tests {
         let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
         let field = TextField::new();
         let dump = Bar::new().build(&view(&field), 800.0, &mut fonts).dump(&fonts);
-        assert!(!dump.contains("text "), "{dump}");
+        // Only the "+" of the tab strip is text.
+        assert!(lines(&dump, "text ").iter().all(|l| l.contains(",59 ")), "{dump}");
     }
 
     #[test]
