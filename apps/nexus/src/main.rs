@@ -638,6 +638,9 @@ impl App {
         }
         for r in js.take_requests() {
             let Ok(url) = Url::parse(&r.url) else { continue };
+            if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+                eprintln!("net: #{} {} {}", r.id, r.method, url);
+            }
             let (client, proxy, generation, id) = (self.client.clone(), self.proxy.clone(), s.generation, r.id);
             let req = nexus_net::ScriptRequest { method: r.method, url, headers: r.headers, body: r.body.into_bytes() };
             let _ = std::thread::Builder::new().name("script-net".into()).spawn(move || {
@@ -655,6 +658,12 @@ impl App {
         let Some(s) = &mut self.shown else { return };
         if s.generation != generation {
             return;
+        }
+        if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+            match &result {
+                Ok(r) => eprintln!("net: #{id} -> {} ({} bytes)", r.status, r.body.len()),
+                Err(()) => eprintln!("net: #{id} -> failed"),
+            }
         }
         if let Some(js) = &mut s.js {
             js.net_done(&mut s.page.doc, id, result);

@@ -81,3 +81,10 @@ fn composed_path_lists_target_ancestors_and_window() {
     );
     assert_eq!(out, ["b a true true"]);
 }
+
+#[test]
+fn rejections_nobody_listens_to_reach_the_console() {
+    let out = run("<body></body>", "Promise.reject(new Error('boom')); Promise.reject(1).catch(function () {});");
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].starts_with("unhandled rejection: Error: boom"), "{out:?}");
+}
