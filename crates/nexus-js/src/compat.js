@@ -216,6 +216,26 @@
     });
   })();
   def(doc, 'importNode', function (n, deep) { return n.cloneNode(!!deep); });
+  // A document nothing shows: its elements are detached ones. `make` is the plain `createElement`, so that no custom
+  // element is upgraded in it.
+  var make = doc.createElement.bind(doc);
+  def(doc, 'implementation', {
+    hasFeature: function () { return true; },
+    createHTMLDocument: function (title) {
+      var html = make('html'), head = make('head'), body = make('body');
+      html.appendChild(head); html.appendChild(body);
+      return {
+        nodeType: 9, documentElement: html, head: head, body: body, title: title === undefined ? '' : String(title),
+        createElement: function (n) { return make(n); }, createElementNS: function (_, n) { return make(n); },
+        createTextNode: function (t) { return doc.createTextNode(t); }, createComment: function (t) { return doc.createComment(t); },
+        createDocumentFragment: function () { return doc.createDocumentFragment(); }, createRange: function () { return doc.createRange(); },
+        createTreeWalker: function (r, w, f) { return doc.createTreeWalker(r, w, f); },
+        importNode: function (n, deep) { return n.cloneNode(!!deep); }, adoptNode: function (n) { return n; },
+        querySelector: function (q) { return html.querySelector(q); }, querySelectorAll: function (q) { return html.querySelectorAll(q); },
+        getElementById: function (i) { return html.querySelector('#' + i); }
+      };
+    }
+  });
   def(doc, 'adoptNode', function (n) { return n; });
   def(doc, 'elementFromPoint', function () { return null; });
   def(doc, 'elementsFromPoint', function () { return []; });
@@ -239,22 +259,80 @@
   function Ctor(name, test) {
     var C = function () { throw new TypeError('Illegal constructor'); };
     Object.defineProperty(C, 'name', { value: name });
-    Object.defineProperty(C, Symbol.hasInstance, { value: function (o) { return !!o && typeof o === 'object' && test(o); } });
+    var generic = name === 'Node' || name === 'Element' || name === 'HTMLElement';
+    Object.defineProperty(C, Symbol.hasInstance, { value: function (o) {
+      // A subclass inherits this method: for it `instanceof` is the ordinary walk up the prototypes.
+      if (!Object.prototype.hasOwnProperty.call(this, Symbol.hasInstance)) return Function.prototype[Symbol.hasInstance].call(this, o);
+      if (!o || typeof o !== 'object') return false;
+      // A prototype object (`X.prototype instanceof HTMLElement`) is no node: asking it for its node type throws.
+      try { return test(o); } catch (e) { return generic && P.isPrototypeOf(o); }
+    } });
     C.prototype = P;
     if (g[name]) { try { Object.defineProperty(g[name], Symbol.hasInstance, { value: C[Symbol.hasInstance], configurable: true }); } catch (e) {} } else g[name] = C;
   }
   var isNode = function (o) { return typeof o.nodeType === 'number'; };
   Ctor('Node', isNode); Ctor('Element', function (o) { return o.nodeType === 1; }); Ctor('HTMLElement', function (o) { return o.nodeType === 1; });
   Ctor('Text', function (o) { return o.nodeType === 3; }); Ctor('Comment', function (o) { return o.nodeType === 8; });
+  Ctor('CharacterData', function (o) { return o.nodeType === 3 || o.nodeType === 8; });
   Ctor('DocumentFragment', function (o) { return o.nodeType === 11; }); Ctor('Document', function (o) { return o === doc; });
   Ctor('ShadowRoot', function (o) { return !!o.host; });
   Ctor('SVGElement', function (o) { return o.nodeType === 1 && /^(svg|path|g|circle|rect|line|polygon|polyline|ellipse|use|defs|symbol|text)$/.test(o.localName); });
-  [['HTMLInputElement', 'input'], ['HTMLFormElement', 'form'], ['HTMLAnchorElement', 'a'], ['HTMLButtonElement', 'button'], ['HTMLImageElement', 'img'], ['HTMLSelectElement', 'select'], ['HTMLTextAreaElement', 'textarea'], ['HTMLDivElement', 'div'], ['HTMLSpanElement', 'span'], ['HTMLScriptElement', 'script'], ['HTMLLinkElement', 'link'], ['HTMLBodyElement', 'body'], ['HTMLIFrameElement', 'iframe'], ['HTMLCanvasElement', 'canvas'], ['HTMLVideoElement', 'video'], ['HTMLTemplateElement', 'template']].forEach(function (p) {
+  [['HTMLInputElement', 'input'], ['HTMLFormElement', 'form'], ['HTMLAnchorElement', 'a'], ['HTMLButtonElement', 'button'], ['HTMLImageElement', 'img'], ['HTMLSelectElement', 'select'], ['HTMLTextAreaElement', 'textarea'], ['HTMLDivElement', 'div'], ['HTMLSpanElement', 'span'], ['HTMLScriptElement', 'script'], ['HTMLLinkElement', 'link'], ['HTMLBodyElement', 'body'], ['HTMLIFrameElement', 'iframe'], ['HTMLCanvasElement', 'canvas'], ['HTMLVideoElement', 'video'], ['HTMLTemplateElement', 'template'], ['HTMLStyleElement', 'style'], ['HTMLOptionElement', 'option'], ['HTMLHtmlElement', 'html'], ['HTMLHeadElement', 'head'], ['HTMLMetaElement', 'meta'], ['HTMLParagraphElement', 'p'], ['HTMLUListElement', 'ul'], ['HTMLLIElement', 'li'], ['HTMLLabelElement', 'label'], ['HTMLTableElement', 'table'], ['HTMLSourceElement', 'source']].forEach(function (p) {
     Ctor(p[0], function (o) { return o.nodeType === 1 && o.localName === p[1]; });
   });
+  Ctor('HTMLHeadingElement', function (o) { return o.nodeType === 1 && /^h[1-6]$/.test(o.localName); });
+  Ctor('HTMLUnknownElement', function () { return false; }); Ctor('HTMLDocument', function (o) { return o === doc; });
+  // Interfaces libraries only look up or patch; nothing here is an instance of them.
+  ['NodeIterator', 'TreeWalker', 'NamedNodeMap', 'Attr', 'CDATASection', 'ProcessingInstruction', 'DocumentType', 'DOMTokenList', 'DOMStringMap', 'CSSStyleDeclaration', 'Window', 'History', 'Location', 'Navigator', 'Storage'].forEach(function (n) {
+    if (!g[n]) g[n] = ({ [n]: function () { throw new TypeError('Illegal constructor'); } })[n];
+  });
+  g.NodeFilter = g.NodeFilter || { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_COMMENT: 0x80, SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_FRAGMENT: 0x400 };
   g.Range = g.Range || function () { return doc.createRange(); }; g.Selection = g.Selection || function () {};
   g.Request = g.Request || function (u, o) { o = o || {}; this.url = typeof u === 'string' ? u : u.url; this.method = (o.method || 'GET').toUpperCase(); this.headers = new g.Headers(o.headers); this.body = o.body; };
   g.EventTarget = g.EventTarget || function EventTarget() {};
+  // The browser's chain, which polyfills copy the native methods from: nodes and the window inherit them from
+  // `EventTarget.prototype`.
+  var targets = g.EventTarget.prototype;
+  // The natives know only nodes and the window; a target of a page's own (`class X extends EventTarget`) keeps its
+  // listeners here.
+  var own = new WeakMap();
+  function isHost(t) { return t === undefined || t === null || t === g || typeof t.__id === 'number'; }
+  function listeners(t, type) {
+    var byType = own.get(t);
+    if (!byType) own.set(t, byType = Object.create(null));
+    return byType[type] || (byType[type] = []);
+  }
+  function capture(o) { return typeof o === 'object' && o !== null ? !!o.capture : !!o; }
+  function without(list, fn, c) { return list.filter(function (l) { return l.fn !== fn || l.capture !== c; }); }
+  var mine = {
+    addEventListener: function (type, fn, o) {
+      if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
+      var list = listeners(this, type), c = capture(o);
+      if (without(list, fn, c).length === list.length) list.push({ fn: fn, capture: c, once: !!(o && o.once) });
+    },
+    removeEventListener: function (type, fn, o) {
+      var byType = own.get(this);
+      if (byType && byType[type]) byType[type] = without(byType[type], fn, capture(o));
+    },
+    dispatchEvent: function (e) {
+      if (!e || typeof e.type !== 'string') throw new TypeError('dispatchEvent needs an Event');
+      var self = this;
+      e.target = e.currentTarget = self;
+      listeners(self, e.type).slice().forEach(function (l) {
+        if (e.__stopImm) return;
+        if (l.once) self.removeEventListener(e.type, l.fn, l.capture);
+        try { if (typeof l.fn === 'function') l.fn.call(self, e); else l.fn.handleEvent(e); } catch (x) { console.log('error:', String(x)); }
+      });
+      return !e.defaultPrevented;
+    }
+  };
+  Object.keys(mine).forEach(function (n) {
+    var native = P[n];
+    def(targets, n, function () { return (isHost(this) ? native : mine[n]).apply(this, arguments); });
+  });
+  Object.setPrototypeOf(P, targets);
+  Object.setPrototypeOf(g.Window.prototype, targets);
+  Object.setPrototypeOf(g, g.Window.prototype);
   g.NodeList = g.NodeList || Array; g.HTMLCollection = g.HTMLCollection || Array;
   g.Image = g.Image || function (w, h) { var i = doc.createElement('img'); if (w) i.setAttribute('width', w); if (h) i.setAttribute('height', h); return i; };
   g.getSelection = g.getSelection || function () { return { rangeCount: 0, isCollapsed: true, type: 'None', anchorNode: null, focusNode: null, toString: function () { return ''; }, removeAllRanges: noop, addRange: noop, getRangeAt: function () { return doc.createRange(); }, collapse: noop, empty: noop }; };

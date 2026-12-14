@@ -341,3 +341,62 @@ fn changes_on_the_page_are_dirty() {
         assert!(s.take_dirty(), "{js}");
     }
 }
+
+#[test]
+fn interface_globals_that_polyfills_patch_exist() {
+    let (_, s, r) = run(
+        "var names = ['NodeFilter', 'TreeWalker', 'NodeIterator', 'DocumentType', 'Attr', 'DOMTokenList', 'CSSStyleDeclaration',
+                      'HTMLDocument', 'HTMLStyleElement', 'HTMLOptionElement', 'HTMLUnknownElement', 'Window', 'History'];
+         console.log(names.filter(function (n) { return !globalThis[n]; }).join());
+         var w = document.createTreeWalker(document.getElementById('l'), NodeFilter.SHOW_ELEMENT);
+         console.log(NodeFilter.SHOW_TEXT, NodeFilter.FILTER_ACCEPT, w.nextNode().tagName,
+                     document.querySelector('p') instanceof HTMLStyleElement, document instanceof HTMLDocument);",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["", "4 1 LI false true"]);
+}
+
+#[test]
+fn an_inert_document_can_be_made() {
+    let (_, s, r) = run(
+        "var d = document.implementation.createHTMLDocument('inert');
+         var p = d.createElement('p'); p.textContent = 'x'; d.body.appendChild(p);
+         console.log(d.nodeType, d.title, d.querySelector('p').textContent, document.querySelectorAll('p').length,
+                     d.body.parentNode === d.documentElement);",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["9 inert x 2 true"]);
+}
+
+#[test]
+fn window_and_nodes_inherit_from_event_target() {
+    let (_, s, r) = run(
+        "console.log(window instanceof Window, window instanceof EventTarget, document.body instanceof EventTarget,
+                     typeof EventTarget.prototype.addEventListener);
+         EventTarget.prototype.__x = 1; console.log(window.__x, document.body.__x);
+         var got = [];
+         EventTarget.prototype.addEventListener.call(window, 't', function () { got.push('window'); });
+         window.dispatchEvent(new Event('t'));
+         console.log(got.join(), Element.prototype.isPrototypeOf(document.body));",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["true true true function", "1 1", "window true"]);
+}
+
+#[test]
+fn an_event_target_of_its_own_keeps_its_listeners_apart() {
+    let (_, s, r) = run(
+        "class T extends EventTarget {}
+         var a = new T(), b = new T(), got = [];
+         function on(t, name) { t.addEventListener('x', function (e) { got.push(name, e.target === t); }); }
+         on(a, 'a'); on(b, 'b'); on(window, 'window');
+         a.addEventListener('x', function (e) { got.push('once'); e.preventDefault(); }, { once: true });
+         console.log(a.dispatchEvent(new Event('x', { cancelable: true })), a.dispatchEvent(new Event('x')), got.join());
+         got = []; window.dispatchEvent(new Event('x')); console.log(got.join());
+         var f = function () { got.push('removed'); }; got = [];
+         b.addEventListener('y', f); b.removeEventListener('y', f); b.dispatchEvent(new Event('y'));
+         console.log(got.length);",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.console(), ["false true a,true,once,a,true", "window,true", "0"]);
+}

@@ -61,3 +61,25 @@ fn inserted_markup_is_upgraded_and_when_defined_resolves() {
     );
     assert_eq!(log, ["z t", "defined"]);
 }
+
+#[test]
+fn character_data_is_the_interface_of_text_and_comments() {
+    let log = run(
+        "<body><p id=p>x</p></body>",
+        "var p = document.getElementById('p');
+         console.log(p.firstChild instanceof CharacterData, document.createComment('c') instanceof CharacterData,
+                     p instanceof CharacterData, typeof CharacterData.prototype.remove);",
+    );
+    assert_eq!(log, ["true true false function"]);
+}
+
+#[test]
+fn instanceof_a_subclass_walks_the_prototype_chain() {
+    let log = run(
+        "<body></body>",
+        "class A extends HTMLElement {} class B extends A {}
+         console.log(document.body instanceof A, B.prototype instanceof A, A.prototype instanceof B,
+                     B.prototype instanceof HTMLElement, document.body instanceof HTMLElement, ({}) instanceof A);",
+    );
+    assert_eq!(log, ["false true false true true false"]);
+}
