@@ -1686,6 +1686,7 @@ dependencies = [
  "nexus-css",
  "nexus-engine",
  "nexus-image",
+ "nexus-js",
  "nexus-layout",
  "nexus-net",
  "nexus-paint",

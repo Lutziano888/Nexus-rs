@@ -1658,8 +1658,17 @@ fn allows_keypress(key: &Key, ctrl: bool, alt: bool) -> bool {
     matches!(key, Key::Character(_) | Key::Named(NamedKey::Enter))
 }
 
+/// Where the browser keeps its data: `%APPDATA%\\Nexus` on Windows, `$XDG_DATA_HOME/nexus` or `~/.local/share/nexus` elsewhere.
+fn data_dir() -> Option<std::path::PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    var("APPDATA").map(|p| p.join("Nexus")).or_else(|| var("XDG_DATA_HOME").map(|p| p.join("nexus"))).or_else(|| var("HOME").map(|p| p.join(".local/share/nexus")))
+}
+
 fn main() {
     let start = Instant::now();
+    if let Some(d) = data_dir() {
+        nexus_js::set_storage_dir(d.join("storage"));
+    }
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {

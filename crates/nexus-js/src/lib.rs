@@ -9,6 +9,6 @@ mod events;
 mod modules;
 mod net;
 
-pub use bridge::Scripting;
+pub use bridge::{set_storage_dir, Scripting};
 pub use modules::{import_specifiers, ImportMap, ModuleSet};
 pub use net::{NetReply, NetRequest};

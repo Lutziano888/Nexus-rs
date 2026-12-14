@@ -84,13 +84,29 @@ const PRELUDE: &str = r#"
   g.navigator = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Nexus/0.1', language: 'de-DE', languages: ['de-DE', 'de', 'en'], platform: 'Win32', cookieEnabled: false, onLine: true };
   g.innerWidth = 1280; g.innerHeight = 800;
   g.document.cookie = '';
-  function Storage() { var d = Object.create(null), n = 0; this.getItem = function (k) { k = String(k); return k in d ? d[k] : null; };
-    this.setItem = function (k, v) { k = String(k); if (!(k in d)) { if (n >= 500) return; n++; } d[k] = String(v).slice(0, 65536); };
-    this.removeItem = function (k) { k = String(k); if (k in d) { delete d[k]; n--; } };
-    this.clear = function () { d = Object.create(null); n = 0; };
-    this.key = function (i) { return Object.keys(d)[i] === undefined ? null : Object.keys(d)[i]; };
-    Object.defineProperty(this, 'length', { get: function () { return n; } }); }
-  g.localStorage = new Storage(); g.sessionStorage = new Storage();
+  function Storage(persist) { var d = Object.create(null), n = 0, self = this;
+    function touch() { if (persist) g.__lsDirty = true; }
+    function bytes() { var t = 0; for (var k in d) t += k.length + d[k].length; return t; }
+    this.getItem = function (k) { k = String(k); return k in d ? d[k] : null; };
+    this.setItem = function (k, v) { k = String(k); v = String(v); if (!(k in d)) { if (n >= 500) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); n++; }
+      if (bytes() + k.length + v.length > 2500000) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); d[k] = v; touch(); };
+    this.removeItem = function (k) { k = String(k); if (k in d) { delete d[k]; n--; touch(); } };
+    this.clear = function () { d = Object.create(null); n = 0; touch(); };
+    this.key = function (i) { var ks = Object.keys(d); return ks[i] === undefined ? null : ks[i]; };
+    Object.defineProperty(this, 'length', { get: function () { return n; }, configurable: true });
+    if (persist) {
+      Object.defineProperty(this, '__dump', { value: function () { return JSON.stringify(d); }, configurable: true });
+      Object.defineProperty(this, '__load', { value: function (j) { try { var o = JSON.parse(j); d = Object.create(null); n = 0; for (var k in o) if (typeof o[k] === 'string') { d[k] = o[k]; n++; } } catch (e) {} }, configurable: true });
+    }
+    if (typeof Proxy === 'function') return new Proxy(this, {
+      get: function (t, k) { return k in t ? t[k] : (typeof k === 'string' && k in d ? d[k] : undefined); },
+      set: function (t, k, v) { if (typeof k === 'string' && !(k in t)) t.setItem(k, v); else t[k] = v; return true; },
+      has: function (t, k) { return k in t || (typeof k === 'string' && k in d); },
+      deleteProperty: function (t, k) { if (typeof k === 'string') t.removeItem(k); return true; },
+      ownKeys: function (t) { return Object.keys(d); },
+      getOwnPropertyDescriptor: function (t, k) { return typeof k === 'string' && k in d ? { value: d[k], enumerable: true, configurable: true, writable: true } : Reflect.getOwnPropertyDescriptor(t, k); } });
+  }
+  g.localStorage = new Storage(true); g.sessionStorage = new Storage(false);
   g.getComputedStyle = function (el) {
     var kebab = function (n) { return n.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); };
     var get = function (n) {

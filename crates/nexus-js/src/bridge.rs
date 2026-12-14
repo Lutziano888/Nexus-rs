@@ -587,9 +587,23 @@ fn console_line(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsV
     Ok(JsValue::undefined())
 }
 
+static STORAGE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Where `localStorage` is kept between runs: one JSON file per origin. Without it storage lives in memory only.
+pub fn set_storage_dir(dir: std::path::PathBuf) {
+    let _ = STORAGE_DIR.set(dir);
+}
+
+impl Drop for Scripting {
+    fn drop(&mut self) {
+        self.flush_storage();
+    }
+}
+
 /// A JavaScript realm for one page.
 pub struct Scripting {
     pub(crate) cx: Context,
+    storage_file: Option<std::path::PathBuf>,
     modules: Rc<crate::modules::Loader>,
 }
 
@@ -786,7 +800,7 @@ impl Scripting {
         let global = cx.global_object();
         cx.register_global_property(js_string!("window"), global.clone(), attr).ok();
         cx.register_global_property(js_string!("self"), global, attr).ok();
-        Scripting { cx, modules }
+        Scripting { cx, modules, storage_file: None }
     }
 
     /// Runs `source` against `doc`. A script that throws, is too long or runs too long is stopped and reported on the
@@ -851,6 +865,7 @@ impl Scripting {
     /// Gives the page a `location` for `href` (an absolute URL).
     pub fn set_location(&mut self, href: &str) {
         let Ok(u) = url::Url::parse(href) else { return };
+        self.open_storage(&u);
         st(&self.cx).borrow_mut().base = href.to_string();
         let s = |v: &str| boa_engine::JsString::from(v);
         let origin = match u.origin() {
@@ -919,8 +934,60 @@ impl Scripting {
         st(&self.cx).borrow_mut().styles = styles.into_iter().collect();
     }
 
+    /// Loads this origin's saved `localStorage` (when a storage directory is set and the page has a real origin).
+    fn open_storage(&mut self, u: &url::Url) {
+        let Some(dir) = STORAGE_DIR.get() else { return };
+        if !matches!(u.scheme(), "http" | "https") {
+            return;
+        }
+        let name: String = u.origin().ascii_serialization().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let file = dir.join(format!("{name}.json"));
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            if let Some(ls) = self.local_storage() {
+                if let Ok(f) = ls.get(js_string!("__load"), &mut self.cx) {
+                    if let Some(f) = f.as_callable() {
+                        let _ = f.call(&ls.clone().into(), &[boa_engine::JsString::from(text.as_str()).into()], &mut self.cx);
+                    }
+                }
+            }
+        }
+        self.storage_file = Some(file);
+    }
+
+    fn local_storage(&mut self) -> Option<boa_engine::JsObject> {
+        let g = self.cx.global_object();
+        g.get(js_string!("localStorage"), &mut self.cx).ok()?.as_object()
+    }
+
+    /// Writes `localStorage` to its file when a script changed it since the last write.
+    pub fn flush_storage(&mut self) {
+        let Some(file) = self.storage_file.clone() else { return };
+        let g = self.cx.global_object();
+        let dirty = g.get(js_string!("__lsDirty"), &mut self.cx).map(|v| v.to_boolean()).unwrap_or(false);
+        if !dirty {
+            return;
+        }
+        let _ = g.set(js_string!("__lsDirty"), false, false, &mut self.cx);
+        let Some(ls) = self.local_storage() else { return };
+        let Ok(f) = ls.get(js_string!("__dump"), &mut self.cx) else { return };
+        let Some(f) = f.as_callable() else { return };
+        if let Ok(v) = f.call(&ls.clone().into(), &[], &mut self.cx) {
+            if let Ok(s) = v.to_string(&mut self.cx) {
+                let text = s.to_std_string_escaped();
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let tmp = file.with_extension("tmp");
+                if std::fs::write(&tmp, text).is_ok() {
+                    let _ = std::fs::rename(&tmp, &file);
+                }
+            }
+        }
+    }
+
     /// Whether a script changed the document since the last call.
     pub fn take_dirty(&mut self) -> bool {
+        self.flush_storage();
         std::mem::take(&mut st(&self.cx).borrow_mut().dirty)
     }
 
