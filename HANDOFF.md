@@ -17,3 +17,15 @@
 - `App.tabs/active`; Session des aktiven Tabs liegt in `self.session`. Hintergrund-Tabs: `Session::suspend(scroll)` verwirft Seite + JS, `Session::resume()` lädt den History-Eintrag neu (Scroll wird wiederhergestellt).
 - Bedienung: Klick = wechseln, × = schließen, + = neu, Mittelklick = schließen; Strg+T / Strg+W / Strg+Tab / Strg+Umschalt+Tab / Strg+1…9. Letzten Tab schließen → leerer Tab.
 - Titel = `<title>` der Seite, sonst Host.
+
+## GitHub-Dateiliste (Stand 2026-12-14)
+- Behoben: Dateinamen erschienen als "…" (`nexus-layout/src/inline.rs::ellipsize_line`): 1/64-px-Rundung galt als Überlauf, und der Rahmen eines `<a>` brach das Kürzen vor dem Text ab.
+- `nexus-shot --settle <s>` führt Timer und fetch/XHR der Skripte aus und lädt Module zur Laufzeit nach (wie das Fenster).
+- Offen: Commit-Meldung/-Datum bleiben Skeletons. GitHub ruft `fetch`/XHR gar nicht auf; React Router meldet "No `HydrateFallback` element provided…", die Hydrierung wird offenbar nie fertig. Ausgeschlossen: Lazy-Chunks (laden), IndexedDB-Platzhalter (ohne ihn gleich). Nächster Schritt: herausfinden, auf welches Promise der Route-Loader (`treeCommitInfo`, Chunk `code-view`) wartet.
+
+## YouTube (Stand 2026-12-14)
+- Behoben: fehlende Globals (`CharacterData`, `NodeFilter`, weitere Interface-Stubs), `instanceof` bei Unterklassen und Prototypen, `document.implementation.createHTMLDocument`, die Kette Knoten/`window` → `EventTarget.prototype` (eigene `EventTarget`-Unterklassen führen ihre Listener in JS), Skripte bis 16 MB (`Kind::Script` in nexus-net, `MAX_SCRIPT` in nexus-js; vorher 4 MB).
+- Stand: Kopfzeile, Suchfeld und Menü erscheinen, der Feed ist noch Skeleton. YouTube liefert zwei Bundle-Varianten (ein `kevlar_base` von ~11 MB oder `base` + `late,app`), Ergebnisse schwanken deshalb. `js_ms` mit `kevlar_base` ~24 s.
+- Offen: `youtubei/v1/player` und `log_event` antworten 400; `connectedCallback Error: c[object Object]`; `TypeError: cannot convert 'null' or 'undefined' to object` bei 1257:186.
+- Zuerst prüfen (400): `fetch` in `net.js` liest nur `init.body`; ein POST als `Request`-Objekt geht ohne Body raus. Body-Länge in die `net:`-Zeile loggen.
+- Messen: `NEXUS_JS_CONSOLE=1 nexus-shot <url> --settle 20 --png x.png`. Boa nennt oft nur die äußere Position; dann das Skript lokal in eine Testseite laden und Marker (`window.__L=<zeile>`) setzen.
