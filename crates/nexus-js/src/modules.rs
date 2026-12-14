@@ -1,0 +1,209 @@
+//! ES modules: the page's module graph is fetched up front (by the engine, with [`import_specifiers`] and
+//! [`ImportMap::resolve`]); the realm then resolves `import` against those sources.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::Path;
+use std::rc::Rc;
+
+use boa_engine::module::{ModuleLoader, Referrer};
+use boa_engine::object::JsObject;
+use boa_engine::{js_string, Context, JsNativeError, JsResult, JsString, JsValue, Module, Source};
+use url::Url;
+
+/// The module scripts of a page: entry URLs in document order and the text of every module reached from them.
+#[derive(Default)]
+pub struct ModuleSet {
+    pub entries: Vec<String>,
+    pub sources: HashMap<String, String>,
+    /// The text of the page's `<script type="importmap">`.
+    pub import_map: Option<String>,
+}
+
+impl ModuleSet {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// A parsed import map (`imports` and `scopes`).
+#[derive(Default, Clone)]
+pub struct ImportMap {
+    imports: Vec<(String, String)>,
+    scopes: Vec<(String, Vec<(String, String)>)>,
+    base: Option<Url>,
+}
+
+fn pairs(v: Option<&serde_json::Value>) -> Vec<(String, String)> {
+    v.and_then(|v| v.as_object())
+        .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+        .unwrap_or_default()
+}
+
+/// The part of `spec` after `key`, when `key` ends in `/` and prefixes it.
+fn lookup(table: &[(String, String)], spec: &str) -> Option<String> {
+    let mut best: Option<(&str, &str)> = None;
+    for (k, v) in table {
+        if k == spec {
+            return Some(v.clone());
+        }
+        if k.ends_with('/') && spec.starts_with(k.as_str()) && best.is_none_or(|(b, _)| k.len() > b.len()) {
+            best = Some((k, v));
+        }
+    }
+    best.map(|(k, v)| format!("{v}{}", &spec[k.len()..]))
+}
+
+impl ImportMap {
+    pub fn parse(text: &str, base: Option<Url>) -> ImportMap {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return ImportMap { base, ..Default::default() } };
+        let scopes = v
+            .get("scopes")
+            .and_then(|s| s.as_object())
+            .map(|o| o.iter().map(|(k, v)| (k.clone(), pairs(Some(v)))).collect())
+            .unwrap_or_default();
+        ImportMap { imports: pairs(v.get("imports")), scopes, base }
+    }
+
+    /// The absolute URL `spec` names when imported from `referrer` (`None`: a bare name without a mapping).
+    pub fn resolve(&self, spec: &str, referrer: Option<&Url>) -> Option<Url> {
+        let relative = spec.starts_with('/') || spec.starts_with("./") || spec.starts_with("../");
+        if !relative {
+            if let Ok(u) = Url::parse(spec) {
+                return Some(u);
+            }
+            let mut found = None;
+            if let Some(r) = referrer {
+                let mut scopes: Vec<_> = self
+                    .scopes
+                    .iter()
+                    .filter(|(k, _)| self.base.as_ref().map_or_else(|| Url::parse(k).ok(), |b| b.join(k).ok()).is_some_and(|k| r.as_str().starts_with(k.as_str())))
+                    .collect();
+                scopes.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+                found = scopes.iter().find_map(|(_, t)| lookup(t, spec));
+            }
+            let target = found.or_else(|| lookup(&self.imports, spec))?;
+            let base = self.base.as_ref().or(referrer)?;
+            return base.join(&target).ok();
+        }
+        referrer.or(self.base.as_ref())?.join(spec).ok()
+    }
+}
+
+/// The string literals that follow `from`, `import` and `import(` in `src`: a rough scan that may name a few modules
+/// too many (strings and comments are not told apart) but never misses a static or literal dynamic import.
+pub fn import_specifiers(src: &str) -> Vec<String> {
+    let b = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let word = |i: usize, w: &str| {
+        b[i..].starts_with(w.as_bytes())
+            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'$' || b[i - 1] == b'.'))
+            && b.get(i + w.len()).is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$'))
+    };
+    while i < b.len() {
+        let w = if b[i] == b'f' && word(i, "from") {
+            4
+        } else if b[i] == b'i' && word(i, "import") {
+            6
+        } else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + w;
+        let is_import = w == 6;
+        while j < b.len() && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if is_import && b.get(j) == Some(&b'(') {
+            j += 1;
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+        }
+        if let Some(&q) = b.get(j).filter(|c| matches!(**c, b'"' | b'\'' | b'`')) {
+            let start = j + 1;
+            let mut k = start;
+            while k < b.len() && b[k] != q && b[k] != b'\n' && b[k] != b'\\' {
+                k += 1;
+            }
+            if k < b.len() && b[k] == q && k > start {
+                if let Ok(s) = std::str::from_utf8(&b[start..k]) {
+                    if !s.contains("${") {
+                        out.push(s.to_string());
+                    }
+                }
+            }
+        }
+        i += w;
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The realm's module loader.
+pub(crate) struct Loader {
+    sources: RefCell<HashMap<String, String>>,
+    map: RefCell<ImportMap>,
+    cache: RefCell<HashMap<String, Module>>,
+    base: RefCell<Option<Url>>,
+}
+
+impl Loader {
+    pub(crate) fn new() -> Loader {
+        Loader { sources: RefCell::default(), map: RefCell::default(), cache: RefCell::default(), base: RefCell::default() }
+    }
+
+    pub(crate) fn install(&self, set: ModuleSet, base: Option<Url>) {
+        *self.sources.borrow_mut() = set.sources;
+        *self.map.borrow_mut() = ImportMap::parse(set.import_map.as_deref().unwrap_or(""), base.clone());
+        *self.base.borrow_mut() = base;
+    }
+
+    /// The module at `key`, parsed once.
+    pub(crate) fn module(&self, key: &str, json: bool, cx: &mut Context) -> JsResult<Module> {
+        if let Some(m) = self.cache.borrow().get(key) {
+            return Ok(m.clone());
+        }
+        let text = self.sources.borrow().get(key).cloned().ok_or_else(|| JsNativeError::typ().with_message(format!("module not found: {key}")))?;
+        let m = if json {
+            Module::parse_json(JsString::from(text.as_str()), cx)?
+        } else {
+            Module::parse(Source::from_bytes(text.as_str()).with_path(Path::new(key)), None, cx)?
+        };
+        self.cache.borrow_mut().insert(key.to_string(), m.clone());
+        Ok(m)
+    }
+
+    fn resolve(&self, spec: &str, referrer: Option<&str>) -> Option<Url> {
+        let r = referrer.and_then(|r| Url::parse(r).ok()).or_else(|| self.base.borrow().clone());
+        self.map.borrow().resolve(spec, r.as_ref())
+    }
+}
+
+impl ModuleLoader for Loader {
+    fn load_imported_module(
+        self: Rc<Self>,
+        referrer: Referrer,
+        request: boa_engine::module::ModuleRequest,
+        context: &RefCell<&mut Context>,
+    ) -> impl Future<Output = JsResult<Module>> {
+        let spec = request.specifier().to_std_string_escaped();
+        let r = (|| {
+            let url = self
+                .resolve(&spec, referrer.path().and_then(|p| p.to_str()))
+                .ok_or_else(|| JsNativeError::typ().with_message(format!("cannot resolve module `{spec}`")))?;
+            let json = request.attributes().iter().any(|a| a.key() == &js_string!("type") && a.value() == &js_string!("json")) || url.path().ends_with(".json");
+            self.module(url.as_str(), json, &mut context.borrow_mut())
+        })();
+        std::future::ready(r)
+    }
+
+    fn init_import_meta(self: Rc<Self>, import_meta: &JsObject, module: &Module, context: &mut Context) {
+        if let Some(p) = module.path().and_then(|p| p.to_str()) {
+            let _ = import_meta.set(js_string!("url"), JsValue::from(JsString::from(p)), false, context);
+        }
+    }
+}

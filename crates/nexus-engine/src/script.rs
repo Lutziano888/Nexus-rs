@@ -1,7 +1,7 @@
 //! Running the page's `<script>`s before styles are computed.
 
 use nexus_dom::Document;
-use nexus_js::Scripting;
+use nexus_js::{ImportMap, ModuleSet, Scripting};
 use url::Url;
 
 use crate::ResourceLoader;
@@ -17,6 +17,77 @@ fn is_classic(t: Option<&str>) -> bool {
         t.as_str(),
         "" | "text/javascript" | "application/javascript" | "text/ecmascript" | "application/ecmascript" | "text/jscript"
     )
+}
+
+/// Modules fetched per page.
+const MAX_MODULES: usize = 400;
+
+/// The page's `<script type="module">`s with every module they import (fetched through `loader`) and its import map.
+pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> ModuleSet {
+    let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
+    let mut set = ModuleSet::default();
+    let scripts: Vec<_> = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("script")).collect();
+    for &n in &scripts {
+        if doc.attr(n, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap")) && set.import_map.is_none() {
+            set.import_map = Some(doc.text_content(n));
+        }
+    }
+    let map = ImportMap::parse(set.import_map.as_deref().unwrap_or(""), base.cloned());
+    let home = base.cloned().or_else(|| Url::parse("https://nexus.invalid/").ok());
+    let mut queue: Vec<Url> = Vec::new();
+    for (i, &n) in scripts.iter().enumerate() {
+        if !doc.attr(n, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module")) {
+            continue;
+        }
+        match doc.attr(n, "src") {
+            Some(src) => {
+                if let Some(url) = home.as_ref().and_then(|h| h.join(src.trim()).ok()) {
+                    set.entries.push(url.to_string());
+                    queue.push(url);
+                }
+            }
+            None => {
+                let Some(mut key) = home.clone() else { continue };
+                key.set_fragment(Some(&format!("inline-module-{i}")));
+                let text = doc.text_content(n);
+                for spec in nexus_js::import_specifiers(&text) {
+                    if let Some(u) = map.resolve(&spec, Some(&key)) {
+                        queue.push(u);
+                    }
+                }
+                set.entries.push(key.to_string());
+                set.sources.insert(key.to_string(), text);
+            }
+        }
+    }
+    while !queue.is_empty() && set.sources.len() < MAX_MODULES {
+        let batch: Vec<Url> = std::mem::take(&mut queue).into_iter().filter(|u| !set.sources.contains_key(u.as_str())).collect();
+        loader.prefetch(&batch);
+        for url in batch {
+            if set.sources.contains_key(url.as_str()) {
+                continue;
+            }
+            let Some(bytes) = loader.load(&url) else {
+                if report {
+                    eprintln!("load: module NOT loaded {url}");
+                }
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if report {
+                eprintln!("load: module {url} ({} bytes)", bytes.len());
+            }
+            if !url.path().ends_with(".json") {
+                for spec in nexus_js::import_specifiers(&text) {
+                    if let Some(u) = map.resolve(&spec, Some(&url)) {
+                        queue.push(u);
+                    }
+                }
+            }
+            set.sources.insert(url.to_string(), text);
+        }
+    }
+    set
 }
 
 /// The text of the page's classic scripts in document order (external ones fetched through `loader`; `async` and
@@ -67,8 +138,8 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
 
 /// Runs `sources` in a new realm, hides `<noscript>` like a browser with scripting on and sends `DOMContentLoaded`
 /// and `load`. Errors only reach the console. The realm belongs to the calling thread.
-pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], location: Option<&Url>) -> Option<Scripting> {
-    if sources.is_empty() {
+pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], modules: ModuleSet, location: Option<&Url>) -> Option<Scripting> {
+    if sources.is_empty() && modules.is_empty() {
         return None;
     }
     let mut js = Scripting::new();
@@ -87,6 +158,20 @@ pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], location: Opti
             }
             for line in js.take_console() {
                 eprintln!("js: {line}");
+            }
+        }
+    }
+    if !modules.is_empty() {
+        let t = std::time::Instant::now();
+        for (key, r) in js.run_modules(doc, modules, location.cloned()) {
+            if report {
+                match r {
+                    Ok(()) => eprintln!("run: module {key} ok {:.0} ms", t.elapsed().as_secs_f64() * 1e3),
+                    Err(e) => eprintln!("run: module {key} ERROR {e}"),
+                }
+                for line in js.take_console() {
+                    eprintln!("js: {line}");
+                }
             }
         }
     }

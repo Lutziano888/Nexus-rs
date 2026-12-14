@@ -683,7 +683,7 @@ fn corpus_images_load_from_resources() {
 fn scripts_change_the_page_before_it_is_styled() {
     let p = load(
         "<style>.on{color:red}</style><p id=t>x</p><script>document.getElementById('t').className = 'on';</script>\
-         <script src=\"a.js\"></script><script type=module>document.getElementById('t').className='no'</script>",
+         <script src=\"a.js\"></script><script type=text/plain>document.getElementById('t').className='no'</script>",
         &[("https://ex.test/dir/a.js", "document.getElementById('t').textContent = 'from file';")],
     );
     assert_eq!(color(&p, "t"), RED);

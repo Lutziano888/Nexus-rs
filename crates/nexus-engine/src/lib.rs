@@ -186,6 +186,8 @@ pub struct Page {
     pub images: PageImages,
     /// The text of the page's classic scripts, fetched but not run yet: see [`Page::run_scripts`].
     pub scripts: Vec<String>,
+    /// The page's module scripts and what they import.
+    pub modules: nexus_js::ModuleSet,
     /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`); set by the window on a click.
     pub focus: Option<NodeId>,
     /// The element under the mouse (`:hover`) and the one being pressed (`:active`); see [`Page::set_hover`].
@@ -228,6 +230,7 @@ impl Page {
 
         let t = Instant::now();
         let scripts = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader);
+        let modules = script::collect_modules(&doc, document_base(&doc, base_url).as_ref(), loader);
         let js_ms = ms_since(t);
 
         let t = Instant::now();
@@ -261,6 +264,7 @@ impl Page {
             base,
             images,
             scripts,
+            modules,
             focus: None,
             hover: None,
             active: None,
@@ -347,8 +351,9 @@ impl Page {
     /// restyles for what they changed. `None` when the page has no script. The scripts are dropped afterwards.
     pub fn run_scripts(&mut self) -> Option<nexus_js::Scripting> {
         let sources = std::mem::take(&mut self.scripts);
+        let modules = std::mem::take(&mut self.modules);
         let t = Instant::now();
-        let js = script::run_scripts(&mut self.doc, &sources, self.base.as_ref());
+        let js = script::run_scripts(&mut self.doc, &sources, modules, self.base.as_ref());
         self.timings.js_ms += ms_since(t);
         // Styles are only computed again when a script changed the document.
         let mut js = js;

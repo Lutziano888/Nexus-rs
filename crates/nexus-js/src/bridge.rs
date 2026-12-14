@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr;
@@ -574,6 +575,7 @@ fn console_line(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsV
 /// A JavaScript realm for one page.
 pub struct Scripting {
     pub(crate) cx: Context,
+    modules: Rc<crate::modules::Loader>,
 }
 
 impl Default for Scripting {
@@ -584,7 +586,8 @@ impl Default for Scripting {
 
 impl Scripting {
     pub fn new() -> Scripting {
-        let mut cx = Context::default();
+        let modules = Rc::new(crate::modules::Loader::new());
+        let mut cx = Context::builder().module_loader(modules.clone()).build().expect("a script context");
         cx.insert_data(RefCell::new(State { wrappers: HashMap::new(), node_proto: None, list_proto: None, log: Vec::new(), dirty: false, rects: HashMap::new(), styles: HashMap::new(), wants_styles: false, net_out: Vec::new(), base: String::new(), events: Default::default(), selection: None, pending_selection: None }));
         {
             let limits = cx.runtime_limits_mut();
@@ -767,7 +770,7 @@ impl Scripting {
         let global = cx.global_object();
         cx.register_global_property(js_string!("window"), global.clone(), attr).ok();
         cx.register_global_property(js_string!("self"), global, attr).ok();
-        Scripting { cx }
+        Scripting { cx, modules }
     }
 
     /// Runs `source` against `doc`. A script that throws, is too long or runs too long is stopped and reported on the
@@ -794,6 +797,35 @@ impl Scripting {
                 Err(text)
             }
         }
+    }
+
+    /// Runs the page's module scripts (entries in order) after their sources were fetched. Errors reach the console;
+    /// each entry's error text is returned.
+    pub fn run_modules(&mut self, doc: &mut Document, set: crate::ModuleSet, base: Option<url::Url>) -> Vec<(String, Result<(), String>)> {
+        let entries = set.entries.clone();
+        self.modules.install(set, base);
+        let mut out = Vec::new();
+        for key in entries {
+            let prev = lend(doc);
+            let modules = self.modules.clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+                let m = modules.module(&key, false, &mut self.cx).map_err(|e| e.to_string())?;
+                let p = m.load_link_evaluate(&mut self.cx);
+                let _ = self.cx.run_jobs();
+                match p.state() {
+                    boa_engine::builtins::promise::PromiseState::Rejected(v) => Err(v.to_string(&mut self.cx).map(|s| s.to_std_string_escaped()).unwrap_or_default()),
+                    _ => Ok(()),
+                }
+            }))
+            .unwrap_or_else(|_| Err("the script engine failed on this module".to_string()));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.cx.run_jobs()));
+            unlend(prev);
+            if let Err(e) = &result {
+                log(&self.cx, format!("error: {e}"));
+            }
+            out.push((key, result));
+        }
+        out
     }
 
     /// Gives the page a `location` for `href` (an absolute URL).

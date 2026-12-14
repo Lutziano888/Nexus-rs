@@ -6,7 +6,9 @@
 mod bridge;
 mod dom2;
 mod events;
+mod modules;
 mod net;
 
 pub use bridge::Scripting;
+pub use modules::{import_specifiers, ImportMap, ModuleSet};
 pub use net::{NetReply, NetRequest};
