@@ -177,6 +177,30 @@ impl Loader {
         Ok(m)
     }
 
+    /// Source lines near the `(url:line:col)` positions of a stack trace, for the console.
+    pub(crate) fn context(&self, trace: &str) -> String {
+        let sources = self.sources.borrow();
+        let mut out = String::new();
+        let mut seen = Vec::new();
+        for part in trace.split("at ").skip(1) {
+            let pos = part.trim().trim_end_matches(')').rsplit('(').next().unwrap_or("");
+            let mut it = pos.rsplitn(3, ':');
+            let (Some(c), Some(l), Some(url)) = (it.next(), it.next(), it.next()) else { continue };
+            let (Ok(l), Ok(c)) = (l.parse::<usize>(), c.parse::<usize>()) else { continue };
+            if seen.contains(&pos) || seen.len() >= 4 {
+                continue;
+            }
+            seen.push(pos);
+            let Some(line) = sources.get(url).and_then(|s| s.lines().nth(l.saturating_sub(1))) else { continue };
+            let chars: Vec<char> = line.chars().collect();
+            let c = c.saturating_sub(1).min(chars.len());
+            let before: String = chars[c.saturating_sub(100)..c].iter().collect();
+            let after: String = chars[c..(c + 60).min(chars.len())].iter().collect();
+            out.push_str(&format!("\n  [{l}:{}] {before}⟦HERE⟧{after}", c + 1));
+        }
+        out
+    }
+
     fn resolve(&self, spec: &str, referrer: Option<&str>) -> Option<Url> {
         let r = referrer.and_then(|r| Url::parse(r).ok()).or_else(|| self.base.borrow().clone());
         self.map.borrow().resolve(spec, r.as_ref())

@@ -813,7 +813,11 @@ impl Scripting {
                 let p = m.load_link_evaluate(&mut self.cx);
                 let _ = self.cx.run_jobs();
                 match p.state() {
-                    boa_engine::builtins::promise::PromiseState::Rejected(v) => Err(v.to_string(&mut self.cx).map(|s| s.to_std_string_escaped()).unwrap_or_default()),
+                    boa_engine::builtins::promise::PromiseState::Rejected(v) => {
+                        let mut text = boa_engine::JsError::from_opaque(v.clone()).to_string();
+                        text.push_str(&modules.context(&text));
+                        Err(text)
+                    },
                     _ => Ok(()),
                 }
             }))

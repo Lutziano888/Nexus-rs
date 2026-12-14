@@ -51,3 +51,11 @@ fn a_missing_module_is_reported_and_other_modules_still_run() {
     assert!(out.iter().any(|l| l.starts_with("error:")), "{out:?}");
     assert!(out.contains(&"ok".to_string()));
 }
+
+#[test]
+fn a_module_error_names_the_position() {
+    let out = run("<script type=module src=a.js></script>", &[("https://ex.test/dir/a.js", "const o = null;\nfunction f() { return o.x.y; }\nf();")]);
+    let e = out.iter().find(|l| l.starts_with("error:")).expect("error");
+    println!("{e}");
+    assert!(e.contains("a.js") || e.contains(":2:"), "{e}");
+}
