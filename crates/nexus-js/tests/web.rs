@@ -71,3 +71,13 @@ fn text_decoder_honours_the_view_window() {
     );
     assert_eq!(out, ["world hello hello ä"]);
 }
+
+#[test]
+fn composed_path_lists_target_ancestors_and_window() {
+    let out = run(
+        "<div id=a><button id=b>x</button></div>",
+        "document.addEventListener('click', function (e) { var p = e.composedPath(); console.log(p[0].id, p[1].id, p[p.length - 1] === window, p.includes(document)); });
+         document.getElementById('b').click();",
+    );
+    assert_eq!(out, ["b a true true"]);
+}

@@ -60,6 +60,12 @@ const PRELUDE: &str = r#"
     this.defaultPrevented = false; this.target = null; this.currentTarget = null; this.timeStamp = 0;
   }
   Event.prototype.preventDefault = function () { this.defaultPrevented = true; };
+  Event.prototype.composedPath = function () {
+    var out = [], n = this.target;
+    while (n) { out.push(n); n = n.parentNode || (n === g.document ? g : null); }
+    return out;
+  };
+  Event.prototype.composed = false; Event.prototype.isTrusted = false; Event.prototype.eventPhase = 0;
   Event.prototype.stopPropagation = function () { this.__stop = true; };
   Event.prototype.stopImmediatePropagation = function () { this.__stop = true; this.__stopImm = true; };
   function sub(name, fields) {
