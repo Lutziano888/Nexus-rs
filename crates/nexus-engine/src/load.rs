@@ -211,25 +211,25 @@ fn key(url: &Url) -> String {
     url.into()
 }
 
-fn stylesheet_body(res: Result<Response, NetError>) -> Option<Vec<u8>> {
+fn ok_body(res: Result<Response, NetError>) -> Option<Vec<u8>> {
     match res {
         Ok(r) if (200..300).contains(&r.status) => Some(r.body),
         _ => None,
     }
 }
 
-impl ResourceLoader for NetLoader<'_> {
-    fn load(&self, url: &Url) -> Option<Vec<u8>> {
+impl NetLoader<'_> {
+    fn get(&self, url: &Url, kind: Kind) -> Option<Vec<u8>> {
         let key = key(url);
         if let Some(body) = self.cache().get(&key) {
             return body.clone();
         }
-        let body = stylesheet_body(self.client.fetch(url, Kind::Stylesheet));
+        let body = ok_body(self.client.fetch(url, kind));
         self.cache().insert(key, body.clone());
         body
     }
 
-    fn prefetch(&self, urls: &[Url]) {
+    fn get_many(&self, urls: &[Url], kind: Kind) {
         let wanted: Vec<Url> = {
             let cache = self.cache();
             let mut seen = HashSet::new();
@@ -238,10 +238,28 @@ impl ResourceLoader for NetLoader<'_> {
         if wanted.is_empty() {
             return;
         }
-        let results = self.client.fetch_many(&wanted, Kind::Stylesheet);
+        let results = self.client.fetch_many(&wanted, kind);
         let mut cache = self.cache();
         for (url, res) in wanted.iter().zip(results) {
-            cache.insert(key(url), stylesheet_body(res));
+            cache.insert(key(url), ok_body(res));
         }
+    }
+}
+
+impl ResourceLoader for NetLoader<'_> {
+    fn load(&self, url: &Url) -> Option<Vec<u8>> {
+        self.get(url, Kind::Stylesheet)
+    }
+
+    fn prefetch(&self, urls: &[Url]) {
+        self.get_many(urls, Kind::Stylesheet);
+    }
+
+    fn load_script(&self, url: &Url) -> Option<Vec<u8>> {
+        self.get(url, Kind::Script)
+    }
+
+    fn prefetch_scripts(&self, urls: &[Url]) {
+        self.get_many(urls, Kind::Script);
     }
 }

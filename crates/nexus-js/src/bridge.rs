@@ -17,7 +17,7 @@ const MAX_LOG: usize = 500;
 const LOOP_LIMIT: u64 = 3_000_000;
 const RECURSION_LIMIT: usize = 400;
 /// Scripts longer than this are not run.
-const MAX_SCRIPT: usize = 4 << 20;
+const MAX_SCRIPT: usize = 16 << 20;
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(ptr::null_mut()) };

@@ -59,6 +59,16 @@ pub trait ResourceLoader {
 
     /// Announces URLs that `load` will be asked for next, so a loader can fetch them in parallel.
     fn prefetch(&self, _urls: &[Url]) {}
+
+    /// Like `load` for a script, which may be larger than a stylesheet.
+    fn load_script(&self, url: &Url) -> Option<Vec<u8>> {
+        self.load(url)
+    }
+
+    /// Like `prefetch` for scripts.
+    fn prefetch_scripts(&self, urls: &[Url]) {
+        self.prefetch(urls);
+    }
 }
 
 /// Loads nothing: pages render with inline styles only.

@@ -62,12 +62,12 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
     }
     while !queue.is_empty() && set.sources.len() < MAX_MODULES {
         let batch: Vec<Url> = std::mem::take(&mut queue).into_iter().filter(|u| !set.sources.contains_key(u.as_str())).collect();
-        loader.prefetch(&batch);
+        loader.prefetch_scripts(&batch);
         for url in batch {
             if set.sources.contains_key(url.as_str()) {
                 continue;
             }
-            let Some(bytes) = loader.load(&url) else {
+            let Some(bytes) = loader.load_script(&url) else {
                 if report {
                     eprintln!("load: module NOT loaded {url}");
                 }
@@ -116,7 +116,7 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
                     }
                     continue;
                 };
-                if let Some(bytes) = loader.load(&url) {
+                if let Some(bytes) = loader.load_script(&url) {
                     if report {
                         eprintln!("load: script {url} ({} bytes)", bytes.len());
                     }

@@ -36,6 +36,8 @@ pub struct Limits {
     pub css_bytes: u64,
     /// Most body bytes of an image; more is an error.
     pub image_bytes: u64,
+    /// Most body bytes of a script; more is an error.
+    pub script_bytes: u64,
 }
 
 impl Default for Limits {
@@ -47,6 +49,7 @@ impl Default for Limits {
             html_bytes: 16 << 20,
             css_bytes: 4 << 20,
             image_bytes: 16 << 20,
+            script_bytes: 16 << 20,
         }
     }
 }
@@ -57,6 +60,7 @@ pub enum Kind {
     Document,
     Stylesheet,
     Image,
+    Script,
 }
 
 impl Kind {
@@ -64,6 +68,7 @@ impl Kind {
         match self {
             Kind::Document => "text/html,*/*;q=0.8",
             Kind::Stylesheet => "text/css,*/*;q=0.1",
+            Kind::Script => "*/*",
             Kind::Image => "image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5",
         }
     }
@@ -320,8 +325,12 @@ impl Client {
                 }
                 (body, truncated)
             }
-            Kind::Stylesheet | Kind::Image => {
-                let limit = if kind == Kind::Image { self.limits.image_bytes } else { self.limits.css_bytes };
+            Kind::Stylesheet | Kind::Image | Kind::Script => {
+                let limit = match kind {
+                    Kind::Image => self.limits.image_bytes,
+                    Kind::Script => self.limits.script_bytes,
+                    _ => self.limits.css_bytes,
+                };
                 let body = res.body_mut().with_config().limit(limit).read_to_vec().map_err(NetError::from_ureq)?;
                 (body, false)
             }
