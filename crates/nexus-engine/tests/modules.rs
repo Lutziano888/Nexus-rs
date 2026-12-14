@@ -68,3 +68,12 @@ fn template_content_is_a_fragment() {
     );
     assert_eq!(out, ["11 B B", "I undefined"]);
 }
+
+#[test]
+fn constructable_stylesheets_apply() {
+    let out = run(
+        "<p id=p>x</p><script>var s = new CSSStyleSheet(); s.replaceSync('p { color: red }'); document.adoptedStyleSheets = [s]; console.log(s.cssRules.length, document.adoptedStyleSheets.length, document.querySelectorAll('style[data-adopted]').length)</script>",
+        &[],
+    );
+    assert_eq!(out, ["1 1 1"]);
+}

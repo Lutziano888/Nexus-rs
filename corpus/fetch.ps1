@@ -17,6 +17,7 @@ $pages = [ordered]@{
     google     = 'https://www.google.com/'
     github     = 'https://github.com/'
     'github-repo' = 'https://github.com/rust-lang/rust'
+    'google-search' = 'https://www.google.com/search?q=Test&hl=de&gbv=2'
 }
 
 # Value of attribute $name in tag text $tag (double, single or no quotes), or $null.

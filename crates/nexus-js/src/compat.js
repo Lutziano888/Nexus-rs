@@ -140,6 +140,31 @@
     return a;
   });
   def(P, 'getAnimations', function () { return []; });
+  // Constructable stylesheets: adopted sheets are mirrored as <style> elements in the head (or the shadow root).
+  (function () {
+    function Sheet(init) { this.cssRules = []; this.rules = this.cssRules; this.disabled = false; this.media = { mediaText: '' }; this.__text = ''; this.__els = []; }
+    function sync(sh) { var t = sh.cssRules.length ? sh.cssRules.map(function (r) { return r.cssText; }).join('\n') : sh.__text; sh.__els.forEach(function (e) { e.textContent = t; }); }
+    function fill(sh, text) {
+      sh.__text = String(text); sh.cssRules.length = 0;
+      String(text).replace(/\/\*[\s\S]*?\*\//g, '').replace(/[^{}]+\{[^{}]*\}/g, function (m) { sh.cssRules.push({ cssText: m.trim(), selectorText: m.split('{')[0].trim(), style: {} }); return m; });
+      sh.__text = String(text); sync(sh);
+    }
+    Sheet.prototype.replaceSync = function (t) { fill(this, t); };
+    Sheet.prototype.replace = function (t) { fill(this, t); return Promise.resolve(this); };
+    Sheet.prototype.insertRule = function (r, i) { var n = { cssText: String(r), selectorText: String(r).split('{')[0].trim(), style: {} }; i = i === undefined ? 0 : i; this.cssRules.splice(i, 0, n); sync(this); return i; };
+    Sheet.prototype.deleteRule = function (i) { this.cssRules.splice(i, 1); sync(this); };
+    Sheet.prototype.addRule = function (sel, body, i) { return this.insertRule(sel + '{' + body + '}', i); };
+    g.CSSStyleSheet = Sheet;
+    function adopt(owner, list) {
+      list = Array.prototype.slice.call(list || []);
+      (owner.__adopted || []).forEach(function (sh) { sh.__els = sh.__els.filter(function (e) { if (e.__owner === owner) { if (e.parentNode) e.parentNode.removeChild(e); return false; } return true; }); });
+      var host = owner === doc ? (doc.head || doc.documentElement) : owner;
+      list.forEach(function (sh) { if (!sh || !(sh instanceof Sheet)) return; var e = doc.createElement('style'); e.__owner = owner; e.setAttribute('data-adopted', ''); host.appendChild(e); sh.__els.push(e); sync(sh); });
+      Object.defineProperty(owner, '__adopted', { value: list, configurable: true, writable: true });
+    }
+    function acc(o) { Object.defineProperty(o, 'adoptedStyleSheets', { get: function () { return this.__adopted || (Object.defineProperty(this, '__adopted', { value: [], configurable: true, writable: true }), this.__adopted); }, set: function (l) { adopt(this, l); }, configurable: true }); }
+    acc(doc); acc(P);
+  })();
   def(P, 'attachShadow', function (init) {
     var host = this, root = doc.createElement('div');
     root.style.display = 'contents';
