@@ -29,3 +29,11 @@
 - Offen: `youtubei/v1/player` und `log_event` antworten 400; `connectedCallback Error: c[object Object]`; `TypeError: cannot convert 'null' or 'undefined' to object` bei 1257:186.
 - Zuerst prüfen (400): `fetch` in `net.js` liest nur `init.body`; ein POST als `Request`-Objekt geht ohne Body raus. Body-Länge in die `net:`-Zeile loggen.
 - Messen: `NEXUS_JS_CONSOLE=1 nexus-shot <url> --settle 20 --png x.png`. Boa nennt oft nur die äußere Position; dann das Skript lokal in eine Testseite laden und Marker (`window.__L=<zeile>`) setzen.
+
+## Stand Cloud-Sitzung (2026-12-14, Linux)
+- Cloud-Netz: `youtube.com` erreichbar (nach Freigabe), `github.com/rust-lang/rust` weiterhin 403 (Proxy-Scope). `nexus-net` vertraut jetzt `NEXUS_CA_BUNDLE`/`SSL_CERT_FILE` (Proxy-CA); ohne das kein TLS hinter dem Proxy.
+- YouTube, Ursachen behoben: `fetch(Request)` verlor den Body; `<a>.pathname/hostname/...` fehlten (TypeError in `sWI`); `classList`/`Headers`/`FormData`/`document.fonts` nicht iterierbar (`c`[object Object]`); `document.title = x` warf.
+- **Wichtigste Erkenntnis: YouTube ist nur LANGSAM, nicht kaputt.** Der Lifecycle (`transition initialized -> rendering`) braucht >30 s JS-Zeit; mit `--settle 60` verschwinden die Skeletons, die Kopfzeile (Hamburger, Suchfeld mit Icon) wird gerendert und die Icon-SVGs werden geladen. `--settle 10..20` reicht nicht. Der Feed war nach 60 s noch leer.
+- Offene Fehler nach 60 s: `RuntimeLimitError: reached the maximum stack size`, `unhandled rejection: TypeError: not a callable function`; `youtubei/v1/att/log` und `log_event` antworten weiter 400 (Body prüfen, evtl. fehlende Header/Cookies/`SAPISIDHASH`).
+- Diagnose-Idee: Debug-Hook (nicht eingecheckt, Patch lag lokal): Skripttext per Env-Variable ersetzen (`old<TAB>new` je Zeile) in `Scripting::run` und `dom2.rs::run_script`, dann `console.log("PROBE ...")` in minifizierte YouTube-Funktionen setzen. Damit wurde der Lifecycle (`Z1.prototype.transition`, `init`, Scheduler `yt.scheduler.instance`) verfolgt. Minifizierte Namen wechseln zwischen Ladevorgängen (`am=`-Parameter), Muster daher je Lauf prüfen.
+- Nächste Schritte: (1) Geschwindigkeit: wo gehen die >30 s hin (Boa, Style-Snapshots `js.set_styles` pro Loop, `restyle_quiet`/`layout` je Iteration in `settle`)? (2) Stack-Limit-Fehler lokalisieren. (3) 400er der Log-Endpunkte.

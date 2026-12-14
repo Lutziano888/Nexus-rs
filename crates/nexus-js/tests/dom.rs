@@ -438,3 +438,19 @@ fn dom_collections_are_iterable() {
     .unwrap();
     assert_eq!(s.console(), [""]);
 }
+
+#[test]
+fn scheduling_apis_exist() {
+    let mut doc = nexus_dom::parse_html("<body></body>");
+    let mut s = nexus_js::Scripting::new();
+    s.run(&mut doc, "var m = []; ['requestIdleCallback','cancelIdleCallback','MessageChannel','queueMicrotask','requestAnimationFrame','structuredClone','BroadcastChannel','PerformanceObserver','ResizeObserver','IntersectionObserver','MutationObserver','AbortController','TextEncoder','TextDecoder','Intl','WeakRef','FinalizationRegistry','matchMedia','getComputedStyle','CSS','navigator.sendBeacon','performance.mark','performance.measure','performance.timing','performance.getEntriesByType','document.fonts.ready'].forEach(function (n) { var o = globalThis; n.split('.').forEach(function (p) { o = o == null ? o : o[p]; }); if (o == null) m.push(n); }); console.log(m.join(','));").unwrap();
+    assert_eq!(s.console(), [""]);
+}
+
+#[test]
+fn document_title_can_be_set() {
+    let mut doc = nexus_dom::parse_html("<head><title>a</title></head><body></body>");
+    let mut s = nexus_js::Scripting::new();
+    s.run(&mut doc, "'use strict'; document.title = 'b'; console.log(document.title, document.querySelector('title').textContent);").unwrap();
+    assert_eq!(s.console(), ["b b"]);
+}

@@ -456,6 +456,16 @@
   UL.toString = UL.toJSON = function () { return this.href; };
   URLC.canParse = function (u, b) { try { new URLC(u, b); return true; } catch (e) { return false; } };
   g.URL = g.URL || URLC;
+  // `document.title = x` writes the <title> element (created in <head> when there is none).
+  (function () {
+    var d = Object.getOwnPropertyDescriptor(doc, 'title');
+    if (!d || !d.get || d.set) return;
+    Object.defineProperty(doc, 'title', { configurable: true, enumerable: d.enumerable, get: d.get, set: function (v) {
+      var t = doc.querySelector('title');
+      if (!t) { var h = doc.head || doc.documentElement; if (!h) return; t = doc.createElement('title'); h.appendChild(t); }
+      t.textContent = String(v);
+    } });
+  })();
   // DOMTokenList (classList): reading helpers and iteration over the class names.
   (function () {
     var LP = g.__DOMTokenListProto; delete g.__DOMTokenListProto;
