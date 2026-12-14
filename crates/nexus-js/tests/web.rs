@@ -88,3 +88,12 @@ fn rejections_nobody_listens_to_reach_the_console() {
     assert_eq!(out.len(), 1, "{out:?}");
     assert!(out[0].starts_with("unhandled rejection: Error: boom"), "{out:?}");
 }
+
+#[test]
+fn cache_storage_has_keys_and_delete() {
+    let mut doc = nexus_dom::parse_html("<body></body>");
+    let mut s = nexus_js::Scripting::new();
+    s.run(&mut doc, "caches.keys().then(function (k) { console.log('keys', k.length); }); caches.delete('x').then(function (r) { console.log('del', r); });").unwrap();
+    s.run_due_timers(&mut doc, std::time::Instant::now());
+    assert_eq!(s.console(), ["keys 0", "del false"]);
+}

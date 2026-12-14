@@ -617,5 +617,5 @@
   g.Notification = g.Notification || function () {}; g.Notification.permission = 'denied'; g.Notification.requestPermission = function () { return Promise.resolve('denied'); };
   g.customElements = g.customElements || { define: noop, get: function () { return undefined; }, whenDefined: function () { return new Promise(noop); }, upgrade: noop };
   g.indexedDB = g.indexedDB || { open: function () { var r = {}; setTimeout(function () { if (r.onerror) r.onerror({ target: r }); }, 0); return r; } };
-  g.caches = g.caches || { open: function () { return Promise.reject(new Error('no cache')); }, match: function () { return Promise.resolve(undefined); }, has: function () { return Promise.resolve(false); } };
+  g.caches = g.caches || { open: function () { return Promise.reject(new Error('no cache')); }, match: function () { return Promise.resolve(undefined); }, has: function () { return Promise.resolve(false); }, keys: function () { return Promise.resolve([]); }, delete: function () { return Promise.resolve(false); } };
 })(globalThis);
