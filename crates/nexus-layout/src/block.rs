@@ -344,6 +344,17 @@ impl Layouter<'_> {
             }
             _ => height,
         };
+        // An out-of-flow box with `top` and `bottom` and an `auto` height fills its containing block (CSS 2.1 §10.6.4):
+        // that height is definite for the percentage heights of its children.
+        let height = match (height, cb_h) {
+            (None, Some(ch)) if matches!(r.position, nexus_css::Position::Absolute | nexus_css::Position::Fixed) && self.tree.get(id).level == Level::OutOfFlow => {
+                match (size(r.inset[0], Some(ch)), size(r.inset[2], Some(ch))) {
+                    (Some(t), Some(b)) => Some((ch - t - b - e.margin[0].unwrap_or(0.0) - e.margin[2].unwrap_or(0.0) - v_edges).max(0.0)),
+                    _ => height,
+                }
+            }
+            _ => height,
+        };
         let min_h = size(r.min_height, cb_h).map_or(0.0, |h| content(h, v_edges));
         let max_h = max_size(r.max_height, cb_h).map(|h| content(h, v_edges));
         let limit = |h: f32| max_h.map_or(h, |m| h.min(m)).max(min_h);
@@ -376,6 +387,7 @@ impl Layouter<'_> {
             let pw = clamp_len(w + e.padding[1] + e.padding[3]);
             let ph = definite.map(|h| clamp_len(h + e.padding[0] + e.padding[2]));
             self.cbs.push((pw, ph, transformed));
+            self.late.push(Vec::new());
         }
         let is_table = self.is_table(id);
         let is_flex = self.is_flex(id);
@@ -420,9 +432,12 @@ impl Layouter<'_> {
             }
         };
         self.tree.get_mut(id).children = children;
-        if positioned {
+        let late = if positioned {
             self.cbs.pop();
-        }
+            self.late.pop().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let floats_bottom = if bfc_root { self.bfcs.pop().map_or(f32::NEG_INFINITY, |x| x.bottom()) } else { f32::NEG_INFINITY };
         self.at = saved_at;
         self.origin = origin;
@@ -445,6 +460,17 @@ impl Layouter<'_> {
         // A formatting context root contains its floats.
         let auto_h = if floats_bottom > auto_h { floats_bottom } else { auto_h };
         self.tree.get_mut(id).geo.height = clamp_len(limit(height.unwrap_or(auto_h)));
+        if !late.is_empty() {
+            // The height is known now: the boxes that wanted it are laid out again against the padding box.
+            let ph = clamp_len(self.tree.get(id).geo.height + e.padding[0] + e.padding[2]);
+            self.cbs.push((clamp_len(w + e.padding[1] + e.padding[3]), Some(ph), transformed));
+            self.late.push(Vec::new());
+            for (k, avail) in late {
+                self.layout_out_of_flow(k, avail);
+            }
+            self.cbs.pop();
+            self.late.pop();
+        }
         if let Some(m) = self.tree.get(id).marker {
             self.place_marker(id, m, w);
         }

@@ -222,7 +222,8 @@ fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Clien
         }
         t_layout += t0.elapsed().as_secs_f64();
         let t0 = Instant::now();
-        if js.wants_styles() {
+        // Only a restyle changes what `getComputedStyle` answers.
+        if js.wants_styles() && (dirty || !js.has_styles()) {
             js.set_styles(page.style_snapshot());
         }
         t_styles += t0.elapsed().as_secs_f64();

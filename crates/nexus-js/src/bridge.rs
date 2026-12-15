@@ -35,7 +35,7 @@ pub(crate) struct State {
     log: Vec<String>,
     dirty: bool,
     pub(crate) rects: HashMap<usize, [f32; 4]>,
-    pub(crate) styles: HashMap<usize, Vec<(&'static str, String)>>,
+    pub(crate) styles: HashMap<usize, std::sync::Arc<Vec<(&'static str, String)>>>,
     pub(crate) wants_styles: bool,
     pub(crate) net_out: Vec<crate::net::NetRequest>,
     pub(crate) base: String,
@@ -1032,7 +1032,7 @@ impl Scripting {
     }
 
     /// Hands the realm the computed values for `getComputedStyle` (see `Page::style_snapshot`).
-    pub fn set_styles(&mut self, styles: Vec<(usize, Vec<(&'static str, String)>)>) {
+    pub fn set_styles(&mut self, styles: Vec<(usize, std::sync::Arc<Vec<(&'static str, String)>>)>) {
         st(&self.cx).borrow_mut().styles = styles.into_iter().collect();
     }
 

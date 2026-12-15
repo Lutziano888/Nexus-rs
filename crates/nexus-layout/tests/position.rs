@@ -396,3 +396,19 @@ fn nested_anchor_belongs_to_the_outer() {
     assert_eq!(anchor_of(&l, "o"), Some(nexus_layout::Anchor::Fixed));
     assert_eq!(anchor_of(&l, "i"), None);
 }
+
+#[test]
+fn percent_height_child_of_stretched_absolute_fills_it() {
+    let l = lay(&cb200("<div style=\"position:absolute;top:0;bottom:0;left:0;right:0\">\
+                        <div id=c style=\"height:100%\"></div></div>"));
+    assert_eq!(rect(&l, "c").3, 200.0, "the stretched box's height is definite");
+}
+
+#[test]
+fn percent_height_child_of_stretched_absolute_in_auto_height_box() {
+    // The aspect-ratio hack: a positioned box with only padding-top, an absolute box filling it.
+    let l = lay("<div style=\"width:400px\"><div style=\"position:relative;padding-top:50%\">\
+                 <div style=\"position:absolute;top:0;bottom:0;left:0;right:0\">\
+                 <div id=c style=\"height:100%\"></div></div></div></div>");
+    assert_eq!(rect(&l, "c").3, 200.0, "50% of the 400px container");
+}

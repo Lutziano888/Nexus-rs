@@ -24,7 +24,7 @@ pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
     let cell = Mutex::new(tree);
     let run = |cell: &Mutex<&mut BoxTree>| {
         let mut tree = cell.lock().unwrap_or_else(PoisonError::into_inner);
-        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0), forced_width: None, center_in: false, center_parent: false }
+        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new(), late: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0), forced_width: None, center_in: false, center_parent: false }
             .run();
     };
     std::thread::scope(|s| {
@@ -48,6 +48,10 @@ pub(crate) struct Layouter<'t> {
     /// Padding box width, definite height and whether the box is transformed, of the positioned or transformed
     /// boxes being laid out, innermost last. Transformed boxes are containing blocks for `fixed` too.
     pub(crate) cbs: Vec<(f32, Option<f32>, bool)>,
+    /// Beside `cbs`: the `absolute` boxes laid out while their containing block's height was not definite yet but
+    /// which need it (`top` and `bottom` with an `auto` height), with the room they were given. They are laid out
+    /// again once that height is known.
+    pub(crate) late: Vec<Vec<(BoxId, f32)>>,
     /// The floats of the block formatting contexts being laid out, innermost last.
     pub(crate) bfcs: Vec<Exclusions>,
     /// Origin of the content box of the box whose children are being laid out, in the coordinates of the innermost

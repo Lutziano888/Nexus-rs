@@ -434,16 +434,24 @@ impl Page {
     }
 
     /// Script-visible computed values of the elements with a style (for `getComputedStyle`).
-    pub fn style_snapshot(&self) -> Vec<(usize, Vec<(&'static str, String)>)> {
+    pub fn style_snapshot(&self) -> Vec<(usize, std::sync::Arc<Vec<(&'static str, String)>>)> {
         const NAMES: [&str; 22] = [
             "display", "position", "float", "visibility", "overflow-x", "overflow-y", "text-align", "opacity", "width",
             "height", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right",
             "padding-bottom", "padding-left", "font-size", "font-weight", "color", "background-color",
         ];
+        // These values depend on the shared style structs only, and a page has a few hundred distinct ones for
+        // thousands of elements: format each pair once.
+        let mut memo: std::collections::HashMap<(usize, usize), std::sync::Arc<Vec<(&'static str, String)>>> = std::collections::HashMap::new();
         let mut out = Vec::new();
         for n in self.doc.descendants(self.doc.root()) {
             let Some(st) = self.styles.get(n) else { continue };
-            out.push((n.index(), NAMES.iter().filter_map(|k| st.property(k).map(|v| (*k, v))).collect()));
+            let key = (std::sync::Arc::as_ptr(&st.inherited) as usize, std::sync::Arc::as_ptr(&st.reset) as usize);
+            let values = memo
+                .entry(key)
+                .or_insert_with(|| std::sync::Arc::new(NAMES.iter().filter_map(|k| st.property(k).map(|v| (*k, v))).collect()))
+                .clone();
+            out.push((n.index(), values));
         }
         out
     }

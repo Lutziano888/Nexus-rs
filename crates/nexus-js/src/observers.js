@@ -339,6 +339,32 @@
     if (r && Object.keys(defs).length) customIn(r).forEach(upgrade);
     return r;
   };
+  // Images: the host reports an arrived (or failed) image by a `load` (`error`) event. `complete` and the natural size
+  // follow that, for scripts that look at an image before they listen to it (YouTube's image component).
+  g.addEventListener('load', function (e) { var t = e.target; if (t && t.localName === 'img') { t.__imgSrc = t.getAttribute('src'); t.__imgOk = true; } }, true);
+  g.addEventListener('error', function (e) { var t = e.target; if (t && t.localName === 'img') { t.__imgSrc = t.getAttribute('src'); t.__imgOk = false; } }, true);
+  function imgDone(el) { var s = el.getAttribute('src'); return !s || el.__imgSrc === s; }
+  Object.defineProperty(P, 'complete', { configurable: true, enumerable: false, get: function () { return this.localName === 'img' ? imgDone(this) : undefined; } });
+  ['naturalWidth', 'naturalHeight'].forEach(function (k, i) {
+    Object.defineProperty(P, k, { configurable: true, enumerable: false, get: function () {
+      if (this.localName !== 'img') return undefined;
+      if (!imgDone(this) || !this.__imgOk) return 0;
+      var b = this.getBoundingClientRect(); return Math.max(1, Math.round(i ? b.height : b.width));
+    } });
+  });
+  // Quirk: YouTube's image component keeps `visibility:hidden` until it saw the image's `load`, and the host reports that
+  // only for the images it knew at the time (the rest of a page's thumbnails stayed blank). The host paints only images
+  // that have arrived, so showing the rest early costs nothing.
+  var quirked = false;
+  function pageQuirks() {
+    if (quirked || !g.location || !/(^|\.)youtube\.com$/.test(String(g.location.hostname))) return;
+    quirked = true;
+    var qs = g.document.createElement('style');
+    qs.textContent = 'img.ytCoreImageHost{visibility:visible!important}';
+    (g.document.head || g.document.documentElement).appendChild(qs);
+  }
+  g.addEventListener('DOMContentLoaded', pageQuirks);
+  g.addEventListener('load', pageQuirks);
   var inst = Object.getOwnPropertyDescriptor(g.HTMLElement, Symbol.hasInstance);
   g.HTMLElement = function HTMLElement() {
     if (upgrading) { var e = upgrading; upgrading = null; return e; }

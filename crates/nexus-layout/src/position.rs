@@ -19,6 +19,11 @@ impl Layouter<'_> {
             self.cbs.last()
         };
         let (cb_w, cb_h) = cb.map_or((self.vw, Some(self.vh)), |&(w, h, _)| (w, h));
+        if cb_h.is_none() && r.position == Position::Absolute && r.height == SizeC::Auto && r.inset[0] != SizeC::Auto && r.inset[2] != SizeC::Auto {
+            if let Some(late) = self.late.last_mut() {
+                late.push((id, avail_w));
+            }
+        }
         let left = size(r.inset[3], Some(cb_w));
         let right = size(r.inset[1], Some(cb_w));
         let fit = match (left, right) {

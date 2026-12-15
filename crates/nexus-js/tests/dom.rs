@@ -178,7 +178,7 @@ fn computed_style_from_the_host() {
     let mut doc = parse_html(PAGE);
     let a = doc.find_first("div").unwrap();
     let mut s = Scripting::new();
-    s.set_styles(vec![(a.index(), vec![("display", "block".to_string()), ("font-size", "16px".to_string())])]);
+    s.set_styles(vec![(a.index(), std::sync::Arc::new(vec![("display", "block".to_string()), ("font-size", "16px".to_string())]))]);
     let r = s.run(
         &mut doc,
         "var a = document.getElementById('a'); a.style.color = 'red';
