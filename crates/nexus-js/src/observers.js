@@ -331,6 +331,14 @@
     if (defs[n] && el.localName === n) upgrade(el);
     return el;
   };
+  // `document.importNode` creates elements of this document: they are upgraded at once, as in a browser, so a
+  // `data` property a template engine sets right after stamping reaches the class accessor, not an own property.
+  var origImport = g.document.importNode;
+  if (typeof origImport === 'function') g.document.importNode = function () {
+    var r = origImport.apply(this, arguments);
+    if (r && Object.keys(defs).length) customIn(r).forEach(upgrade);
+    return r;
+  };
   var inst = Object.getOwnPropertyDescriptor(g.HTMLElement, Symbol.hasInstance);
   g.HTMLElement = function HTMLElement() {
     if (upgrading) { var e = upgrading; upgrading = null; return e; }

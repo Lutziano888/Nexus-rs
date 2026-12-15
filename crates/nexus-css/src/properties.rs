@@ -981,7 +981,9 @@ impl ShorthandId {
 pub(crate) fn parse_property(name: &str, input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaration>) -> Result<(), ()> {
     let longhand = LonghandId::from_name(name);
     let shorthand = if longhand.is_none() { ShorthandId::from_name(name) } else { None };
-    if longhand.is_none() && shorthand.is_none() {
+    // `all` takes only a CSS-wide keyword and resets every property (not `direction`/`unicode-bidi`, not custom ones).
+    let is_all = name.eq_ignore_ascii_case("all");
+    if longhand.is_none() && shorthand.is_none() && !is_all {
         return Err(());
     }
     let mut decls = Vec::new();
@@ -995,6 +997,9 @@ pub(crate) fn parse_property(name: &str, input: &mut Parser<'_>, out: &mut Vec<P
                 match (longhand, shorthand) {
                     (Some(l), _) => decls.push(PropertyDeclaration::CssWide(l, kw)),
                     (_, Some(s)) => decls.extend(s.longhands().iter().map(|&id| PropertyDeclaration::CssWide(id, kw))),
+                    _ if is_all => decls.extend(
+                        LonghandId::ALL.iter().filter(|l| !matches!(l.name(), "direction" | "unicode-bidi")).map(|&l| PropertyDeclaration::CssWide(l, kw)),
+                    ),
                     _ => return Err(err(i)),
                 }
                 return Ok(());
