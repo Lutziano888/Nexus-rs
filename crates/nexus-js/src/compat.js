@@ -512,11 +512,27 @@
     Object.defineProperty(EP, 'href', {
       configurable: true, enumerable: true,
       get: function () {
-        if (!isLink(this)) { var rv = this.getAttribute('href'); return rv === null ? '' : rv; }
-        var u = parsed(this), raw = this.getAttribute('href');
-        return u ? u.href : (raw === null ? '' : raw);
+        var raw = this.getAttribute('href');
+        if (raw === null) return '';
+        // <link>/<base> reflect their URL resolved as well (YouTube feeds `link.href` to `new URL`).
+        if (!isLink(this) && this.localName !== 'link' && this.localName !== 'base') return raw;
+        var u = parsed(this);
+        return u ? u.href : raw;
       },
       set: function (v) { this.setAttribute('href', String(v)); }
+    });
+    // `src` reflects the resolved URL too (YouTube's polyfill check does `new URL(script.src)`; a relative value threw and
+    // stopped the app chunk from ever loading on the watch page).
+    var SRC_TAGS = { script: 1, img: 1, iframe: 1, frame: 1, video: 1, audio: 1, source: 1, embed: 1, track: 1, input: 1 };
+    Object.defineProperty(EP, 'src', {
+      configurable: true, enumerable: true,
+      get: function () {
+        var raw = this.getAttribute('src');
+        if (raw === null) return '';
+        if (!SRC_TAGS[this.localName] || raw === '') return raw;
+        try { return new URLC(raw, g.location.href).href; } catch (e) { return raw; }
+      },
+      set: function (v) { this.setAttribute('src', String(v)); }
     });
     ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin', 'username', 'password'].forEach(function (n) {
       Object.defineProperty(EP, n, {

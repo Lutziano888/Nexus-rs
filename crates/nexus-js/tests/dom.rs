@@ -501,3 +501,21 @@ fn data_on_elements_stays_a_plain_property() {
     assert!(r.is_ok());
     assert_eq!(s.console(), ["object 1"]);
 }
+
+#[test]
+fn src_and_link_href_reflect_the_resolved_url() {
+    let mut doc = parse_html(
+        "<head><link rel=stylesheet href='/c.css'></head><body><script src='/s/a.js'></script><img src='x.png'><iframe></iframe></body>",
+    );
+    let mut s = Scripting::new();
+    s.set_location("https://a.test/dir/page");
+    s.run(
+        &mut doc,
+        "console.log(document.querySelector('script').src, document.querySelector('img').src, document.querySelector('link').href, JSON.stringify(document.querySelector('iframe').src)); \
+         console.log(String(new URL(document.scripts[0].src).origin));",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let out = s.take_console();
+    assert_eq!(out[0], "https://a.test/s/a.js https://a.test/dir/x.png https://a.test/c.css \"\"", "{out:?}");
+    assert_eq!(out[1], "https://a.test");
+}
