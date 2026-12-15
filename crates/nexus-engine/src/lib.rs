@@ -177,6 +177,9 @@ pub struct Page {
     pub styles: StyleMap,
     /// Author stylesheets in cascade order; the UA sheet comes before them.
     pub stylesheets: Vec<Stylesheet>,
+    /// Where each of `stylesheets` came from (document order), so `<style>`s the scripts add, change or remove can
+    /// be picked up again without loading the linked sheets a second time.
+    sheet_sources: Vec<SheetSource>,
     /// The `@font-face` files of the page, registered in [`Page::layout`].
     pub page_fonts: Vec<PageFont>,
     pub timings: Timings,
@@ -245,7 +248,8 @@ impl Page {
 
         let t = Instant::now();
         let base = document_base(&doc, base_url);
-        let stylesheets = collect_stylesheets(&doc, base.as_ref(), loader, device);
+        let sheet_sources = collect_stylesheets(&doc, base.as_ref(), loader, device);
+        let stylesheets: Vec<Stylesheet> = sheet_sources.iter().flat_map(|s| s.sheets.iter().cloned()).collect();
         let css_ms = ms_since(t);
 
         let t = Instant::now();
@@ -264,6 +268,7 @@ impl Page {
             doc,
             styles,
             stylesheets,
+            sheet_sources,
             page_fonts,
             timings: Timings { parse_ms, js_ms, css_ms, fonts_ms, style_ms, ..Timings::default() },
             viewport: (device.width, device.height),
@@ -391,10 +396,63 @@ impl Page {
 
     fn restyle_with(&mut self, now: Instant, transitions: bool) {
         let t = Instant::now();
+        self.refresh_stylesheets();
         self.styles = styles_for(&self.doc, &self.stylesheets, &self.device, self.interaction());
         self.anim.update(&mut self.styles, now, transitions, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
+    }
+
+    /// Picks up `<style>` elements a script added, changed or removed (linked sheets are kept as loaded); `true` if
+    /// the sheets changed.
+    fn refresh_stylesheets(&mut self) -> bool {
+        let device = self.device;
+        let mut now: Vec<(NodeId, String)> = Vec::new();
+        for el in self.doc.descendants(self.doc.root()) {
+            match self.doc.local_name(el) {
+                Some("style") => {
+                    let is_css = self
+                        .doc
+                        .attr(el, "type")
+                        .is_none_or(|t| t.is_empty() || t.trim().eq_ignore_ascii_case("text/css"));
+                    if is_css && media_matches(&self.doc, el, &device) {
+                        now.push((el, self.doc.text_content(el)));
+                    }
+                }
+                Some("link") => {
+                    if let Some(url) = link_url(&self.doc, el, self.base.as_ref(), &device) {
+                        now.push((el, url.to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A linked sheet that was not loaded at the start (or whose load failed) stays out.
+        let known: std::collections::HashSet<NodeId> = self.sheet_sources.iter().map(|s| s.el).collect();
+        now.retain(|(el, _)| self.doc.local_name(*el) == Some("style") || known.contains(el));
+        if now.len() == self.sheet_sources.len()
+            && now.iter().zip(&self.sheet_sources).all(|((el, key), old)| *el == old.el && *key == old.key)
+        {
+            return false;
+        }
+        let mut old: HashMap<NodeId, SheetSource> = std::mem::take(&mut self.sheet_sources).into_iter().map(|s| (s.el, s)).collect();
+        let mut sources = Vec::with_capacity(now.len());
+        for (el, key) in now {
+            match old.remove(&el) {
+                Some(prev) if prev.key == key => sources.push(prev),
+                _ => {
+                    let mut imports = Imports { chain: Vec::new(), sheets: 0, loads: 0, urls: HashSet::new() };
+                    let mut sheets = Vec::new();
+                    if self.doc.local_name(el) == Some("style") {
+                        add_sheet(&key, self.base.as_ref(), false, &NoLoader, &device, 0, &mut imports, &mut sheets);
+                    }
+                    sources.push(SheetSource { el, key, sheets });
+                }
+            }
+        }
+        self.stylesheets = sources.iter().flat_map(|s| s.sheets.iter().cloned()).collect();
+        self.sheet_sources = sources;
+        true
     }
 
     /// Whether a transition is running: call [`Page::tick_animations`] every frame.
@@ -1017,13 +1075,21 @@ fn absolute(base: Option<&Url>, href: &str) -> Option<Url> {
     }
 }
 
+/// One `<style>` or `<link rel=stylesheet>` and the sheets it gave (its imports first, then itself).
+struct SheetSource {
+    el: NodeId,
+    /// The text of a `<style>`, the URL of a `<link>`: the sheets are kept while this stays the same.
+    key: String,
+    sheets: Vec<Stylesheet>,
+}
+
 /// `<style>` and `<link rel=stylesheet>` in document order, with imports first.
 fn collect_stylesheets(
     doc: &Document,
     base: Option<&Url>,
     loader: &dyn ResourceLoader,
     device: &Device,
-) -> Vec<Stylesheet> {
+) -> Vec<SheetSource> {
     let mut out = Vec::new();
     let mut imports = Imports { chain: Vec::new(), sheets: 0, loads: 0, urls: HashSet::new() };
     let mut first = Vec::new();
@@ -1044,13 +1110,18 @@ fn collect_stylesheets(
                 let is_css =
                     doc.attr(el, "type").is_none_or(|t| t.is_empty() || t.trim().eq_ignore_ascii_case("text/css"));
                 if is_css && media_matches(doc, el, device) {
-                    add_sheet(&doc.text_content(el), base, false, loader, device, 0, &mut imports, &mut out);
+                    let key = doc.text_content(el);
+                    let mut sheets = Vec::new();
+                    add_sheet(&key, base, false, loader, device, 0, &mut imports, &mut sheets);
+                    out.push(SheetSource { el, key, sheets });
                 }
             }
             Some("link") => {
                 let Some(url) = link_url(doc, el, base, device) else { continue };
                 if let Some(bytes) = imports.load(&url, loader) {
-                    add_sheet(&decode_css(&bytes), Some(&url), true, loader, device, 0, &mut imports, &mut out);
+                    let mut sheets = Vec::new();
+                    add_sheet(&decode_css(&bytes), Some(&url), true, loader, device, 0, &mut imports, &mut sheets);
+                    out.push(SheetSource { el, key: url.to_string(), sheets });
                 }
             }
             _ => {}

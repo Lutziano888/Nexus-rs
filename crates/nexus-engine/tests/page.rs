@@ -717,3 +717,23 @@ fn a_click_handler_changes_the_style_after_restyle() {
     p.restyle();
     assert_eq!(color(&p, "b"), RED);
 }
+
+#[test]
+fn a_style_element_added_by_a_script_applies() {
+    let p = load(
+        "<style>#a{color:blue}</style><p id=a>x</p>\
+         <script>var s = document.createElement('style'); s.textContent = '#a{color:red}'; document.head.appendChild(s);</script>",
+        &[],
+    );
+    assert_eq!(color(&p, "a"), RED);
+}
+
+#[test]
+fn a_style_element_changed_by_a_script_is_read_again() {
+    let p = load(
+        "<style id=s>#a{color:blue}</style><p id=a>x</p>\
+         <script>document.getElementById('s').textContent = '#a{color:red}';</script>",
+        &[],
+    );
+    assert_eq!(color(&p, "a"), RED);
+}
