@@ -445,6 +445,17 @@ fn run(start: Instant) -> Result<(), String> {
     {
         settle(&mut page, js, &mut fonts, &client, Duration::from_secs_f32(args.settle));
     }
+    // Diagnostics: `NEXUS_EVAL=<file>` runs a script after the page settled; its console output is printed.
+    if let (Some(js), Some(f)) = (&mut realm, std::env::var_os("NEXUS_EVAL"))
+        && let Ok(src) = std::fs::read_to_string(f)
+    {
+        if let Err(e) = js.run(&mut page.doc, &src) {
+            eprintln!("eval: {e}");
+        }
+        for line in js.take_console() {
+            eprintln!("eval: {line}");
+        }
+    }
     // Diagnostics: the document as the scripts left it.
     if let Some(f) = std::env::var_os("NEXUS_DUMP_DOM") {
         let root = page.doc.root();

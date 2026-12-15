@@ -475,3 +475,29 @@ fn location_stringifies_and_is_a_url_base() {
     s.run(&mut doc, "console.log(String(location) + '|' + new URL('/c', location).href)").unwrap();
     assert_eq!(s.console(), ["https://example.com/a/b?x=1|https://example.com/c"]);
 }
+
+#[test]
+fn nested_template_content_survives_cloning() {
+    let mut doc = parse_html("<body><template id=o><ps-dom-if><template><span>inner</span></template></ps-dom-if></template></body>");
+    let mut s = Scripting::new();
+    s.run(&mut doc, "var c = document.importNode(document.getElementById('o').content, true); console.log(c.querySelector('template').content.childNodes.length); var t = document.getElementById('o').cloneNode(true); console.log(t.content.childNodes.length)").unwrap();
+    assert_eq!(s.console(), ["1", "1"]);
+}
+
+#[test]
+fn text_node_changes_reach_mutation_observers() {
+    let (_, s, r) = run(
+        "var t = document.createTextNode(''); var n = 0;
+         new MutationObserver(function (r) { n += r.length; console.log('seen', n, r[0].type); }).observe(t, { characterData: true });
+         t.textContent = 'b'; console.log(t.nodeValue);",
+    );
+    assert!(r.is_ok());
+    assert_eq!(s.console()[0], "b");
+}
+
+#[test]
+fn data_on_elements_stays_a_plain_property() {
+    let (_, s, r) = run("var e = document.createElement('x-y'); e.data = {a: 1}; console.log(typeof e.data, e.data.a)");
+    assert!(r.is_ok());
+    assert_eq!(s.console(), ["object 1"]);
+}

@@ -16,6 +16,8 @@ const MAX_LOG: usize = 500;
 /// Loop iterations one script may run before it is stopped.
 const LOOP_LIMIT: u64 = 3_000_000;
 const RECURSION_LIMIT: usize = 1200;
+/// Slots of the JS value stack (Boa's default is 10 KiB; YouTube's deep call chains need more).
+const STACK_LIMIT: usize = 256 * 1024;
 /// Scripts longer than this are not run.
 const MAX_SCRIPT: usize = 16 << 20;
 
@@ -703,6 +705,7 @@ impl Scripting {
             let limits = cx.runtime_limits_mut();
             limits.set_loop_iteration_limit(LOOP_LIMIT);
             limits.set_recursion_limit(RECURSION_LIMIT);
+            limits.set_stack_size_limit(STACK_LIMIT);
         }
         let attr = Attribute::all();
 

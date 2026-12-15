@@ -115,6 +115,18 @@ impl Document {
     /// Copies `id` (and its subtree when `deep`) into a new detached node of this document.
     pub fn clone_node(&mut self, id: NodeId, deep: bool) -> NodeId {
         let copy = self.create(copy_data(&self.node(id).data));
+        // The not yet adopted content of a `<template>` (see the scripting layer's `template.content`) goes along.
+        if deep && let Some(c) = self.element(id).and_then(|e| e.template_contents) {
+            let new = self.create(NodeData::Document);
+            let kids: Vec<NodeId> = self.children(c).collect();
+            for k in kids {
+                let k2 = self.clone_node(k, true);
+                self.append(new, k2);
+            }
+            if let Some(NodeData::Element(e)) = Some(self.node_data_mut(copy)) {
+                e.template_contents = Some(new);
+            }
+        }
         if deep {
             let kids: Vec<NodeId> = self.children(id).collect();
             for k in kids {
@@ -135,6 +147,13 @@ impl Document {
 
     fn import_node(&mut self, from: &Document, id: NodeId) -> NodeId {
         let copy = self.create(copy_data(&from.node(id).data));
+        if let Some(c) = from.element(id).and_then(|e| e.template_contents) {
+            let new = self.create(NodeData::Document);
+            self.import_children(from, c, new);
+            if let Some(NodeData::Element(e)) = Some(self.node_data_mut(copy)) {
+                e.template_contents = Some(new);
+            }
+        }
         self.import_children(from, id, copy);
         copy
     }

@@ -49,3 +49,11 @@
 - **Watch-Seite** (`/watch?v=…`): Titel/Player-Rahmen/Skeleton rendern; `Dieses Video kann nicht abgespielt werden` (kein MediaSource/`<video>`). `new URL(x, location)` (Location-Objekt als Basis) und `String(location)` funktionieren jetzt (war die Ursache von `Invalid URL`).
 - **Kanalseite** (`/@fireship`): Beschreibung und Videoreihe rendern; Header/Avatar/Banner fehlen noch: `ytd-tabbed-page-header` enthält nur leere `ps-dom-if`-Templates (kein JS-Fehler) – Polymer-Bedingung bzw. Template-Stamping prüfen.
 - **zClosurez**: bleibt Workaround (`hidden='zClosurez'` wird ignoriert). `zClosurez` ist Closures Platzhalter für abgelehnte Werte; Ursprung des Werts nicht gefunden.
+
+## Nachtrag 2 (2026-12-15): MutationObserver, Templates, Stack
+
+- **MutationObserver `characterData`** (observers.js): Setter von `textContent`/`nodeValue` auf Text-/Kommentarknoten (und `textContent` auf Elementen → childList) erzeugen Records. YouTubes Polymer-Scheduler (`Xg`) nutzt einen losgelösten Textknoten als Microtask → vorher liefen `ps-dom-if`-Renders nie. Jetzt rendern Kanal-Header-Bereich, Guide/Sidebar, Avatare, Shelves.
+- **Achtung**: keinen Accessor `data` auf dem gemeinsamen Node-Prototyp `P` definieren – er hat Polymers `el.data = …` verschluckt (Suchergebnisse blieben leer).
+- **Verschachtelte `<template>`**: `cloneNode`/`importNode` kopieren jetzt den noch nicht adoptierten Template-Inhalt (nexus-dom `clone_node`/`import_node`) und der JS-Klon einer schon gelesenen Vorlage bekommt Kopie von `content`.
+- JS-Wertestack-Limit auf 256K Slots (`STACK_LIMIT`), Boas Default (10K) riss bei tiefen Aufrufketten.
+- `NEXUS_EVAL=<datei>` in nexus-shot: führt ein Script nach dem Settle aus (Konsole als `eval:`-Zeilen).

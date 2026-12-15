@@ -166,6 +166,20 @@
     return function () { if (old !== null) note(rec('attributes', p, { attributeName: name, oldValue: old })); };
   });
 
+  // Setters: `textContent`/`data`/`nodeValue` on text and comment nodes are characterData mutations (Polymer-style
+  // code uses a detached text node as a microtask trigger); `textContent` on an element replaces its children.
+  ['textContent', 'data', 'nodeValue'].forEach(function (name) {
+    var d = Object.getOwnPropertyDescriptor(P, name);
+    if (!d || !d.set) return;
+    Object.defineProperty(P, name, { configurable: true, enumerable: d.enumerable, get: d.get, set: function (v) {
+      if (!mos.length) return d.set.call(this, v);
+      var leaf = this.nodeType === 3 || this.nodeType === 8, old = leaf ? d.get.call(this) : null, before = leaf ? null : kids(this);
+      d.set.call(this, v);
+      if (leaf) note(rec('characterData', this, { oldValue: old }));
+      else if (name === 'textContent' && this.nodeType === 1) note(rec('childList', this, { addedNodes: kids(this), removedNodes: before }));
+    } });
+  });
+
   // ---- ResizeObserver / IntersectionObserver ----------------------------------------------------------------
   var ros = [], ios = [];
   function box(el) { var r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, left: r.left, right: r.right, bottom: r.bottom }; }

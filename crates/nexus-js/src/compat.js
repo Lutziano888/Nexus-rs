@@ -178,7 +178,14 @@
   getter(P, 'localName', function () { return this.tagName ? this.tagName.toLowerCase() : undefined; });
   getter(P, 'namespaceURI', function () { return this.nodeType === 1 ? 'http://www.w3.org/1999/xhtml' : null; });
   getter(P, 'prefix', function () { return null; });
-  getter(P, 'nodeValue', function () { return (this.nodeType === 3 || this.nodeType === 8) ? this.textContent : null; });
+  ['nodeValue'].forEach(function (k) {
+    Object.defineProperty(P, k, { configurable: true, enumerable: false,
+      get: function () { return (this.nodeType === 3 || this.nodeType === 8) ? this.textContent : null; },
+      set: function (v) {
+        if (this.nodeType === 3 || this.nodeType === 8) this.textContent = String(v);
+        else Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); // `el.data = ...` of components
+      } });
+  });
   getter(P, 'outerText', function () { return this.textContent; });
   getter(P, 'baseURI', function () { return g.location ? g.location.href : ''; });
   ['scrollTop', 'scrollLeft', 'clientTop', 'clientLeft'].forEach(function (n) {
@@ -214,6 +221,15 @@
       if (!f) { f = doc.createDocumentFragment(); this.__adoptTemplate(); while (this.firstChild) f.appendChild(this.firstChild); cache.set(this, f); }
       return f;
     });
+    // A clone of a template whose content was already read gets a copy of that content.
+    var origClone = P.cloneNode;
+    if (typeof origClone === 'function') {
+      Object.defineProperty(P, 'cloneNode', { value: function (deep) {
+        var c = origClone.call(this, deep);
+        if (deep && this.nodeType === 1 && cache.has(this) && String(this.tagName).toLowerCase() === 'template') cache.set(c, cache.get(this).cloneNode(true));
+        return c;
+      }, configurable: true, writable: true });
+    }
   })();
   def(doc, 'importNode', function (n, deep) { return n.cloneNode(!!deep); });
   // A document nothing shows: its elements are detached ones. `make` is the plain `createElement`, so that no custom
