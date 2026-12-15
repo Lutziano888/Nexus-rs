@@ -431,6 +431,10 @@ fn run(start: Instant) -> Result<(), String> {
     let args = parse_args()?;
     // Shared with the scripts' requests of `--settle`: they send the cookies of the page load.
     let client = Client::new();
+    // Diagnostics: `NEXUS_COOKIES=<cookies.json>` loads a cookie jar saved by the window app (e.g. a consent cookie).
+    if let Some(f) = std::env::var_os("NEXUS_COOKIES") {
+        client.load_cookies(std::path::Path::new(&f));
+    }
     let modules = client.clone();
     // A computed `import()` (lazy routes) fetches its module like in the window.
     nexus_js::set_module_fetch(Box::new(move |url| {
@@ -466,6 +470,13 @@ fn run(start: Instant) -> Result<(), String> {
         }
         for line in js.take_console() {
             eprintln!("eval: {line}");
+        }
+        // `NEXUS_EVAL_SETTLE=<seconds>`: let the page react to what the script did, then print the console again.
+        if let Some(s) = std::env::var("NEXUS_EVAL_SETTLE").ok().and_then(|s| s.parse::<f32>().ok()) {
+            settle(&mut page, js, &mut fonts, &client, Duration::from_secs_f32(s));
+            for line in js.take_console() {
+                eprintln!("eval: {line}");
+            }
         }
     }
     // Diagnostics: the document as the scripts left it.

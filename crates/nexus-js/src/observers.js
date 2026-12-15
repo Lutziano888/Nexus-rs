@@ -298,12 +298,15 @@
       return res;
     } });
   }
-  after('appendChild', function (p, a) { connect(a[0]); });
-  after('insertBefore', function (p, a) { connect(a[0]); });
+  // A DocumentFragment is empty once inserted: its children are what has to be connected.
+  function frag(n) { return n && n.nodeType === 11 ? Array.prototype.slice.call(n.childNodes) : null; }
+  function connectAll(a, kids) { if (kids) kids.forEach(connect); else connect(a[0]); }
+  after('appendChild', function (p, a, r, kids) { connectAll(a, kids); }, function (p, a) { return frag(a[0]); });
+  after('insertBefore', function (p, a, r, kids) { connectAll(a, kids); }, function (p, a) { return frag(a[0]); });
   after('append', function (p) { connect(p); });
   after('prepend', function (p) { connect(p); });
   after('insertAdjacentHTML', function (p) { connect(p.parentNode || p); });
-  after('replaceChild', function (p, a, r) { connect(a[0]); if (r) disconnect(r); });
+  after('replaceChild', function (p, a, r, kids) { connectAll(a, kids); if (r) disconnect(r); }, function (p, a) { return frag(a[0]); });
   after('removeChild', function (p, a) { disconnect(a[0]); });
   after('remove', function (p) { disconnect(p); });
   after('setAttribute', function (p, a, r, old) {

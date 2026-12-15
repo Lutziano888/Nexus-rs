@@ -83,3 +83,30 @@ fn instanceof_a_subclass_walks_the_prototype_chain() {
     );
     assert_eq!(log, ["false true false true true false"]);
 }
+
+#[test]
+fn every_insertion_path_upgrades_and_connects() {
+    let log = run(
+        "<body><div id=d></div><p id=p></p><template id=t><q-q id=q1><q-q id=q2></q-q></q-q></template></body>",
+        "class Q extends HTMLElement { connectedCallback() { console.log('c', this.id || this.getAttribute('k')); } }
+         customElements.define('q-q', Q);
+         var d = document.getElementById('d'), p = document.getElementById('p');
+         function mk(k) { var e = document.createElement('q-q'); e.setAttribute('k', k); return e; }
+         var f = document.createDocumentFragment(); f.appendChild(mk('frag')); d.appendChild(f);
+         d.appendChild(document.importNode(document.getElementById('t').content, true));
+         var f2 = document.createDocumentFragment(); f2.appendChild(mk('ins')); d.insertBefore(f2, null);
+         p.before(mk('before')); p.after(mk('after'));
+         var r = document.createElement('i'); d.appendChild(r); r.replaceWith(mk('replaceWith'));
+         p.insertAdjacentElement('beforebegin', mk('adj'));
+         p.replaceChildren(mk('rc'));
+         var t2 = document.getElementById('t').content.cloneNode(true); document.body.append(t2);
+         var h = document.createElement('div'); h.innerHTML = '<q-q k=\"inner\"></q-q>'; document.body.appendChild(h);
+         var f3 = document.createDocumentFragment(); var wrap = document.createElement('div'); wrap.appendChild(mk('deep')); f3.appendChild(wrap);
+         var c3 = f3.cloneNode(true); var host = document.createElement('section'); document.body.appendChild(host); host.appendChild(c3);
+         console.log(Array.from(document.querySelectorAll('q-q')).filter(function (e) { return !e.isConnected; }).length);",
+    );
+    let connected: Vec<&str> = log.iter().map(|s| s.as_str()).collect();
+    for want in ["c frag", "c q1", "c q2", "c ins", "c before", "c after", "c replaceWith", "c adj", "c rc", "c inner", "c deep"] {
+        assert!(connected.contains(&want), "missing {want}: {log:?}");
+    }
+}
