@@ -41,6 +41,18 @@ const IMAGE_WAIT: Duration = Duration::from_secs(30);
 /// The generation of the only page.
 const GENERATION: u64 = 1;
 
+/// The viewport: 1280x800, or `NEXUS_VIEW=WxH` (e.g. `1919x990` for a maximised window).
+fn desktop() -> Device {
+    let mut d = Device::DESKTOP;
+    if let Some((w, h)) = std::env::var("NEXUS_VIEW").ok().as_deref().and_then(|v| v.split_once('x')) {
+        if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+            d.width = w;
+            d.height = h;
+        }
+    }
+    d
+}
+
 struct Args {
     path: String,
     dump: bool,
@@ -146,7 +158,7 @@ fn print_rects(page: &Page) {
 
 /// Scroll positions of the benchmark: 0 to the end of the document in steps of 100 CSS px.
 fn bench_positions(content_height: f32) -> Vec<f32> {
-    let last = content_height - Device::DESKTOP.height;
+    let last = content_height - desktop().height;
     let mut v = vec![0.0];
     let mut y = 100.0;
     while y <= last {
@@ -195,7 +207,7 @@ fn is_url(arg: &str) -> bool {
 /// the timers that come due within `limit`. Changes to the document are styled and laid out again.
 fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Client, limit: Duration) {
     let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
-    let view = (Device::DESKTOP.width, Device::DESKTOP.height);
+    let view = (desktop().width, desktop().height);
     let end = Instant::now() + limit;
     let mut dirty = true;
     // Where the time goes (reported with `NEXUS_JS_CONSOLE`): relayout, style snapshots, requests, timers.
@@ -429,7 +441,7 @@ fn run(start: Instant) -> Result<(), String> {
         }
         Some(String::from_utf8_lossy(&reply?.body).into_owned())
     }));
-    let (mut page, encoding, source) = open(&args.path, &Device { scale: args.scale, ..Device::DESKTOP }, &client)?;
+    let (mut page, encoding, source) = open(&args.path, &Device { scale: args.scale, ..desktop() }, &client)?;
 
     let t = Instant::now();
     fonts.ready();
@@ -464,7 +476,7 @@ fn run(start: Instant) -> Result<(), String> {
     page.layout(&mut fonts);
     page.paint(&fonts);
 
-    let view = Device::DESKTOP;
+    let view = desktop();
     let (w, h) = ((view.width * args.scale).round() as u32, (view.height * args.scale).round() as u32);
     let mut frame = Frame::new(w, h, args.scale).ok_or_else(|| format!("cannot allocate a {w}x{h} frame"))?;
     let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);

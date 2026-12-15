@@ -57,3 +57,11 @@
 - **Verschachtelte `<template>`**: `cloneNode`/`importNode` kopieren jetzt den noch nicht adoptierten Template-Inhalt (nexus-dom `clone_node`/`import_node`) und der JS-Klon einer schon gelesenen Vorlage bekommt Kopie von `content`.
 - JS-Wertestack-Limit auf 256K Slots (`STACK_LIMIT`), Boas Default (10K) riss bei tiefen Aufrufketten.
 - `NEXUS_EVAL=<datei>` in nexus-shot: führt ein Script nach dem Settle aus (Konsole als `eval:`-Zeilen).
+
+## Nachtrag 3 (2026-12-15): Ruckeln – Overlay-Repaint
+
+- **Ursache** (Linux, `nexus-shot --bench-scroll`, 1919x990, Suchseite): Das Scrollen selbst kostet 1–3 ms (Zeilen verschieben + Band malen). Die ~6 Overlays (fixed/sticky) kopierten pro Frame das ganze Pixmap und malten für jeden Overlay die gesamte Seitenliste (`at..until`, ~2000 Items) und den Overlay über das volle Fenster: 40–100 ms. Das entspricht dem "Bild 166 ms" der Titelzeile.
+- **Fix** (`crates/nexus-paint/src/frame.rs`): Overlay und Neu-Malen laufen nur in den Zeilen, die der Overlay belegt (`vertical_extent`). Scroll-Frame Median 63 → 11 ms, voller Frame 154 → 48 ms.
+- Neu: `NEXUS_VIEW=WxH` für nexus-shot (Viewport, z. B. `1919x990`).
+- **Offen**: Startseite `/` bei ≥ ~1312 px Breite: `tp-yt-app-drawer#guide` ist `persistent opened`, aber `ytd-guide-renderer.data` bleibt `undefined` (kein `/youtubei/v1/guide`-Request, kein JS-Fehler) → leere Guide-Spalte; im Fenster erscheint zudem ein grauer Scrim mit dem Guide-Footer ("Ein Google-Unternehmen / de / Anmelden"). Ursache nicht gefunden; Verwalter ist `yt-guide-manager` (Klasse `BJ`, Eigenschaften `renderGuide`, `data`).
+- Nicht gemessen (nur Windows-Fenster): Layout/Restyle-Kosten im Leerlauf; Headless-Settle der Suchseite: `layout=5.0s styles=3.3s timers=24s` über 314 Runden.

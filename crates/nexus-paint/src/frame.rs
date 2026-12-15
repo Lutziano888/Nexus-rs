@@ -26,6 +26,19 @@ pub struct FrameStats {
     pub ms: f64,
 }
 
+/// The top and bottom edge in px of what `list` paints, ignoring the markers whose bounds are everywhere.
+fn vertical_extent(list: &DisplayList) -> Option<(f32, f32)> {
+    let mut e: Option<(f32, f32)> = None;
+    for b in &list.bounds {
+        if !(b.height.is_finite() && b.height < 1.0e6) {
+            continue;
+        }
+        let (a, z) = (b.y, b.y + b.height);
+        e = Some(e.map_or((a, z), |(y0, y1)| (y0.min(a), y1.max(z))));
+    }
+    e
+}
+
 /// The device row at the top of the window for `scroll` px: negative and NaN count as 0.
 pub fn device_scroll(scroll: f32, scale: f32) -> i32 {
     snap(scroll.max(0.0), scale)
@@ -178,13 +191,26 @@ impl Frame {
         };
         out.data_mut().copy_from_slice(self.pixmap.data());
         let view_h = h as f32 / self.scale;
+        let stride = w as usize * 4;
         for ov in &list.overlays {
             let moved = snap(ov.anchor.offset(scroll, view_h), self.scale);
-            stats.items += render_with(&ov.list, &mut out.as_mut(), top - moved, self.scale, fonts, glyphs, images).items;
+            // Only the rows the overlay can touch are painted (over the page again, too): most overlays are bars
+            // or drawers, and painting the whole window for each one costs more than the page itself.
+            let Some((y0, y1)) = vertical_extent(&ov.list) else { continue };
+            let first = (snap(y0, self.scale) as i64 - 4 - (top as i64 - moved as i64)).clamp(0, h as i64) as u32;
+            let last = (snap(y1, self.scale) as i64 + 4 - (top as i64 - moved as i64)).clamp(0, h as i64) as u32;
+            if last <= first {
+                continue;
+            }
+            let data = out.data_mut();
+            let slice = &mut data[first as usize * stride..last as usize * stride];
+            let Some(mut target) = PixmapMut::from_bytes(slice, w, last - first) else { continue };
+            let first = first as i32;
+            stats.items += render_with(&ov.list, &mut target, top - moved + first, self.scale, fonts, glyphs, images).items;
             // What the page painted after it in its stacking context goes over it.
             if ov.at < ov.until {
                 let range = ov.at..ov.until;
-                stats.items += render_range(list, range, &mut out.as_mut(), top, self.scale, fonts, glyphs, images).items;
+                stats.items += render_range(list, range, &mut target, top + first, self.scale, fonts, glyphs, images).items;
             }
         }
         stats.rows = h;
