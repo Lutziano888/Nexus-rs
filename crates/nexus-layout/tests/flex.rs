@@ -186,3 +186,11 @@ fn legacy_webkit_box_is_a_plain_block() {
     assert_eq!(rect(&l, "c").3, 10.0);
     assert_eq!(rect(&l, "s").0, 30.0);
 }
+
+#[test]
+fn an_overflowing_item_is_centered_by_justify_content_center() {
+    // 40px wide box with 16px padding: 8px of content, a 24px item overflows 8px on each side.
+    let l = lay("<div id=c style=\"display:flex;justify-content:center;box-sizing:border-box;width:40px;padding:0 16px\">\
+                 <div id=a style=\"width:24px;height:10px;flex-shrink:0\"></div></div>");
+    assert_eq!(rect(&l, "a").0, 8.0);
+}

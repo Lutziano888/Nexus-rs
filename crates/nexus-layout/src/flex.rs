@@ -310,7 +310,8 @@ impl Layouter<'_> {
             let lc = line_cross[li];
             let n = line.len();
             let outer_sum: f32 = line.iter().map(|&k| items[k].outer(row, items[k].main)).sum::<f32>() + main_gap * n.saturating_sub(1) as f32;
-            let free = avail_main.map_or(0.0, |a| (a - outer_sum).max(0.0));
+            let free_raw = avail_main.map_or(0.0, |a| a - outer_sum);
+            let free = free_raw.max(0.0);
             let n_auto: usize = line
                 .iter()
                 .map(|&k| {
@@ -322,8 +323,9 @@ impl Layouter<'_> {
             if n_auto == 0 {
                 match r.justify_content {
                     JustifyContent::FlexStart => {}
-                    JustifyContent::FlexEnd => start = free,
-                    JustifyContent::Center => start = free / 2.0,
+                    // Overflowing items are centered / end-aligned too (the default is "unsafe" alignment).
+                    JustifyContent::FlexEnd => start = free_raw,
+                    JustifyContent::Center => start = free_raw / 2.0,
                     JustifyContent::SpaceBetween => between = if n > 1 { free / (n - 1) as f32 } else { 0.0 },
                     JustifyContent::SpaceAround => {
                         between = free / n as f32;
