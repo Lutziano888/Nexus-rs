@@ -90,6 +90,12 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
     set
 }
 
+/// YouTube's player bundle (`/s/player/<hash>/.../base.js`): only needed for video playback.
+fn is_player_script(url: &Url) -> bool {
+    let p = url.path();
+    p.starts_with("/s/player/") && p.ends_with("/base.js")
+}
+
 /// The text of the page's classic scripts in document order (external ones fetched through `loader`; `async` and
 /// `defer` count as plain). Run later, on the thread that owns the realm.
 pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> Vec<String> {
@@ -116,6 +122,13 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
                     }
                     continue;
                 };
+                if is_player_script(&url) && std::env::var_os("NEXUS_PLAYER").is_none() {
+                    // Video playback is not supported; the 3 MB player script only costs seconds in the interpreter.
+                    if report {
+                        eprintln!("load: script skipped (player) {url}");
+                    }
+                    continue;
+                }
                 if let Some(bytes) = loader.load_script(&url) {
                     if report {
                         eprintln!("load: script {url} ({} bytes)", bytes.len());

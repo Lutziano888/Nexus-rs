@@ -77,3 +77,9 @@
 - **Bilder**: `img.complete`, `naturalWidth/Height` existieren jetzt (observers.js; gesetzt durch das `load`/`error`-Event, das der Host meldet). Quirk: auf `*.youtube.com` wird `img.ytCoreImageHost{visibility:visible!important}` eingefügt (bei `DOMContentLoaded`/`load`), weil YouTube die Bilder bis zum eigenen `load`-Handler versteckt und der Host das nur für bekannte Bilder meldet. Der Quirk zeigt die Mix-Kachel (unscharfes Hintergrundbild), die Thumbnails im Shot-PNG aber nicht → Ursache offen (Bildanforderung/Decode für diese `<img>` prüfen: `images=26/25/1`).
 - **Tempo**: `Page::style_snapshot` (Futter für `getComputedStyle`) formatiert pro Layout 22 Werte je Element; jetzt einmal je (inherited, reset)-Paar (~100 statt ~13 000) und als `Arc` geteilt. Im Harness zusätzlich nur nach Restyle neu gebaut. Headless-Kanalseite: Snapshot-Zeit 9,9 s → 0,1 s; Rest ist JS (`timers` ~20 s Cloud-CPU) und Layout (`layout` 3–5 s über ~600 Runden).
 - Diagnose: `NEXUS_EVAL` erwartet eine Datei; seine Ausgabe ist `console.log` + `NEXUS_JS_CONSOLE=1`. Dynamische Ausgabe nach `NEXUS_EVAL_SETTLE=<s>`.
+
+## Nachtrag 5: Performance
+- Animation-Stub in `compat.js` vervollständigt (Web-Animations-Polyfill-Tick war 9 s).
+- Timer-Zeitbudget im Fenster (12 ms pro Frame), `NEXUS_JS_PROFILE=1` zeigt Timer-Hotspots.
+- `base.js` des YouTube-Players (`/s/player/*/base.js`, 3,4 MB, ~2 s) wird nicht mehr geladen (Wiedergabe ist kein Ziel); mit `NEXUS_PLAYER=1` wieder aktiv. Watch-Seite rendert ohne ihn fehlerfrei.
+- Offen: restliche Zeit steckt in YouTubes eigenem Seitenaufbau (rAF-Callbacks) im Boa-Interpreter; Thumbnails/Logo im Fenster fehlen; Cookie-Dialog-Schleier.
