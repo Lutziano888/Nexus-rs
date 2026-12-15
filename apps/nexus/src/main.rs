@@ -13,7 +13,7 @@ use nexus_engine::{
     control_value, error_page, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
-use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Scripting, Target, Update, Url};
+use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Probe, Scripting, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
 use nexus_paint::{DisplayList, Frame};
@@ -257,6 +257,15 @@ fn apply_image_event(
         ImageEvent::Probed { generation: g, key, probe } if g == generation => {
             let update = shown.page.image_probed(&key, probe);
             *pending = pending.max(update);
+            // Pages reveal an image from its `load` (or `error`) event.
+            if let Some(js) = &mut shown.js {
+                let ty = if matches!(probe, Probe::Ready { .. }) { "load" } else { "error" };
+                for n in shown.page.image_nodes(&key) {
+                    if shown.page.doc.local_name(n) == Some("img") {
+                        js.dispatch(&mut shown.page.doc, Some(n), ty, false, "Event", &[]);
+                    }
+                }
+            }
             update != Update::None
         }
         ImageEvent::Decoded { generation: g, key, bitmap } if g == generation => {

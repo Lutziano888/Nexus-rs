@@ -433,7 +433,7 @@
     var m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)(?:\/\/(?:([^\/?#@]*)@)?([^\/?#:]*)(?::(\d+))?)?([^?#]*)(\?[^#]*)?(#.*)?$/.exec(u);
     if (!m) {
       if (base === undefined) throw new TypeError('Invalid URL: ' + u);
-      var b = new URLC(base), path;
+      var b = new URLC(base && typeof base === 'object' && base.href !== undefined ? base.href : base), path;
       if (u.indexOf('//') === 0) return new URLC(b.protocol + u);
       var qi = u.search(/[?#]/), pp = qi < 0 ? u : u.slice(0, qi), rest = qi < 0 ? '' : u.slice(qi);
       if (pp === '') path = b.pathname; else if (pp[0] === '/') path = pp; else path = b.pathname.replace(/[^\/]*$/, '') + pp;

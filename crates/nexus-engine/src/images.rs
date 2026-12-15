@@ -286,6 +286,11 @@ impl PageImages {
 
     /// Records `probe` for `key`; returns what the page must do, and the `<img>`s whose box only needs the image
     /// (both sizes fixed) for [`crate::Page::image_probed`] to update in place.
+    /// The nodes whose selected image is `key`.
+    pub(crate) fn nodes_for(&self, key: &str) -> Vec<NodeId> {
+        self.selected.iter().filter(|(_, sel)| sel.as_ref().is_some_and(|s| &*s.key == key)).map(|(&n, _)| n).collect()
+    }
+
     pub(crate) fn probed(
         &mut self,
         doc: &Document,

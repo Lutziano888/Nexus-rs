@@ -466,3 +466,12 @@ fn hidden_ignores_the_closure_sanitizer_placeholder() {
     .unwrap();
     assert_eq!(s.console(), ["true,false,true"]);
 }
+
+#[test]
+fn location_stringifies_and_is_a_url_base() {
+    let mut doc = parse_html(PAGE);
+    let mut s = Scripting::new();
+    s.set_location("https://example.com/a/b?x=1");
+    s.run(&mut doc, "console.log(String(location) + '|' + new URL('/c', location).href)").unwrap();
+    assert_eq!(s.console(), ["https://example.com/a/b?x=1|https://example.com/c"]);
+}

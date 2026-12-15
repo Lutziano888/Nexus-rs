@@ -170,8 +170,23 @@ impl Layouter<'_> {
                 None => {
                     // Measure the height at the width the item will get.
                     let cross_w = (w - item.margins(row, false).0 - item.margins(row, false).1).max(0.0);
+                    // As it is laid out later: a stretched item gets the full width (percentages inside resolve
+                    // against it), any other one its fit-content width.
+                    let align = match ir.align_self {
+                        AlignSelf::Auto => r.align_items,
+                        AlignSelf::Stretch => AlignItems::Stretch,
+                        AlignSelf::FlexStart => AlignItems::FlexStart,
+                        AlignSelf::FlexEnd => AlignItems::FlexEnd,
+                        AlignSelf::Center => AlignItems::Center,
+                    };
+                    if align == AlignItems::Stretch && size(ir.width, Some(w)).is_none() {
+                        self.forced_width = Some(cross_w);
+                        self.layout_box(c, cross_w, None, Fit::Block);
+                    } else {
+                        self.forced_width = None;
+                        self.layout_box(c, cross_w, None, Fit::Shrink(cross_w));
+                    }
                     self.forced_width = None;
-                    self.layout_box(c, cross_w, None, Fit::Shrink(cross_w));
                     border_box_height(&self.tree.get(c).geo)
                 }
             };

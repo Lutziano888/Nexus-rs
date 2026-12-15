@@ -680,6 +680,11 @@ impl Page {
         self.images.requests(&self.doc, self.boxes.as_ref(), scroll_y, self.viewport.1)
     }
 
+    /// The `<img>` nodes (and other users) that show the image `key`; scripts get their `load` event.
+    pub fn image_nodes(&self, key: &str) -> Vec<NodeId> {
+        self.images.nodes_for(key)
+    }
+
     /// Records the header result of `key`; what the page must do so it shows. An `<img>` whose size does not
     /// depend on the image gets it in its box at once (a repaint is enough).
     pub fn image_probed(&mut self, key: &str, probe: Probe) -> Update {

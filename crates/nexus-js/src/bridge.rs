@@ -985,6 +985,11 @@ impl Scripting {
         if let Some(doc) = doc {
             let _ = doc.set(js_string!("location"), loc, false, &mut self.cx);
         }
+        let _ = self.cx.eval(boa_engine::Source::from_bytes(
+            "Object.defineProperty(location,'toString',{value:function(){return this.href},configurable:true,writable:true});\
+             ['assign','replace'].forEach(function(k){if(!location[k])Object.defineProperty(location,k,{value:function(u){if(globalThis.__setLocation)globalThis.__setLocation(String(u))},configurable:true,writable:true})});\
+             if(!location.reload)Object.defineProperty(location,'reload',{value:function(){},configurable:true,writable:true});",
+        ));
     }
 
     /// Hands the realm the selection of the focused text control: `selectionStart` and `selectionEnd` read it.
