@@ -217,11 +217,30 @@ fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Clien
         let t0 = Instant::now();
         let requests = js.take_requests();
         let idle = requests.is_empty();
+        // Requests of one round go out in parallel (a page like YouTube asks for ~100 icons at once).
+        let mut jobs = Vec::new();
         for r in requests {
             let Ok(url) = Url::parse(&r.url) else { continue };
             let body = r.body_bytes();
-            let req = ScriptRequest { method: r.method, url, headers: r.headers, body };
-            let answer = client.send(&req);
+            jobs.push((r.id, ScriptRequest { method: r.method, url, headers: r.headers, body }));
+        }
+        let mut answers: Vec<Option<Result<_, _>>> = (0..jobs.len()).map(|_| None).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<Result<_, _>>>> = (0..jobs.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        std::thread::scope(|sc| {
+            for _ in 0..jobs.len().min(12) {
+                sc.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let Some((_, req)) = jobs.get(i) else { break };
+                    *slots[i].lock().unwrap() = Some(client.send(req));
+                });
+            }
+        });
+        for (slot, a) in slots.into_iter().zip(answers.iter_mut()) {
+            *a = slot.into_inner().unwrap();
+        }
+        for ((id, req), answer) in jobs.into_iter().zip(answers) {
+            let answer = answer.expect("answered");
             if report {
                 match &answer {
                     Ok(a) => {
@@ -237,7 +256,7 @@ fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Clien
             let reply = answer
                 .map(|a| NetReply { status: a.status, url: a.url.to_string(), headers: a.headers, body: a.body })
                 .map_err(|_| ());
-            js.net_done(&mut page.doc, r.id, reply);
+            js.net_done(&mut page.doc, id, reply);
         }
         t_net += t0.elapsed().as_secs_f64();
         let t0 = Instant::now();
