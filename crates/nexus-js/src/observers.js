@@ -166,6 +166,48 @@
     return function () { if (old !== null) note(rec('attributes', p, { attributeName: name, oldValue: old })); };
   });
 
+  // Everything else that rearranges children is noted by comparing the children of the parent before and after.
+  function diffNote(parent, before) {
+    if (!parent) return;
+    var after = kids(parent);
+    var addedN = after.filter(function (n) { return before.indexOf(n) < 0; });
+    var removedN = before.filter(function (n) { return after.indexOf(n) < 0; });
+    if (addedN.length || removedN.length) note(rec('childList', parent, { addedNodes: addedN, removedNodes: removedN }));
+  }
+  ['replaceChildren', 'replaceChild', 'append', 'prepend', 'insertAdjacentElement', 'insertAdjacentHTML', 'insertAdjacentText'].forEach(function (name) {
+    var orig = P[name];
+    if (typeof orig !== 'function') return;
+    Object.defineProperty(P, name, { configurable: true, writable: true, enumerable: false, value: function () {
+      if (!mos.length) return orig.apply(this, arguments);
+      var parent = /^insertAdjacent/.test(name) && /^(before|after)/i.test(String(arguments[0])) ? this.parentNode : this;
+      var before = parent ? kids(parent) : [];
+      var res = orig.apply(this, arguments);
+      diffNote(parent, before);
+      return res;
+    } });
+  });
+  ['before', 'after', 'replaceWith'].forEach(function (name) {
+    var orig = P[name];
+    if (typeof orig !== 'function') return;
+    Object.defineProperty(P, name, { configurable: true, writable: true, enumerable: false, value: function () {
+      if (!mos.length) return orig.apply(this, arguments);
+      var parent = this.parentNode, before = parent ? kids(parent) : [];
+      var res = orig.apply(this, arguments);
+      diffNote(parent, before);
+      return res;
+    } });
+  });
+  (function () {
+    var d = Object.getOwnPropertyDescriptor(P, 'innerHTML');
+    if (!d || !d.set) return;
+    Object.defineProperty(P, 'innerHTML', { configurable: true, enumerable: d.enumerable, get: d.get, set: function (v) {
+      if (!mos.length || this.nodeType !== 1) return d.set.call(this, v);
+      var before = kids(this);
+      d.set.call(this, v);
+      diffNote(this, before);
+    } });
+  })();
+
   // Setters: `textContent`/`data`/`nodeValue` on text and comment nodes are characterData mutations (Polymer-style
   // code uses a detached text node as a microtask trigger); `textContent` on an element replaces its children.
   ['textContent', 'data', 'nodeValue'].forEach(function (name) {
@@ -259,10 +301,27 @@
     var d = defs[el.localName];
     if (!d || el.__up) return;
     el.__up = true;
+    // Properties assigned before the upgrade ("upgrade properties"): an own data property would hide the accessor of
+    // the class, so they are taken off and set again through it once the element has its prototype.
+    var early = [];
+    Object.getOwnPropertyNames(el).forEach(function (k) {
+      if (k.charAt(0) === '_' && k.charAt(1) === '_') return;
+      var pd = Object.getOwnPropertyDescriptor(el, k);
+      if (pd && 'value' in pd && pd.configurable) early.push([k, pd.value]);
+    });
     Object.setPrototypeOf(el, d.prototype);
+    var pending = early.filter(function (e) {
+      for (var o = d.prototype; o && o !== P; o = Object.getPrototypeOf(o)) {
+        var pd = Object.getOwnPropertyDescriptor(o, e[0]);
+        if (pd) return !!(pd.get || pd.set);
+      }
+      return false;
+    });
+    pending.forEach(function (e) { delete el[e[0]]; });
     upgrading = el;
     try { new d(); } catch (x) { console.log('custom element constructor', String(x)); }
     upgrading = null;
+    pending.forEach(function (e) { try { el[e[0]] = e[1]; } catch (x) {} });
     (d.observedAttributes || []).forEach(function (a) {
       var v = el.getAttribute(a);
       if (v !== null) callback(el, 'attributeChangedCallback', [a, null, v]);

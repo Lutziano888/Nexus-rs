@@ -83,3 +83,10 @@
 - Timer-Zeitbudget im Fenster (12 ms pro Frame), `NEXUS_JS_PROFILE=1` zeigt Timer-Hotspots.
 - `base.js` des YouTube-Players (`/s/player/*/base.js`, 3,4 MB, ~2 s) wird nicht mehr geladen (Wiedergabe ist kein Ziel); mit `NEXUS_PLAYER=1` wieder aktiv. Watch-Seite rendert ohne ihn fehlerfrei.
 - Offen: restliche Zeit steckt in YouTubes eigenem Seitenaufbau (rAF-Callbacks) im Boa-Interpreter; Thumbnails/Logo im Fenster fehlen; Cookie-Dialog-Schleier.
+
+## Nachtrag 6: Aussehen (Nachtsitzung)
+- `mask`/`-webkit-mask` Kurzschreibweise; per Skript eingefügte/geänderte `<style>` werden beim Restyle neu gelesen (`Page::refresh_stylesheets`) — damit wirkt YouTubes `img.ytCoreImageHost{visibility:visible!important}` und die Thumbnails erscheinen.
+- Flex: `justify-content:center|flex-end` zentriert auch überlaufende Items (Icon-Buttons); Prozenthöhe eines Row-Items bezieht sich auf die definite Höhe des Containers (YouTube-Logo).
+- MutationObserver meldet jetzt auch `innerHTML`-Setter, `replaceChildren`, `append/prepend/before/after/replaceWith`, `insertAdjacent*`: YouTubes Beschreibungs-Snippet (`ytd-text-inline-expander`) füllt sich damit.
+- Custom-Element-Upgrade setzt vor dem Upgrade gesetzte Eigenschaften über die Accessoren der Klasse neu.
+- Offen: EU-Cookie-Dialog-Schleier im Fenster (nur mit deutschem Konto-losem Zustand reproduzierbar), Chips/Mikrofon/„Erstellen" (Mikrofon ist `hidden`, evtl. fehlt `webkitSpeechRecognition`), Performance im Boa-Interpreter.
