@@ -624,6 +624,19 @@ fn bg_layer_pairs_cyclically() {
 }
 
 #[test]
+fn mask_shorthand_and_webkit_alias() {
+    let (d, m) = style(
+        "<p id=a><p id=b>",
+        "#a{-webkit-mask:url(i.svg) no-repeat center / cover} #b{mask:url(j.svg) no-repeat}",
+    );
+    let a = &s(&d, &m, "a").reset;
+    assert_eq!(&*a.mask_image, &[Some("i.svg".into())]);
+    assert_eq!(&*a.mask_repeat, &[[false, false]]);
+    assert!(a.background_image.is_empty());
+    assert_eq!(&*s(&d, &m, "b").reset.mask_image, &[Some("j.svg".into())]);
+}
+
+#[test]
 fn mask_image_and_webkit_alias() {
     let (d, m) = style(
         "<p id=a><p id=b>",

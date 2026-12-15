@@ -815,6 +815,7 @@ pub enum ShorthandId {
     BorderLeft,
     BorderRadius,
     Background,
+    Mask,
     Font,
     FontVariant,
     ListStyle,
@@ -847,6 +848,7 @@ impl ShorthandId {
         ShorthandId::BorderLeft,
         ShorthandId::BorderRadius,
         ShorthandId::Background,
+        ShorthandId::Mask,
         ShorthandId::Font,
         ShorthandId::FontVariant,
         ShorthandId::ListStyle,
@@ -879,6 +881,7 @@ impl ShorthandId {
             ShorthandId::BorderLeft => "border-left",
             ShorthandId::BorderRadius => "border-radius",
             ShorthandId::Background => "background",
+            ShorthandId::Mask => "mask",
             ShorthandId::Font => "font",
             ShorthandId::FontVariant => "font-variant",
             ShorthandId::ListStyle => "list-style",
@@ -898,6 +901,7 @@ impl ShorthandId {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
+        let name = if name.eq_ignore_ascii_case("-webkit-mask") { "mask" } else { name };
         Self::ALL.iter().copied().find(|s| s.name().eq_ignore_ascii_case(name))
     }
 
@@ -940,6 +944,7 @@ impl ShorthandId {
                 L::BackgroundSize,
                 L::BackgroundRepeat,
             ],
+            ShorthandId::Mask => &[L::MaskImage, L::MaskPosition, L::MaskSize, L::MaskRepeat],
             ShorthandId::Font => &[L::FontStyle, L::FontWeight, L::FontSize, L::LineHeight, L::FontFamily],
             ShorthandId::FontVariant => &[L::FontVariantCaps, L::FontVariantLigatures, L::FontVariantNumeric],
             ShorthandId::ListStyle => &[L::ListStyleType, L::ListStylePosition],
@@ -2716,6 +2721,14 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             out.push(P::BackgroundPosition(b.positions));
             out.push(P::BackgroundSize(b.sizes));
             out.push(P::BackgroundRepeat(b.repeats));
+            Ok(())
+        }
+        ShorthandId::Mask => {
+            let b = parse_background(input)?;
+            out.push(P::MaskImage(b.images.into()));
+            out.push(P::MaskPosition(b.positions));
+            out.push(P::MaskSize(b.sizes));
+            out.push(P::MaskRepeat(b.repeats));
             Ok(())
         }
         ShorthandId::Font => parse_font_shorthand(input, out),
