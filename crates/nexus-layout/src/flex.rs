@@ -243,7 +243,8 @@ impl Layouter<'_> {
             let (cm0, cm1) = it.margins(row, false);
             if row {
                 self.forced_width = Some(it.main);
-                self.layout_box(it.id, clamp_len(it.main + cm0 * 0.0), None, Fit::Block);
+                // A percentage height of the item refers to the container's content height when that is definite.
+                self.layout_box(it.id, clamp_len(it.main + cm0 * 0.0), ch, Fit::Block);
                 self.forced_width = None;
                 let g = &self.tree.get(it.id).geo;
                 it.cross = clamp_len(border_box_height(g) + cm0 + cm1);

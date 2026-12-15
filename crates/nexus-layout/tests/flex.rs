@@ -194,3 +194,11 @@ fn an_overflowing_item_is_centered_by_justify_content_center() {
                  <div id=a style=\"width:24px;height:10px;flex-shrink:0\"></div></div>");
     assert_eq!(rect(&l, "a").0, 8.0);
 }
+
+#[test]
+fn a_percent_height_item_of_a_row_container_with_definite_height_fills_it() {
+    let l = lay("<div id=c style=\"display:flex;width:100px;height:20px\">\
+                 <div id=a style=\"display:flex;width:100%;height:100%\"><div id=b style=\"width:100%;height:100%\"></div></div></div>");
+    assert_eq!(rect(&l, "a").3, 20.0);
+    assert_eq!(rect(&l, "b").3, 20.0);
+}
