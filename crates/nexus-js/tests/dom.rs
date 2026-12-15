@@ -454,3 +454,15 @@ fn document_title_can_be_set() {
     s.run(&mut doc, "'use strict'; document.title = 'b'; console.log(document.title, document.querySelector('title').textContent);").unwrap();
     assert_eq!(s.console(), ["b b"]);
 }
+
+#[test]
+fn hidden_ignores_the_closure_sanitizer_placeholder() {
+    let mut doc = nexus_dom::parse_html("<body><div id=a hidden></div></body>");
+    let mut s = nexus_js::Scripting::new();
+    s.run(
+        &mut doc,
+        "var a = document.getElementById('a'); var r = [a.hidden]; a.hidden = 'zClosurez'; r.push(a.hidden); a.hidden = true; r.push(a.hidden); console.log(r.join());",
+    )
+    .unwrap();
+    assert_eq!(s.console(), ["true,false,true"]);
+}

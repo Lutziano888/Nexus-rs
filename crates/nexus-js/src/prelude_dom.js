@@ -73,7 +73,7 @@
   Object.defineProperty(P, 'hidden', {
     configurable: true, enumerable: true,
     get: function () { return this.hasAttribute('hidden'); },
-    set: function (v) { if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden'); }
+    set: function (v) { if (v === 'zClosurez') v = false; /* Closure's sanitizer placeholder: YouTube's renderer assigns it to `hidden` and would hide its search results; root cause not found (see HANDOFF) */ if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden'); }
   });
   ['src', 'type', 'name', 'placeholder', 'title', 'alt', 'lang', 'rel', 'target', 'action', 'method'].forEach(function (n) {
     Object.defineProperty(P, n, {
