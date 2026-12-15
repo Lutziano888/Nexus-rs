@@ -291,6 +291,9 @@ fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Clien
     }
     if report {
         eprintln!("settle: rounds={rounds} layout={t_layout:.1}s styles={t_styles:.1}s net={t_net:.1}s timers={t_timers:.1}s");
+        for (ms, n, what) in nexus_js::timer_profile(12) {
+            eprintln!("profile: {ms:8.0} ms {n:6} calls  {what}");
+        }
     }
     if dirty {
         page.restyle_quiet();

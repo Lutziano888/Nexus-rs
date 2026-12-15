@@ -452,15 +452,25 @@ impl Scripting {
 
     /// Runs the timers that are due at `now`, at most 100 of them; returns how many ran.
     pub fn run_due_timers(&mut self, doc: &mut Document, now: Instant) -> usize {
+        self.run_due_timers_within(doc, now, None)
+    }
+
+    /// [`Scripting::run_due_timers`], stopping once `budget` is used up (a callback is never cut short): the timers
+    /// still due stay due, so a window can handle input and paint between two batches.
+    pub fn run_due_timers_within(&mut self, doc: &mut Document, now: Instant, budget: Option<std::time::Duration>) -> usize {
         let prev = crate::bridge::lend(doc);
         let mut ran = 0;
+        let began = Instant::now();
         while ran < MAX_FIRED {
+            if ran > 0 && budget.is_some_and(|b| began.elapsed() >= b) {
+                break;
+            }
             let next = {
                 let mut s = st(&self.cx).borrow_mut();
                 let idx = s.events.timers.iter().enumerate().filter(|(_, t)| t.due <= now).min_by_key(|(_, t)| (t.due, t.id)).map(|(i, _)| i);
                 idx.map(|i| {
                     let t = &mut s.events.timers[i];
-                    let fired = (t.f.clone(), t.args.clone(), t.raf);
+                    let fired = (t.f.clone(), t.args.clone(), t.raf, t.interval.is_some());
                     match t.interval {
                         Some(d) => t.due = now.max(t.due) + d,
                         None => {
@@ -470,11 +480,24 @@ impl Scripting {
                     fired
                 })
             };
-            let Some((f, mut args, raf)) = next else { break };
+            let Some((f, mut args, raf, interval)) = next else { break };
             if raf {
                 args = vec![(st(&self.cx).borrow().events.start.elapsed().as_secs_f64() * 1000.0).into()];
             }
+            let t0 = profiling().then(Instant::now);
             let _ = crate::bridge::guarded(|| call(&mut self.cx, &f, &JsValue::undefined(), &args));
+            if let Some(t0) = t0 {
+                let took = t0.elapsed().as_secs_f64() * 1000.0;
+                let name = JsValue::from(f.clone()).to_string(&mut self.cx).map(|t| t.to_std_string_escaped()).unwrap_or_default();
+                let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+                let kind = if raf { "raf " } else if interval { "interval " } else { "timeout " };
+                PROFILE.with(|p| {
+                    let mut p = p.borrow_mut();
+                    let e = p.entry(format!("{kind}{name}")).or_insert((0, 0.0));
+                    e.0 += 1;
+                    e.1 += took;
+                });
+            }
             ran += 1;
         }
         let _ = crate::bridge::guarded(|| self.cx.run_jobs());
@@ -495,4 +518,22 @@ impl Scripting {
         st(&self.cx).borrow_mut().events.ready = "complete";
         self.dispatch(doc, None, "load", false, "Event", &[]);
     }
+}
+
+thread_local! {
+    /// `NEXUS_JS_PROFILE`: per timer callback source, the number of calls and the milliseconds they took.
+    static PROFILE: std::cell::RefCell<std::collections::HashMap<String, (u32, f64)>> = Default::default();
+}
+
+fn profiling() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("NEXUS_JS_PROFILE").is_some())
+}
+
+/// The slowest timer callbacks so far (`NEXUS_JS_PROFILE=1`): (milliseconds, calls, kind and source).
+pub fn timer_profile(top: usize) -> Vec<(f64, u32, String)> {
+    let mut v: Vec<_> = PROFILE.with(|p| p.borrow().iter().map(|(k, (n, ms))| (*ms, *n, k.clone())).collect());
+    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    v.truncate(top);
+    v
 }

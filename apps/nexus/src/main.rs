@@ -1092,7 +1092,8 @@ impl App {
         let now = Instant::now();
         if let Some(s) = &mut self.shown {
             if let Some(js) = &mut s.js {
-                js.run_due_timers(&mut s.page.doc, now);
+                // Long batches freeze the window: a page like YouTube has callbacks of 100 ms and more.
+                js.run_due_timers_within(&mut s.page.doc, now, Some(Duration::from_millis(12)));
             }
         }
         self.after_script();

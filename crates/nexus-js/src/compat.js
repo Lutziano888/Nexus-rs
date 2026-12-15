@@ -135,8 +135,28 @@
   });
   def(P, 'blur', function () { if (active === this) { active = null; this.dispatchEvent(new Event('blur')); this.dispatchEvent(new Event('focusout', { bubbles: true })); } });
   ['scrollIntoView', 'scrollTo', 'scrollBy', 'requestFullscreen', 'setPointerCapture', 'releasePointerCapture'].forEach(function (n) { def(P, n, noop); });
-  def(P, 'animate', function () {
-    var a = { finished: Promise.resolve(), ready: Promise.resolve(), playState: 'finished', currentTime: 0, cancel: noop, finish: noop, play: noop, pause: noop, reverse: noop, addEventListener: noop, removeEventListener: noop, onfinish: null };
+  // Animations finish at once: the last keyframe is applied for `fill: forwards | both`, `onfinish` and `finished` fire
+  // right after. All members web-animations-next probes are present, so that polyfill (a per-frame loop that took
+  // ~0.5 s a frame here) does not install itself.
+  def(P, 'animate', function (frames, opts) {
+    var el = this, o = typeof opts === 'number' ? { duration: opts } : (opts || {});
+    var last = null;
+    if (Array.isArray(frames)) last = frames[frames.length - 1];
+    else if (frames && typeof frames === 'object') { last = {}; Object.keys(frames).forEach(function (k) { var v = frames[k]; last[k] = Array.isArray(v) ? v[v.length - 1] : v; }); }
+    if (last && (o.fill === 'forwards' || o.fill === 'both')) {
+      Object.keys(last).forEach(function (k) {
+        if (k === 'offset' || k === 'easing' || k === 'composite') return;
+        try { el.style.setProperty(k.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }), String(last[k])); } catch (e) {}
+      });
+    }
+    var listeners = [];
+    var a = { id: '', effect: { target: el, getTiming: function () { return o; }, getComputedTiming: function () { return o; } }, timeline: document.timeline || null,
+      playState: 'finished', pending: false, currentTime: Number(o.duration) || 0, startTime: 0, playbackRate: 1, replaceState: 'active',
+      cancel: noop, finish: noop, play: noop, pause: noop, reverse: noop, persist: noop, commitStyles: noop, updatePlaybackRate: noop,
+      addEventListener: function (t, f) { if (t === 'finish') listeners.push(f); }, removeEventListener: noop, dispatchEvent: function () { return true; },
+      onfinish: null, oncancel: null, onremove: null };
+    a.finished = Promise.resolve(a); a.ready = Promise.resolve(a);
+    setTimeout(function () { var e = { type: 'finish', target: a, currentTime: a.currentTime }; if (typeof a.onfinish === 'function') a.onfinish(e); listeners.forEach(function (f) { f.call(a, e); }); }, 0);
     return a;
   });
   def(P, 'getAnimations', function () { return []; });
