@@ -470,7 +470,27 @@ fn run(start: Instant) -> Result<(), String> {
     let t = page.timings;
 
     let source = source.unwrap_or_else(|| file_images(Path::new(&args.path)));
-    let images = load_images(&mut page, &mut fonts, source, args.scroll, view.height, args.scale);
+    let mut images = load_images(&mut page, &mut fonts, source.clone(), args.scroll, view.height, args.scale);
+    // Pages reveal an image from its `load` event (YouTube keeps `visibility:hidden` until then): tell the scripts
+    // about the images that arrived, let them react, and load what that brought.
+    if let Some(js) = &mut realm
+        && args.settle > 0.0
+    {
+        let imgs: Vec<_> = page
+            .doc
+            .descendants(page.doc.root())
+            .filter(|&n| page.doc.local_name(n) == Some("img") && page.doc.attr(n, "src").is_some_and(|s| !s.is_empty()))
+            .collect();
+        if !imgs.is_empty() {
+            for n in imgs {
+                js.dispatch(&mut page.doc, Some(n), "load", false, "Event", &[]);
+            }
+            settle(&mut page, js, &mut fonts, &client, Duration::from_secs_f32(args.settle.min(5.0)));
+            page.layout(&mut fonts);
+            page.paint(&fonts);
+            images = load_images(&mut page, &mut fonts, source, args.scroll, view.height, args.scale);
+        }
+    }
     if let Some(png) = &args.png {
         // The frame with the images (and the layout they gave).
         if let Some(list) = &page.display {
