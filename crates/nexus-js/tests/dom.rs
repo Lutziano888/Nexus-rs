@@ -519,3 +519,18 @@ fn src_and_link_href_reflect_the_resolved_url() {
     assert_eq!(out[0], "https://a.test/s/a.js https://a.test/dir/x.png https://a.test/c.css \"\"", "{out:?}");
     assert_eq!(out[1], "https://a.test");
 }
+
+#[test]
+fn slots_report_the_hosts_light_children() {
+    let mut doc = parse_html("<body><x-a id=h><b slot=n>named</b><i>plain</i></x-a></body>");
+    let mut s = Scripting::new();
+    s.run(
+        &mut doc,
+        "var h = document.getElementById('h'), r = h.attachShadow({ mode: 'open' });
+         r.innerHTML = '<slot id=d></slot><slot id=n name=n></slot><slot id=f name=z><u>fb</u></slot>';
+         var d = r.querySelector('#d'), n = r.querySelector('#n'), f = r.querySelector('#f');
+         console.log(d.assignedNodes().map(function (x) { return x.localName; }).join(), n.assignedElements().map(function (x) { return x.localName; }).join(), f.assignedNodes().length, f.assignedNodes({ flatten: true })[0].localName);",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(s.take_console()[0], "i b 0 u");
+}

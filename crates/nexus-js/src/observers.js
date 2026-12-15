@@ -253,7 +253,7 @@
   function isCustomName(n) { return n.indexOf('-') > 0; }
   function callback(el, name, args) {
     var f = el[name];
-    if (typeof f === 'function') { try { f.apply(el, args); } catch (x) { console.log('custom element', name, String(x)); } }
+    if (typeof f === 'function') { try { f.apply(el, args); } catch (x) { console.log('custom element', name, '<' + el.localName + '>', String(x), x && x.stack ? String(x.stack).split('\n').slice(0, 4).join(' | ') : ''); } }
   }
   function upgrade(el) {
     var d = defs[el.localName];

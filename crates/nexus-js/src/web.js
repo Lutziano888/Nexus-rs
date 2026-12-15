@@ -294,6 +294,8 @@
   [['HTMLDialogElement', 'dialog'], ['HTMLSlotElement', 'slot'], ['HTMLMediaElement2', 'video']].forEach(function (p) {
     if (g[p[0]]) return; var C = function () { throw new TypeError('Illegal constructor'); };
     Object.defineProperty(C, Symbol.hasInstance, { value: function (o) { return is(o, p[1]); } }); g[p[0]] = C;
+    // ShadyDOM patches the slot methods (__shady_assignedNodes, ...) onto HTMLSlotElement.prototype when that exists; our elements all share P, so it must be P.
+    if (p[1] === 'slot') C.prototype = P;
   });
   def(P, 'showModal', function () { if (is(this, 'dialog')) this.setAttribute('open', ''); });
   def(P, 'show', function () { if (is(this, 'dialog')) this.setAttribute('open', ''); });

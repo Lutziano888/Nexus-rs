@@ -174,6 +174,25 @@
     Object.defineProperty(host, '__shadow', { value: root, configurable: true });
     return root;
   });
+  // <slot>.assignedNodes(): the shadow root above is a plain child of its host, so a slot's assigned nodes are the host's other
+  // children (matching the slot's name); without any, the slot's own fallback content.
+  function assigned(slot, opts) {
+    if (slot.localName !== 'slot') return [];
+    var root = slot.parentNode;
+    while (root && !root.host) root = root.parentNode;
+    var name = slot.getAttribute('name') || '', out = [];
+    if (root && root.host) {
+      Array.prototype.forEach.call(root.host.childNodes, function (n) {
+        if (n === root) return;
+        if (n.nodeType === 1) { if ((n.getAttribute('slot') || '') === name) out.push(n); }
+        else if (n.nodeType === 3 && name === '' && n.textContent.trim() !== '') out.push(n);
+      });
+    }
+    if (!out.length && opts && opts.flatten) out = Array.prototype.slice.call(slot.childNodes);
+    return out;
+  }
+  def(P, 'assignedNodes', function (opts) { return assigned(this, opts); });
+  def(P, 'assignedElements', function (opts) { return assigned(this, opts).filter(function (n) { return n.nodeType === 1; }); });
   getter(P, 'shadowRoot', function () { return (this.__shadow && this.__shadow.mode === 'open') ? this.__shadow : null; });
   getter(P, 'localName', function () { return this.tagName ? this.tagName.toLowerCase() : undefined; });
   getter(P, 'namespaceURI', function () { return this.nodeType === 1 ? 'http://www.w3.org/1999/xhtml' : null; });
