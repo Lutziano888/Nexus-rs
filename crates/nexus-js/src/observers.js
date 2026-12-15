@@ -191,6 +191,11 @@
       if (out.length) later(function () { cb.call(self, out, self); });
     };
   };
+  // Feature-detected by polyfills (which would otherwise replace our observer with a scroll-based one).
+  g.IntersectionObserverEntry = g.IntersectionObserverEntry || function IntersectionObserverEntry() {};
+  ['time', 'target', 'rootBounds', 'boundingClientRect', 'intersectionRect', 'isIntersecting', 'intersectionRatio'].forEach(function (k) {
+    if (!(k in g.IntersectionObserverEntry.prototype)) g.IntersectionObserverEntry.prototype[k] = undefined;
+  });
   g.IntersectionObserver = function (cb, opt) {
     opt = opt || {};
     var items = [], self = this, th = opt.threshold === undefined ? [0] : [].concat(opt.threshold);
@@ -215,12 +220,13 @@
         var inter = ratio > 0 || (area === 0 && ratio === 1);
         var step = 0;
         th.forEach(function (t, k) { if (ratio >= t && (t > 0 || inter)) step = k + 1; });
+        if (inter && area === 0) { ix = Math.max(ix, 1); iy = Math.max(iy, 1); }
         var key = (inter ? 1 : 0) + ':' + step;
         if (key === i.state) return;
         i.state = key;
-        out.push({ target: i.el, isIntersecting: inter, intersectionRatio: ratio, boundingClientRect: b, time: g.performance ? performance.now() : 0,
+        out.push(Object.assign(Object.create(g.IntersectionObserverEntry.prototype), { target: i.el, isIntersecting: inter, intersectionRatio: ratio, boundingClientRect: b, time: g.performance ? performance.now() : 0,
           intersectionRect: { x: 0, y: 0, width: ix, height: iy, top: 0, left: 0, right: ix, bottom: iy },
-          rootBounds: { x: 0, y: 0, width: vw, height: vh, top: 0, left: 0, right: vw, bottom: vh } });
+          rootBounds: { x: 0, y: 0, width: vw, height: vh, top: 0, left: 0, right: vw, bottom: vh } }));
       });
       if (out.length) later(function () { cb.call(self, out, self); });
     };

@@ -426,6 +426,11 @@ fn run(start: Instant) -> Result<(), String> {
     {
         settle(&mut page, js, &mut fonts, &client, Duration::from_secs_f32(args.settle));
     }
+    // Diagnostics: the document as the scripts left it.
+    if let Some(f) = std::env::var_os("NEXUS_DUMP_DOM") {
+        let root = page.doc.root();
+        let _ = std::fs::write(f, page.doc.outer_html(root));
+    }
     page.layout(&mut fonts);
     page.paint(&fonts);
 
