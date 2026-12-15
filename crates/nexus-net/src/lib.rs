@@ -183,6 +183,8 @@ pub struct Client {
     agent: ureq::Agent,
     limits: Limits,
     jar: std::sync::Arc<std::sync::Mutex<cookie_store::CookieStore>>,
+    /// Directory of the on-disk cache for scripts and stylesheets (see [`Client::set_cache_dir`]).
+    cache: std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
 }
 
 impl Default for Client {
@@ -223,7 +225,7 @@ impl Client {
             .user_agent(USER_AGENT)
             .tls_config(tls_config())
             .build();
-        Client { agent: ureq::Agent::new_with_config(config), limits, jar: Default::default() }
+        Client { agent: ureq::Agent::new_with_config(config), limits, jar: Default::default(), cache: std::sync::Arc::new(std::sync::Mutex::new(std::env::var_os("NEXUS_CACHE_DIR").map(Into::into))) }
     }
 
     /// The `name=value; ...` string a script on `url` may read (no `HttpOnly` cookies).
@@ -317,6 +319,48 @@ impl Client {
         Err(NetError::from_ureq(ureq::Error::TooManyRedirects))
     }
 
+    /// Keeps scripts and stylesheets that the server allows to cache (`Cache-Control: max-age` of an hour or more)
+    /// in `dir`, and serves them from there until they expire. Without a directory nothing is cached.
+    pub fn set_cache_dir(&self, dir: std::path::PathBuf) {
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    fn cache_file(&self, url: &Url) -> Option<std::path::PathBuf> {
+        let dir = self.cache.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        // FNV-1a: stable across runs and Rust versions.
+        let h = url.as_str().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+        Some(dir.join(format!("{h:016x}.bin")))
+    }
+
+    /// A fresh cache entry: `expiry\nfinal url\ncontent type\n` then the body.
+    fn cache_read(&self, url: &Url) -> Option<Response> {
+        let data = std::fs::read(self.cache_file(url)?).ok()?;
+        let mut parts = data.splitn(4, |&b| b == b'\n');
+        let expiry: u64 = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        if expiry <= now {
+            return None;
+        }
+        let final_url = Url::parse(std::str::from_utf8(parts.next()?).ok()?).ok()?;
+        let ct = std::str::from_utf8(parts.next()?).ok()?;
+        let body = parts.next()?.to_vec();
+        Some(Response { url: final_url, status: 200, content_type: (!ct.is_empty()).then(|| ct.to_owned()), body, truncated: false })
+    }
+
+    fn cache_write(&self, url: &Url, res: &Response, max_age: u64) {
+        let Some(path) = self.cache_file(url) else { return };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut data = format!("{}\n{}\n{}\n", now + max_age, res.url, res.content_type.as_deref().unwrap_or("")).into_bytes();
+        data.extend_from_slice(&res.body);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, data).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
     /// Fetches `url` (without its fragment) with GET, following redirects.
     pub fn fetch(&self, url: &Url, kind: Kind) -> Result<Response, NetError> {
         if !matches!(url.scheme(), "http" | "https") {
@@ -324,10 +368,21 @@ impl Client {
         }
         let mut target = url.clone();
         target.set_fragment(None);
+        let cacheable = matches!(kind, Kind::Script | Kind::Stylesheet);
+        if cacheable && let Some(hit) = self.cache_read(&target) {
+            return Ok(hit);
+        }
         let headers = vec![("accept".to_owned(), kind.accept().to_owned()), ("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned())];
         let (mut res, final_url) = self.call("GET", &target, &headers, &[])?;
         let status = res.status().as_u16();
         let content_type = res.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let max_age = res
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .filter(|c| !c.contains("no-store") && !c.contains("no-cache") && !c.contains("private"))
+            .and_then(|c| c.split(',').find_map(|d| d.trim().strip_prefix("max-age=")?.parse::<u64>().ok()))
+            .unwrap_or(0);
         let (body, truncated) = match kind {
             Kind::Document => {
                 let limit = self.limits.html_bytes;
@@ -353,7 +408,11 @@ impl Client {
                 (body, false)
             }
         };
-        Ok(Response { url: final_url, status, content_type, body, truncated })
+        let response = Response { url: final_url, status, content_type, body, truncated };
+        if cacheable && status == 200 && max_age >= 3600 {
+            self.cache_write(&target, &response, max_age);
+        }
+        Ok(response)
     }
 
     /// Sends a script's request (`fetch`/`XMLHttpRequest`): any method, headers and body, redirects followed. The

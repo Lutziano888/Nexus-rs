@@ -39,3 +39,13 @@
 - Offen: Thumbnails (Bilder der Ergebnisse) fehlen; Startseite/Watch-Seite ungeprüft; `fetch` blockt Cross-Origin ohne `Access-Control-Allow-Origin` ("Failed to fetch", z. B. googlevideo); Videowiedergabe gibt es nicht; `--settle` max. 60 s (YouTube braucht ~20–40 s).
 - Diagnose-Idee: Skripttext per Env-Variable ersetzen (`old<TAB>new` je Zeile) in `Scripting::run` und `dom2.rs::run_script`, dann `console.log("PROBE …")` in minifizierte Funktionen. Namen wechseln zwischen Ladevorgängen, Muster je Lauf prüfen. `NEXUS_JS_CONSOLE=1` zeigt `settle:` (Zeit je Phase) und bei HTTP ≥ 400 Request-/Antwort-Body.
 - Nur bekannter Fehlschlag: `apps/nexus` Test `existing_relative_path_on_the_command_line_opens_the_file` (Linux-Pfad, unabhängig).
+
+## Nachtrag (2026-12-15): Thumbnails, parallele Requests, Disk-Cache
+
+- **Thumbnails laden**: Ursache war, dass `IntersectionObserverEntry` fehlte → YouTubes Polyfill (`intersection-observer.min.js`) ersetzte unseren IO durch eine scrollbasierte Variante, die nie feuerte. Jetzt gibt es `IntersectionObserverEntry` (observers.js), Einträge haben dessen Prototyp, Zero-Size-Ziele melden `intersectionRect` ≥ 1px.
+- `.ytCoreImageHost{visibility:hidden}` wird erst durch das `load`-Event des `<img>` aufgehoben. nexus-shot feuert nach `load_images` `load` auf alle `<img src>`, settled bis 5 s und lädt nochmal Bilder. **Offen:** das App-Fenster (`apps/nexus`) macht das noch nicht; außerdem überlappen Thumbnails den Text (Box-Höhe der Thumbnails ist beim Layout 0 – `:before{padding-top}`/aspect-ratio-Pfad prüfen).
+- **Parallele Requests**: `settle` in nexus-shot sendet die Requests einer Runde mit bis zu 12 Threads. Netto-Gewinn klein, weil die Requests meist in langen Ketten (1 pro Runde) kommen.
+- **Disk-Cache** (nexus-net): Scripts/Stylesheets mit `Cache-Control: max-age ≥ 3600` werden in `NEXUS_CACHE_DIR` (App: `<datadir>/cache`) abgelegt. Boa hat keinen Bytecode-Cache, die 4 s Compile-Zeit des 10-MB-Bundles bleiben.
+- **Watch-Seite** (`/watch?v=…`): Titel/Player-Rahmen/Skeleton rendern; `Dieses Video kann nicht abgespielt werden` (kein MediaSource/`<video>`). Offen: `unhandled rejection: TypeError: Invalid URL: /s/player/…/offline.js` (relative URL in `new URL`/`import`).
+- **Kanalseite** (`/@fireship`): Beschreibung und Videoreihe rendern; Header/Avatar/Banner fehlen noch.
+- **zClosurez**: bleibt Workaround (`hidden='zClosurez'` wird ignoriert). `zClosurez` ist Closures Platzhalter für abgelehnte Werte; Ursprung des Werts nicht gefunden.

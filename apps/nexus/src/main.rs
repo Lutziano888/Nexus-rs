@@ -1863,6 +1863,7 @@ fn browser_client() -> Client {
     let client = Client::new();
     if let Some(d) = data_dir() {
         client.load_cookies(&d.join("cookies.json"));
+        client.set_cache_dir(d.join("cache"));
     }
     let (g, s) = (client.clone(), client.clone());
     nexus_js::set_cookie_hooks(
