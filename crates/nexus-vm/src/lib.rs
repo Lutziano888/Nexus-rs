@@ -13,6 +13,11 @@ mod compile;
 mod value;
 mod vm;
 
-pub use compile::{FuncProto, Op};
+/// How much of `source` the compiler understands (see [`Coverage`]).
+pub fn coverage(source: &str) -> Result<Coverage, String> {
+    compile::coverage(&mut Vm::new(), source)
+}
+
+pub use compile::{Coverage, FuncProto, Op};
 pub use value::{ObjId, StrId, Value};
 pub use vm::Vm;

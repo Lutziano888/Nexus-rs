@@ -159,9 +159,19 @@ impl FnCtx {
 
 type R<T = ()> = Result<T, String>;
 
+/// What a coverage run found: how many functions compiled and why the others did not.
+#[derive(Debug, Default)]
+pub struct Coverage {
+    pub functions: usize,
+    pub failed: usize,
+    pub reasons: HashMap<String, usize>,
+}
+
 struct Compiler<'v> {
     vm: &'v mut Vm,
     fns: Vec<FnCtx>,
+    /// Coverage mode: a function that cannot be compiled is counted and replaced by `undefined`.
+    cov: Option<Coverage>,
 }
 
 fn unsupported<T>(what: &str) -> R<T> {
@@ -170,32 +180,57 @@ fn unsupported<T>(what: &str) -> R<T> {
 
 /// Compiles `source` (a classic script) and returns the index of its main function in the [`Vm`].
 pub fn compile(vm: &mut Vm, source: &str) -> Result<usize, String> {
+    compile_with(vm, source, false).map(|(f, _)| f)
+}
+
+/// Compiles `source` in coverage mode: the result says how much of it the compiler understands.
+pub fn coverage(vm: &mut Vm, source: &str) -> Result<Coverage, String> {
+    compile_with(vm, source, true).map(|(_, c)| c.unwrap_or_default())
+}
+
+fn compile_with(vm: &mut Vm, source: &str, cov: bool) -> Result<(usize, Option<Coverage>), String> {
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, SourceType::cjs()).parse();
     if ret.panicked || !ret.errors.is_empty() {
         let msg = ret.errors.first().map_or("parse failure".to_string(), |e| e.to_string());
         return Err(format!("SyntaxError: {msg}"));
     }
-    let mut c = Compiler { vm, fns: vec![FnCtx::new("main".into(), false)] };
+    let mut c = Compiler { vm, fns: vec![FnCtx::new("main".into(), false)], cov: cov.then(Coverage::default) };
     let result = c.fns[0].temp();
-    c.hoist_vars(&ret.program.body)?;
-    c.hoist_functions(&ret.program.body)?;
-    for stmt in ret.program.body.iter() {
-        match stmt {
-            // The value of the last expression statement is the value of the script.
-            Statement::ExpressionStatement(e) => {
-                c.expr(&e.expression)?;
-                c.emit(Op::Dup);
-                c.emit(Op::SetLocal(result));
-                c.emit(Op::Pop);
+    let mut body = || -> R {
+        c.hoist_vars(&ret.program.body)?;
+        c.hoist_functions(&ret.program.body)?;
+        for stmt in ret.program.body.iter() {
+            match stmt {
+                // The value of the last expression statement is the value of the script.
+                Statement::ExpressionStatement(e) => {
+                    c.expr(&e.expression)?;
+                    c.emit(Op::Dup);
+                    c.emit(Op::SetLocal(result));
+                    c.emit(Op::Pop);
+                }
+                other => c.stmt(other)?,
             }
-            other => c.stmt(other)?,
+        }
+        Ok(())
+    };
+    if let Err(e) = body() {
+        // In coverage mode a failure outside any function is counted too.
+        match &mut c.cov {
+            Some(cv) => {
+                cv.failed += 1;
+                *cv.reasons.entry(e).or_default() += 1;
+                c.fns.truncate(1);
+            }
+            None => return Err(e),
         }
     }
     c.emit(Op::GetLocal(result));
     c.emit(Op::Return);
     let f = c.fns.pop().expect("main");
-    Ok(c.finish(f))
+    let cov = c.cov.take();
+    let idx = c.finish(f);
+    Ok((idx, cov))
 }
 
 impl Compiler<'_> {
@@ -328,15 +363,31 @@ impl Compiler<'_> {
 
     // ---- functions ----
 
+    /// In coverage mode a function that failed to compile is counted and stands in as `undefined`.
+    fn recover(&mut self, e: String) -> R {
+        match &mut self.cov {
+            Some(cv) => {
+                cv.failed += 1;
+                *cv.reasons.entry(e).or_default() += 1;
+                self.emit(Op::Undef);
+                Ok(())
+            }
+            None => Err(e),
+        }
+    }
+
     fn function(&mut self, f: &Function) -> R {
+        if let Some(cv) = &mut self.cov {
+            cv.functions += 1;
+        }
         if f.generator || f.r#async {
-            return unsupported("generator or async function");
+            return self.recover("unsupported: generator or async function".into());
         }
         let name = f.id.as_ref().map_or(String::new(), |i| i.name.to_string());
         self.fns.push(FnCtx::new(name, false));
         if let Err(e) = self.function_body(&f.params, f.body.as_deref().map(|b| &b.statements[..]).unwrap_or(&[]), None) {
             self.fns.pop();
-            return Err(e);
+            return self.recover(e);
         }
         let ctx = self.fns.pop().expect("function");
         let idx = self.finish(ctx);
@@ -345,8 +396,11 @@ impl Compiler<'_> {
     }
 
     fn arrow(&mut self, a: &ArrowFunctionExpression) -> R {
+        if let Some(cv) = &mut self.cov {
+            cv.functions += 1;
+        }
         if a.r#async {
-            return unsupported("async arrow function");
+            return self.recover("unsupported: async arrow function".into());
         }
         self.fns.push(FnCtx::new(String::new(), true));
         let expr = if a.expression {
@@ -359,7 +413,7 @@ impl Compiler<'_> {
         };
         if let Err(e) = self.function_body(&a.params, &a.body.statements, expr) {
             self.fns.pop();
-            return Err(e);
+            return self.recover(e);
         }
         let ctx = self.fns.pop().expect("function");
         let idx = self.finish(ctx);
@@ -396,7 +450,27 @@ impl Compiler<'_> {
 
     // ---- statements ----
 
+    /// In coverage mode an unsupported statement is counted and skipped.
     fn stmt(&mut self, s: &Statement) -> R {
+        let depth = self.fns.len();
+        match self.stmt_inner(s) {
+            Err(e) if self.cov.is_some() => {
+                self.fns.truncate(depth);
+                self.note(e);
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    fn note(&mut self, e: String) {
+        if let Some(cv) = &mut self.cov {
+            cv.failed += 1;
+            *cv.reasons.entry(e).or_default() += 1;
+        }
+    }
+
+    fn stmt_inner(&mut self, s: &Statement) -> R {
         match s {
             Statement::ExpressionStatement(e) => {
                 self.expr(&e.expression)?;
@@ -488,9 +562,70 @@ impl Compiler<'_> {
                 let at = self.emit(Op::Jump(0));
                 self.cur().loops.last_mut().ok_or("SyntaxError: continue outside a loop")?.continues.push(at);
             }
-            other => return unsupported(&format!("statement {}", statement_name(other))),
+            other => {
+                if self.cov.is_some() {
+                    self.visit_unsupported_children(other);
+                }
+                return unsupported(&format!("statement {}", statement_name(other)));
+            }
         }
         Ok(())
+    }
+
+    /// Coverage mode only: the bodies of a statement this compiler does not know are still looked at.
+    fn visit_unsupported_children(&mut self, s: &Statement) {
+        self.cur().scopes.push(HashMap::new());
+        match s {
+            Statement::TryStatement(t) => {
+                self.note("unsupported: statement try".into());
+                let _ = t.block.body.iter().try_for_each(|x| self.stmt(x));
+                if let Some(h) = &t.handler {
+                    let _ = h.body.body.iter().try_for_each(|x| self.stmt(x));
+                }
+                if let Some(f) = &t.finalizer {
+                    let _ = f.body.iter().try_for_each(|x| self.stmt(x));
+                }
+                self.cur().scopes.pop();
+                // The statement itself was counted above.
+                self.cov_uncount("unsupported: statement try");
+                return;
+            }
+            Statement::ForInStatement(f) => {
+                let _ = self.stmt(&f.body);
+                let _ = self.expr(&f.right);
+            }
+            Statement::ForOfStatement(f) => {
+                let _ = self.stmt(&f.body);
+                let _ = self.expr(&f.right);
+            }
+            Statement::SwitchStatement(sw) => {
+                let _ = self.expr(&sw.discriminant);
+                for c in &sw.cases {
+                    if let Some(t) = &c.test {
+                        let _ = self.expr(t);
+                    }
+                    let _ = c.consequent.iter().try_for_each(|x| self.stmt(x));
+                }
+            }
+            Statement::ThrowStatement(t) => {
+                let _ = self.expr(&t.argument);
+            }
+            Statement::LabeledStatement(l) => {
+                let _ = self.stmt(&l.body);
+            }
+            _ => {}
+        }
+        self.cur().scopes.pop();
+    }
+
+    fn cov_uncount(&mut self, key: &str) {
+        if let Some(cv) = &mut self.cov {
+            // `stmt` counts the returned error once more: the visit already counted this one.
+            if let Some(n) = cv.reasons.get_mut(key) {
+                *n = n.saturating_sub(1);
+            }
+            cv.failed = cv.failed.saturating_sub(1);
+        }
     }
 
     fn for_loop(&mut self, f: &ForStatement) -> R {
@@ -557,7 +692,21 @@ impl Compiler<'_> {
 
     // ---- expressions ----
 
+    /// In coverage mode an unsupported expression is counted and replaced by `undefined`.
     fn expr(&mut self, e: &Expression) -> R {
+        let depth = self.fns.len();
+        match self.expr_inner(e) {
+            Err(err) if self.cov.is_some() => {
+                self.fns.truncate(depth);
+                self.note(err);
+                self.emit(Op::Undef);
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    fn expr_inner(&mut self, e: &Expression) -> R {
         match e {
             Expression::NumericLiteral(n) => {
                 self.emit(Op::Num(n.value));

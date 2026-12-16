@@ -120,3 +120,16 @@ Plan eigene Engine (Arbeitsname "Nexus-Engine"), Ziel: schneller Seitenstart und
 - Wiederverwenden: `regress` (RegExp), ICU4X (Unicode/Intl). JIT erst nach Korrektheit (z. B. copy-and-patch).
 Meilensteine: M0 Parser-Benchmark (erledigt, oben) -> M1 Bytecode+Interpreter Kernsprache -> M2 Heap+GC -> M3 Builtins/test262 -> M4 hinter Engine-Schnittstelle, YouTube laeuft -> M5 Code-Cache+Snapshot -> M6 Tiering.
 Stand `/tmp`-Experimente (nicht im Repo): /tmp/ox (oxc), /tmp/pt (Boa Parse-Zeit), /tmp/nx-jit (Boa-JIT-Fork).
+
+## Nachtrag 9 (eigene Engine `crates/nexus-vm`, Stand M1)
+Neues Crate `nexus-vm` (oxc 0.120 als Parser, Bytecode, Stack-Interpreter, Handles fuer Strings/Objekte, noch kein GC).
+`cargo test -p nexus-vm` (13 Tests), `cargo run --release -p nexus-vm --example bench`, `--example coverage -- datei.js`.
+Tempo gegen Boa 0.22 (Cloud, gleiche Programme, ohne mimalloc): fib(30) 260 vs 439 ms; Schleife 10M 1210 vs 6249 ms;
+Objekte 1M 410 vs 1905 ms; Array 1M 301 vs 1303 ms. Vorsicht: die neue Engine kann noch deutlich weniger (siehe unten).
+Abdeckung gegen YouTube (`m=base` 1,25 MB: 7200 Funktionen; `m=late,app` 9,8 MB: 40497 Funktionen, Parsen+Uebersetzen 367 ms):
+Es fehlen nur wenige Konstrukte (Haeufigkeit im grossen Bundle): try 1687, break in switch (Artefakt) 807, switch 781, throw 742,
+instanceof 512, RegExp-Literale 426, labeled break 359, label 254, `in` 244, delete 161, for-in 131, Getter/Setter 46.
+Der Code ist ES5 (kein class/async/Template/Destructuring) -> kleine Liste, gut machbar.
+Naechste Schritte: try/catch/finally/throw (Handler-Stapel), switch, instanceof/in/delete, for-in, Labels, Getter/Setter,
+RegExp (`regress`), Function.prototype.call/apply/bind, Object.*/Array.*/String.*/JSON/Date, dann GC (Meilenstein M2),
+dann hinter eine Engine-Schnittstelle in `nexus-js` haengen und YouTube-Skripte Stueck fuer Stueck testen.
