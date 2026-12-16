@@ -171,3 +171,14 @@ fn svg_is_sniffed_probed_and_rasterized_at_the_asked_size() {
     assert_eq!(bmp.data()[right + 3], 0);
     assert_eq!(sniff(b"<html><body>hi</body></html>"), None);
 }
+
+#[test]
+fn an_svg_keeps_its_shape_in_a_box_of_another_shape() {
+    // A 10 x 10 black square rendered into a 40 x 20 box: centered 20 x 20, transparent on both sides.
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#;
+    let b = decode(svg, 40, 20).expect("decodes");
+    let px = |x: usize, y: usize| b.data()[(y * 40 + x) * 4 + 3];
+    assert_eq!(px(2, 10), 0);
+    assert_eq!(px(20, 10), 255);
+    assert_eq!(px(37, 10), 0);
+}

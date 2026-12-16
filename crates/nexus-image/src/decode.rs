@@ -178,7 +178,17 @@ fn render_svg(bytes: &[u8], width: u32, height: u32, natural: (u32, u32)) -> Opt
     let mut pixmap = resvg::tiny_skia::Pixmap::new(tw, th)?;
     let size = tree.size();
     let _ = natural;
-    let transform = resvg::tiny_skia::Transform::from_scale(tw as f32 / size.width(), th as f32 / size.height());
+    let (sx, sy) = (tw as f32 / size.width(), th as f32 / size.height());
+    // Like `preserveAspectRatio="xMidYMid meet"` (the default): the picture keeps its shape and is centered in a
+    // box of another shape; only an explicit `none` stretches it.
+    let stretch = String::from_utf8_lossy(bytes).to_ascii_lowercase().contains("preserveaspectratio=\"none\"");
+    let transform = if stretch || (sx - sy).abs() < 1e-4 {
+        resvg::tiny_skia::Transform::from_scale(sx, sy)
+    } else {
+        let k = sx.min(sy);
+        resvg::tiny_skia::Transform::from_translate((tw as f32 - size.width() * k) / 2.0, (th as f32 - size.height() * k) / 2.0)
+            .pre_scale(k, k)
+    };
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     Bitmap::new(tw, th, Arc::from(pixmap.take()))
 }
