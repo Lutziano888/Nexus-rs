@@ -1,0 +1,18 @@
+//! The Nexus JavaScript engine (work in progress).
+//!
+//! Pipeline: `oxc_parser` reads the source, [`compile`] turns the syntax tree into compact bytecode (one
+//! [`FuncProto`] per function), and the [`Vm`] interprets it. Strings and objects live in arenas of the [`Vm`] and are
+//! addressed by 32-bit handles ([`StrId`], [`ObjId`]); a [`Value`] is a small `Copy` enum.
+//!
+//! Milestone 1 covers the core language: numbers, strings, booleans, `null`/`undefined`, variables (`var`, `let`,
+//! `const`), functions, closures, arrow functions, `this`, objects with prototypes, `new`, arrays, the usual operators,
+//! `if`/`while`/`do`/`for`/`break`/`continue`, and a few built-ins (`console.log`, `Math`, `Array.prototype.push`).
+//! Anything else is reported as an `unsupported` error and never silently ignored. There is no garbage collector yet.
+
+mod compile;
+mod value;
+mod vm;
+
+pub use compile::{FuncProto, Op};
+pub use value::{ObjId, StrId, Value};
+pub use vm::Vm;
