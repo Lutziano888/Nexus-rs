@@ -423,6 +423,17 @@
     qs.textContent = 'img.ytCoreImageHost{visibility:visible!important}' +
       'div[style*="yt-logo-updated"]{-webkit-mask:none!important;mask:none!important;background:url(https://www.gstatic.com/youtube/img/icons/web/youtube_fill/yt-logo-updated/v3/24px.svg) no-repeat center / contain!important}';
     (g.document.head || g.document.documentElement).appendChild(qs);
+    // The consent dialog needs scripts this engine cannot run: it stays an empty box, but its dimming backdrop opens
+    // and swallows every click. Only that empty case is hidden; nothing is accepted or declined.
+    var tries = 0, hide = qs.cloneNode(false);
+    var iv = g.setInterval(function () {
+      var c = g.document.querySelector('ytd-consent-bump-v2-renderer');
+      if (c && !c.children.length) {
+        hide.textContent = 'ytd-consent-bump-v2-lightbox,tp-yt-iron-overlay-backdrop{display:none!important}';
+        if (!hide.parentNode) (g.document.head || g.document.documentElement).appendChild(hide);
+        g.clearInterval(iv);
+      } else if (++tries > 60) g.clearInterval(iv);
+    }, 500);
   }
   g.addEventListener('DOMContentLoaded', pageQuirks);
   g.addEventListener('load', pageQuirks);
