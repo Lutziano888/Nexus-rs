@@ -75,3 +75,4 @@ opt-level = 2
 # boa_ast with a name index in Scope (identifier lookup was linear: compiling YouTube's 10 MB bundle took 40 s).
 [patch.crates-io]
 boa_ast = { path = "vendor/boa_ast" }
+boa_gc = { path = "vendor/boa_gc" }

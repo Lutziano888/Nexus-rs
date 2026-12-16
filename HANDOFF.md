@@ -90,3 +90,9 @@
 - MutationObserver meldet jetzt auch `innerHTML`-Setter, `replaceChildren`, `append/prepend/before/after/replaceWith`, `insertAdjacent*`: YouTubes Beschreibungs-Snippet (`ytd-text-inline-expander`) füllt sich damit.
 - Custom-Element-Upgrade setzt vor dem Upgrade gesetzte Eigenschaften über die Accessoren der Klasse neu.
 - Offen: EU-Cookie-Dialog-Schleier im Fenster (nur mit deutschem Konto-losem Zustand reproduzierbar), Chips/Mikrofon/„Erstellen" (Mikrofon ist `hidden`, evtl. fehlt `webkitSpeechRecognition`), Performance im Boa-Interpreter.
+
+## Nachtrag 7 (Performance)
+- mimalloc als Global Allocator (nexus, nexus-shot): ca. 30 % weniger Skriptzeit in der Cloud.
+- `vendor/boa_gc` (Kopie von boa_gc 0.22.0) mit größerer GC-Schwelle (32 MB, Heap darf sich verdoppeln): Suchseite `timers` 28,2/24,8 s statt 32,6/29,9 s, RAM ca. +100 MB.
+- Logo-Quirk in `pageQuirks()` (observers.js): das Masthead-Logo wird als zweifarbiges SVG-Bild statt als Maske gezeichnet.
+- Profil (Stichproben): GC, malloc, `create_function_object_fast`, `get_by_name` sind die Hotspots im Boa-Interpreter.
