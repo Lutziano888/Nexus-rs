@@ -85,6 +85,26 @@ pub enum Op {
     InitProp(StrId),
     /// `[obj, key, value]` -> `[obj]` (object literal with a computed key).
     InitElem,
+    /// Pops the test; jumps when it is truthy.
+    JumpIfTrue(u32),
+    InstanceOf,
+    /// `[key, obj]` -> `[bool]`.
+    In,
+    DeleteProp(StrId),
+    /// `[obj, key]` -> `[bool]`.
+    DeleteElem,
+    /// `[obj]` -> `[array of the names for-in visits]`.
+    Keys,
+    /// Installs an exception handler that continues at the target with the exception on the stack.
+    TryStart(u32),
+    TryEnd,
+    Throw,
+    /// `typeof name` for a name that may not exist.
+    TypeOfGlobal(StrId),
+    /// Creates the global `name` (as undefined) unless it exists.
+    DeclareGlobal(StrId),
+    /// `[obj, function]` -> `[obj]`: defines a getter (false) or setter (true) in an object literal.
+    InitAccessor(StrId, bool),
 }
 
 /// A compiled function.
@@ -95,11 +115,31 @@ pub struct FuncProto {
     pub nslots: usize,
     pub nparams: usize,
     pub is_arrow: bool,
+    /// Slot that receives the `arguments` object, when the body uses it.
+    pub arguments_slot: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LoopKind {
+    Loop,
+    Switch,
+    /// A labeled statement that is not a loop: only `break label` leaves it.
+    Block,
 }
 
 struct LoopCtx {
     breaks: Vec<usize>,
     continues: Vec<usize>,
+    labels: Vec<String>,
+    kind: LoopKind,
+    /// How many `try` regions were open when the loop began.
+    tries: usize,
+}
+
+/// An open `try` region: its handler, and the `finally` block to run when control leaves it early.
+#[derive(Clone, Copy)]
+struct TryCtx {
+    fin: Option<*const BlockStatement<'static>>,
 }
 
 struct FnCtx {
@@ -110,11 +150,14 @@ struct FnCtx {
     is_arrow: bool,
     name: String,
     loops: Vec<LoopCtx>,
+    tries: Vec<TryCtx>,
+    pending: Vec<String>,
+    arguments_slot: Option<u32>,
 }
 
 impl FnCtx {
     fn new(name: String, is_arrow: bool) -> FnCtx {
-        let mut f = FnCtx { code: Vec::new(), scopes: vec![HashMap::new()], nslots: 0, nparams: 0, is_arrow, name, loops: Vec::new() };
+        let mut f = FnCtx { code: Vec::new(), scopes: vec![HashMap::new()], nslots: 0, nparams: 0, is_arrow, name, loops: Vec::new(), tries: Vec::new(), pending: Vec::new(), arguments_slot: None };
         if !is_arrow {
             f.declare("this");
         }
@@ -235,7 +278,7 @@ fn compile_with(vm: &mut Vm, source: &str, cov: bool) -> Result<(usize, Option<C
 
 impl Compiler<'_> {
     fn finish(&mut self, f: FnCtx) -> usize {
-        self.vm.add_func(FuncProto { name: f.name, code: f.code, nslots: f.nslots as usize, nparams: f.nparams, is_arrow: f.is_arrow })
+        self.vm.add_func(FuncProto { name: f.name, code: f.code, nslots: f.nslots as usize, nparams: f.nparams, is_arrow: f.is_arrow, arguments_slot: f.arguments_slot })
     }
 
     fn cur(&mut self) -> &mut FnCtx {
@@ -252,20 +295,91 @@ impl Compiler<'_> {
 
     fn patch(&mut self, at: usize) {
         let to = self.here();
-        match &mut self.cur().code[at] {
-            Op::Jump(t)
-            | Op::JumpIfFalse(t)
-            | Op::JumpIfFalseOrPop(t)
-            | Op::JumpIfTrueOrPop(t)
-            | Op::JumpIfNotNullishOrPop(t) => *t = to,
-            other => unreachable!("patching {other:?}"),
-        }
+        self.patch_to(at, to);
     }
 
     fn patch_to(&mut self, at: usize, to: u32) {
         match &mut self.cur().code[at] {
-            Op::Jump(t) | Op::JumpIfFalse(t) => *t = to,
+            Op::Jump(t)
+            | Op::JumpIfFalse(t)
+            | Op::JumpIfTrue(t)
+            | Op::JumpIfFalseOrPop(t)
+            | Op::JumpIfTrueOrPop(t)
+            | Op::JumpIfNotNullishOrPop(t)
+            | Op::TryStart(t) => *t = to,
             other => unreachable!("patching {other:?}"),
+        }
+    }
+
+    fn push_loop(&mut self, kind: LoopKind) {
+        let f = self.cur();
+        let labels = std::mem::take(&mut f.pending);
+        let tries = f.tries.len();
+        f.loops.push(LoopCtx { breaks: Vec::new(), continues: Vec::new(), labels, kind, tries });
+    }
+
+    /// The loop or switch a `break` / `continue` (with an optional label) leaves.
+    fn find_target(&mut self, label: Option<&str>, is_continue: bool) -> R<usize> {
+        let loops = &self.cur().loops;
+        for (i, l) in loops.iter().enumerate().rev() {
+            let hit = match label {
+                Some(name) => l.labels.iter().any(|x| x == name) && (!is_continue || l.kind == LoopKind::Loop),
+                None => if is_continue { l.kind == LoopKind::Loop } else { l.kind != LoopKind::Block },
+            };
+            if hit {
+                return Ok(i);
+            }
+        }
+        Err("SyntaxError: no loop to break out of or continue".into())
+    }
+
+    /// Leaving `try` regions early (return, break, continue): close their handlers and run their `finally` blocks.
+    fn emit_exits(&mut self, down_to: usize) -> R {
+        let full = self.cur().tries.clone();
+        let mut i = full.len();
+        while i > down_to {
+            i -= 1;
+            self.cur().tries.truncate(i);
+            self.emit(Op::TryEnd);
+            if let Some(p) = full[i].fin {
+                // The AST outlives compilation.
+                let b: &BlockStatement = unsafe { &*p };
+                self.block(b)?;
+            }
+        }
+        self.cur().tries = full;
+        Ok(())
+    }
+
+    fn block(&mut self, b: &BlockStatement) -> R {
+        self.cur().scopes.push(HashMap::new());
+        let r = self.hoist_functions(&b.body).and_then(|_| b.body.iter().try_for_each(|s| self.stmt(s)));
+        self.cur().scopes.pop();
+        r
+    }
+
+    fn is_global_scope(&self) -> bool {
+        self.fns.len() == 1 && self.fns[0].scopes.len() == 1
+    }
+
+    /// A `var`: a slot in a function, a property of the global object at the top of a script.
+    fn declare_var(&mut self, name: &str) {
+        if self.fns.len() == 1 {
+            let id = self.intern(name);
+            self.emit(Op::DeclareGlobal(id));
+        } else {
+            self.cur().declare_function_level(name);
+        }
+    }
+
+    fn bind_arguments(&mut self) {
+        let mut i = self.fns.len() - 1;
+        while i > 0 && self.fns[i].is_arrow {
+            i -= 1;
+        }
+        if i > 0 {
+            let slot = self.fns[i].declare_function_level("arguments");
+            self.fns[i].arguments_slot = Some(slot);
         }
     }
 
@@ -284,6 +398,9 @@ impl Compiler<'_> {
     }
 
     fn get_var(&mut self, name: &str) {
+        if name == "arguments" && self.resolve(name).is_none() {
+            self.bind_arguments();
+        }
         match self.resolve(name) {
             Some((0, s)) => self.emit(Op::GetLocal(s)),
             Some((d, s)) => self.emit(Op::GetUp(d, s)),
@@ -320,10 +437,43 @@ impl Compiler<'_> {
             Statement::VariableDeclaration(d) if d.kind == VariableDeclarationKind::Var => {
                 for decl in &d.declarations {
                     let name = binding_name(&decl.id)?;
-                    self.cur().declare_function_level(name);
+                    self.declare_var(name);
                 }
             }
             Statement::BlockStatement(b) => self.hoist_vars(&b.body)?,
+            Statement::LabeledStatement(l) => self.hoist_vars_in(&l.body)?,
+            Statement::TryStatement(t) => {
+                self.hoist_vars(&t.block.body)?;
+                if let Some(h) = &t.handler {
+                    self.hoist_vars(&h.body.body)?;
+                }
+                if let Some(f) = &t.finalizer {
+                    self.hoist_vars(&f.body)?;
+                }
+            }
+            Statement::SwitchStatement(sw) => {
+                for c in &sw.cases {
+                    self.hoist_vars(&c.consequent)?;
+                }
+            }
+            Statement::ForInStatement(f) => {
+                if let ForStatementLeft::VariableDeclaration(d) = &f.left {
+                    if d.kind == VariableDeclarationKind::Var {
+                        let name = binding_name(&d.declarations[0].id)?;
+                        self.declare_var(name);
+                    }
+                }
+                self.hoist_vars_in(&f.body)?;
+            }
+            Statement::ForOfStatement(f) => {
+                if let ForStatementLeft::VariableDeclaration(d) = &f.left {
+                    if d.kind == VariableDeclarationKind::Var {
+                        let name = binding_name(&d.declarations[0].id)?;
+                        self.declare_var(name);
+                    }
+                }
+                self.hoist_vars_in(&f.body)?;
+            }
             Statement::IfStatement(i) => {
                 self.hoist_vars_in(&i.consequent)?;
                 if let Some(a) = &i.alternate {
@@ -337,7 +487,7 @@ impl Compiler<'_> {
                     if d.kind == VariableDeclarationKind::Var {
                         for decl in &d.declarations {
                             let name = binding_name(&decl.id)?;
-                            self.cur().declare_function_level(name);
+                            self.declare_var(name);
                         }
                     }
                 }
@@ -353,7 +503,9 @@ impl Compiler<'_> {
         for s in stmts {
             if let Statement::FunctionDeclaration(f) = s {
                 let name = f.id.as_ref().map(|i| i.name.as_str()).ok_or("unsupported: anonymous function declaration")?;
-                self.cur().declare(name);
+                if !self.is_global_scope() {
+                    self.cur().declare(name);
+                }
                 self.function(f)?;
                 self.set_var(name);
             }
@@ -453,9 +605,15 @@ impl Compiler<'_> {
     /// In coverage mode an unsupported statement is counted and skipped.
     fn stmt(&mut self, s: &Statement) -> R {
         let depth = self.fns.len();
+        let (tl, ll, sl) = (self.cur().tries.len(), self.cur().loops.len(), self.cur().scopes.len());
         match self.stmt_inner(s) {
             Err(e) if self.cov.is_some() => {
                 self.fns.truncate(depth);
+                let f = self.cur();
+                f.tries.truncate(tl);
+                f.loops.truncate(ll);
+                f.scopes.truncate(sl);
+                f.pending.clear();
                 self.note(e);
                 Ok(())
             }
@@ -486,13 +644,51 @@ impl Compiler<'_> {
                         self.emit(Op::Undef);
                     }
                 }
+                self.emit_exits(0)?;
                 self.emit(Op::Return);
             }
-            Statement::BlockStatement(b) => {
+            Statement::BlockStatement(b) => self.block(b)?,
+            Statement::ThrowStatement(t) => {
+                self.expr(&t.argument)?;
+                self.emit(Op::Throw);
+            }
+            Statement::TryStatement(t) => self.try_stmt(t)?,
+            Statement::SwitchStatement(sw) => self.switch_stmt(sw)?,
+            Statement::ForInStatement(f) => {
                 self.cur().scopes.push(HashMap::new());
-                let r = self.hoist_functions(&b.body).and_then(|_| b.body.iter().try_for_each(|s| self.stmt(s)));
+                let r = self.for_in_of(&f.left, &f.right, &f.body, false);
                 self.cur().scopes.pop();
                 r?;
+            }
+            Statement::ForOfStatement(f) => {
+                if f.r#await {
+                    return unsupported("for await");
+                }
+                self.cur().scopes.push(HashMap::new());
+                let r = self.for_in_of(&f.left, &f.right, &f.body, true);
+                self.cur().scopes.pop();
+                r?;
+            }
+            Statement::LabeledStatement(l) => {
+                self.cur().pending.push(l.label.name.to_string());
+                match &l.body {
+                    Statement::ForStatement(_)
+                    | Statement::WhileStatement(_)
+                    | Statement::DoWhileStatement(_)
+                    | Statement::ForInStatement(_)
+                    | Statement::ForOfStatement(_)
+                    | Statement::SwitchStatement(_)
+                    | Statement::LabeledStatement(_) => self.stmt(&l.body)?,
+                    body => {
+                        self.push_loop(LoopKind::Block);
+                        let r = self.stmt(body);
+                        let ctx = self.cur().loops.pop().expect("label context");
+                        r?;
+                        for b in ctx.breaks {
+                            self.patch(b);
+                        }
+                    }
+                }
             }
             Statement::EmptyStatement(_) => {}
             Statement::IfStatement(i) => {
@@ -513,7 +709,7 @@ impl Compiler<'_> {
                 let top = self.here();
                 self.expr(&w.test)?;
                 let exit = self.emit(Op::JumpIfFalse(0));
-                self.cur().loops.push(LoopCtx { breaks: Vec::new(), continues: Vec::new() });
+                self.push_loop(LoopKind::Loop);
                 self.stmt(&w.body)?;
                 let l = self.cur().loops.pop().expect("loop");
                 for c in l.continues {
@@ -527,7 +723,7 @@ impl Compiler<'_> {
             }
             Statement::DoWhileStatement(w) => {
                 let top = self.here();
-                self.cur().loops.push(LoopCtx { breaks: Vec::new(), continues: Vec::new() });
+                self.push_loop(LoopKind::Loop);
                 self.stmt(&w.body)?;
                 let l = self.cur().loops.pop().expect("loop");
                 let test = self.here();
@@ -549,18 +745,18 @@ impl Compiler<'_> {
                 r?;
             }
             Statement::BreakStatement(b) => {
-                if b.label.is_some() {
-                    return unsupported("labeled break");
-                }
+                let idx = self.find_target(b.label.as_ref().map(|l| l.name.as_str()), false)?;
+                let tries = self.cur().loops[idx].tries;
+                self.emit_exits(tries)?;
                 let at = self.emit(Op::Jump(0));
-                self.cur().loops.last_mut().ok_or("SyntaxError: break outside a loop")?.breaks.push(at);
+                self.cur().loops[idx].breaks.push(at);
             }
             Statement::ContinueStatement(b) => {
-                if b.label.is_some() {
-                    return unsupported("labeled continue");
-                }
+                let idx = self.find_target(b.label.as_ref().map(|l| l.name.as_str()), true)?;
+                let tries = self.cur().loops[idx].tries;
+                self.emit_exits(tries)?;
                 let at = self.emit(Op::Jump(0));
-                self.cur().loops.last_mut().ok_or("SyntaxError: continue outside a loop")?.continues.push(at);
+                self.cur().loops[idx].continues.push(at);
             }
             other => {
                 if self.cov.is_some() {
@@ -628,6 +824,155 @@ impl Compiler<'_> {
         }
     }
 
+    fn try_stmt(&mut self, t: &TryStatement) -> R {
+        let fin_ptr = t.finalizer.as_ref().map(|f| &**f as *const BlockStatement as *const BlockStatement<'static>);
+        let fin_start = fin_ptr.map(|p| {
+            let at = self.emit(Op::TryStart(0));
+            self.cur().tries.push(TryCtx { fin: Some(p) });
+            at
+        });
+        match &t.handler {
+            Some(h) => {
+                let catch_start = self.emit(Op::TryStart(0));
+                self.cur().tries.push(TryCtx { fin: None });
+                self.block(&t.block)?;
+                self.cur().tries.pop();
+                self.emit(Op::TryEnd);
+                let skip = self.emit(Op::Jump(0));
+                self.patch(catch_start);
+                self.cur().scopes.push(HashMap::new());
+                let r = (|| -> R {
+                    match &h.param {
+                        Some(p) => {
+                            let name = binding_name(&p.pattern)?;
+                            self.cur().declare(name);
+                            self.set_var(name);
+                        }
+                        None => {
+                            self.emit(Op::Pop);
+                        }
+                    }
+                    self.hoist_functions(&h.body.body)?;
+                    h.body.body.iter().try_for_each(|s| self.stmt(s))
+                })();
+                self.cur().scopes.pop();
+                r?;
+                self.patch(skip);
+            }
+            None => self.block(&t.block)?,
+        }
+        if let (Some(p), Some(start)) = (fin_ptr, fin_start) {
+            self.cur().tries.pop();
+            self.emit(Op::TryEnd);
+            let b: &BlockStatement = unsafe { &*p };
+            self.block(b)?;
+            let end = self.emit(Op::Jump(0));
+            self.patch(start);
+            let tmp = self.cur().temp();
+            self.emit(Op::SetLocal(tmp));
+            self.block(b)?;
+            self.emit(Op::GetLocal(tmp));
+            self.emit(Op::Throw);
+            self.patch(end);
+        }
+        Ok(())
+    }
+
+    fn switch_stmt(&mut self, sw: &SwitchStatement) -> R {
+        let td = self.cur().temp();
+        self.expr(&sw.discriminant)?;
+        self.emit(Op::SetLocal(td));
+        self.cur().scopes.push(HashMap::new());
+        let r = (|| -> R {
+            let mut tests = Vec::new();
+            for c in &sw.cases {
+                match &c.test {
+                    Some(t) => {
+                        self.emit(Op::GetLocal(td));
+                        self.expr(t)?;
+                        self.emit(Op::StrictEq);
+                        tests.push(Some(self.emit(Op::JumpIfTrue(0))));
+                    }
+                    None => tests.push(None),
+                }
+            }
+            let to_default = self.emit(Op::Jump(0));
+            self.push_loop(LoopKind::Switch);
+            let mut default_at = None;
+            for (c, test) in sw.cases.iter().zip(tests) {
+                match test {
+                    Some(j) => self.patch(j),
+                    None => default_at = Some(self.here()),
+                }
+                self.hoist_functions(&c.consequent)?;
+                for s in &c.consequent {
+                    self.stmt(s)?;
+                }
+            }
+            let ctx = self.cur().loops.pop().expect("switch context");
+            match default_at {
+                Some(at) => self.patch_to(to_default, at),
+                None => self.patch(to_default),
+            }
+            for b in ctx.breaks {
+                self.patch(b);
+            }
+            Ok(())
+        })();
+        self.cur().scopes.pop();
+        r
+    }
+
+    /// `for (x in o)` and `for (x of a)`; the latter walks array-likes (arrays, strings, `arguments`) by index.
+    fn for_in_of(&mut self, left: &ForStatementLeft, right: &Expression, body: &Statement, of: bool) -> R {
+        let name: String = match left {
+            ForStatementLeft::VariableDeclaration(d) => {
+                let name = binding_name(&d.declarations[0].id)?.to_string();
+                if d.kind != VariableDeclarationKind::Var {
+                    self.cur().declare(&name);
+                }
+                name
+            }
+            ForStatementLeft::AssignmentTargetIdentifier(id) => id.name.to_string(),
+            _ => return unsupported("for-in/of target"),
+        };
+        let (tk, ti) = (self.cur().temp(), self.cur().temp());
+        self.expr(right)?;
+        if !of {
+            self.emit(Op::Keys);
+        }
+        self.emit(Op::SetLocal(tk));
+        self.emit(Op::Num(0.0));
+        self.emit(Op::SetLocal(ti));
+        let top = self.here();
+        self.emit(Op::GetLocal(ti));
+        self.emit(Op::GetLocal(tk));
+        let len = self.intern("length");
+        self.emit(Op::GetProp(len));
+        self.emit(Op::Lt);
+        let exit = self.emit(Op::JumpIfFalse(0));
+        self.emit(Op::GetLocal(tk));
+        self.emit(Op::GetLocal(ti));
+        self.emit(Op::GetElem);
+        self.set_var(&name);
+        self.push_loop(LoopKind::Loop);
+        self.stmt(body)?;
+        let l = self.cur().loops.pop().expect("loop");
+        let cont = self.here();
+        for c in l.continues {
+            self.patch_to(c, cont);
+        }
+        self.emit(Op::GetLocal(ti));
+        self.emit(Op::Inc);
+        self.emit(Op::SetLocal(ti));
+        self.emit(Op::Jump(top));
+        self.patch(exit);
+        for b in l.breaks {
+            self.patch(b);
+        }
+        Ok(())
+    }
+
     fn for_loop(&mut self, f: &ForStatement) -> R {
         match &f.init {
             Some(ForStatementInit::VariableDeclaration(d)) => self.var_decl(d)?,
@@ -647,7 +992,7 @@ impl Compiler<'_> {
             }
             None => None,
         };
-        self.cur().loops.push(LoopCtx { breaks: Vec::new(), continues: Vec::new() });
+        self.push_loop(LoopKind::Loop);
         self.stmt(&f.body)?;
         let l = self.cur().loops.pop().expect("loop");
         let cont = self.here();
@@ -673,7 +1018,12 @@ impl Compiler<'_> {
             let name = binding_name(&decl.id)?;
             let is_var = d.kind == VariableDeclarationKind::Var;
             if !is_var {
-                self.cur().declare(name);
+                if self.is_global_scope() {
+                    let id = self.intern(name);
+                    self.emit(Op::DeclareGlobal(id));
+                } else {
+                    self.cur().declare(name);
+                }
             }
             match &decl.init {
                 Some(init) => {
@@ -863,16 +1213,52 @@ impl Compiler<'_> {
                 self.expr(&u.argument)?;
                 self.emit(Op::BitNot);
             }
-            UnaryOperator::Typeof => {
-                self.expr(&u.argument)?;
-                self.emit(Op::TypeOf);
-            }
+            UnaryOperator::Typeof => match &u.argument {
+                Expression::Identifier(id) if self.resolve(id.name.as_str()).is_none() && id.name != "arguments" => {
+                    if id.name == "undefined" {
+                        self.emit(Op::Undef);
+                        self.emit(Op::TypeOf);
+                    } else {
+                        let k = self.intern(id.name.as_str());
+                        self.emit(Op::TypeOfGlobal(k));
+                    }
+                }
+                arg => {
+                    self.expr(arg)?;
+                    self.emit(Op::TypeOf);
+                }
+            },
             UnaryOperator::Void => {
                 self.expr(&u.argument)?;
                 self.emit(Op::Pop);
                 self.emit(Op::Undef);
             }
-            UnaryOperator::Delete => return unsupported("delete"),
+            UnaryOperator::Delete => {
+                let mut arg = &u.argument;
+                while let Expression::ParenthesizedExpression(p) = arg {
+                    arg = &p.expression;
+                }
+                match arg {
+                    Expression::StaticMemberExpression(m) => {
+                        self.expr(&m.object)?;
+                        let k = self.intern(m.property.name.as_str());
+                        self.emit(Op::DeleteProp(k));
+                    }
+                    Expression::ComputedMemberExpression(m) => {
+                        self.expr(&m.object)?;
+                        self.expr(&m.expression)?;
+                        self.emit(Op::DeleteElem);
+                    }
+                    Expression::Identifier(_) => {
+                        self.emit(Op::False);
+                    }
+                    other => {
+                        self.expr(other)?;
+                        self.emit(Op::Pop);
+                        self.emit(Op::True);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -884,7 +1270,19 @@ impl Compiler<'_> {
                 return unsupported("object spread");
             };
             if p.kind != PropertyKind::Init {
-                return unsupported("getter or setter in an object literal");
+                if p.computed {
+                    return unsupported("computed getter or setter");
+                }
+                let name: String = match &p.key {
+                    PropertyKey::StaticIdentifier(id) => id.name.to_string(),
+                    PropertyKey::StringLiteral(s) => s.value.to_string(),
+                    PropertyKey::NumericLiteral(n) => crate::vm::num_to_string(n.value),
+                    _ => return unsupported("property key"),
+                };
+                self.expr(&p.value)?;
+                let k = self.intern(&name);
+                self.emit(Op::InitAccessor(k, p.kind == PropertyKind::Set));
+                continue;
             }
             if p.computed {
                 match p.key.as_expression() {
@@ -1058,8 +1456,8 @@ fn binary_op(op: BinaryOperator) -> R<Op> {
         BinaryOperator::ShiftLeft => Op::Shl,
         BinaryOperator::ShiftRight => Op::Shr,
         BinaryOperator::ShiftRightZeroFill => Op::UShr,
-        BinaryOperator::In => return unsupported("the `in` operator"),
-        BinaryOperator::Instanceof => return unsupported("the `instanceof` operator"),
+        BinaryOperator::In => Op::In,
+        BinaryOperator::Instanceof => Op::InstanceOf,
     })
 }
 

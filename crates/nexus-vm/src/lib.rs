@@ -9,6 +9,7 @@
 //! `if`/`while`/`do`/`for`/`break`/`continue`, and a few built-ins (`console.log`, `Math`, `Array.prototype.push`).
 //! Anything else is reported as an `unsupported` error and never silently ignored. There is no garbage collector yet.
 
+mod builtins;
 mod compile;
 mod value;
 mod vm;

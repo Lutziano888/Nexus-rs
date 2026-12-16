@@ -101,7 +101,7 @@ fn prototypes_and_new() {
 fn arrays() {
     assert_eq!(run("var a = [1, 2, 3]; a.length"), "3");
     assert_eq!(run("var a = []; a.push(1); a.push(2); a[0] + a[1]"), "3");
-    assert_eq!(run("var a = [1, 2, 3]; a[1] = 9; a.join ? 1 : a"), "1,9,3");
+    assert_eq!(run("var a = [1, 2, 3]; a[1] = 9; a.join('-')"), "1-9-3");
     assert_eq!(run("var a = [5]; a[3] = 1; a.length"), "4");
     assert_eq!(run("var a = [1, 2]; a.pop() + a.length"), "3");
     assert_eq!(run("var a = [1, 2, 3]; var s = 0; for (var i = 0; i < a.length; i++) s += a[i]; s"), "6");
@@ -133,7 +133,9 @@ fn errors_are_reported() {
     assert!(fails("var f = 3; f()").contains("is not a function"));
     assert!(fails("function f() { return f(); } f()").contains("Maximum call stack"));
     assert!(fails("class A {}").contains("unsupported"));
-    assert!(fails("try { } catch (e) { }").contains("unsupported"));
+    assert!(fails("with (x) {}").contains("unsupported") || fails("with (x) {}").contains("SyntaxError"));
+    assert!(fails("throw new TypeError('boom')").contains("Uncaught TypeError: boom"));
+    assert!(fails("undefinedName").contains("ReferenceError: undefinedName is not defined"));
 }
 
 #[test]
@@ -142,4 +144,57 @@ fn value_is_small_and_copy() {
     let v = Value::Num(1.0);
     let w = v;
     assert_eq!(v, w);
+}
+
+#[test]
+fn exceptions() {
+    assert_eq!(run("var r; try { throw 5; } catch (e) { r = e + 1; } r"), "6");
+    assert_eq!(run("var r = ''; try { null.x; } catch (e) { r = e.name + '|' + e.message; } r"), "TypeError|Cannot read properties of null (reading 'x')");
+    assert_eq!(run("var l = []; try { l.push(1); } finally { l.push(2); } l.join()"), "1,2");
+    assert_eq!(run("function f() { try { return 1; } finally { g = 2; } } var g = 0; f() + g"), "3");
+    assert_eq!(run("function f() { try { throw 1; } catch (e) { return 'c'; } finally { g = 'f'; } } var g; f() + g"), "cf");
+    assert_eq!(run("var s = 0; for (var i = 0; i < 5; i++) { try { if (i == 2) continue; if (i == 4) break; s += i; } finally { s += 10; } } s"), "54");
+    assert_eq!(run("function thrower() { throw new Error('x'); } function f() { try { thrower(); } catch (e) { return e instanceof Error; } } f()"), "true");
+    assert_eq!(run("var r = 0; try { try { throw 1; } finally { r += 1; } } catch (e) { r += 10; } r"), "11");
+    assert_eq!(run("[3,1,2].map(function (x) { try { if (x == 1) throw 0; return x; } catch (e) { return -1; } }).join()"), "3,-1,2");
+}
+
+#[test]
+fn switch_labels_and_loops() {
+    assert_eq!(run("function f(x) { switch (x) { case 1: return 'a'; case 2: case 3: return 'b'; default: return 'z'; } } f(1) + f(3) + f(9)"), "abz");
+    assert_eq!(run("var r = ''; switch (2) { case 1: r += 'a'; case 2: r += 'b'; case 3: r += 'c'; break; case 4: r += 'd'; } r"), "bc");
+    assert_eq!(run("var r = ''; switch (7) { default: r += 'd'; case 1: r += 'a'; } r"), "da");
+    assert_eq!(run("var n = 0; outer: for (var i = 0; i < 3; i++) { for (var j = 0; j < 3; j++) { if (j == 1) continue outer; if (i == 2) break outer; n++; } } n"), "2");
+    assert_eq!(run("var o = {a: 1, b: 2}; var k = ''; for (var p in o) k += p; k"), "ab");
+    assert_eq!(run("var s = 0; for (var v of [1, 2, 3]) s += v; s"), "6");
+    assert_eq!(run("blk: { var x = 1; break blk; x = 2; } x"), "1");
+}
+
+#[test]
+fn operators_and_objects() {
+    assert_eq!(run("[] instanceof Array && !({} instanceof Array)"), "true");
+    assert_eq!(run("'a' in {a: 1} && !('b' in {a: 1})"), "true");
+    assert_eq!(run("var o = {a: 1, b: 2}; delete o.a; Object.keys(o).join()"), "b");
+    assert_eq!(run("var o = { get x() { return 41 + 1; }, set x(v) { this.y = v; } }; o.x = 5; o.x + o.y"), "47");
+    assert_eq!(run("function f() { return arguments.length + arguments[1]; } f(1, 2, 3)"), "5");
+    assert_eq!(run("typeof notDefinedAnywhere"), "undefined");
+    assert_eq!(run("function C(v) { this.v = v; } C.prototype.get = function () { return this.v; }; new C(4).get()"), "4");
+    assert_eq!(run("var g = 1; function f() { return g; } globalThis.g = 5; f()"), "5");
+}
+
+#[test]
+fn standard_library() {
+    assert_eq!(run("[3, 1, 2].sort().join()"), "1,2,3");
+    assert_eq!(run("[3, 1, 2].sort(function (a, b) { return b - a; }).join()"), "3,2,1");
+    assert_eq!(run("[1, 2, 3, 4].filter(function (x) { return x % 2 == 0; }).map(function (x) { return x * x; }).join()"), "4,16");
+    assert_eq!(run("[1, 2, 3].reduce(function (a, b) { return a + b; }, 10)"), "16");
+    assert_eq!(run("'a,b,c'.split(',').length + 'Hello'.toUpperCase() + 'abc'.slice(1) + 'abcdef'.substring(4, 2)"), "3HELLObccd");
+    assert_eq!(run("'  x '.trim() + 'abc'.indexOf('c') + 'x'.repeat(3) + String.fromCharCode(65)"), "x2xxxA");
+    assert_eq!(run("JSON.stringify({a: [1, 'x', null], b: true})"), "{\"a\":[1,\"x\",null],\"b\":true}");
+    assert_eq!(run("var o = JSON.parse('{\"a\": [1, 2, {\"b\": \"c\"}], \"d\": 1.5}'); o.a[2].b + o.d + o.a.length"), "c1.53");
+    assert_eq!(run("parseInt('42px') + parseFloat('1.5e1x') + Number('7') + (255).toString(16)"), "64ff");
+    assert_eq!(run("function f(a, b) { return this.x + a + b; } f.call({x: 1}, 2, 3) + f.apply({x: 10}, [1, 1]) + f.bind({x: 100}, 1)(1)"), "120");
+    assert_eq!(run("Object.assign({}, {a: 1}, {b: 2}).b + Object.create({z: 3}).z"), "5");
+    assert_eq!(run("var o = {}; Object.defineProperty(o, 'v', { get: function () { return 9; } }); o.v"), "9");
+    assert_eq!(run("(1234.5678).toFixed(2) + Math.round(2.5) + Math.min() + Array.isArray([])"), "1234.573Infinitytrue");
 }

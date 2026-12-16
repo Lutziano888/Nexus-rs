@@ -1,4 +1,4 @@
-//! The interpreter: arenas for strings and objects, the stack machine, and the first built-ins.
+//! The interpreter: arenas for strings and objects, the stack machine, exceptions and property access.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -7,30 +7,86 @@ use std::rc::Rc;
 use crate::compile::{FuncProto, Op, compile};
 use crate::value::{ObjId, StrId, Value};
 
-type NativeFn = fn(&mut Vm, Value, &[Value]) -> Result<Value, String>;
+/// A JavaScript exception in flight: the thrown value.
+#[derive(Clone, Copy, Debug)]
+pub struct Throw(pub Value);
+
+pub(crate) type Res<T> = Result<T, Throw>;
+pub(crate) type NativeFn = fn(&mut Vm, Value, &[Value]) -> Res<Value>;
 
 /// The variables of one running function (its locals, including `this`), and the environment it was created in.
-struct Env {
+pub(crate) struct Env {
     slots: RefCell<Vec<Value>>,
     parent: Option<Rc<Env>>,
 }
 
-struct Closure {
-    func: usize,
+pub(crate) struct Closure {
+    pub func: usize,
     env: Rc<Env>,
 }
 
-enum Kind {
+pub(crate) enum Kind {
     Plain,
     Array(Vec<Value>),
     Func(Closure),
     Native(NativeFn),
+    Bound { target: Value, this: Value, args: Vec<Value> },
 }
 
-struct Object {
-    proto: Option<ObjId>,
-    props: Vec<(StrId, Value)>,
-    kind: Kind,
+#[derive(Clone, Copy)]
+pub(crate) enum PropVal {
+    Data(Value),
+    Accessor { get: Value, set: Value },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Prop {
+    pub key: StrId,
+    pub val: PropVal,
+    pub enumerable: bool,
+}
+
+pub(crate) struct Object {
+    pub proto: Option<ObjId>,
+    pub props: Vec<Prop>,
+    /// Key -> position in `props`, built once an object has many properties.
+    index: Option<HashMap<StrId, u32>>,
+    pub kind: Kind,
+}
+
+impl Object {
+    pub(crate) fn new(proto: Option<ObjId>, kind: Kind) -> Object {
+        Object { proto, props: Vec::new(), index: None, kind }
+    }
+
+    pub(crate) fn find(&self, k: StrId) -> Option<usize> {
+        match &self.index {
+            Some(ix) => ix.get(&k).map(|&i| i as usize),
+            None => self.props.iter().position(|p| p.key == k),
+        }
+    }
+
+    pub(crate) fn push(&mut self, p: Prop) {
+        self.props.push(p);
+        let n = self.props.len();
+        match &mut self.index {
+            Some(ix) => {
+                ix.insert(p.key, n as u32 - 1);
+            }
+            None if n > 12 => {
+                self.index = Some(self.props.iter().enumerate().map(|(i, p)| (p.key, i as u32)).collect());
+            }
+            None => {}
+        }
+    }
+
+    pub(crate) fn remove(&mut self, i: usize) {
+        self.props.remove(i);
+        self.index = None;
+        if self.props.len() > 12 {
+            self.index = Some(self.props.iter().enumerate().map(|(i, p)| (p.key, i as u32)).collect());
+        }
+    }
 }
 
 struct Frame {
@@ -41,26 +97,36 @@ struct Frame {
     base: usize,
     /// For `new`: the object under construction.
     construct: Option<Value>,
+    /// Active `try` handlers: (catch position, stack height).
+    handlers: Vec<(usize, usize)>,
 }
 
 const MAX_FRAMES: usize = 9000;
+const MAX_NATIVE_DEPTH: u32 = 160;
 
 pub struct Vm {
     strs: Vec<Rc<str>>,
     interned: HashMap<Rc<str>, StrId>,
-    objs: Vec<Object>,
+    pub(crate) objs: Vec<Object>,
     funcs: Vec<Rc<FuncProto>>,
-    globals: HashMap<StrId, Value>,
+    pub(crate) global: ObjId,
     /// What `console.log` wrote, one entry per call.
     pub output: Vec<String>,
     /// Also print `console.log` lines to stdout.
     pub echo: bool,
-    object_proto: ObjId,
-    array_proto: ObjId,
-    function_proto: ObjId,
-    k_length: StrId,
-    k_prototype: StrId,
-    k_constructor: StrId,
+    pub(crate) object_proto: ObjId,
+    pub(crate) array_proto: ObjId,
+    pub(crate) function_proto: ObjId,
+    pub(crate) string_proto: ObjId,
+    pub(crate) number_proto: ObjId,
+    pub(crate) boolean_proto: ObjId,
+    pub(crate) error_protos: Vec<(&'static str, ObjId)>,
+    pub(crate) k_length: StrId,
+    pub(crate) k_prototype: StrId,
+    pub(crate) k_constructor: StrId,
+    pub(crate) k_message: StrId,
+    pub(crate) k_name: StrId,
+    depth: u32,
 }
 
 impl Default for Vm {
@@ -83,7 +149,7 @@ pub(crate) fn num_to_string(n: f64) -> String {
     }
 }
 
-fn str_to_number(s: &str) -> f64 {
+pub(crate) fn str_to_number(s: &str) -> f64 {
     let t = s.trim();
     if t.is_empty() {
         return 0.0;
@@ -99,14 +165,14 @@ fn str_to_number(s: &str) -> f64 {
     }
 }
 
-fn to_int32(n: f64) -> i32 {
+pub(crate) fn to_int32(n: f64) -> i32 {
     if !n.is_finite() {
         return 0;
     }
     (n.trunc().rem_euclid(4294967296.0) as u64 as u32) as i32
 }
 
-fn index_of(s: &str) -> Option<usize> {
+pub(crate) fn index_of(s: &str) -> Option<usize> {
     let b = s.as_bytes();
     if b.is_empty() || !b[0].is_ascii_digit() || (b[0] == b'0' && b.len() > 1) || b.len() > 10 {
         return None;
@@ -121,23 +187,37 @@ impl Vm {
             interned: HashMap::new(),
             objs: Vec::new(),
             funcs: Vec::new(),
-            globals: HashMap::new(),
+            global: ObjId(0),
             output: Vec::new(),
             echo: false,
             object_proto: ObjId(0),
             array_proto: ObjId(0),
             function_proto: ObjId(0),
+            string_proto: ObjId(0),
+            number_proto: ObjId(0),
+            boolean_proto: ObjId(0),
+            error_protos: Vec::new(),
             k_length: StrId(0),
             k_prototype: StrId(0),
             k_constructor: StrId(0),
+            k_message: StrId(0),
+            k_name: StrId(0),
+            depth: 0,
         };
         vm.k_length = vm.intern("length");
         vm.k_prototype = vm.intern("prototype");
         vm.k_constructor = vm.intern("constructor");
-        vm.object_proto = vm.alloc(Object { proto: None, props: Vec::new(), kind: Kind::Plain });
-        vm.array_proto = vm.alloc(Object { proto: Some(vm.object_proto), props: Vec::new(), kind: Kind::Plain });
-        vm.function_proto = vm.alloc(Object { proto: Some(vm.object_proto), props: Vec::new(), kind: Kind::Plain });
-        vm.install_builtins();
+        vm.k_message = vm.intern("message");
+        vm.k_name = vm.intern("name");
+        vm.object_proto = vm.alloc(Object::new(None, Kind::Plain));
+        let op = Some(vm.object_proto);
+        vm.array_proto = vm.alloc(Object::new(op, Kind::Plain));
+        vm.function_proto = vm.alloc(Object::new(op, Kind::Plain));
+        vm.string_proto = vm.alloc(Object::new(op, Kind::Plain));
+        vm.number_proto = vm.alloc(Object::new(op, Kind::Plain));
+        vm.boolean_proto = vm.alloc(Object::new(op, Kind::Plain));
+        vm.global = vm.alloc(Object::new(op, Kind::Plain));
+        crate::builtins::install(&mut vm);
         vm
     }
 
@@ -154,7 +234,7 @@ impl Vm {
         id
     }
 
-    fn new_string(&mut self, s: String) -> Value {
+    pub(crate) fn new_string(&mut self, s: String) -> Value {
         let id = StrId(self.strs.len() as u32);
         self.strs.push(Rc::from(s));
         Value::Str(id)
@@ -164,19 +244,19 @@ impl Vm {
         &self.strs[id.0 as usize]
     }
 
-    fn alloc(&mut self, o: Object) -> ObjId {
+    pub(crate) fn alloc(&mut self, o: Object) -> ObjId {
         self.objs.push(o);
         ObjId(self.objs.len() as u32 - 1)
     }
 
-    fn new_object(&mut self) -> ObjId {
+    pub(crate) fn new_object(&mut self) -> ObjId {
         let proto = Some(self.object_proto);
-        self.alloc(Object { proto, props: Vec::new(), kind: Kind::Plain })
+        self.alloc(Object::new(proto, Kind::Plain))
     }
 
-    fn new_array(&mut self, items: Vec<Value>) -> ObjId {
+    pub(crate) fn new_array(&mut self, items: Vec<Value>) -> ObjId {
         let proto = Some(self.array_proto);
-        self.alloc(Object { proto, props: Vec::new(), kind: Kind::Array(items) })
+        self.alloc(Object::new(proto, Kind::Array(items)))
     }
 
     pub(crate) fn add_func(&mut self, f: FuncProto) -> usize {
@@ -184,14 +264,61 @@ impl Vm {
         self.funcs.len() - 1
     }
 
-    fn native(&mut self, f: NativeFn) -> Value {
+    pub(crate) fn native(&mut self, f: NativeFn) -> Value {
         let proto = Some(self.function_proto);
-        Value::Obj(self.alloc(Object { proto, props: Vec::new(), kind: Kind::Native(f) }))
+        Value::Obj(self.alloc(Object::new(proto, Kind::Native(f))))
     }
 
-    fn define(&mut self, obj: ObjId, name: &str, v: Value) {
+    /// A data property that `for-in` does not list (how built-ins are installed).
+    pub(crate) fn define(&mut self, obj: ObjId, name: &str, v: Value) {
         let k = self.intern(name);
-        self.objs[obj.0 as usize].props.push((k, v));
+        self.put(obj, k, v, false);
+    }
+
+    pub(crate) fn put(&mut self, obj: ObjId, k: StrId, v: Value, enumerable: bool) {
+        let o = &mut self.objs[obj.0 as usize];
+        match o.find(k) {
+            Some(i) => {
+                o.props[i].val = PropVal::Data(v);
+                o.props[i].enumerable = enumerable;
+            }
+            None => o.push(Prop { key: k, val: PropVal::Data(v), enumerable }),
+        }
+    }
+
+    // ---- errors ----
+
+    pub(crate) fn make_error(&mut self, kind: &str, msg: &str) -> Value {
+        let proto = self.error_protos.iter().find(|(n, _)| *n == kind).map(|&(_, p)| p).unwrap_or(self.object_proto);
+        let o = self.alloc(Object::new(Some(proto), Kind::Plain));
+        let m = self.new_string(msg.to_string());
+        let mk = self.k_message;
+        self.put(o, mk, m, false);
+        let stack = self.new_string(format!("{kind}: {msg}"));
+        let sk = self.intern("stack");
+        self.put(o, sk, stack, false);
+        Value::Obj(o)
+    }
+
+    pub(crate) fn error(&mut self, kind: &str, msg: &str) -> Throw {
+        Throw(self.make_error(kind, msg))
+    }
+
+    pub(crate) fn type_error(&mut self, msg: &str) -> Throw {
+        self.error("TypeError", msg)
+    }
+
+    /// `Name: message` of a thrown value, for reports.
+    pub fn describe(&mut self, v: Value) -> String {
+        if let Value::Obj(_) = v {
+            let (nk, mk) = (self.k_name, self.k_message);
+            if let (Ok(n), Ok(m)) = (self.get_prop(v, nk), self.get_prop(v, mk)) {
+                if !matches!(m, Value::Undefined) {
+                    return format!("{}: {}", self.display(n), self.display(m));
+                }
+            }
+        }
+        self.display(v)
     }
 
     // ---- conversions ----
@@ -209,13 +336,13 @@ impl Vm {
                     .map(|&x| if matches!(x, Value::Undefined | Value::Null) { String::new() } else { self.display(x) })
                     .collect::<Vec<_>>()
                     .join(","),
-                Kind::Func(_) | Kind::Native(_) => "function".into(),
+                Kind::Func(_) | Kind::Native(_) | Kind::Bound { .. } => "function".into(),
                 Kind::Plain => "[object Object]".into(),
             },
         }
     }
 
-    fn to_number(&self, v: Value) -> f64 {
+    pub(crate) fn to_number(&self, v: Value) -> f64 {
         match v {
             Value::Undefined => f64::NAN,
             Value::Null => 0.0,
@@ -226,7 +353,7 @@ impl Vm {
         }
     }
 
-    fn truthy(&self, v: Value) -> bool {
+    pub(crate) fn truthy(&self, v: Value) -> bool {
         match v {
             Value::Undefined | Value::Null => false,
             Value::Bool(b) => b,
@@ -236,7 +363,7 @@ impl Vm {
         }
     }
 
-    fn type_of(&self, v: Value) -> &'static str {
+    pub(crate) fn type_of(&self, v: Value) -> &'static str {
         match v {
             Value::Undefined => "undefined",
             Value::Null => "object",
@@ -244,14 +371,18 @@ impl Vm {
             Value::Num(_) => "number",
             Value::Str(_) => "string",
             Value::Obj(id) => match self.objs[id.0 as usize].kind {
-                Kind::Func(_) | Kind::Native(_) => "function",
+                Kind::Func(_) | Kind::Native(_) | Kind::Bound { .. } => "function",
                 _ => "object",
             },
         }
     }
 
+    pub(crate) fn is_callable(&self, v: Value) -> bool {
+        self.type_of(v) == "function"
+    }
+
     /// The interned key of a property name given as a value.
-    fn to_key(&mut self, v: Value) -> StrId {
+    pub(crate) fn to_key(&mut self, v: Value) -> StrId {
         match v {
             Value::Str(id) => {
                 let canonical = self.interned.get(self.str(id)).copied();
@@ -270,7 +401,7 @@ impl Vm {
         }
     }
 
-    fn strict_eq(&self, a: Value, b: Value) -> bool {
+    pub(crate) fn strict_eq(&self, a: Value, b: Value) -> bool {
         match (a, b) {
             (Value::Num(x), Value::Num(y)) => x == y,
             (Value::Str(x), Value::Str(y)) => x == y || self.str(x) == self.str(y),
@@ -303,18 +434,28 @@ impl Vm {
 
     // ---- properties ----
 
-    fn lookup(&self, mut cur: Option<ObjId>, k: StrId) -> Option<Value> {
+    /// The first property `k` on the chain of `cur`.
+    pub(crate) fn lookup(&self, mut cur: Option<ObjId>, k: StrId) -> Option<PropVal> {
         while let Some(id) = cur {
             let o = &self.objs[id.0 as usize];
-            if let Some(&(_, v)) = o.props.iter().find(|(pk, _)| *pk == k) {
-                return Some(v);
+            if let Some(i) = o.find(k) {
+                return Some(o.props[i].val);
             }
             cur = o.proto;
         }
         None
     }
 
-    fn get_prop(&mut self, o: Value, k: StrId) -> Result<Value, String> {
+    fn proto_of_primitive(&self, v: Value) -> Option<ObjId> {
+        match v {
+            Value::Str(_) => Some(self.string_proto),
+            Value::Num(_) => Some(self.number_proto),
+            Value::Bool(_) => Some(self.boolean_proto),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn get_prop(&mut self, o: Value, k: StrId) -> Res<Value> {
         match o {
             Value::Obj(id) => {
                 let obj = &self.objs[id.0 as usize];
@@ -327,20 +468,28 @@ impl Vm {
                             return Ok(items.get(i).copied().unwrap_or(Value::Undefined));
                         }
                     }
-                    Kind::Func(_) if k == self.k_prototype => {
-                        if let Some(&(_, v)) = obj.props.iter().find(|(pk, _)| *pk == k) {
-                            return Ok(v);
+                    Kind::Func(_) | Kind::Native(_) if k == self.k_prototype => {
+                        if let Some(i) = obj.find(k) {
+                            if let PropVal::Data(v) = obj.props[i].val {
+                                return Ok(v);
+                            }
                         }
                         // Every function has a fresh prototype object that points back at it.
                         let p = self.new_object();
                         let ck = self.k_constructor;
-                        self.objs[p.0 as usize].props.push((ck, o));
-                        self.objs[id.0 as usize].props.push((k, Value::Obj(p)));
+                        self.put(p, ck, o, false);
+                        self.put(id, k, Value::Obj(p), false);
                         return Ok(Value::Obj(p));
                     }
                     _ => {}
                 }
-                Ok(self.lookup(Some(id), k).unwrap_or(Value::Undefined))
+                match self.lookup(Some(id), k) {
+                    Some(PropVal::Data(v)) => Ok(v),
+                    Some(PropVal::Accessor { get, .. }) => {
+                        if matches!(get, Value::Undefined) { Ok(Value::Undefined) } else { self.call_value(get, o, &[]) }
+                    }
+                    None => Ok(Value::Undefined),
+                }
             }
             Value::Str(s) => {
                 if k == self.k_length {
@@ -353,41 +502,80 @@ impl Vm {
                         None => Value::Undefined,
                     });
                 }
-                Ok(Value::Undefined)
+                self.get_from_primitive(o, k)
             }
             Value::Undefined | Value::Null => {
-                Err(format!("TypeError: Cannot read properties of {} (reading '{}')", self.display(o), self.str(k)))
+                let msg = format!("Cannot read properties of {} (reading '{}')", self.display(o), self.str(k));
+                Err(self.type_error(&msg))
             }
-            _ => Ok(Value::Undefined),
+            _ => self.get_from_primitive(o, k),
         }
     }
 
-    fn set_prop(&mut self, o: Value, k: StrId, v: Value) -> Result<(), String> {
+    fn get_from_primitive(&mut self, o: Value, k: StrId) -> Res<Value> {
+        match self.lookup(self.proto_of_primitive(o), k) {
+            Some(PropVal::Data(v)) => Ok(v),
+            Some(PropVal::Accessor { get, .. }) => {
+                if matches!(get, Value::Undefined) { Ok(Value::Undefined) } else { self.call_value(get, o, &[]) }
+            }
+            None => Ok(Value::Undefined),
+        }
+    }
+
+    pub(crate) fn set_prop(&mut self, o: Value, k: StrId, v: Value) -> Res<()> {
         match o {
             Value::Obj(id) => {
-                let index = index_of(self.str(k));
-                let obj = &mut self.objs[id.0 as usize];
-                if let (Kind::Array(items), Some(i)) = (&mut obj.kind, index) {
+                let index = if matches!(self.objs[id.0 as usize].kind, Kind::Array(_)) { index_of(self.str(k)) } else { None };
+                if let (Kind::Array(items), Some(i)) = (&mut self.objs[id.0 as usize].kind, index) {
                     if i >= items.len() {
                         items.resize(i + 1, Value::Undefined);
                     }
                     items[i] = v;
                     return Ok(());
                 }
-                match obj.props.iter_mut().find(|(pk, _)| *pk == k) {
-                    Some(slot) => slot.1 = v,
-                    None => obj.props.push((k, v)),
+                if k == self.k_length {
+                    let n = self.to_number_simple(v);
+                    if let Kind::Array(items) = &mut self.objs[id.0 as usize].kind {
+                        items.resize(n as usize, Value::Undefined);
+                        return Ok(());
+                    }
                 }
+                let obj = &mut self.objs[id.0 as usize];
+                if let Some(i) = obj.find(k) {
+                    match obj.props[i].val {
+                        PropVal::Data(_) => obj.props[i].val = PropVal::Data(v),
+                        PropVal::Accessor { set, .. } => {
+                            if !matches!(set, Value::Undefined) {
+                                self.call_value(set, o, &[v])?;
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                // An inherited setter takes the assignment.
+                if let Some(PropVal::Accessor { set, .. }) = self.lookup(self.objs[id.0 as usize].proto, k) {
+                    if !matches!(set, Value::Undefined) {
+                        self.call_value(set, o, &[v])?;
+                    }
+                    return Ok(());
+                }
+                self.objs[id.0 as usize].push(Prop { key: k, val: PropVal::Data(v), enumerable: true });
                 Ok(())
             }
             Value::Undefined | Value::Null => {
-                Err(format!("TypeError: Cannot set properties of {} (setting '{}')", self.display(o), self.str(k)))
+                let msg = format!("Cannot set properties of {} (setting '{}')", self.display(o), self.str(k));
+                Err(self.type_error(&msg))
             }
             _ => Ok(()),
         }
     }
 
-    fn get_elem(&mut self, o: Value, key: Value) -> Result<Value, String> {
+    fn to_number_simple(&self, v: Value) -> f64 {
+        let n = self.to_number(v);
+        if n.is_finite() && n >= 0.0 && n < 4294967296.0 { n.floor() } else { 0.0 }
+    }
+
+    pub(crate) fn get_elem(&mut self, o: Value, key: Value) -> Res<Value> {
         if let (Value::Obj(id), Value::Num(n)) = (o, key) {
             if let Kind::Array(items) = &self.objs[id.0 as usize].kind {
                 if n >= 0.0 && n.fract() == 0.0 {
@@ -399,7 +587,7 @@ impl Vm {
         self.get_prop(o, k)
     }
 
-    fn set_elem(&mut self, o: Value, key: Value, v: Value) -> Result<(), String> {
+    pub(crate) fn set_elem(&mut self, o: Value, key: Value, v: Value) -> Res<()> {
         if let (Value::Obj(id), Value::Num(n)) = (o, key) {
             if let Kind::Array(items) = &mut self.objs[id.0 as usize].kind {
                 if n >= 0.0 && n.fract() == 0.0 && n < 1e9 {
@@ -416,15 +604,110 @@ impl Vm {
         self.set_prop(o, k, v)
     }
 
+    pub(crate) fn has_property(&mut self, o: Value, k: StrId) -> Res<bool> {
+        let Value::Obj(id) = o else {
+            let msg = format!("Cannot use 'in' operator to search for '{}' in {}", self.str(k), self.display(o));
+            return Err(self.type_error(&msg));
+        };
+        if let Kind::Array(items) = &self.objs[id.0 as usize].kind {
+            if k == self.k_length {
+                return Ok(true);
+            }
+            if let Some(i) = index_of(self.str(k)) {
+                return Ok(i < items.len());
+            }
+        }
+        Ok(self.lookup(Some(id), k).is_some())
+    }
+
+    pub(crate) fn delete_prop(&mut self, o: Value, k: StrId) -> bool {
+        if let Value::Obj(id) = o {
+            if let Some(i) = index_of(self.str(k)) {
+                if let Kind::Array(items) = &mut self.objs[id.0 as usize].kind {
+                    if i < items.len() {
+                        items[i] = Value::Undefined;
+                    }
+                    return true;
+                }
+            }
+            let obj = &mut self.objs[id.0 as usize];
+            if let Some(i) = obj.find(k) {
+                obj.remove(i);
+            }
+        }
+        true
+    }
+
+    /// The names `for-in` visits: enumerable keys of the object and its prototypes, own ones first.
+    pub(crate) fn enumerable_keys(&mut self, o: Value) -> Vec<Value> {
+        let mut out: Vec<StrId> = Vec::new();
+        let mut cur = match o {
+            Value::Obj(id) => Some(id),
+            other => self.proto_of_primitive(other),
+        };
+        let mut idx_strings: Vec<Value> = Vec::new();
+        if let Value::Str(s) = o {
+            let n = self.str(s).encode_utf16().count();
+            for i in 0..n {
+                idx_strings.push(self.new_string(i.to_string()));
+            }
+        }
+        while let Some(id) = cur {
+            if let Kind::Array(items) = &self.objs[id.0 as usize].kind {
+                let n = items.len();
+                for i in 0..n {
+                    let k = self.intern(&i.to_string());
+                    if !out.contains(&k) {
+                        out.push(k);
+                    }
+                }
+            }
+            let keys: Vec<StrId> = self.objs[id.0 as usize].props.iter().filter(|p| p.enumerable).map(|p| p.key).collect();
+            for k in keys {
+                if !out.contains(&k) {
+                    out.push(k);
+                }
+            }
+            cur = self.objs[id.0 as usize].proto;
+        }
+        idx_strings.into_iter().chain(out.into_iter().map(Value::Str)).collect()
+    }
+
+    pub(crate) fn instance_of(&mut self, v: Value, ctor: Value) -> Res<bool> {
+        if !self.is_callable(ctor) {
+            return Err(self.type_error("Right-hand side of 'instanceof' is not callable"));
+        }
+        let pk = self.k_prototype;
+        let proto = self.get_prop(ctor, pk)?;
+        let Value::Obj(target) = proto else { return Ok(false) };
+        let Value::Obj(id) = v else { return Ok(false) };
+        let mut cur = self.objs[id.0 as usize].proto;
+        while let Some(p) = cur {
+            if p == target {
+                return Ok(true);
+            }
+            cur = self.objs[p.0 as usize].proto;
+        }
+        Ok(false)
+    }
+
     // ---- running ----
 
     /// Compiles and runs `source`; the result is the value of its last expression statement.
     pub fn eval(&mut self, source: &str) -> Result<Value, String> {
         let main = compile(self, source)?;
-        self.run(main)
+        let proto = self.funcs[main].clone();
+        let mut slots = vec![Value::Undefined; proto.nslots];
+        slots[0] = Value::Obj(self.global);
+        let env = Rc::new(Env { slots: RefCell::new(slots), parent: None });
+        let frame = Frame { func: proto, pc: 0, env, base: 0, construct: None, handlers: Vec::new() };
+        match self.exec(vec![frame], Vec::new()) {
+            Ok(v) => Ok(v),
+            Err(Throw(v)) => Err(format!("Uncaught {}", self.describe(v))),
+        }
     }
 
-    fn add_values(&mut self, a: Value, b: Value) -> Value {
+    pub(crate) fn add_values(&mut self, a: Value, b: Value) -> Value {
         match (a, b) {
             (Value::Num(x), Value::Num(y)) => Value::Num(x + y),
             (Value::Str(_), _) | (_, Value::Str(_)) | (Value::Obj(_), _) | (_, Value::Obj(_)) => {
@@ -447,14 +730,119 @@ impl Vm {
         }
     }
 
-    fn run(&mut self, main: usize) -> Result<Value, String> {
-        let proto = self.funcs[main].clone();
-        let env = Rc::new(Env { slots: RefCell::new(vec![Value::Undefined; proto.nslots]), parent: None });
-        let mut frames = vec![Frame { func: proto, pc: 0, env, base: 0, construct: None }];
-        let mut stack: Vec<Value> = Vec::with_capacity(256);
+    /// Calls a function value from native code (a getter, a callback, `Function.prototype.call`).
+    pub(crate) fn call_value(&mut self, f: Value, this: Value, args: &[Value]) -> Res<Value> {
+        let Value::Obj(id) = f else {
+            let msg = format!("{} is not a function", self.display(f));
+            return Err(self.type_error(&msg));
+        };
+        match &self.objs[id.0 as usize].kind {
+            Kind::Native(nf) => {
+                let nf = *nf;
+                nf(self, this, args)
+            }
+            Kind::Bound { target, this: bt, args: ba } => {
+                let (target, bt) = (*target, *bt);
+                let mut all = ba.clone();
+                all.extend_from_slice(args);
+                self.call_value(target, bt, &all)
+            }
+            Kind::Func(c) => {
+                let (fidx, penv) = (c.func, c.env.clone());
+                if self.depth >= MAX_NATIVE_DEPTH {
+                    return Err(self.error("RangeError", "Maximum call stack size exceeded"));
+                }
+                let frame = self.make_frame(fidx, penv, this, args, 0, None);
+                self.depth += 1;
+                let r = self.exec(vec![frame], Vec::new());
+                self.depth -= 1;
+                r
+            }
+            _ => {
+                let msg = format!("{} is not a function", self.display(f));
+                Err(self.type_error(&msg))
+            }
+        }
+    }
+
+    /// `new f(...args)` from native code.
+    pub(crate) fn construct_value(&mut self, f: Value, args: &[Value]) -> Res<Value> {
+        let Value::Obj(id) = f else {
+            let msg = format!("{} is not a constructor", self.display(f));
+            return Err(self.type_error(&msg));
+        };
+        match &self.objs[id.0 as usize].kind {
+            Kind::Func(c) => {
+                let (fidx, penv) = (c.func, c.env.clone());
+                let pk = self.k_prototype;
+                let p = self.get_prop(f, pk)?;
+                let obj = self.new_object();
+                if let Value::Obj(pid) = p {
+                    self.objs[obj.0 as usize].proto = Some(pid);
+                }
+                if self.depth >= MAX_NATIVE_DEPTH {
+                    return Err(self.error("RangeError", "Maximum call stack size exceeded"));
+                }
+                let this = Value::Obj(obj);
+                let frame = self.make_frame(fidx, penv, this, args, 0, Some(this));
+                self.depth += 1;
+                let r = self.exec(vec![frame], Vec::new());
+                self.depth -= 1;
+                r
+            }
+            _ => self.call_value(f, Value::Undefined, args),
+        }
+    }
+
+    fn make_frame(&mut self, fidx: usize, penv: Rc<Env>, this: Value, args: &[Value], base: usize, construct: Option<Value>) -> Frame {
+        let func = self.funcs[fidx].clone();
+        let mut slots = vec![Value::Undefined; func.nslots];
+        let first = if func.is_arrow { 0 } else { 1 };
+        if !func.is_arrow {
+            slots[0] = this;
+        }
+        for i in 0..args.len().min(func.nparams) {
+            slots[first + i] = args[i];
+        }
+        if let Some(s) = func.arguments_slot {
+            let a = self.new_array(args.to_vec());
+            slots[s as usize] = Value::Obj(a);
+        }
+        let env = Rc::new(Env { slots: RefCell::new(slots), parent: Some(penv) });
+        Frame { func, pc: 0, env, base, construct, handlers: Vec::new() }
+    }
+
+    fn exec(&mut self, mut frames: Vec<Frame>, mut stack: Vec<Value>) -> Res<Value> {
         macro_rules! pop {
             () => {
-                stack.pop().ok_or_else(|| "internal error: stack underflow".to_string())?
+                stack.pop().expect("compiler invariant: a value on the stack")
+            };
+        }
+        macro_rules! throw {
+            ($v:expr) => {{
+                let v: Value = $v;
+                loop {
+                    let fr = frames.last_mut().expect("a frame");
+                    if let Some((pc, len)) = fr.handlers.pop() {
+                        stack.truncate(len);
+                        stack.push(v);
+                        fr.pc = pc;
+                        break;
+                    }
+                    frames.pop();
+                    if frames.is_empty() {
+                        return Err(Throw(v));
+                    }
+                }
+                continue;
+            }};
+        }
+        macro_rules! tri {
+            ($e:expr) => {
+                match $e {
+                    Ok(v) => v,
+                    Err(Throw(v)) => throw!(v),
+                }
             };
         }
         loop {
@@ -472,7 +860,7 @@ impl Vm {
                     pop!();
                 }
                 Op::Dup => {
-                    let v = *stack.last().ok_or("internal error: stack underflow")?;
+                    let v = *stack.last().expect("a value");
                     stack.push(v);
                 }
                 Op::GetLocal(s) => stack.push(frame.env.slots.borrow()[s as usize]),
@@ -483,7 +871,7 @@ impl Vm {
                 Op::GetUp(d, s) => {
                     let mut e = &frame.env;
                     for _ in 0..d {
-                        e = e.parent.as_ref().ok_or("internal error: no parent environment")?;
+                        e = e.parent.as_ref().expect("a parent environment");
                     }
                     stack.push(e.slots.borrow()[s as usize]);
                 }
@@ -491,14 +879,45 @@ impl Vm {
                     let v = pop!();
                     let mut e = &frame.env;
                     for _ in 0..d {
-                        e = e.parent.as_ref().ok_or("internal error: no parent environment")?;
+                        e = e.parent.as_ref().expect("a parent environment");
                     }
                     e.slots.borrow_mut()[s as usize] = v;
                 }
-                Op::GetGlobal(k) => stack.push(self.globals.get(&k).copied().unwrap_or(Value::Undefined)),
+                Op::GetGlobal(k) => {
+                    let g = self.global;
+                    match self.lookup(Some(g), k) {
+                        Some(PropVal::Data(v)) => stack.push(v),
+                        Some(PropVal::Accessor { get, .. }) => {
+                            let v = tri!(self.call_value(get, Value::Obj(g), &[]));
+                            stack.push(v);
+                        }
+                        None => {
+                            let msg = format!("{} is not defined", self.str(k));
+                            let e = self.error("ReferenceError", &msg);
+                            throw!(e.0);
+                        }
+                    }
+                }
+                Op::TypeOfGlobal(k) => {
+                    let g = self.global;
+                    let v = match self.lookup(Some(g), k) {
+                        Some(PropVal::Data(v)) => v,
+                        _ => Value::Undefined,
+                    };
+                    let t = self.type_of(v);
+                    let id = self.intern(t);
+                    stack.push(Value::Str(id));
+                }
                 Op::SetGlobal(k) => {
                     let v = pop!();
-                    self.globals.insert(k, v);
+                    let g = Value::Obj(self.global);
+                    tri!(self.set_prop(g, k, v));
+                }
+                Op::DeclareGlobal(k) => {
+                    let g = self.global;
+                    if self.lookup(Some(g), k).is_none() {
+                        self.put(g, k, Value::Undefined, true);
+                    }
                 }
                 Op::Add => {
                     let (b, a) = (pop!(), pop!());
@@ -543,6 +962,17 @@ impl Vm {
                         _ => ((x as u32) >> (y as u32 & 31)) as f64,
                     }));
                 }
+                Op::InstanceOf => {
+                    let (b, a) = (pop!(), pop!());
+                    let r = tri!(self.instance_of(a, b));
+                    stack.push(Value::Bool(r));
+                }
+                Op::In => {
+                    let (o, k) = (pop!(), pop!());
+                    let key = self.to_key(k);
+                    let r = tri!(self.has_property(o, key));
+                    stack.push(Value::Bool(r));
+                }
                 Op::Neg => {
                     let a = pop!();
                     stack.push(Value::Num(-self.to_number(a)));
@@ -577,8 +1007,14 @@ impl Vm {
                         frame.pc = t as usize;
                     }
                 }
+                Op::JumpIfTrue(t) => {
+                    let v = pop!();
+                    if self.truthy(v) {
+                        frame.pc = t as usize;
+                    }
+                }
                 Op::JumpIfFalseOrPop(t) => {
-                    let v = *stack.last().ok_or("internal error: stack underflow")?;
+                    let v = *stack.last().expect("a value");
                     if !self.truthy(v) {
                         frame.pc = t as usize;
                     } else {
@@ -586,7 +1022,7 @@ impl Vm {
                     }
                 }
                 Op::JumpIfTrueOrPop(t) => {
-                    let v = *stack.last().ok_or("internal error: stack underflow")?;
+                    let v = *stack.last().expect("a value");
                     if self.truthy(v) {
                         frame.pc = t as usize;
                     } else {
@@ -594,17 +1030,25 @@ impl Vm {
                     }
                 }
                 Op::JumpIfNotNullishOrPop(t) => {
-                    let v = *stack.last().ok_or("internal error: stack underflow")?;
+                    let v = *stack.last().expect("a value");
                     if !matches!(v, Value::Undefined | Value::Null) {
                         frame.pc = t as usize;
                     } else {
                         stack.pop();
                     }
                 }
+                Op::TryStart(t) => frame.handlers.push((t as usize, stack.len())),
+                Op::TryEnd => {
+                    frame.handlers.pop();
+                }
+                Op::Throw => {
+                    let v = pop!();
+                    throw!(v);
+                }
                 Op::Closure(idx) => {
                     let env = frame.env.clone();
                     let proto = Some(self.function_proto);
-                    let id = self.alloc(Object { proto, props: Vec::new(), kind: Kind::Func(Closure { func: idx as usize, env }) });
+                    let id = self.alloc(Object::new(proto, Kind::Func(Closure { func: idx as usize, env })));
                     stack.push(Value::Obj(id));
                 }
                 Op::NewObject => {
@@ -619,39 +1063,79 @@ impl Vm {
                 }
                 Op::GetProp(k) => {
                     let o = pop!();
-                    let v = self.get_prop(o, k)?;
+                    let v = tri!(self.get_prop(o, k));
                     stack.push(v);
                 }
                 Op::GetMethod(k) => {
                     let o = pop!();
-                    let v = self.get_prop(o, k)?;
+                    let v = tri!(self.get_prop(o, k));
                     stack.push(v);
                     stack.push(o);
                 }
                 Op::SetProp(k) => {
                     let (v, o) = (pop!(), pop!());
-                    self.set_prop(o, k, v)?;
+                    tri!(self.set_prop(o, k, v));
                     stack.push(v);
                 }
                 Op::GetElem => {
                     let (k, o) = (pop!(), pop!());
-                    let v = self.get_elem(o, k)?;
+                    let v = tri!(self.get_elem(o, k));
                     stack.push(v);
                 }
                 Op::SetElem => {
                     let (v, k, o) = (pop!(), pop!(), pop!());
-                    self.set_elem(o, k, v)?;
+                    tri!(self.set_elem(o, k, v));
                     stack.push(v);
                 }
                 Op::InitProp(k) => {
                     let v = pop!();
-                    let o = *stack.last().ok_or("internal error: stack underflow")?;
-                    self.set_prop(o, k, v)?;
+                    let Value::Obj(o) = *stack.last().expect("an object") else { unreachable!() };
+                    self.put(o, k, v, true);
                 }
                 Op::InitElem => {
                     let (v, k) = (pop!(), pop!());
-                    let o = *stack.last().ok_or("internal error: stack underflow")?;
-                    self.set_elem(o, k, v)?;
+                    let Value::Obj(o) = *stack.last().expect("an object") else { unreachable!() };
+                    let key = self.to_key(k);
+                    self.put(o, key, v, true);
+                }
+                Op::InitAccessor(k, is_setter) => {
+                    let f = pop!();
+                    let Value::Obj(o) = *stack.last().expect("an object") else { unreachable!() };
+                    let obj = &mut self.objs[o.0 as usize];
+                    match obj.find(k) {
+                        Some(i) => {
+                            let (mut g, mut s) = match obj.props[i].val {
+                                PropVal::Accessor { get, set } => (get, set),
+                                PropVal::Data(_) => (Value::Undefined, Value::Undefined),
+                            };
+                            if is_setter { s = f } else { g = f }
+                            obj.props[i].val = PropVal::Accessor { get: g, set: s };
+                        }
+                        None => {
+                            let (g, s) = if is_setter { (Value::Undefined, f) } else { (f, Value::Undefined) };
+                            obj.push(Prop { key: k, val: PropVal::Accessor { get: g, set: s }, enumerable: true });
+                        }
+                    }
+                }
+                Op::DeleteProp(k) => {
+                    let o = pop!();
+                    let r = self.delete_prop(o, k);
+                    stack.push(Value::Bool(r));
+                }
+                Op::DeleteElem => {
+                    let (k, o) = (pop!(), pop!());
+                    let key = self.to_key(k);
+                    let r = self.delete_prop(o, key);
+                    stack.push(Value::Bool(r));
+                }
+                Op::Keys => {
+                    let o = pop!();
+                    let keys = match o {
+                        Value::Undefined | Value::Null => Vec::new(),
+                        other => self.enumerable_keys(other),
+                    };
+                    let a = self.new_array(keys);
+                    stack.push(Value::Obj(a));
                 }
                 Op::Call(argc) | Op::New(argc) => {
                     let construct = matches!(op, Op::New(_));
@@ -659,18 +1143,20 @@ impl Vm {
                     let base = stack.len() - argc - 2;
                     let (callee, this) = (stack[base], stack[base + 1]);
                     let Value::Obj(cid) = callee else {
-                        return Err(format!("TypeError: {} is not a function", self.display(callee)));
+                        let msg = format!("{} is not a function", self.display(callee));
+                        let e = self.type_error(&msg);
+                        throw!(e.0);
                     };
                     match &self.objs[cid.0 as usize].kind {
                         Kind::Func(c) => {
                             let (fidx, penv) = (c.func, c.env.clone());
-                            let func = self.funcs[fidx].clone();
                             if frames.len() >= MAX_FRAMES {
-                                return Err("RangeError: Maximum call stack size exceeded".into());
+                                let e = self.error("RangeError", "Maximum call stack size exceeded");
+                                throw!(e.0);
                             }
                             let this = if construct {
                                 let pk = self.k_prototype;
-                                let p = self.get_prop(callee, pk)?;
+                                let p = tri!(self.get_prop(callee, pk));
                                 let obj = self.new_object();
                                 if let Value::Obj(pid) = p {
                                     self.objs[obj.0 as usize].proto = Some(pid);
@@ -679,26 +1165,30 @@ impl Vm {
                             } else {
                                 this
                             };
-                            let mut slots = vec![Value::Undefined; func.nslots];
-                            let first = if func.is_arrow { 0 } else { 1 };
-                            if !func.is_arrow {
-                                slots[0] = this;
-                            }
-                            for i in 0..argc.min(func.nparams) {
-                                slots[first + i] = stack[base + 2 + i];
-                            }
+                            let new_frame = self.make_frame(fidx, penv, this, &stack[base + 2..], base, construct.then_some(this));
                             stack.truncate(base);
-                            let env = Rc::new(Env { slots: RefCell::new(slots), parent: Some(penv) });
-                            frames.push(Frame { func, pc: 0, env, base, construct: construct.then_some(this) });
+                            frames.push(new_frame);
                         }
-                        Kind::Native(f) => {
-                            let f = *f;
+                        Kind::Native(_) | Kind::Bound { .. } => {
                             let args: Vec<Value> = stack[base + 2..].to_vec();
                             stack.truncate(base);
-                            let r = f(self, this, &args)?;
+                            let r = if construct && matches!(self.objs[cid.0 as usize].kind, Kind::Bound { .. }) {
+                                // `new` on a bound function constructs its target.
+                                let Kind::Bound { target, args: ba, .. } = &self.objs[cid.0 as usize].kind else { unreachable!() };
+                                let (target, mut all) = (*target, ba.clone());
+                                all.extend_from_slice(&args);
+                                self.construct_value(target, &all)
+                            } else {
+                                self.call_value(callee, this, &args)
+                            };
+                            let r = tri!(r);
                             stack.push(r);
                         }
-                        _ => return Err(format!("TypeError: {} is not a function", self.display(callee))),
+                        _ => {
+                            let msg = format!("{} is not a function", self.display(callee));
+                            let e = self.type_error(&msg);
+                            throw!(e.0);
+                        }
                     }
                 }
                 Op::Return => {
@@ -718,90 +1208,30 @@ impl Vm {
             }
         }
     }
+}
 
-    // ---- built-ins ----
-
-    fn install_builtins(&mut self) {
-        // console.log
-        let console = self.new_object();
-        let log = self.native(|vm, _, args| {
-            let line = args.iter().map(|&a| vm.display(a)).collect::<Vec<_>>().join(" ");
-            if vm.echo {
-                println!("{line}");
+impl Vm {
+    /// Stores a data property by name key, as `Object.defineProperty` does (also on array indices).
+    pub(crate) fn set_elem_data(&mut self, id: ObjId, k: StrId, v: Value, enumerable: bool) {
+        if let (Kind::Array(items), Some(i)) = (&mut self.objs[id.0 as usize].kind, index_of(self.strs[k.0 as usize].as_ref())) {
+            if i >= items.len() {
+                items.resize(i + 1, Value::Undefined);
             }
-            vm.output.push(line);
-            Ok(Value::Undefined)
-        });
-        self.define(console, "log", log);
-        let k = self.intern("console");
-        self.globals.insert(k, Value::Obj(console));
-
-        // Math
-        let math = self.new_object();
-        macro_rules! math1 {
-            ($name:expr, $f:expr) => {{
-                let f = self.native(|vm, _, args| {
-                    let x = vm.to_number(args.first().copied().unwrap_or(Value::Undefined));
-                    let g: fn(f64) -> f64 = $f;
-                    Ok(Value::Num(g(x)))
-                });
-                self.define(math, $name, f);
-            }};
+            items[i] = v;
+            return;
         }
-        math1!("floor", f64::floor);
-        math1!("ceil", f64::ceil);
-        math1!("sqrt", f64::sqrt);
-        math1!("abs", f64::abs);
-        math1!("trunc", f64::trunc);
-        math1!("round", |x| (x + 0.5).floor());
-        let max = self.native(|vm, _, args| Ok(Value::Num(args.iter().map(|&a| vm.to_number(a)).fold(f64::NEG_INFINITY, f64::max))));
-        self.define(math, "max", max);
-        let min = self.native(|vm, _, args| Ok(Value::Num(args.iter().map(|&a| vm.to_number(a)).fold(f64::INFINITY, f64::min))));
-        self.define(math, "min", min);
-        let pow = self.native(|vm, _, args| {
-            let x = vm.to_number(args.first().copied().unwrap_or(Value::Undefined));
-            let y = vm.to_number(args.get(1).copied().unwrap_or(Value::Undefined));
-            Ok(Value::Num(x.powf(y)))
-        });
-        self.define(math, "pow", pow);
-        let k = self.intern("Math");
-        self.globals.insert(k, Value::Obj(math));
+        self.put(id, k, v, enumerable);
+    }
 
-        // Array.prototype
-        let push = self.native(|vm, this, args| {
-            let Value::Obj(id) = this else { return Err("TypeError: push called on a non-array".into()) };
-            match &mut vm.objs[id.0 as usize].kind {
-                Kind::Array(items) => {
-                    items.extend_from_slice(args);
-                    Ok(Value::Num(items.len() as f64))
-                }
-                _ => Err("TypeError: push called on a non-array".into()),
-            }
-        });
-        let ap = self.array_proto;
-        self.define(ap, "push", push);
-        let pop = self.native(|vm, this, _| {
-            let Value::Obj(id) = this else { return Err("TypeError: pop called on a non-array".into()) };
-            match &mut vm.objs[id.0 as usize].kind {
-                Kind::Array(items) => Ok(items.pop().unwrap_or(Value::Undefined)),
-                _ => Err("TypeError: pop called on a non-array".into()),
-            }
-        });
-        self.define(ap, "pop", pop);
+    pub(crate) fn lookup_global(&mut self, name: &str) -> Value {
+        let k = self.intern(name);
+        match self.lookup(Some(self.global), k) {
+            Some(PropVal::Data(v)) => v,
+            _ => Value::Undefined,
+        }
+    }
 
-        // Conversions
-        let string = self.native(|vm, _, args| {
-            let s = vm.display(args.first().copied().unwrap_or(Value::Undefined));
-            Ok(vm.new_string(s))
-        });
-        let k = self.intern("String");
-        self.globals.insert(k, string);
-        let number = self.native(|vm, _, args| Ok(Value::Num(vm.to_number(args.first().copied().unwrap_or(Value::Num(0.0))))));
-        let k = self.intern("Number");
-        self.globals.insert(k, number);
-        let k = self.intern("NaN");
-        self.globals.insert(k, Value::Num(f64::NAN));
-        let k = self.intern("Infinity");
-        self.globals.insert(k, Value::Num(f64::INFINITY));
+    pub(crate) fn new_string_value(&mut self, s: &str) -> Value {
+        self.new_string(s.to_string())
     }
 }
