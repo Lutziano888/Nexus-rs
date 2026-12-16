@@ -159,3 +159,15 @@ Offen / nächste Schritte:
 2. Speicher: es gibt noch keine Garbage Collection (Arena wächst); M2.
 3. `for-of` über Map/Set/Iteratoren, Spread, Klassen, `async` bei Bedarf.
 4. Geschwindigkeit des Interpreters (Inline-Caches, NaN-Boxing) erst nach Korrektheit.
+
+## Nachtrag 11: Nexus-Engine im Browser (`NEXUS_ENGINE=vm`)
+
+- `crates/nexus-vm/src/host.rs`: öffentliche Schnittstelle (Host-Objekte `Kind::Host`, native Funktionen, Accessoren, Aufrufe).
+- `crates/nexus-js/src/vmhost.rs` + `vmdom.js`: `VmScripting` – derselbe `Document`-Baum für die neue Engine (Knoten, Attribute, `querySelector`, `innerHTML`,
+  Templates, Ereignisse mit Bubbling, `classList`, URL/fetch/XHR (nur GET über den blockierenden Fetch), nachgeladene `<script>`-Elemente, Timer, Promise).
+  Test: `cargo test -p nexus-js --test vm_dom`.
+- Schalter: `NEXUS_ENGINE=vm nexus-shot <url> ...` führt die Seitenskripte auf der neuen Engine aus (ohne Interaktivität, Realm wird danach verworfen).
+- Messung YouTube-Suchseite (Cloud): alle Skripte inkl. `m=base` und `m=late,app` laufen in ~0,8 s (Boa: 20–30 s); die App baut schon DOM (272 -> 548 Knoten),
+  bricht dann mit einem YouTube-internen `Error: yd`…` ab (Ursache noch unbekannt, vermutlich fehlende Browser-API). Ohne Rendern noch kein sichtbares Ergebnis.
+- Nächste Schritte: die Ursache dieses Fehlers finden (`NEXUS_VM_TRACE=1`), Layout-/Stil-Rückkanal (`getBoundingClientRect`, `getComputedStyle`) anbinden,
+  `style`-Objekt mit dem `style`-Attribut verknüpfen, dann Schalter in der Fenster-App; danach GC.

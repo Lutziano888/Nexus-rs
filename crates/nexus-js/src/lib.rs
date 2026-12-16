@@ -8,9 +8,11 @@ mod dom2;
 mod events;
 mod modules;
 mod net;
+mod vmhost;
 
 pub use events::timer_profile;
 pub use modules::set_module_fetch;
 pub use bridge::{set_cookie_hooks, set_storage_dir, Scripting};
 pub use modules::{import_specifiers, ImportMap, ModuleSet};
+pub use vmhost::VmScripting;
 pub use net::{NetReply, NetRequest};

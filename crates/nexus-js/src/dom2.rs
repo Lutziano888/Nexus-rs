@@ -14,7 +14,7 @@ fn context_name(doc: &Document, id: NodeId) -> String {
 }
 
 /// Parses `html` in the context of `ctx` and returns the new (detached) nodes copied into `doc`.
-fn fragment_nodes(doc: &mut Document, ctx: NodeId, html: &str) -> Vec<NodeId> {
+pub(crate) fn fragment_nodes(doc: &mut Document, ctx: NodeId, html: &str) -> Vec<NodeId> {
     let frag = parse_fragment(html, &context_name(doc, ctx));
     let holder = doc.create_element("template");
     if let Some(root) = frag.element_children(frag.root()).next() {

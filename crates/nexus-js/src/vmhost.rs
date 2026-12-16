@@ -1,0 +1,754 @@
+//! The DOM for the Nexus engine (`nexus-vm`): the same arena document, exposed to scripts as host objects.
+//!
+//! A node wrapper is a `Kind::Host` object whose payload is the arena index; everything a script reads or writes goes
+//! through the [`Document`] that is lent to the engine while it runs (a thread-local pointer, set only then).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+use nexus_css::{matches, parse_selector_list, SelectorList};
+use nexus_dom::{Document, NodeData, NodeId};
+use nexus_vm::{NativeFn, ObjId, Res, Throw, Value, Vm};
+
+struct St {
+    wrappers: HashMap<u32, Value>,
+    proto: Option<ObjId>,
+    dirty: bool,
+    location: String,
+}
+
+thread_local! {
+    static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::new(), proto: None, dirty: false, location: String::new() });
+}
+
+fn with_doc<R>(vm: &mut Vm, f: impl FnOnce(&mut Document) -> R) -> Res<R> {
+    let p = DOC.with(Cell::get);
+    if p.is_null() {
+        return Err(vm.throw_error("Error", "the document is not available outside a script run"));
+    }
+    // The pointer is set by `VmScripting::enter` for the duration of a call and the document outlives it.
+    Ok(f(unsafe { &mut *p }))
+}
+
+fn dirty() {
+    ST.with(|s| s.borrow_mut().dirty = true);
+}
+
+fn arg(args: &[Value], i: usize) -> Value {
+    args.get(i).copied().unwrap_or(Value::Undefined)
+}
+
+fn arg_str(vm: &Vm, args: &[Value], i: usize) -> String {
+    vm.display(arg(args, i))
+}
+
+fn node_of(vm: &Vm, v: Value) -> Option<NodeId> {
+    vm.host_id(v).map(|i| NodeId::from_index(i as usize))
+}
+
+fn this_node(vm: &mut Vm, this: Value) -> Res<NodeId> {
+    node_of(vm, this).ok_or_else(|| vm.throw_error("TypeError", "Illegal invocation"))
+}
+
+fn arg_node(vm: &mut Vm, args: &[Value], i: usize) -> Res<NodeId> {
+    match node_of(vm, arg(args, i)) {
+        Some(n) => Ok(n),
+        None => {
+            let what = vm.display(arg(args, i));
+            Err(vm.throw_error("TypeError", &format!("parameter {} is not of type 'Node' ({what})", i + 1)))
+        }
+    }
+}
+
+fn wrap(vm: &mut Vm, n: NodeId) -> Value {
+    let idx = n.index() as u32;
+    if let Some(v) = ST.with(|s| s.borrow().wrappers.get(&idx).copied()) {
+        return v;
+    }
+    let proto = ST.with(|s| s.borrow().proto).expect("node prototype");
+    let v = vm.new_host(proto, idx);
+    ST.with(|s| s.borrow_mut().wrappers.insert(idx, v));
+    v
+}
+
+fn opt_wrap(vm: &mut Vm, n: Option<NodeId>) -> Value {
+    match n {
+        Some(n) => wrap(vm, n),
+        None => Value::Null,
+    }
+}
+
+fn wrap_list(vm: &mut Vm, nodes: Vec<NodeId>) -> Value {
+    let items = nodes.into_iter().map(|n| wrap(vm, n)).collect();
+    vm.array_value(items)
+}
+
+fn selectors(vm: &mut Vm, text: &str) -> Res<SelectorList> {
+    parse_selector_list(text).map_err(|_| vm.throw_error("SyntaxError", &format!("'{text}' is not a valid selector")))
+}
+
+fn query(doc: &Document, root: NodeId, list: &SelectorList, first_only: bool) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    for n in doc.descendants(root) {
+        if n != root && doc.element(n).is_some() && list.0.iter().any(|s| matches(s, doc, n)) {
+            out.push(n);
+            if first_only {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn kind_of(doc: &Document, n: NodeId) -> u32 {
+    match &doc.node(n).data {
+        NodeData::Element(_) => 1,
+        NodeData::Text(_) => 3,
+        NodeData::Comment(_) => 8,
+        NodeData::Document => 9,
+        NodeData::Doctype { .. } => 10,
+    }
+}
+
+macro_rules! getter {
+    ($name:ident, |$vm:ident, $d:ident, $n:ident| $body:expr) => {
+        fn $name($vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+            let $n = this_node($vm, this)?;
+            with_doc($vm, |$d| $body).and_then(|r| r)
+        }
+    };
+}
+
+fn str_result(vm: &mut Vm, s: String) -> Res<Value> {
+    Ok(vm.str_value(&s))
+}
+
+fn tag_name(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let name = with_doc(vm, |d| match &d.node(n).data {
+        NodeData::Element(_) => d.local_name(n).unwrap_or("").to_uppercase(),
+        NodeData::Text(_) => "#text".into(),
+        NodeData::Comment(_) => "#comment".into(),
+        NodeData::Document => "#document".into(),
+        NodeData::Doctype { name } => name.clone(),
+    })?;
+    str_result(vm, name)
+}
+
+fn node_type(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let k = with_doc(vm, |d| kind_of(d, n))?;
+    Ok(Value::Num(k as f64))
+}
+
+fn link(vm: &mut Vm, this: Value, pick: impl FnOnce(&Document, NodeId) -> Option<NodeId>) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let r = with_doc(vm, |d| pick(d, n))?;
+    Ok(opt_wrap(vm, r))
+}
+
+fn parent_node(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    link(vm, this, |d, n| d.node(n).parent)
+}
+fn parent_element(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    link(vm, this, |d, n| d.parent_element(n))
+}
+fn first_child(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    link(vm, this, |d, n| d.node(n).first_child)
+}
+fn last_child(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    link(vm, this, |d, n| d.node(n).last_child)
+}
+fn next_sibling(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    link(vm, this, |d, n| d.node(n).next_sibling)
+}
+fn prev_sibling(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    link(vm, this, |d, n| d.node(n).prev_sibling)
+}
+fn first_element_child(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    link(vm, this, |d, n| d.element_children(n).next())
+}
+
+fn child_nodes(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let kids = with_doc(vm, |d| d.children(n).collect::<Vec<_>>())?;
+    Ok(wrap_list(vm, kids))
+}
+
+fn children(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let kids = with_doc(vm, |d| d.element_children(n).collect::<Vec<_>>())?;
+    Ok(wrap_list(vm, kids))
+}
+
+fn get_text(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let t = with_doc(vm, |d| match &d.node(n).data {
+        NodeData::Text(t) | NodeData::Comment(t) => t.clone(),
+        _ => d.text_content(n),
+    })?;
+    str_result(vm, t)
+}
+
+fn set_text(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let t = arg_str(vm, a, 0);
+    with_doc(vm, |d| match &mut d.node_mut(n).data {
+        NodeData::Text(x) | NodeData::Comment(x) => *x = t,
+        _ => d.set_text_content(n, &t),
+    })?;
+    dirty();
+    Ok(Value::Undefined)
+}
+
+fn get_inner_html(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let t = with_doc(vm, |d| d.inner_html(n))?;
+    str_result(vm, t)
+}
+
+fn get_outer_html(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let t = with_doc(vm, |d| d.outer_html(n))?;
+    str_result(vm, t)
+}
+
+fn set_inner_html(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let html = arg_str(vm, a, 0);
+    with_doc(vm, |d| {
+        while let Some(c) = d.node(n).first_child {
+            d.detach(c);
+        }
+        let target = d.element(n).and_then(|e| e.template_contents).unwrap_or(n);
+        for k in crate::dom2::fragment_nodes(d, n, &html) {
+            d.append(target, k);
+        }
+    })?;
+    dirty();
+    Ok(Value::Undefined)
+}
+
+fn attr_getter(name: &'static str) -> NativeFn {
+    // A plain `fn` pointer per attribute is not possible with a captured name; the common ones are spelled out below.
+    match name {
+        "id" => |vm, this, _a| {
+            let n = this_node(vm, this)?;
+            let v = with_doc(vm, |d| d.attr(n, "id").unwrap_or("").to_string())?;
+            str_result(vm, v)
+        },
+        _ => |vm, this, _a| {
+            let n = this_node(vm, this)?;
+            let v = with_doc(vm, |d| d.attr(n, "class").unwrap_or("").to_string())?;
+            str_result(vm, v)
+        },
+    }
+}
+
+fn set_id(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    set_attr_named(vm, this, "id", arg_str(vm, a, 0))
+}
+fn set_class(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    set_attr_named(vm, this, "class", arg_str(vm, a, 0))
+}
+fn set_attr_named(vm: &mut Vm, this: Value, name: &str, value: String) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    with_doc(vm, |d| d.set_attr(n, name, &value))?;
+    dirty();
+    Ok(Value::Undefined)
+}
+
+fn get_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let name = arg_str(vm, a, 0).to_lowercase();
+    let v = with_doc(vm, |d| d.attr(n, &name).map(str::to_string))?;
+    Ok(match v {
+        Some(s) => vm.str_value(&s),
+        None => Value::Null,
+    })
+}
+
+fn set_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let name = arg_str(vm, a, 0).to_lowercase();
+    set_attr_named(vm, this, &name, arg_str(vm, a, 1))
+}
+
+fn remove_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let name = arg_str(vm, a, 0).to_lowercase();
+    with_doc(vm, |d| d.remove_attr(n, &name))?;
+    dirty();
+    Ok(Value::Undefined)
+}
+
+fn has_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let name = arg_str(vm, a, 0).to_lowercase();
+    Ok(Value::Bool(with_doc(vm, |d| d.attr(n, &name).is_some())?))
+}
+
+fn attr_names(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let names = with_doc(vm, |d| d.element(n).map(|e| e.attrs.iter().map(|a| a.name.local.to_string()).collect::<Vec<_>>()).unwrap_or_default())?;
+    let items = names.iter().map(|s| vm.str_value(s)).collect();
+    Ok(vm.array_value(items))
+}
+
+fn append_child(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let (p, c) = (this_node(vm, this)?, arg_node(vm, a, 0)?);
+    with_doc(vm, |d| {
+        if d.node(c).parent.is_some() {
+            d.detach(c);
+        }
+        // A fragment hands over its children.
+        if matches!(d.node(c).data, NodeData::Document) {
+            let kids: Vec<_> = d.children(c).collect();
+            for k in kids {
+                d.detach(k);
+                d.append(p, k);
+            }
+        } else {
+            d.append(p, c);
+        }
+    })?;
+    dirty();
+    Ok(arg(a, 0))
+}
+
+fn insert_before(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let (p, c) = (this_node(vm, this)?, arg_node(vm, a, 0)?);
+    let reference = node_of(vm, arg(a, 1));
+    with_doc(vm, |d| {
+        if d.node(c).parent.is_some() {
+            d.detach(c);
+        }
+        match reference {
+            Some(r) => d.insert_before(r, c),
+            None => d.append(p, c),
+        }
+    })?;
+    dirty();
+    Ok(arg(a, 0))
+}
+
+fn remove_child(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let _ = this_node(vm, this)?;
+    let c = arg_node(vm, a, 0)?;
+    with_doc(vm, |d| d.detach(c))?;
+    dirty();
+    Ok(arg(a, 0))
+}
+
+fn remove_self(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    with_doc(vm, |d| d.detach(n))?;
+    dirty();
+    Ok(Value::Undefined)
+}
+
+fn replace_child(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let _ = this_node(vm, this)?;
+    let (new, old) = (arg_node(vm, a, 0)?, arg_node(vm, a, 1)?);
+    with_doc(vm, |d| {
+        if d.node(new).parent.is_some() {
+            d.detach(new);
+        }
+        d.insert_before(old, new);
+        d.detach(old);
+    })?;
+    dirty();
+    Ok(arg(a, 1))
+}
+
+fn clone_node(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let deep = vm.is_truthy(arg(a, 0));
+    let c = with_doc(vm, |d| d.clone_node(n, deep))?;
+    Ok(wrap(vm, c))
+}
+
+fn query_selector(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let root = this_node(vm, this)?;
+    let list = selectors(vm, &arg_str(vm, a, 0))?;
+    let found = with_doc(vm, |d| query(d, root, &list, true))?;
+    Ok(opt_wrap(vm, found.first().copied()))
+}
+
+fn query_selector_all(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let root = this_node(vm, this)?;
+    let list = selectors(vm, &arg_str(vm, a, 0))?;
+    let found = with_doc(vm, |d| query(d, root, &list, false))?;
+    Ok(wrap_list(vm, found))
+}
+
+fn by_tag(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let root = this_node(vm, this)?;
+    let want = arg_str(vm, a, 0).to_lowercase();
+    let found = with_doc(vm, |d| d.descendants(root).filter(|&n| n != root && d.local_name(n).is_some_and(|t| want == "*" || t == want)).collect::<Vec<_>>())?;
+    Ok(wrap_list(vm, found))
+}
+
+fn by_class(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let root = this_node(vm, this)?;
+    let want = arg_str(vm, a, 0);
+    let found = with_doc(vm, |d| {
+        d.descendants(root)
+            .filter(|&n| n != root && d.attr(n, "class").is_some_and(|c| want.split_whitespace().all(|w| c.split_whitespace().any(|x| x == w))))
+            .collect::<Vec<_>>()
+    })?;
+    Ok(wrap_list(vm, found))
+}
+
+fn by_id(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let root = this_node(vm, this)?;
+    let id = arg_str(vm, a, 0);
+    let found = with_doc(vm, |d| d.descendants(root).find(|&n| d.attr(n, "id") == Some(id.as_str())))?;
+    Ok(opt_wrap(vm, found))
+}
+
+fn matches_sel(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let list = selectors(vm, &arg_str(vm, a, 0))?;
+    Ok(Value::Bool(with_doc(vm, |d| d.element(n).is_some() && list.0.iter().any(|s| matches(s, d, n)))?))
+}
+
+fn closest(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let list = selectors(vm, &arg_str(vm, a, 0))?;
+    let found = with_doc(vm, |d| {
+        let mut cur = Some(n);
+        while let Some(c) = cur {
+            if d.element(c).is_some() && list.0.iter().any(|s| matches(s, d, c)) {
+                return Some(c);
+            }
+            cur = d.node(c).parent;
+        }
+        None
+    })?;
+    Ok(opt_wrap(vm, found))
+}
+
+fn contains(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let Some(other) = node_of(vm, arg(a, 0)) else { return Ok(Value::Bool(false)) };
+    Ok(Value::Bool(with_doc(vm, |d| d.descendants(n).any(|x| x == other))?))
+}
+
+fn create_element(vm: &mut Vm, _this: Value, a: &[Value]) -> Res<Value> {
+    let name = arg_str(vm, a, 0).to_lowercase();
+    let n = with_doc(vm, |d| {
+        let n = d.create_element(&name);
+        if name == "template" {
+            // A template keeps its content in a separate fragment.
+            let frag = d.create(NodeData::Document);
+            if let NodeData::Element(e) = &mut d.node_mut(n).data {
+                e.template_contents = Some(frag);
+            }
+        }
+        n
+    })?;
+    Ok(wrap(vm, n))
+}
+
+fn create_text(vm: &mut Vm, _this: Value, a: &[Value]) -> Res<Value> {
+    let t = arg_str(vm, a, 0);
+    let n = with_doc(vm, |d| d.create(NodeData::Text(t)))?;
+    Ok(wrap(vm, n))
+}
+
+fn create_comment(vm: &mut Vm, _this: Value, a: &[Value]) -> Res<Value> {
+    let t = arg_str(vm, a, 0);
+    let n = with_doc(vm, |d| d.create(NodeData::Comment(t)))?;
+    Ok(wrap(vm, n))
+}
+
+fn create_fragment(vm: &mut Vm, _this: Value, _a: &[Value]) -> Res<Value> {
+    let n = with_doc(vm, |d| d.create(NodeData::Document))?;
+    Ok(wrap(vm, n))
+}
+
+fn doc_part(vm: &mut Vm, which: u8) -> Res<Value> {
+    let n = with_doc(vm, |d| match which {
+        0 => d.find_first("body"),
+        1 => d.find_first("head"),
+        _ => d.find_first("html"),
+    })?;
+    Ok(opt_wrap(vm, n))
+}
+
+fn get_body(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
+    doc_part(vm, 0)
+}
+fn get_head(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
+    doc_part(vm, 1)
+}
+fn get_html(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
+    doc_part(vm, 2)
+}
+
+fn template_content(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let n = this_node(vm, this)?;
+    let c = with_doc(vm, |d| d.element(n).and_then(|e| e.template_contents))?;
+    Ok(match c {
+        Some(c) => wrap(vm, c),
+        None => Value::Undefined,
+    })
+}
+
+fn get_href(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
+    let h = ST.with(|s| s.borrow().location.clone());
+    str_result(vm, h)
+}
+
+fn fetch_text(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let url = arg_str(vm, a, 0);
+    Ok(match crate::modules::fetch_text(&url) {
+        Some(t) => vm.str_value(&t),
+        None => Value::Null,
+    })
+}
+
+/// `__runScript(text)`: runs a script in the global scope; the error text, or `''`.
+fn run_script(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let text = arg_str(vm, a, 0);
+    let msg = match vm.eval(&text) {
+        Ok(_) => String::new(),
+        Err(e) => e,
+    };
+    dirty();
+    Ok(vm.str_value(&msg))
+}
+
+/// `__resolveUrl(relative, base)`: the absolute URL, or `''`.
+fn resolve_url(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let (rel, base) = (arg_str(vm, a, 0), arg_str(vm, a, 1));
+    let joined = match url::Url::parse(&base) {
+        Ok(b) => b.join(&rel).ok(),
+        Err(_) => url::Url::parse(&rel).ok(),
+    };
+    let s = joined.map(|u| u.to_string()).unwrap_or_default();
+    Ok(vm.str_value(&s))
+}
+
+/// `__urlParts(href)`: the pieces of a URL as an object.
+fn url_parts(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let href = arg_str(vm, a, 0);
+    let Ok(u) = url::Url::parse(&href) else { return Ok(Value::Null) };
+    let o = vm.plain_object();
+    let host = u.host_str().map(|h| u.port().map_or(h.to_string(), |p| format!("{h}:{p}"))).unwrap_or_default();
+    for (k, v) in [
+        ("href", u.to_string()),
+        ("protocol", format!("{}:", u.scheme())),
+        ("host", host),
+        ("hostname", u.host_str().unwrap_or("").to_string()),
+        ("port", u.port().map(|p| p.to_string()).unwrap_or_default()),
+        ("pathname", u.path().to_string()),
+        ("search", u.query().map(|q| format!("?{q}")).unwrap_or_default()),
+        ("hash", u.fragment().map(|q| format!("#{q}")).unwrap_or_default()),
+        ("origin", u.origin().ascii_serialization()),
+    ] {
+        let v = vm.str_value(&v);
+        vm.set_field(o, k, v);
+    }
+    Ok(Value::Obj(o))
+}
+
+/// `console.log` and friends: the arguments joined by spaces.
+fn log(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let line = a.iter().map(|&x| vm.display(x)).collect::<Vec<_>>().join(" ");
+    vm.output.push(line);
+    Ok(Value::Undefined)
+}
+
+/// A scripting realm backed by the Nexus engine. Mirrors the parts of [`crate::Scripting`] the page code uses.
+pub struct VmScripting {
+    vm: Vm,
+}
+
+impl Default for VmScripting {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct Lend;
+impl Drop for Lend {
+    fn drop(&mut self) {
+        DOC.with(|p| p.set(std::ptr::null_mut()));
+    }
+}
+
+impl VmScripting {
+    pub fn new() -> VmScripting {
+        let mut vm = Vm::new();
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::new(), proto: None, dirty: false, location: "about:blank".into() });
+        let proto = vm.plain_object();
+        ST.with(|s| s.borrow_mut().proto = Some(proto));
+        let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
+            ("tagName", tag_name, None),
+            ("nodeName", tag_name, None),
+            ("nodeType", node_type, None),
+            ("parentNode", parent_node, None),
+            ("parentElement", parent_element, None),
+            ("firstChild", first_child, None),
+            ("lastChild", last_child, None),
+            ("nextSibling", next_sibling, None),
+            ("previousSibling", prev_sibling, None),
+            ("firstElementChild", first_element_child, None),
+            ("childNodes", child_nodes, None),
+            ("children", children, None),
+            ("textContent", get_text, Some(set_text)),
+            ("innerHTML", get_inner_html, Some(set_inner_html)),
+            ("outerHTML", get_outer_html, None),
+            ("id", attr_getter("id"), Some(set_id)),
+            ("className", attr_getter("class"), Some(set_class)),
+        ];
+        for (name, g, s) in getters {
+            vm.def_accessor(proto, name, Some(g), s);
+        }
+        vm.def_accessor(proto, "content", Some(template_content), None);
+        vm.def_accessor(proto, "nodeValue", Some(get_text), Some(set_text));
+        vm.def_accessor(proto, "data", Some(get_text), Some(set_text));
+        vm.def_accessor(proto, "innerText", Some(get_text), Some(set_text));
+        let methods: [(&str, NativeFn); 22] = [
+            ("getAttribute", get_attribute),
+            ("setAttribute", set_attribute),
+            ("removeAttribute", remove_attribute),
+            ("hasAttribute", has_attribute),
+            ("getAttributeNames", attr_names),
+            ("appendChild", append_child),
+            ("insertBefore", insert_before),
+            ("removeChild", remove_child),
+            ("remove", remove_self),
+            ("replaceChild", replace_child),
+            ("cloneNode", clone_node),
+            ("querySelector", query_selector),
+            ("querySelectorAll", query_selector_all),
+            ("getElementsByTagName", by_tag),
+            ("getElementsByClassName", by_class),
+            ("getElementById", by_id),
+            ("matches", matches_sel),
+            ("closest", closest),
+            ("contains", contains),
+            ("createElement", create_element),
+            ("createTextNode", create_text),
+            ("createComment", create_comment),
+        ];
+        for (name, f) in methods {
+            vm.def_fn(proto, name, f);
+        }
+        vm.def_fn(proto, "createDocumentFragment", create_fragment);
+        vm.def_accessor(proto, "body", Some(get_body), None);
+        vm.def_accessor(proto, "head", Some(get_head), None);
+        vm.def_accessor(proto, "documentElement", Some(get_html), None);
+        vm.set_global("__NodeProto", Value::Obj(proto));
+        let console = vm.plain_object();
+        for n in ["log", "warn", "error", "info", "debug"] {
+            vm.def_fn(console, n, log);
+        }
+        vm.set_global("console", Value::Obj(console));
+        let gl = vm.global_object();
+        vm.def_fn(gl, "__fetchText", fetch_text);
+        vm.def_fn(gl, "__runScript", run_script);
+        vm.def_fn(gl, "__resolveUrl", resolve_url);
+        vm.def_fn(gl, "__urlParts", url_parts);
+        let loc = vm.plain_object();
+        vm.def_accessor(loc, "href", Some(get_href), None);
+        vm.set_global("__location", Value::Obj(loc));
+        let mut s = VmScripting { vm };
+        s.vm.eval(include_str!("vmdom.js")).unwrap_or_else(|e| panic!("DOM prelude failed: {e}"));
+        s
+    }
+
+    fn enter(doc: &mut Document) -> Lend {
+        DOC.with(|p| p.set(doc as *mut Document));
+        Lend
+    }
+
+    /// Wraps the document root once so scripts can see `document`.
+    fn install_document(&mut self, doc: &mut Document) {
+        let _lend = Self::enter(doc);
+        let root = doc.root();
+        let d = wrap(&mut self.vm, root);
+        self.vm.set_global("document", d);
+        if let Ok(f) = self.vm.eval("__bootDocument") {
+            let _ = self.vm.call(f, Value::Undefined, &[d]);
+        }
+    }
+
+    pub fn set_location(&mut self, href: &str) {
+        ST.with(|s| s.borrow_mut().location = href.to_string());
+        let mut parts = vec![("href", href.to_string())];
+        if let Ok(u) = url::Url::parse(href) {
+            parts.push(("protocol", format!("{}:", u.scheme())));
+            parts.push(("host", u.host_str().map(|h| u.port().map_or(h.to_string(), |p| format!("{h}:{p}"))).unwrap_or_default()));
+            parts.push(("hostname", u.host_str().unwrap_or("").to_string()));
+            parts.push(("pathname", u.path().to_string()));
+            parts.push(("search", u.query().map(|q| format!("?{q}")).unwrap_or_default()));
+            parts.push(("hash", u.fragment().map(|q| format!("#{q}")).unwrap_or_default()));
+            parts.push(("origin", u.origin().ascii_serialization()));
+        }
+        if let Ok(f) = self.vm.eval("__setLocation") {
+            let obj = self.vm.plain_object();
+            for (k, v) in parts {
+                let v = self.vm.str_value(&v);
+                self.vm.set_field(obj, k, v);
+            }
+            let _ = self.vm.call(f, Value::Undefined, &[Value::Obj(obj)]);
+        }
+    }
+
+    /// Runs one classic script. Errors are returned; what it logged is in [`Self::take_console`].
+    pub fn run(&mut self, doc: &mut Document, source: &str) -> Result<(), String> {
+        if self.vm.get_global("document") == Value::Undefined {
+            self.install_document(doc);
+        }
+        let _lend = Self::enter(doc);
+        let r = self.vm.eval(source);
+        self.vm.run_jobs();
+        r.map(|_| ())
+    }
+
+    /// Timers whose time has come; how many ran.
+    pub fn run_due_timers(&mut self, doc: &mut Document) -> usize {
+        let _lend = Self::enter(doc);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        let n = self.vm.run_timers(now);
+        self.vm.run_jobs();
+        n
+    }
+
+    /// Sends `DOMContentLoaded` and `load`.
+    pub fn finish_loading(&mut self, doc: &mut Document) {
+        let _lend = Self::enter(doc);
+        if let Ok(f) = self.vm.eval("__finishLoading") {
+            let _ = self.vm.call(f, Value::Undefined, &[]);
+        }
+        self.vm.run_jobs();
+    }
+
+    /// Dispatches an event at `target` (or the document); true unless a listener called `preventDefault`.
+    pub fn dispatch(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool) -> bool {
+        let _lend = Self::enter(doc);
+        let t = match target {
+            Some(n) => wrap(&mut self.vm, n),
+            None => self.vm.get_global("document"),
+        };
+        let f = self.vm.get_global("__dispatch");
+        let tyv = self.vm.str_value(ty);
+        let r = self.vm.call(f, Value::Undefined, &[t, tyv, Value::Bool(bubbles)]);
+        self.vm.run_jobs();
+        !matches!(r, Ok(Value::Bool(false)))
+    }
+
+    pub fn take_dirty(&mut self) -> bool {
+        ST.with(|s| std::mem::take(&mut s.borrow_mut().dirty))
+    }
+
+    pub fn take_console(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.vm.output)
+    }
+}
+
+fn _unused(_: Throw) {}

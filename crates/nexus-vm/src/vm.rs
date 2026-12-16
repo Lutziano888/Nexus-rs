@@ -11,8 +11,8 @@ use crate::value::{ObjId, StrId, Value};
 #[derive(Clone, Copy, Debug)]
 pub struct Throw(pub Value);
 
-pub(crate) type Res<T> = Result<T, Throw>;
-pub(crate) type NativeFn = fn(&mut Vm, Value, &[Value]) -> Res<Value>;
+pub type Res<T> = Result<T, Throw>;
+pub type NativeFn = fn(&mut Vm, Value, &[Value]) -> Res<Value>;
 
 /// The variables of one running function (its locals, including `this`), and the environment it was created in.
 pub(crate) struct Env {
@@ -32,6 +32,8 @@ pub(crate) enum Kind {
     Native(NativeFn),
     Bound { target: Value, this: Value, args: Vec<Value> },
     RegExp(Rc<regress::Regex>),
+    /// An object of the embedder (a DOM node): the payload is the embedder's own handle.
+    Host(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -348,7 +350,7 @@ impl Vm {
                     let get = |k: Option<&StrId>| k.and_then(|&k| self.lookup(Some(id), k)).map(|p| match p { PropVal::Data(Value::Str(s)) => self.str(s).to_string(), _ => String::new() }).unwrap_or_default();
                     format!("/{}/{}", get(sk), get(fk))
                 }
-                Kind::Plain => "[object Object]".into(),
+                Kind::Plain | Kind::Host(_) => "[object Object]".into(),
             },
         }
     }

@@ -152,6 +152,11 @@ pub fn set_module_fetch(fetch: ModuleFetch) {
     let _ = MODULE_FETCH.set(fetch);
 }
 
+/// The text at `url` through the host's blocking fetch, when one is installed.
+pub(crate) fn fetch_text(url: &str) -> Option<String> {
+    MODULE_FETCH.get().and_then(|f| f(url))
+}
+
 /// The realm's module loader.
 pub(crate) struct Loader {
     sources: RefCell<HashMap<String, String>>,

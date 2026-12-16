@@ -167,6 +167,10 @@ pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], modules: Modul
     if sources.is_empty() && modules.is_empty() {
         return None;
     }
+    if std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "vm") {
+        run_scripts_vm(doc, sources, location);
+        return None;
+    }
     let mut js = Scripting::new();
     if let Some(l) = location {
         js.set_location(l.as_str());
@@ -206,4 +210,49 @@ pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], modules: Modul
     }
     js.finish_loading(doc);
     Some(js)
+}
+
+/// The same page run on the Nexus engine (`NEXUS_ENGINE=vm`): scripts, then timers for a short while. This path has no
+/// interactivity yet: the realm is dropped when the page's scripts have settled.
+fn run_scripts_vm(doc: &mut Document, sources: &[String], location: Option<&Url>) {
+    let mut js = nexus_js::VmScripting::new();
+    if let Some(l) = location {
+        js.set_location(l.as_str());
+    }
+    let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
+    let started = std::time::Instant::now();
+    for (i, source) in sources.iter().enumerate() {
+        let t = std::time::Instant::now();
+        let r = js.run(doc, source);
+        if report {
+            let head: String = source.chars().take(60).collect::<String>().replace('\n', " ");
+            match r {
+                Ok(()) => eprintln!("run[vm]: #{i} ok {:.0} ms  {head}", t.elapsed().as_secs_f64() * 1e3),
+                Err(e) => eprintln!("run[vm]: #{i} ERROR {e}  [{head}]"),
+            }
+            for line in js.take_console() {
+                eprintln!("js: {line}");
+            }
+        }
+    }
+    js.finish_loading(doc);
+    // Let timers run for up to a second, as long as they keep finding work.
+    while started.elapsed() < std::time::Duration::from_secs(5) {
+        if js.run_due_timers(doc) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if js.run_due_timers(doc) == 0 {
+                break;
+            }
+        }
+    }
+    if report {
+        for line in js.take_console() {
+            eprintln!("js: {line}");
+        }
+        eprintln!("run[vm]: total {:.0} ms", started.elapsed().as_secs_f64() * 1e3);
+    }
+    let noscripts: Vec<_> = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("noscript")).collect();
+    for n in noscripts {
+        doc.set_attr(n, "hidden", "");
+    }
 }

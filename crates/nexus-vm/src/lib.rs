@@ -11,6 +11,7 @@
 
 mod builtins;
 mod compile;
+mod host;
 mod value;
 mod vm;
 
@@ -21,4 +22,4 @@ pub fn coverage(source: &str) -> Result<Coverage, String> {
 
 pub use compile::{Coverage, FuncProto, Op};
 pub use value::{ObjId, StrId, Value};
-pub use vm::Vm;
+pub use vm::{NativeFn, Res, Throw, Vm};
