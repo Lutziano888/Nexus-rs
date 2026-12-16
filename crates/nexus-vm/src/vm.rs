@@ -129,6 +129,7 @@ pub struct Vm {
     pub(crate) k_message: StrId,
     pub(crate) k_name: StrId,
     depth: u32,
+    trace: bool,
 }
 
 impl Default for Vm {
@@ -206,6 +207,7 @@ impl Vm {
             k_message: StrId(0),
             k_name: StrId(0),
             depth: 0,
+            trace: std::env::var_os("NEXUS_VM_TRACE").is_some(),
         };
         vm.k_length = vm.intern("length");
         vm.k_prototype = vm.intern("prototype");
@@ -329,7 +331,7 @@ impl Vm {
 
     pub fn display(&self, v: Value) -> String {
         match v {
-            Value::Undefined => "undefined".into(),
+            Value::Undefined | Value::Hole => "undefined".into(),
             Value::Null => "null".into(),
             Value::Bool(b) => b.to_string(),
             Value::Num(n) => num_to_string(n),
@@ -337,7 +339,7 @@ impl Vm {
             Value::Obj(id) => match &self.objs[id.0 as usize].kind {
                 Kind::Array(items) => items
                     .iter()
-                    .map(|&x| if matches!(x, Value::Undefined | Value::Null) { String::new() } else { self.display(x) })
+                    .map(|&x| if matches!(x, Value::Undefined | Value::Null | Value::Hole) { String::new() } else { self.display(x) })
                     .collect::<Vec<_>>()
                     .join(","),
                 Kind::Func(_) | Kind::Native(_) | Kind::Bound { .. } => "function".into(),
@@ -353,7 +355,7 @@ impl Vm {
 
     pub(crate) fn to_number(&self, v: Value) -> f64 {
         match v {
-            Value::Undefined => f64::NAN,
+            Value::Undefined | Value::Hole => f64::NAN,
             Value::Null => 0.0,
             Value::Bool(b) => b as u8 as f64,
             Value::Num(n) => n,
@@ -364,7 +366,7 @@ impl Vm {
 
     pub(crate) fn truthy(&self, v: Value) -> bool {
         match v {
-            Value::Undefined | Value::Null => false,
+            Value::Undefined | Value::Null | Value::Hole => false,
             Value::Bool(b) => b,
             Value::Num(n) => n != 0.0 && !n.is_nan(),
             Value::Str(s) => !self.str(s).is_empty(),
@@ -374,7 +376,7 @@ impl Vm {
 
     pub(crate) fn type_of(&self, v: Value) -> &'static str {
         match v {
-            Value::Undefined => "undefined",
+            Value::Undefined | Value::Hole => "undefined",
             Value::Null => "object",
             Value::Bool(_) => "boolean",
             Value::Num(_) => "number",
@@ -419,6 +421,8 @@ impl Vm {
     }
 
     fn loose_eq(&self, a: Value, b: Value) -> bool {
+        let norm = |v: Value| if v == Value::Hole { Value::Undefined } else { v };
+        let (a, b) = (norm(a), norm(b));
         match (a, b) {
             (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
             (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
@@ -438,6 +442,7 @@ impl Vm {
                     _ => self.to_number(other) == str_to_number(&p),
                 }
             }
+            (Value::Hole, _) | (_, Value::Hole) => false,
         }
     }
 
@@ -474,7 +479,7 @@ impl Vm {
                             return Ok(Value::Num(items.len() as f64));
                         }
                         if let Some(i) = index_of(self.str(k)) {
-                            return Ok(items.get(i).copied().unwrap_or(Value::Undefined));
+                            return Ok(items.get(i).copied().filter(|&x| x != Value::Hole).unwrap_or(Value::Undefined));
                         }
                     }
                     Kind::Func(_) | Kind::Native(_) if k == self.k_prototype => {
@@ -537,7 +542,7 @@ impl Vm {
                 let index = if matches!(self.objs[id.0 as usize].kind, Kind::Array(_)) { index_of(self.str(k)) } else { None };
                 if let (Kind::Array(items), Some(i)) = (&mut self.objs[id.0 as usize].kind, index) {
                     if i >= items.len() {
-                        items.resize(i + 1, Value::Undefined);
+                        items.resize(i + 1, Value::Hole);
                     }
                     items[i] = v;
                     return Ok(());
@@ -545,7 +550,7 @@ impl Vm {
                 if k == self.k_length {
                     let n = self.to_number_simple(v);
                     if let Kind::Array(items) = &mut self.objs[id.0 as usize].kind {
-                        items.resize(n as usize, Value::Undefined);
+                        items.resize(n as usize, Value::Hole);
                         return Ok(());
                     }
                 }
@@ -588,7 +593,7 @@ impl Vm {
         if let (Value::Obj(id), Value::Num(n)) = (o, key) {
             if let Kind::Array(items) = &self.objs[id.0 as usize].kind {
                 if n >= 0.0 && n.fract() == 0.0 {
-                    return Ok(items.get(n as usize).copied().unwrap_or(Value::Undefined));
+                    return Ok(items.get(n as usize).copied().filter(|&x| x != Value::Hole).unwrap_or(Value::Undefined));
                 }
             }
         }
@@ -602,7 +607,7 @@ impl Vm {
                 if n >= 0.0 && n.fract() == 0.0 && n < 1e9 {
                     let i = n as usize;
                     if i >= items.len() {
-                        items.resize(i + 1, Value::Undefined);
+                        items.resize(i + 1, Value::Hole);
                     }
                     items[i] = v;
                     return Ok(());
@@ -623,7 +628,7 @@ impl Vm {
                 return Ok(true);
             }
             if let Some(i) = index_of(self.str(k)) {
-                return Ok(i < items.len());
+                return Ok(i < items.len() && items[i] != Value::Hole);
             }
         }
         Ok(self.lookup(Some(id), k).is_some())
@@ -663,8 +668,8 @@ impl Vm {
         }
         while let Some(id) = cur {
             if let Kind::Array(items) = &self.objs[id.0 as usize].kind {
-                let n = items.len();
-                for i in 0..n {
+                let present: Vec<usize> = items.iter().enumerate().filter(|(_, x)| **x != Value::Hole).map(|(i, _)| i).collect();
+                for i in present {
                     let k = self.intern(&i.to_string());
                     if !out.contains(&k) {
                         out.push(k);
@@ -830,6 +835,19 @@ impl Vm {
         macro_rules! throw {
             ($v:expr) => {{
                 let v: Value = $v;
+                if self.trace {
+                    let names: Vec<&str> = frames.iter().rev().take(8).map(|f| f.func.name.as_str()).collect();
+                    let d = self.describe(v);
+                    let fr = frames.last().expect("frame");
+                    let lo = fr.pc.saturating_sub(6);
+                    let ops: Vec<String> = fr.func.code[lo..fr.pc].iter().map(|o| match o { Op::GetProp(k) | Op::GetMethod(k) | Op::GetGlobal(k) | Op::Str(k) => format!("{o:?}={}", self.str(*k)),
+                        Op::GetUp(d, sl) => {
+                            let _ = d;
+                            let nm: Vec<&str> = self.funcs.iter().filter(|f| f.nslots > *sl as usize).flat_map(|f| f.slot_names.iter().filter(|(i, _)| i == sl).map(|(_, n)| n.as_str())).take(3).collect();
+                            format!("{o:?}={nm:?}")
+                        } o => format!("{o:?}") }).collect();
+                    eprintln!("throw {d} in {names:?} ops {ops:?}");
+                }
                 loop {
                     let fr = frames.last_mut().expect("a frame");
                     if let Some((pc, len)) = fr.handlers.pop() {
@@ -1157,7 +1175,11 @@ impl Vm {
                     let base = stack.len() - argc - 2;
                     let (callee, this) = (stack[base], stack[base + 1]);
                     let Value::Obj(cid) = callee else {
-                        let msg = format!("{} is not a function", self.display(callee));
+                        let hint = frame.func.code[..frame.pc].iter().rev().find_map(|o| match o {
+                            Op::GetMethod(k) | Op::GetProp(k) | Op::GetGlobal(k) => Some(self.str(*k).to_string()),
+                            _ => None,
+                        });
+                        let msg = format!("{} is not a function", hint.unwrap_or_else(|| self.display(callee)));
                         let e = self.type_error(&msg);
                         throw!(e.0);
                     };
@@ -1229,7 +1251,7 @@ impl Vm {
     pub(crate) fn set_elem_data(&mut self, id: ObjId, k: StrId, v: Value, enumerable: bool) {
         if let (Kind::Array(items), Some(i)) = (&mut self.objs[id.0 as usize].kind, index_of(self.strs[k.0 as usize].as_ref())) {
             if i >= items.len() {
-                items.resize(i + 1, Value::Undefined);
+                items.resize(i + 1, Value::Hole);
             }
             items[i] = v;
             return;

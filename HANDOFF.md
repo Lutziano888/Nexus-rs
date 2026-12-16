@@ -133,3 +133,29 @@ Der Code ist ES5 (kein class/async/Template/Destructuring) -> kleine Liste, gut 
 Naechste Schritte: try/catch/finally/throw (Handler-Stapel), switch, instanceof/in/delete, for-in, Labels, Getter/Setter,
 RegExp (`regress`), Function.prototype.call/apply/bind, Object.*/Array.*/String.*/JSON/Date, dann GC (Meilenstein M2),
 dann hinter eine Engine-Schnittstelle in `nexus-js` haengen und YouTube-Skripte Stueck fuer Stueck testen.
+
+## Nachtrag 10: nexus-vm läuft YouTubes Bundles (Stand der Nacht)
+
+Neu in `crates/nexus-vm` (alle Tests grün, `cargo test -p nexus-vm`, 18 Stück):
+- Sprache: Ausnahmen (`try/catch/finally/throw`, Fehlerobjekte, Aufräumen bei `return/break/continue`), `switch`, Labels,
+  `for-in`, `for-of` (nur Array-ähnliche), `instanceof`, `in`, `delete`, Getter/Setter, `arguments`, benannte
+  Funktionsausdrücke, `let/const`/Funktionen werden vor dem ersten Gebrauch deklariert, echtes globales Objekt
+  (Top-Level-`var` sind globale Eigenschaften, `globalThis/window/self`), Array-Löcher (`Value::Hole`).
+- Standardbibliothek (`builtins.rs`, `prelude.js`): Object/Function/Array/String/Number/Boolean/Math/JSON, RegExp über `regress`,
+  Fehlertypen, Symbol (als eindeutige Strings), Map/Set/WeakMap/WeakSet, Reflect, Promise (+ Mikrotask-Queue `__runJobs`),
+  Timer (`__runTimers(now)`), Date (UTC), URI-Funktionen, Typed Arrays/DataView (Arrays mit Typ-Prototyp, Puffer nur bei Uint8 geteilt).
+- Diagnose: `NEXUS_VM_TRACE=1` druckt bei jeder Ausnahme die Funktionskette und die letzten Operationen; `examples/run.rs`
+  führt Skripte nacheinander aus; `examples/yt_shim.js` ist ein grober Ersatz für DOM/Browser-Objekte.
+- Abdeckung gegen YouTube (`base`, `late,app`): alles übersetzbar außer Spread (1×); es fehlen nur noch Klassen/async/Generatoren, die YouTube nicht nutzt.
+
+Messung (Cloud, ohne DOM, mit `yt_shim.js`): `base.js` (1,25 MB) in 73 ms ausgeführt; `late.js` (9,8 MB) läuft ~570 ms, bis
+YouTubes eigener Code mit einem Konfigurationsfehler abbricht (fehlende Seitendaten, nicht Engine). Boa brauchte für dasselbe 20-30 s.
+Kleine Benchmarks (Funktion/Schleife): `fib(30)` 305 ms, Boa 439 ms; Schleife 10M mit globalen Variablen 1660 ms (in Funktionen schneller).
+
+Offen / nächste Schritte:
+1. **Engine-Schnittstelle in `nexus-js`**: DOM-Bridge (`bridge.rs`, `dom2.rs`, `events.rs`) ist Boa-spezifisch; die JS-Dateien
+   (compat/web/observers/prelude_dom/net) setzen auf wenige native Funktionen auf. Plan: dasselbe Native-Set für `nexus-vm`
+   bereitstellen (Host-Objekte als `Kind::Host`), dann Schalter `NEXUS_ENGINE=vm`.
+2. Speicher: es gibt noch keine Garbage Collection (Arena wächst); M2.
+3. `for-of` über Map/Set/Iteratoren, Spread, Klassen, `async` bei Bedarf.
+4. Geschwindigkeit des Interpreters (Inline-Caches, NaN-Boxing) erst nach Korrektheit.

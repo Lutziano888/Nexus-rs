@@ -67,15 +67,15 @@ fn own_keys(vm: &mut Vm, v: Value, only_enumerable: bool) -> Vec<crate::value::S
     let mut out = Vec::new();
     if let Value::Obj(id) = v {
         if let Kind::Array(items) = &vm.objs[id.0 as usize].kind {
-            let n = items.len();
-            for i in 0..n {
+            let present: Vec<usize> = items.iter().enumerate().filter(|(_, x)| **x != Value::Hole).map(|(i, _)| i).collect();
+            for i in present {
                 out.push(vm.intern(&i.to_string()));
             }
             if !only_enumerable {
                 out.push(vm.k_length);
             }
         }
-        out.extend(vm.objs[id.0 as usize].props.iter().filter(|p| p.enumerable || !only_enumerable).map(|p| p.key));
+        out.extend(vm.objs[id.0 as usize].props.iter().filter(|p| p.enumerable || !only_enumerable).map(|p| p.key).filter(|&k| !vm.str(k).starts_with("@@sym")));
     } else if let Value::Str(s) = v {
         let n = vm.str(s).encode_utf16().count();
         for i in 0..n {
@@ -298,6 +298,11 @@ pub(crate) fn install(vm: &mut Vm) {
     def(vm, op, "toString", |vm, this, _a| {
         let s = match this {
             Value::Obj(id) if matches!(vm.objs[id.0 as usize].kind, Kind::Array(_)) => "[object Array]",
+            Value::Obj(id) if matches!(vm.objs[id.0 as usize].kind, Kind::RegExp(_)) => "[object RegExp]",
+            Value::Obj(_) if vm.is_callable(this) => "[object Function]",
+            Value::Str(_) => "[object String]",
+            Value::Num(_) => "[object Number]",
+            Value::Bool(_) => "[object Boolean]",
             Value::Undefined => "[object Undefined]",
             Value::Null => "[object Null]",
             _ => "[object Object]",
@@ -343,7 +348,7 @@ pub(crate) fn install(vm: &mut Vm) {
     // ---- Array ----
     let array = vm.native(|vm, _t, a| {
         if let [Value::Num(n)] = a {
-            return Ok(Value::Obj(vm.new_array(vec![Value::Undefined; *n as usize])));
+            return Ok(Value::Obj(vm.new_array(vec![Value::Hole; *n as usize])));
         }
         Ok(Value::Obj(vm.new_array(a.to_vec())))
     });
@@ -428,7 +433,7 @@ pub(crate) fn install(vm: &mut Vm) {
             Value::Undefined => ",".to_string(),
             v => vm.display(v),
         };
-        let parts: Vec<String> = items.iter().map(|&x| if matches!(x, Value::Undefined | Value::Null) { String::new() } else { vm.display(x) }).collect();
+        let parts: Vec<String> = items.iter().map(|&x| if matches!(x, Value::Undefined | Value::Null | Value::Hole) { String::new() } else { vm.display(x) }).collect();
         Ok(vm.new_string(parts.join(&sep)))
     });
     def(vm, ap, "toString", |vm, this, _a| Ok(vm.new_string(vm.display(this))));
@@ -455,6 +460,9 @@ pub(crate) fn install(vm: &mut Vm) {
     def(vm, ap, "forEach", |vm, this, a| {
         let f = arg(a, 0);
         for (i, x) in arr_copy(vm, this)?.into_iter().enumerate() {
+            if x == Value::Hole {
+                continue;
+            }
             vm.call_value(f, arg(a, 1), &[x, Value::Num(i as f64), this])?;
         }
         Ok(Value::Undefined)
@@ -463,6 +471,10 @@ pub(crate) fn install(vm: &mut Vm) {
         let f = arg(a, 0);
         let mut out = Vec::new();
         for (i, x) in arr_copy(vm, this)?.into_iter().enumerate() {
+            if x == Value::Hole {
+                out.push(Value::Hole);
+                continue;
+            }
             out.push(vm.call_value(f, arg(a, 1), &[x, Value::Num(i as f64), this])?);
         }
         Ok(Value::Obj(vm.new_array(out)))
@@ -471,6 +483,9 @@ pub(crate) fn install(vm: &mut Vm) {
         let f = arg(a, 0);
         let mut out = Vec::new();
         for (i, x) in arr_copy(vm, this)?.into_iter().enumerate() {
+            if x == Value::Hole {
+                continue;
+            }
             let r = vm.call_value(f, arg(a, 1), &[x, Value::Num(i as f64), this])?;
             if vm.truthy(r) {
                 out.push(x);
@@ -481,6 +496,9 @@ pub(crate) fn install(vm: &mut Vm) {
     def(vm, ap, "some", |vm, this, a| {
         let f = arg(a, 0);
         for (i, x) in arr_copy(vm, this)?.into_iter().enumerate() {
+            if x == Value::Hole {
+                continue;
+            }
             let r = vm.call_value(f, arg(a, 1), &[x, Value::Num(i as f64), this])?;
             if vm.truthy(r) {
                 return Ok(Value::Bool(true));
@@ -491,6 +509,9 @@ pub(crate) fn install(vm: &mut Vm) {
     def(vm, ap, "every", |vm, this, a| {
         let f = arg(a, 0);
         for (i, x) in arr_copy(vm, this)?.into_iter().enumerate() {
+            if x == Value::Hole {
+                continue;
+            }
             let r = vm.call_value(f, arg(a, 1), &[x, Value::Num(i as f64), this])?;
             if !vm.truthy(r) {
                 return Ok(Value::Bool(false));
@@ -501,6 +522,7 @@ pub(crate) fn install(vm: &mut Vm) {
     def(vm, ap, "find", |vm, this, a| {
         let f = arg(a, 0);
         for (i, x) in arr_copy(vm, this)?.into_iter().enumerate() {
+            let x = if x == Value::Hole { Value::Undefined } else { x };
             let r = vm.call_value(f, arg(a, 1), &[x, Value::Num(i as f64), this])?;
             if vm.truthy(r) {
                 return Ok(x);
@@ -511,6 +533,7 @@ pub(crate) fn install(vm: &mut Vm) {
     def(vm, ap, "findIndex", |vm, this, a| {
         let f = arg(a, 0);
         for (i, x) in arr_copy(vm, this)?.into_iter().enumerate() {
+            let x = if x == Value::Hole { Value::Undefined } else { x };
             let r = vm.call_value(f, arg(a, 1), &[x, Value::Num(i as f64), this])?;
             if vm.truthy(r) {
                 return Ok(Value::Num(i as f64));
@@ -520,8 +543,8 @@ pub(crate) fn install(vm: &mut Vm) {
     });
     def(vm, ap, "reduce", |vm, this, a| {
         let f = arg(a, 0);
-        let items = arr_copy(vm, this)?;
-        let mut it = items.into_iter().enumerate();
+        let items: Vec<Value> = arr_copy(vm, this)?;
+        let mut it = items.into_iter().enumerate().filter(|(_, x)| *x != Value::Hole);
         let mut acc = if a.len() > 1 {
             a[1]
         } else {
@@ -929,7 +952,83 @@ pub(crate) fn install(vm: &mut Vm) {
         Ok(vm.new_string(if m.is_empty() { n } else { format!("{n}: {m}") }))
     });
     install_regexp(vm);
+    def(vm, g, "__id", |_vm, _t, a| Ok(match arg(a, 0) { Value::Obj(id) => Value::Num(id.0 as f64), _ => Value::Num(-1.0) }));
+    def(vm, g, "__construct", |vm, _t, a| {
+        let list = match arg(a, 1) { Value::Undefined | Value::Null => Vec::new(), v => arr_copy(vm, v)? };
+        vm.construct_value(arg(a, 0), &list)
+    });
+    def(vm, g, "__uri", |vm, _t, a| {
+        let s = vm.display(arg(a, 0));
+        let (component, encode) = (vm.truthy(arg(a, 1)), vm.truthy(arg(a, 2)));
+        if encode {
+            let keep = if component { "-_.!~*'()" } else { "-_.!~*'();/?:@&=+$,#" };
+            let mut out = String::new();
+            for c in s.chars() {
+                if c.is_ascii_alphanumeric() || keep.contains(c) {
+                    out.push(c);
+                } else {
+                    let mut buf = [0u8; 4];
+                    for byte in c.encode_utf8(&mut buf).bytes() {
+                        out.push_str(&format!("%{byte:02X}"));
+                    }
+                }
+            }
+            Ok(vm.new_string(out))
+        } else {
+            let b = s.as_bytes();
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < b.len() {
+                if b[i] == b'%' && i + 2 < b.len() {
+                    if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                        out.push(v);
+                        i += 3;
+                        continue;
+                    }
+                    return Err(vm.error("URIError", "URI malformed"));
+                }
+                out.push(b[i]);
+                i += 1;
+            }
+            Ok(vm.new_string(String::from_utf8_lossy(&out).into_owned()))
+        }
+    });
+    def(vm, object_id, "getOwnPropertyDescriptor", |vm, _t, a| {
+        let o = arg(a, 0);
+        let k = vm.to_key(arg(a, 1));
+        if !own_keys(vm, o, false).contains(&k) {
+            return Ok(Value::Undefined);
+        }
+        let d = vm.new_object();
+        let (gk, sk, vk, wk, ek, ck2) = (vm.intern("get"), vm.intern("set"), vm.intern("value"), vm.intern("writable"), vm.intern("enumerable"), vm.intern("configurable"));
+        let (mut enumerable, mut accessor) = (true, None);
+        if let Value::Obj(id) = o {
+            if let Some(i) = vm.objs[id.0 as usize].find(k) {
+                enumerable = vm.objs[id.0 as usize].props[i].enumerable;
+                if let PropVal::Accessor { get, set } = vm.objs[id.0 as usize].props[i].val {
+                    accessor = Some((get, set));
+                }
+            }
+        }
+        match accessor {
+            Some((get, set)) => {
+                vm.put(d, gk, get, true);
+                vm.put(d, sk, set, true);
+            }
+            None => {
+                let v = vm.get_prop(o, k)?;
+                vm.put(d, vk, v, true);
+                vm.put(d, wk, Value::Bool(true), true);
+            }
+        }
+        vm.put(d, ek, Value::Bool(enumerable), true);
+        vm.put(d, ck2, Value::Bool(true), true);
+        Ok(Value::Obj(d))
+    });
     let _ = (index_of, str_to_number);
+    if let Err(e) = vm.eval(include_str!("prelude.js")) {
+        panic!("engine prelude failed: {e}");
+    }
 }
 
 fn error_ctor(vm: &mut Vm, kind: &str, this: Value, a: &[Value]) -> Res<Value> {
@@ -1038,7 +1137,7 @@ fn stringify(vm: &mut Vm, v: Value, indent: &str, level: usize, out: &mut String
         return Err(vm.type_error("Converting circular structure to JSON"));
     }
     match v {
-        Value::Undefined => return Ok(false),
+        Value::Undefined | Value::Hole => return Ok(false),
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if b { "true" } else { "false" }),
         Value::Num(n) => out.push_str(&if n.is_finite() { num_to_string(n) } else { "null".into() }),

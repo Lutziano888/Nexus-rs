@@ -119,6 +119,8 @@ pub struct FuncProto {
     pub is_arrow: bool,
     /// Slot that receives the `arguments` object, when the body uses it.
     pub arguments_slot: Option<u32>,
+    /// Slot names, only recorded when `NEXUS_VM_TRACE` is set (for diagnostics).
+    pub slot_names: Vec<(u32, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -244,6 +246,7 @@ fn compile_with(vm: &mut Vm, source: &str, cov: bool) -> Result<(usize, Option<C
     let result = c.fns[0].temp();
     let mut body = || -> R {
         c.hoist_vars(&ret.program.body)?;
+        c.hoist_lexical(&ret.program.body)?;
         c.hoist_functions(&ret.program.body)?;
         for stmt in ret.program.body.iter() {
             match stmt {
@@ -280,7 +283,7 @@ fn compile_with(vm: &mut Vm, source: &str, cov: bool) -> Result<(usize, Option<C
 
 impl Compiler<'_> {
     fn finish(&mut self, f: FnCtx) -> usize {
-        self.vm.add_func(FuncProto { name: f.name, code: f.code, nslots: f.nslots as usize, nparams: f.nparams, is_arrow: f.is_arrow, arguments_slot: f.arguments_slot })
+        self.vm.add_func(FuncProto { name: f.name, code: f.code, nslots: f.nslots as usize, nparams: f.nparams, is_arrow: f.is_arrow, arguments_slot: f.arguments_slot, slot_names: if std::env::var_os("NEXUS_VM_TRACE").is_some() { f.scopes.iter().flat_map(|m| m.iter().map(|(k, &v)| (v, k.clone()))).collect() } else { Vec::new() } })
     }
 
     fn cur(&mut self) -> &mut FnCtx {
@@ -355,7 +358,7 @@ impl Compiler<'_> {
 
     fn block(&mut self, b: &BlockStatement) -> R {
         self.cur().scopes.push(HashMap::new());
-        let r = self.hoist_functions(&b.body).and_then(|_| b.body.iter().try_for_each(|s| self.stmt(s)));
+        let r = self.hoist_lexical(&b.body).and_then(|_| self.hoist_functions(&b.body)).and_then(|_| b.body.iter().try_for_each(|s| self.stmt(s)));
         self.cur().scopes.pop();
         r
     }
@@ -500,14 +503,41 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// `let` / `const` names of a statement list exist from its start, so earlier closures resolve them.
+    fn hoist_lexical(&mut self, stmts: &[Statement]) -> R {
+        for s in stmts {
+            if let Statement::VariableDeclaration(d) = s {
+                if d.kind != VariableDeclarationKind::Var {
+                    for decl in &d.declarations {
+                        let name = binding_name(&decl.id)?;
+                        if self.is_global_scope() {
+                            let id = self.intern(name);
+                            self.emit(Op::DeclareGlobal(id));
+                        } else {
+                            self.cur().declare(name);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Function declarations of a statement list exist (initialized) from its start.
     fn hoist_functions(&mut self, stmts: &[Statement]) -> R {
+        if !self.is_global_scope() {
+            // Every name exists before any of the functions is compiled: they may refer to each other.
+            for s in stmts {
+                if let Statement::FunctionDeclaration(f) = s {
+                    if let Some(i) = &f.id {
+                        self.cur().declare(i.name.as_str());
+                    }
+                }
+            }
+        }
         for s in stmts {
             if let Statement::FunctionDeclaration(f) = s {
                 let name = f.id.as_ref().map(|i| i.name.as_str()).ok_or("unsupported: anonymous function declaration")?;
-                if !self.is_global_scope() {
-                    self.cur().declare(name);
-                }
                 self.function(f)?;
                 self.set_var(name);
             }
@@ -538,14 +568,36 @@ impl Compiler<'_> {
             return self.recover("unsupported: generator or async function".into());
         }
         let name = f.id.as_ref().map_or(String::new(), |i| i.name.to_string());
-        self.fns.push(FnCtx::new(name, false));
-        if let Err(e) = self.function_body(&f.params, f.body.as_deref().map(|b| &b.statements[..]).unwrap_or(&[]), None) {
+        // A named function expression can call itself by name: bind the name to a hidden slot that receives the closure.
+        let self_bind = if f.r#type == FunctionType::FunctionExpression && !name.is_empty() {
+            let slot = self.cur().temp();
+            let prev = self.cur().scopes.last_mut().expect("scope").insert(name.clone(), slot);
+            Some((slot, prev))
+        } else {
+            None
+        };
+        self.fns.push(FnCtx::new(name.clone(), false));
+        let r = self.function_body(&f.params, f.body.as_deref().map(|b| &b.statements[..]).unwrap_or(&[]), None);
+        if r.is_err() {
             self.fns.pop();
+        }
+        if let Some((_, prev)) = &self_bind {
+            let sc = self.cur().scopes.last_mut().expect("scope");
+            match prev {
+                Some(p) => sc.insert(name.clone(), *p),
+                None => sc.remove(&name),
+            };
+        }
+        if let Err(e) = r {
             return self.recover(e);
         }
         let ctx = self.fns.pop().expect("function");
         let idx = self.finish(ctx);
         self.emit(Op::Closure(idx as u32));
+        if let Some((slot, _)) = self_bind {
+            self.emit(Op::Dup);
+            self.emit(Op::SetLocal(slot));
+        }
         Ok(())
     }
 
@@ -588,6 +640,7 @@ impl Compiler<'_> {
         }
         self.cur().nparams = params.items.len();
         self.hoist_vars(body)?;
+        self.hoist_lexical(body)?;
         self.hoist_functions(body)?;
         if let Some(e) = arrow_expr {
             self.expr(e)?;
@@ -854,6 +907,7 @@ impl Compiler<'_> {
                             self.emit(Op::Pop);
                         }
                     }
+                    self.hoist_lexical(&h.body.body)?;
                     self.hoist_functions(&h.body.body)?;
                     h.body.body.iter().try_for_each(|s| self.stmt(s))
                 })();
@@ -906,6 +960,7 @@ impl Compiler<'_> {
                     Some(j) => self.patch(j),
                     None => default_at = Some(self.here()),
                 }
+                self.hoist_lexical(&c.consequent)?;
                 self.hoist_functions(&c.consequent)?;
                 for s in &c.consequent {
                     self.stmt(s)?;
@@ -1137,7 +1192,10 @@ impl Compiler<'_> {
                 for el in &a.elements {
                     match el.as_expression() {
                         Some(x) => self.expr(x)?,
-                        None => return unsupported("spread or hole in an array literal"),
+                        None if matches!(el, ArrayExpressionElement::Elision(_)) => {
+                            self.emit(Op::Undef);
+                        }
+                        None => return unsupported("spread in an array literal"),
                     }
                 }
                 self.emit(Op::NewArray(a.elements.len() as u32));

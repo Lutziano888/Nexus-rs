@@ -15,4 +15,6 @@ pub enum Value {
     Num(f64),
     Str(StrId),
     Obj(ObjId),
+    /// An empty array slot (`Array(3)`): never seen by scripts, reads give `undefined`, iteration skips it.
+    Hole,
 }
