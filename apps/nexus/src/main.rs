@@ -120,6 +120,11 @@ struct App {
     last_glide: Option<Instant>,
     /// A script changed the document since the last frame: restyle and layout happen once, before the next frame.
     script_dirty: bool,
+    /// When the last redraw ended and how long it took: a script that keeps changing the page redraws at a pace that
+    /// leaves the script most of the time.
+    last_redraw: Option<(Instant, Duration)>,
+    /// A redraw that waits for its turn after script changes.
+    redraw_due: Option<Instant>,
 }
 
 /// A tab: its session while it is in the background, and the title shown in the strip.
@@ -369,6 +374,8 @@ impl App {
             frame_ms: 0.0,
             last_glide: None,
             script_dirty: false,
+            last_redraw: None,
+            redraw_due: None,
         }
     }
 
@@ -759,6 +766,13 @@ impl App {
     /// Draws the bar into the top rows and the page below it. The bar is rastered again only when its display list
     /// changes.
     fn redraw(&mut self) {
+        let started = Instant::now();
+        self.redraw_due = None;
+        self.redraw_frame();
+        self.last_redraw = Some((Instant::now(), started.elapsed()));
+    }
+
+    fn redraw_frame(&mut self) {
         self.sync_size();
         self.glide();
         self.animate();
@@ -1054,9 +1068,20 @@ impl App {
             self.request_redraw();
             return;
         }
-        // Many events can come before the next frame: the work waits for it and is done once.
+        // Many events can come before the next frame: the work waits for it and is done once. A frame costs layout and
+        // painting of the whole page: while the script keeps changing it, frames follow at most every 3 frame times
+        // (and 120 ms), the rest belongs to the script.
         self.script_dirty = true;
-        self.request_redraw();
+        let gap = self
+            .last_redraw
+            .map_or(Duration::ZERO, |(_, cost)| (cost * 3).max(Duration::from_millis(120)));
+        let due = self.last_redraw.map_or_else(Instant::now, |(end, _)| end + gap);
+        if due <= Instant::now() {
+            self.redraw_due = None;
+            self.request_redraw();
+        } else {
+            self.redraw_due = Some(due);
+        }
     }
 
     /// Restyles, lays out and paints once for all script changes since the last frame.
@@ -1770,8 +1795,15 @@ impl ApplicationHandler<UserEvent> for App {
         if let StartCause::ResumeTimeReached { .. } | StartCause::Init = cause {
             self.refresh_title();
         }
+        if self.redraw_due.is_some_and(|t| t <= Instant::now()) {
+            self.redraw_due = None;
+            self.request_redraw();
+        }
         let mut wake = Instant::now() + TITLE_REFRESH;
         if let Some(t) = self.next_timer() {
+            wake = wake.min(t);
+        }
+        if let Some(t) = self.redraw_due {
             wake = wake.min(t);
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
