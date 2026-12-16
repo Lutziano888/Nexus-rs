@@ -588,6 +588,9 @@ fn run(start: Instant) -> Result<(), String> {
     Ok(())
 }
 
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     let start = Instant::now();
     match run(start) {

@@ -419,7 +419,9 @@
     if (quirked || !g.location || !/(^|\.)youtube\.com$/.test(String(g.location.hostname))) return;
     quirked = true;
     var qs = g.document.createElement('style');
-    qs.textContent = 'img.ytCoreImageHost{visibility:visible!important}';
+    // The masthead logo is two-colored: a mask would paint it in one color, so it is drawn as a plain image.
+    qs.textContent = 'img.ytCoreImageHost{visibility:visible!important}' +
+      'div[style*="yt-logo-updated"]{-webkit-mask:none!important;mask:none!important;background:url(https://www.gstatic.com/youtube/img/icons/web/youtube_fill/yt-logo-updated/v3/24px.svg) no-repeat center / contain!important}';
     (g.document.head || g.document.documentElement).appendChild(qs);
   }
   g.addEventListener('DOMContentLoaded', pageQuirks);

@@ -5,6 +5,8 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The scripts allocate a lot of small objects: mimalloc is much faster than the system allocator (esp. on Windows).
+mimalloc = { version = "0.1", default-features = false }
 nexus-dom.workspace = true
 nexus-sys.workspace = true
 nexus-css.workspace = true
