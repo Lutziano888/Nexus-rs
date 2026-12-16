@@ -96,6 +96,12 @@ fn is_player_script(url: &Url) -> bool {
     p.starts_with("/s/player/") && p.ends_with("/base.js")
 }
 
+/// The Web Animations polyfill: `compat.js` provides `animate`, and the polyfill's per-frame timeline update costs
+/// ~100 ms a frame in the interpreter.
+fn is_animation_polyfill(url: &Url) -> bool {
+    url.path().contains("/web-animations-next")
+}
+
 /// The text of the page's classic scripts in document order (external ones fetched through `loader`; `async` and
 /// `defer` count as plain). Run later, on the thread that owns the realm.
 pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> Vec<String> {
@@ -126,6 +132,12 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
                     // Video playback is not supported; the 3 MB player script only costs seconds in the interpreter.
                     if report {
                         eprintln!("load: script skipped (player) {url}");
+                    }
+                    continue;
+                }
+                if is_animation_polyfill(&url) && std::env::var_os("NEXUS_PLAYER").is_none() {
+                    if report {
+                        eprintln!("load: script skipped (animation polyfill) {url}");
                     }
                     continue;
                 }
