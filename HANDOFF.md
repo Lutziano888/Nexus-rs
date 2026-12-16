@@ -96,3 +96,27 @@
 - `vendor/boa_gc` (Kopie von boa_gc 0.22.0) mit größerer GC-Schwelle (32 MB, Heap darf sich verdoppeln): Suchseite `timers` 28,2/24,8 s statt 32,6/29,9 s, RAM ca. +100 MB.
 - Logo-Quirk in `pageQuirks()` (observers.js): das Masthead-Logo wird als zweifarbiges SVG-Bild statt als Maske gezeichnet.
 - Profil (Stichproben): GC, malloc, `create_function_object_fast`, `get_by_name` sind die Hotspots im Boa-Interpreter.
+
+## Nachtrag 8 (Plan: schnelleres Laden, eigene Engine)
+Messungen (Cloud, 9,8-MB-Bundle `m=late,app`): Boa mit unserem `boa_ast`-Patch parst 3,6 s + kompiliert 1,2 s (ohne Patch 19 s + 25 s).
+`oxc_parser` 0.120 parst dasselbe in 147 ms (1,25 MB `base`: 26 ms). Boa 0.22 kann keinen Bytecode serialisieren.
+Fenster: Neuzeichnen nach Skript-Aenderungen ist gedrosselt (Frame 132 ms -> 16 ms); leere Cookie-Einwilligung wird ausgeblendet.
+JIT-Fork `rubys/boa` (Branch cranelift-jit, Boa main 1.0.0-dev): baut mit kleinem Wrapper (`Trace`+`JsData` fuer den Kontext-Zustand),
+stuerzt aber bei YouTube ab (`vm/jit/helpers.rs:2078`), und Boa main allein rendert YouTube nur teilweise (8k statt 23k Knoten). Nicht nutzbar.
+Nova (trynova/nova): flache Handle-Heaps, ~80 % test262, RegExp ohne Lookahead/Rueckverweise, nach eigener Angabe nicht schnell -> heute nicht fuer YouTube.
+
+Plan Browser (Reihenfolge):
+1. Seite in unsichtbarer zweiter Instanz laden, Fenster bleibt fluessig, dann tauschen (Skript-Thread).
+2. Snapshot (Struktur, Styles, Bilder) beim Wiederbesuch sofort zeigen, echte Seite laedt nach.
+3. Erster Besuch: aus `ytInitialData` sofort native Liste zeichnen, danach uebernimmt die echte Seite.
+4. Skript nur bei Bedarf (Kommentare, Menue).
+Darunter: Engine-Schnittstelle in `nexus-js`, damit Boa austauschbar wird.
+
+Plan eigene Engine (Arbeitsname "Nexus-Engine"), Ziel: schneller Seitenstart und wenig RAM:
+- Front-end: `oxc_parser` (MIT) statt eigenem Parser; Funktionskoerper lazy, Parsen auf Hilfsthreads, schon beim Download.
+- Bytecode: kompakt, serialisierbar, per mmap lesbar -> Code-Cache auf Platte (Schluessel: Inhalt-Hash).
+- Heap: 32-Bit-Handles in Arenen (wie Nova), NaN-Boxing, Shapes, kompaktierender Generationen-GC; Heap-Snapshot nach der Initialisierung.
+- DOM-Knoten als native Heap-Objekte (keine Wrapper-Tabelle).
+- Wiederverwenden: `regress` (RegExp), ICU4X (Unicode/Intl). JIT erst nach Korrektheit (z. B. copy-and-patch).
+Meilensteine: M0 Parser-Benchmark (erledigt, oben) -> M1 Bytecode+Interpreter Kernsprache -> M2 Heap+GC -> M3 Builtins/test262 -> M4 hinter Engine-Schnittstelle, YouTube laeuft -> M5 Code-Cache+Snapshot -> M6 Tiering.
+Stand `/tmp`-Experimente (nicht im Repo): /tmp/ox (oxc), /tmp/pt (Boa Parse-Zeit), /tmp/nx-jit (Boa-JIT-Fork).
