@@ -198,3 +198,19 @@ fn standard_library() {
     assert_eq!(run("var o = {}; Object.defineProperty(o, 'v', { get: function () { return 9; } }); o.v"), "9");
     assert_eq!(run("(1234.5678).toFixed(2) + Math.round(2.5) + Math.min() + Array.isArray([])"), "1234.573Infinitytrue");
 }
+
+#[test]
+fn regular_expressions() {
+    assert_eq!(run("/a+b/.test('xaab')"), "true");
+    assert_eq!(run("var m = /(\\d+)-(\\d+)/.exec('tel 12-345 x'); m[1] + m[2] + m.index"), "123454");
+    assert_eq!(run("'a1b22c333'.replace(/\\d+/g, '#')"), "a#b#c#");
+    assert_eq!(run("'John Smith'.replace(/(\\w+)\\s(\\w+)/, '$2, $1')"), "Smith, John");
+    assert_eq!(run("'a-b_c'.split(/[-_]/).join('|')"), "a|b|c");
+    assert_eq!(run("'x1y2'.match(/\\d/g).join()"), "1,2");
+    assert_eq!(run("'abc'.replace(/b/, function (m) { return m.toUpperCase(); })"), "aBc");
+    assert_eq!(run("/^(?=a)ab\\1?/i.test('AB')"), "true");
+    assert_eq!(run("var re = /o/g; var n = 0; while (re.exec('foo boo')) n++; n"), "4");
+    assert_eq!(run("new RegExp('a.c', 'i').test('xABCx') + ' ' + /x/gi"), "true /x/gi");
+    assert_eq!(run("'a.b'.replace('.', '-') + 'aaa'.replaceAll('a', 'b')"), "a-bbbb");
+    assert_eq!(run("'héllo wörld'.replace(/ö/, 'o').search(/w/)"), "6");
+}

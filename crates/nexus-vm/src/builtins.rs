@@ -3,6 +3,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::value::{ObjId, Value};
+use std::rc::Rc;
+
 use crate::vm::{Kind, Object, PropVal, Res, Vm, index_of, num_to_string, str_to_number};
 
 fn arg(args: &[Value], i: usize) -> Value {
@@ -668,30 +670,78 @@ pub(crate) fn install(vm: &mut Vm) {
     def(vm, sp, "padEnd", |vm, this, a| Ok(pad(vm, this, a, false)));
     def(vm, sp, "split", |vm, this, a| {
         let s = this_string(vm, this);
-        let parts: Vec<String> = match arg(a, 0) {
-            Value::Undefined => vec![s],
-            sep => {
-                let sep = vm.display(sep);
-                if sep.is_empty() { String::from_utf16_lossy(&units(&s)).chars().map(|c| c.to_string()).collect() } else { s.split(&sep).map(String::from).collect() }
-            }
+        let limit = match arg(a, 1) {
+            Value::Undefined => usize::MAX,
+            v => vm.to_number(v) as usize,
         };
-        let items = parts.into_iter().map(|p| vm.new_string(p)).collect();
-        Ok(Value::Obj(vm.new_array(items)))
+        let parts: Vec<Value> = if let Some(re) = regex_of(vm, arg(a, 0)) {
+            let mut out = Vec::new();
+            let (mut last, mut from) = (0usize, 0usize);
+            while from <= s.len() {
+                let Some(m) = re.find_from(&s, from).next() else { break };
+                if m.end() == m.start() && m.start() >= s.len() {
+                    break;
+                }
+                if m.end() == m.start() && m.start() == last {
+                    from = next_char(&s, from);
+                    continue;
+                }
+                out.push(vm.new_string(s[last..m.start()].to_string()));
+                for g in 1..=m.captures.len() {
+                    out.push(match m.group(g) {
+                        Some(r) => vm.new_string(s[r].to_string()),
+                        None => Value::Undefined,
+                    });
+                }
+                last = m.end();
+                from = if m.end() == m.start() { next_char(&s, m.end()) } else { m.end() };
+            }
+            out.push(vm.new_string(s[last..].to_string()));
+            out
+        } else {
+            let strs: Vec<String> = match arg(a, 0) {
+                Value::Undefined => vec![s],
+                sep => {
+                    let sep = vm.display(sep);
+                    if sep.is_empty() { s.chars().map(|c| c.to_string()).collect() } else { s.split(&sep).map(String::from).collect() }
+                }
+            };
+            strs.into_iter().map(|p| vm.new_string(p)).collect()
+        };
+        let parts: Vec<Value> = parts.into_iter().take(limit).collect();
+        Ok(Value::Obj(vm.new_array(parts)))
     });
-    def(vm, sp, "replace", |vm, this, a| {
+    def(vm, sp, "replace", |vm, this, a| replace(vm, this, a, false));
+    def(vm, sp, "replaceAll", |vm, this, a| replace(vm, this, a, true));
+    def(vm, sp, "match", |vm, this, a| {
         let s = this_string(vm, this);
-        let pat = vm.display(arg(a, 0));
-        let Some(at) = s.find(&pat) else { return Ok(vm.new_string(s)) };
-        let rep = match arg(a, 1) {
-            f if vm.is_callable(f) => {
-                let m = vm.new_string(pat.clone());
-                let whole = vm.new_string(s.clone());
-                let r = vm.call_value(f, Value::Undefined, &[m, Value::Num(at as f64), whole])?;
-                vm.display(r)
+        let re_val = match arg(a, 0) {
+            v @ Value::Obj(_) if regex_of(vm, v).is_some() => v,
+            v => {
+                let p = if matches!(v, Value::Undefined) { "(?:)".to_string() } else { vm.display(v) };
+                make_regexp(vm, &p, "")?
             }
-            v => vm.display(v),
         };
-        Ok(vm.new_string(format!("{}{}{}", &s[..at], rep, &s[at + pat.len()..])))
+        let global = flag(vm, re_val, "global");
+        if !global {
+            return regex_exec(vm, re_val, &s);
+        }
+        let re = regex_of(vm, re_val).expect("regexp");
+        let mut out = Vec::new();
+        let mut from = 0;
+        while from <= s.len() {
+            let Some(m) = re.find_from(&s, from).next() else { break };
+            out.push(vm.new_string(s[m.range()].to_string()));
+            from = if m.end() == m.start() { next_char(&s, m.end()) } else { m.end() };
+        }
+        let lk = vm.intern("lastIndex");
+        vm.set_prop(re_val, lk, Value::Num(0.0))?;
+        Ok(if out.is_empty() { Value::Null } else { Value::Obj(vm.new_array(out)) })
+    });
+    def(vm, sp, "search", |vm, this, a| {
+        let s = this_string(vm, this);
+        let Some(re) = regex_of(vm, arg(a, 0)) else { return Ok(Value::Num(-1.0)) };
+        Ok(Value::Num(re.find(&s).map_or(-1.0, |m| byte_to_u16(&s, m.start()) as f64)))
     });
     def(vm, sp, "localeCompare", |vm, this, a| {
         let (x, y) = (this_string(vm, this), vm.display(arg(a, 0)));
@@ -878,6 +928,7 @@ pub(crate) fn install(vm: &mut Vm) {
         let (n, m) = (vm.display(n), vm.display(m));
         Ok(vm.new_string(if m.is_empty() { n } else { format!("{n}: {m}") }))
     });
+    install_regexp(vm);
     let _ = (index_of, str_to_number);
 }
 
@@ -1181,4 +1232,227 @@ fn parse_json_string(vm: &mut Vm, c: &[char], p: &mut usize) -> Res<String> {
             ch => s.push(ch),
         }
     }
+}
+
+fn next_char(s: &str, i: usize) -> usize {
+    let mut j = i + 1;
+    while j < s.len() && !s.is_char_boundary(j) {
+        j += 1;
+    }
+    j
+}
+
+fn byte_to_u16(s: &str, b: usize) -> usize {
+    if s.is_ascii() { b } else { s[..b.min(s.len())].encode_utf16().count() }
+}
+
+fn u16_to_byte(s: &str, u: usize) -> usize {
+    if s.is_ascii() {
+        return u.min(s.len());
+    }
+    let mut n = 0;
+    for (i, c) in s.char_indices() {
+        if n >= u {
+            return i;
+        }
+        n += c.len_utf16();
+    }
+    s.len()
+}
+
+pub(crate) fn regex_of(vm: &Vm, v: Value) -> Option<Rc<regress::Regex>> {
+    match v {
+        Value::Obj(id) => match &vm.objs[id.0 as usize].kind {
+            Kind::RegExp(r) => Some(r.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn flag(vm: &mut Vm, re: Value, name: &str) -> bool {
+    let k = vm.intern(name);
+    matches!(vm.get_prop(re, k), Ok(Value::Bool(true)))
+}
+
+pub(crate) fn make_regexp(vm: &mut Vm, pattern: &str, flags: &str) -> Res<Value> {
+    let engine_flags: String = flags.chars().filter(|c| "imsuv".contains(*c)).collect();
+    let re = match regress::Regex::with_flags(pattern, engine_flags.as_str()) {
+        Ok(r) => r,
+        Err(e) => return Err(vm.error("SyntaxError", &format!("Invalid regular expression: /{pattern}/: {e}"))),
+    };
+    let proto = Some(vm.regexp_proto);
+    let id = vm.alloc(Object::new(proto, Kind::RegExp(Rc::new(re))));
+    let (p, f) = (vm.new_string(pattern.to_string()), vm.new_string(flags.to_string()));
+    for (name, v) in [("source", p), ("flags", f)] {
+        vm.define(id, name, v);
+    }
+    vm.define(id, "global", Value::Bool(flags.contains('g')));
+    vm.define(id, "ignoreCase", Value::Bool(flags.contains('i')));
+    vm.define(id, "multiline", Value::Bool(flags.contains('m')));
+    vm.define(id, "sticky", Value::Bool(flags.contains('y')));
+    vm.define(id, "lastIndex", Value::Num(0.0));
+    Ok(Value::Obj(id))
+}
+
+/// `re.exec(text)`: the match array (with `index` and `input`), or null. Honors `lastIndex` for `g` and `y`.
+fn regex_exec(vm: &mut Vm, re_val: Value, s: &str) -> Res<Value> {
+    let re = regex_of(vm, re_val).ok_or_else(|| vm.type_error("not a RegExp"))?;
+    let tracked = flag(vm, re_val, "global") || flag(vm, re_val, "sticky");
+    let lk = vm.intern("lastIndex");
+    let from = if tracked {
+        let li = vm.get_prop(re_val, lk)?;
+        u16_to_byte(s, vm.to_number(li).max(0.0) as usize)
+    } else {
+        0
+    };
+    let found = if from > s.len() { None } else { re.find_from(s, from).next() };
+    let Some(m) = found else {
+        if tracked {
+            vm.set_prop(re_val, lk, Value::Num(0.0))?;
+        }
+        return Ok(Value::Null);
+    };
+    if tracked {
+        vm.set_prop(re_val, lk, Value::Num(byte_to_u16(s, m.end()) as f64))?;
+    }
+    let mut items = Vec::new();
+    for g in 0..=m.captures.len() {
+        items.push(match m.group(g) {
+            Some(r) => vm.new_string(s[r].to_string()),
+            None => Value::Undefined,
+        });
+    }
+    let arr = vm.new_array(items);
+    vm.define(arr, "index", Value::Num(byte_to_u16(s, m.start()) as f64));
+    let input = vm.new_string(s.to_string());
+    vm.define(arr, "input", input);
+    Ok(Value::Obj(arr))
+}
+
+/// Expands `$1`, `$&`, `$$` in a replacement string.
+fn expand(rep: &str, s: &str, m: &regress::Match) -> String {
+    let mut out = String::new();
+    let b: Vec<char> = rep.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == '$' && i + 1 < b.len() {
+            match b[i + 1] {
+                '$' => {
+                    out.push('$');
+                    i += 2;
+                    continue;
+                }
+                '&' => {
+                    out.push_str(&s[m.range()]);
+                    i += 2;
+                    continue;
+                }
+                d if d.is_ascii_digit() => {
+                    let mut n = d.to_digit(10).unwrap() as usize;
+                    let mut used = 2;
+                    if let Some(d2) = b.get(i + 2).and_then(|c| c.to_digit(10)) {
+                        if n * 10 + d2 as usize <= m.captures.len() {
+                            n = n * 10 + d2 as usize;
+                            used = 3;
+                        }
+                    }
+                    if n >= 1 && n <= m.captures.len() {
+                        if let Some(r) = m.group(n) {
+                            out.push_str(&s[r]);
+                        }
+                        i += used;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+fn replace(vm: &mut Vm, this: Value, a: &[Value], all: bool) -> Res<Value> {
+    let s = this_string(vm, this);
+    let rep = arg(a, 1);
+    let callable = vm.is_callable(rep);
+    let rep_str = if callable { String::new() } else { vm.display(rep) };
+    let re_val = arg(a, 0);
+    let (re, global) = match regex_of(vm, re_val) {
+        Some(re) => (re, flag(vm, re_val, "global")),
+        None => {
+            let pat = vm.display(re_val);
+            // A string pattern matches literally.
+            let re = regress::Regex::new(&regress::escape(&pat)).map_err(|e| vm.error("SyntaxError", &e.to_string()))?;
+            (Rc::new(re), all)
+        }
+    };
+    let mut out = String::new();
+    let (mut last, mut from) = (0usize, 0usize);
+    while from <= s.len() {
+        let Some(m) = re.find_from(&s, from).next() else { break };
+        out.push_str(&s[last..m.start()]);
+        if callable {
+            let mut args = vec![vm.new_string(s[m.range()].to_string())];
+            for g in 1..=m.captures.len() {
+                args.push(match m.group(g) {
+                    Some(r) => vm.new_string(s[r].to_string()),
+                    None => Value::Undefined,
+                });
+            }
+            args.push(Value::Num(byte_to_u16(&s, m.start()) as f64));
+            args.push(vm.new_string(s.clone()));
+            let r = vm.call_value(rep, Value::Undefined, &args)?;
+            out.push_str(&vm.display(r));
+        } else {
+            out.push_str(&expand(&rep_str, &s, &m));
+        }
+        last = m.end();
+        from = if m.end() == m.start() { next_char(&s, m.end()) } else { m.end() };
+        if !global {
+            break;
+        }
+    }
+    if last <= s.len() {
+        out.push_str(&s[last..]);
+    }
+    if global && regex_of(vm, re_val).is_some() {
+        let lk = vm.intern("lastIndex");
+        vm.set_prop(re_val, lk, Value::Num(0.0))?;
+    }
+    Ok(vm.new_string(out))
+}
+
+pub(crate) fn install_regexp(vm: &mut Vm) {
+    let g = vm.global;
+    let rp = vm.regexp_proto;
+    let ctor = vm.native(|vm, _t, a| {
+        let (p, f) = match arg(a, 0) {
+            v if regex_of(vm, v).is_some() => {
+                let (sk, fk) = (vm.intern("source"), vm.intern("flags"));
+                let (ps, fs) = (vm.get_prop(v, sk)?, vm.get_prop(v, fk)?);
+                (vm.display(ps), if matches!(arg(a, 1), Value::Undefined) { vm.display(fs) } else { vm.display(arg(a, 1)) })
+            }
+            Value::Undefined => ("(?:)".to_string(), vm.display(arg(a, 1)).replace("undefined", "")),
+            v => (vm.display(v), vm.display(arg(a, 1)).replace("undefined", "")),
+        };
+        make_regexp(vm, &p, &f)
+    });
+    let Value::Obj(cid) = ctor else { unreachable!() };
+    let (pk, ck) = (vm.k_prototype, vm.k_constructor);
+    vm.put(cid, pk, Value::Obj(rp), false);
+    vm.put(rp, ck, ctor, false);
+    vm.define(g, "RegExp", ctor);
+    def(vm, rp, "exec", |vm, this, a| {
+        let s = vm.display(arg(a, 0));
+        regex_exec(vm, this, &s)
+    });
+    def(vm, rp, "test", |vm, this, a| {
+        let s = vm.display(arg(a, 0));
+        let r = regex_exec(vm, this, &s)?;
+        Ok(Value::Bool(!matches!(r, Value::Null)))
+    });
+    def(vm, rp, "toString", |vm, this, _a| Ok(vm.new_string(vm.display(this))));
 }

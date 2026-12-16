@@ -105,6 +105,8 @@ pub enum Op {
     DeclareGlobal(StrId),
     /// `[obj, function]` -> `[obj]`: defines a getter (false) or setter (true) in an object literal.
     InitAccessor(StrId, bool),
+    /// A regular expression literal: pattern and flags.
+    RegExp(StrId, StrId),
 }
 
 /// A compiled function.
@@ -1121,6 +1123,12 @@ impl Compiler<'_> {
                 self.emit(Op::Undef);
                 let argc = self.args(&n.arguments)?;
                 self.emit(Op::New(argc));
+            }
+            Expression::RegExpLiteral(r) => {
+                let raw = r.raw.as_ref().map_or("", |a| a.as_str());
+                let end = raw.rfind('/').filter(|&e| e > 0).ok_or("SyntaxError: bad regular expression literal")?;
+                let (p, f) = (self.intern(&raw[1..end]), self.intern(&raw[end + 1..]));
+                self.emit(Op::RegExp(p, f));
             }
             Expression::FunctionExpression(f) => self.function(f)?,
             Expression::ArrowFunctionExpression(a) => self.arrow(a)?,

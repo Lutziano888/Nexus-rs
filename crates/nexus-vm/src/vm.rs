@@ -31,6 +31,7 @@ pub(crate) enum Kind {
     Func(Closure),
     Native(NativeFn),
     Bound { target: Value, this: Value, args: Vec<Value> },
+    RegExp(Rc<regress::Regex>),
 }
 
 #[derive(Clone, Copy)]
@@ -120,6 +121,7 @@ pub struct Vm {
     pub(crate) string_proto: ObjId,
     pub(crate) number_proto: ObjId,
     pub(crate) boolean_proto: ObjId,
+    pub(crate) regexp_proto: ObjId,
     pub(crate) error_protos: Vec<(&'static str, ObjId)>,
     pub(crate) k_length: StrId,
     pub(crate) k_prototype: StrId,
@@ -196,6 +198,7 @@ impl Vm {
             string_proto: ObjId(0),
             number_proto: ObjId(0),
             boolean_proto: ObjId(0),
+            regexp_proto: ObjId(0),
             error_protos: Vec::new(),
             k_length: StrId(0),
             k_prototype: StrId(0),
@@ -216,6 +219,7 @@ impl Vm {
         vm.string_proto = vm.alloc(Object::new(op, Kind::Plain));
         vm.number_proto = vm.alloc(Object::new(op, Kind::Plain));
         vm.boolean_proto = vm.alloc(Object::new(op, Kind::Plain));
+        vm.regexp_proto = vm.alloc(Object::new(op, Kind::Plain));
         vm.global = vm.alloc(Object::new(op, Kind::Plain));
         crate::builtins::install(&mut vm);
         vm
@@ -337,6 +341,11 @@ impl Vm {
                     .collect::<Vec<_>>()
                     .join(","),
                 Kind::Func(_) | Kind::Native(_) | Kind::Bound { .. } => "function".into(),
+                Kind::RegExp(_) => {
+                    let (sk, fk) = (self.interned.get("source"), self.interned.get("flags"));
+                    let get = |k: Option<&StrId>| k.and_then(|&k| self.lookup(Some(id), k)).map(|p| match p { PropVal::Data(Value::Str(s)) => self.str(s).to_string(), _ => String::new() }).unwrap_or_default();
+                    format!("/{}/{}", get(sk), get(fk))
+                }
                 Kind::Plain => "[object Object]".into(),
             },
         }
@@ -1050,6 +1059,11 @@ impl Vm {
                     let proto = Some(self.function_proto);
                     let id = self.alloc(Object::new(proto, Kind::Func(Closure { func: idx as usize, env })));
                     stack.push(Value::Obj(id));
+                }
+                Op::RegExp(p, f) => {
+                    let (ps, fs) = (self.str(p).to_string(), self.str(f).to_string());
+                    let v = tri!(crate::builtins::make_regexp(self, &ps, &fs));
+                    stack.push(v);
                 }
                 Op::NewObject => {
                     let id = self.new_object();
