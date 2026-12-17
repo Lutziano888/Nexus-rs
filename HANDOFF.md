@@ -178,3 +178,12 @@ Offen / nächste Schritte:
 - Weitere Lücken geschlossen: `Symbol.iterator` für Array/String/Map/Set (YouTubes `c()`-Helfer für Spread/for-of), Funktionsnamen aus Zuweisungen für lesbare Traces, globales `eval`, `getComputedStyle().fontSize`.
 - Trace-Hilfen: `NEXUS_VM_TRACE=1`, zusätzlich `NEXUS_VM_LOCALS=1` (Slots, Bytecode-Ausschnitt, Felder des ersten Parameters).
 - Stand: Suchseite baut ~1500 Knoten, keine Skriptfehler, aber der Bildschirm zeigt nur das Gerüst (Kopfzeile). Nächster Schritt: `customElements.define` echt umsetzen (Upgrade vorhandener Elemente, Lifecycle-Callbacks) und Layout-Rückkanal (`getBoundingClientRect`, `offsetWidth`).
+
+## Nachtrag 13: customElements, ShadyDOM-Pfad, Knoten-Fixes
+
+- `customElements` (vmdom.js): `define/get/whenDefined/upgrade`, Upgrade vorhandener und neu eingefügter Elemente (Prototyp-Tausch + Konstruktoraufruf mit `HTMLElement`-Rückgabe des Pending-Elements), `connectedCallback`/`disconnectedCallback`/`attributeChangedCallback`; Hooks in `appendChild/insertBefore/replaceChild/removeChild/remove/createElement/cloneNode/setAttribute/removeAttribute/innerHTML`. `CustomElementRegistry.prototype` trägt die Methoden (das webcomponents-Polyfill patcht sie).
+- Engine: `__proto__` als Accessor auf `Object.prototype`; `Reflect.construct` mit `newTarget`.
+- DOM: DocumentFragment meldet jetzt `nodeType` 11 (vorher 9!) und `#document-fragment`; `Node.*_NODE`-Konstanten; `hasAttributes`, `attributes.getNamedItem`, `replaceWith`, `replaceChildren`, `compareDocumentPosition` u. a.; `a.href/pathname/…`; `Intl`-Stubs; `attachShadow` absichtlich nicht mehr gestubbt, damit das ShadyDOM-Polyfill aktiv wird.
+- Ergebnis: Polymer-Elemente stampen ihre Templates (ytd-app, Masthead, Guide …), Skriptphase ≈ 3–5 s, keine unbehandelten Fehler. Das Bild bleibt aber leer.
+- **Blocker:** YouTube setzt `ShadyCSS = {disableRuntime: true}` und liefert Komponenten-CSS nur über `adoptedStyleSheets` in echten Shadow Roots (`css-build:shady`-Kommentare, `_styleSheet`). Unter ShadyDOM kommt dieses CSS nie ins Dokument. Nächster Schritt: echtes Shadow DOM in nexus-dom/css/layout (Shadow Root als Kind-Baum des Hosts, Slot-Verteilung beim Layout, `:host`, `::slotted`, scoped Stylesheets, `adoptedStyleSheets`) und dann ShadyDOM wieder aus dem Weg (`attachShadow` nativ).
+- Diagnose-Tipps: `NEXUS_VM_TRACE=1`, `NEXUS_VM_LOCALS=1`. Seiten-Skripte tragen pro Abruf andere Minifier-Namen; für Analysen die aktuelle Datei laden.

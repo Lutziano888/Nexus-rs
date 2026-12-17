@@ -276,3 +276,8 @@ fn di_container_shape() {
     "#;
     assert_eq!(run(src), "3:2:0");
 }
+
+#[test]
+fn proto_assignment() {
+    assert_eq!(run("var P={f:function(){return 7}}; var o={}; o.__proto__=P; o.f()+':'+(Object.getPrototypeOf(o)===P)+':'+(o.__proto__===P)"), "7:true:true");
+}

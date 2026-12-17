@@ -106,7 +106,7 @@ fn kind_of(doc: &Document, n: NodeId) -> u32 {
         NodeData::Element(_) => 1,
         NodeData::Text(_) => 3,
         NodeData::Comment(_) => 8,
-        NodeData::Document => 9,
+        NodeData::Document => if n == doc.root() { 9 } else { 11 },
         NodeData::Doctype { .. } => 10,
     }
 }
@@ -130,7 +130,7 @@ fn tag_name(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
         NodeData::Element(_) => d.local_name(n).unwrap_or("").to_uppercase(),
         NodeData::Text(_) => "#text".into(),
         NodeData::Comment(_) => "#comment".into(),
-        NodeData::Document => "#document".into(),
+        NodeData::Document => if n == d.root() { "#document".into() } else { "#document-fragment".into() },
         NodeData::Doctype { name } => name.clone(),
     })?;
     str_result(vm, name)

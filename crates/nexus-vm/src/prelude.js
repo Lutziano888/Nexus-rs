@@ -85,7 +85,11 @@
   Reflect.set = function (o, k, v) { o[k] = v; return true; };
   Reflect.apply = function (f, t, a) { return f.apply(t, a); };
   Reflect.deleteProperty = function (o, k) { return delete o[k]; };
-  Reflect.construct = function (F, a) { return __construct(F, a); };
+  Reflect.construct = function (F, a, nt) {
+    if (nt === undefined || nt === F) return __construct(F, a);
+    var o = Object.create(nt.prototype), r = F.apply(o, a || []);
+    return (r !== null && (typeof r === 'object' || typeof r === 'function')) ? r : o;
+  };
   g.Reflect = Reflect;
 
   // ---- Promise and the job queue ----

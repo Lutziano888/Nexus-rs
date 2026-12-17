@@ -103,6 +103,28 @@ fn now_ms() -> f64 {
 pub(crate) fn install(vm: &mut Vm) {
     let g = vm.global;
     let op = vm.object_proto;
+    vm.def_accessor(
+        op,
+        "__proto__",
+        Some(|vm, this, _a| {
+            Ok(match this {
+                Value::Obj(id) => vm.objs[id.0 as usize].proto.map_or(Value::Null, Value::Obj),
+                Value::Str(_) => Value::Obj(vm.string_proto),
+                Value::Num(_) => Value::Obj(vm.number_proto),
+                _ => Value::Null,
+            })
+        }),
+        Some(|vm, this, a| {
+            if let Value::Obj(id) = this {
+                match arg(a, 0) {
+                    Value::Obj(p) => vm.objs[id.0 as usize].proto = Some(p),
+                    Value::Null => vm.objs[id.0 as usize].proto = None,
+                    _ => {}
+                }
+            }
+            Ok(Value::Undefined)
+        }),
+    );
     let fp = vm.function_proto;
     let ap = vm.array_proto;
     let sp = vm.string_proto;

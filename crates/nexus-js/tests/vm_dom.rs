@@ -38,3 +38,51 @@ fn events_bubble_and_timers_and_promises() {
     );
     assert_eq!(out, vec!["inner,outer:b,p1".to_string(), "ready".to_string()]);
 }
+
+#[test]
+fn custom_elements_upgrade_and_lifecycle() {
+    let out = run(
+        "<my-a id=e1 title=t></my-a><div id=host></div>",
+        "var log = [];
+         function MyA() { HTMLElement.call(this); log.push('ctor'); }
+         MyA.prototype = Object.create(HTMLElement.prototype);
+         MyA.prototype.constructor = MyA;
+         MyA.observedAttributes = ['title'];
+         MyA.prototype.connectedCallback = function () { log.push('conn:' + this.id); };
+         MyA.prototype.disconnectedCallback = function () { log.push('disc:' + this.id); };
+         MyA.prototype.attributeChangedCallback = function (n, o, v) { log.push('attr:' + n + ':' + o + ':' + v); };
+         MyA.prototype.hello = function () { return 'hi ' + this.id; };
+         customElements.define('my-a', MyA);
+         var e2 = document.createElement('my-a'); e2.id = 'e2';
+         document.getElementById('host').appendChild(e2);
+         e2.setAttribute('title', 'x');
+         document.getElementById('host').innerHTML = '<my-a id=e3></my-a>';
+         var e1 = document.getElementById('e1');
+         log.push(e1.hello(), String(e1 instanceof MyA));
+         e2.remove();
+         console.log(log.join(','));",
+    );
+    assert_eq!(
+        out,
+        vec!["ctor,attr:title:null:t,conn:e1,ctor,conn:e2,attr:title:null:x,ctor,conn:e3,hi e1,true,disc:e2"]
+    );
+}
+
+#[test]
+fn proto_assignment_on_nodes() {
+    let out = run("<div id=a></div>", "var P = { f: function () { return 'ok'; } }; var f = document.createDocumentFragment(); f.__proto__ = P; console.log(typeof f.f, Object.getPrototypeOf(f) === P);");
+    assert_eq!(out, vec!["function true"]);
+}
+
+#[test]
+fn template_content_and_clone() {
+    let out = run(
+        "<div id=h></div>",
+        "var t = document.createElement('template'); t.innerHTML = '<div id=a><span id=b>x</span></div><p id=c></p>';
+         var c = t.content; console.log(c.childNodes.length, !!c.querySelector('#b'), t.childNodes.length);
+         var d = document.importNode(c, true); console.log(d.childNodes.length, d.querySelectorAll('[id]').length, d.firstChild.firstChild.id);
+         var e = c.cloneNode(true); console.log(e.nodeType, e.childNodes.length, e.firstChild.localName);
+         document.getElementById('h').appendChild(d); console.log(document.getElementById('h').innerHTML);",
+    );
+    assert_eq!(out, vec!["2 true 0", "2 3 b", "11 2 div", "<div id=\"a\"><span id=\"b\">x</span></div><p id=\"c\"></p>"]);
+}
