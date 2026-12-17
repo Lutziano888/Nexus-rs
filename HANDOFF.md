@@ -264,3 +264,7 @@ Offen / nächste Schritte:
 - `Request` behält Header/Body, `Headers` nimmt Headers/Arrays; `fetch(Request)` nutzt sie.
 - `Animation`-Stub (Polyfill wird übersprungen).
 - Windows-Messung: VM 9,8 s bis zum Bild vs. Boa 52,7 s (nexus-shot, Suchseite); in PowerShell Variablen mit `$env:NEXUS_ENGINE="vm"` setzen.
+
+## Nachtrag 26 – IntersectionObserver meldet echte Position
+- Vorher meldete der Stub immer `isIntersecting: true` → YouTube lud per Endlos-Scroll dauernd Folgeseiten (50 983 Knoten, 2,2 GB RAM, 13+ search-POSTs). Jetzt: Prüfung gegen Viewport + `rootMargin`, Meldung nur bei Änderung, drei Nachprüfungen (0/0,7/1,4 s).
+- `apps/nexus` ruft `run_scripts_with_layout` (Engine-Wahl per `NEXUS_ENGINE=vm`), nur auf Linux per `cargo check` geprüft.

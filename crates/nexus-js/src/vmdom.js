@@ -375,9 +375,20 @@
     var C = function (cb) { this.cb = cb; }; ['observe', 'unobserve', 'disconnect', 'takeRecords'].forEach(function (m) { C.prototype[m] = function () { return []; }; }); g[n] = C;
   });
   function rectOf(el) { var r = el.getBoundingClientRect(); return r; }
-  g.IntersectionObserver = function (cb, o) { this.cb = cb; this.root = null; this.rootMargin = '0px'; this.thresholds = [0]; };
+  g.IntersectionObserver = function (cb, o) {
+    this.cb = cb; this.root = (o && o.root) || null; this.rootMargin = (o && o.rootMargin) || '0px'; this.thresholds = [0];
+    var m = parseFloat(String(this.rootMargin).split(' ')[0]); this._m = isNaN(m) ? 0 : m;
+  };
+  // Reports the real position: a target below the viewport (a "load more" sentinel) is not intersecting until it is on screen.
   g.IntersectionObserver.prototype.observe = function (el) {
-    var self = this; setTimeout(function () { var r = rectOf(el); self.cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: Date.now() }], self); }, 0);
+    var self = this, last = null, n = 0;
+    function check() {
+      var r = rectOf(el), vh = g.innerHeight || 800, vw = g.innerWidth || 1280, m = self._m;
+      var on = r.width > 0 && r.height > 0 && r.bottom > -m && r.top < vh + m && r.right > -m && r.left < vw + m;
+      if (on !== last) { last = on; self.cb([{ target: el, isIntersecting: on, intersectionRatio: on ? 1 : 0, boundingClientRect: r, intersectionRect: on ? r : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, rootBounds: null, time: Date.now() }], self); }
+      if (n++ < 3) setTimeout(check, n * 700);
+    }
+    setTimeout(check, 0);
   };
   g.IntersectionObserver.prototype.unobserve = g.IntersectionObserver.prototype.disconnect = function () {};
   g.IntersectionObserver.prototype.takeRecords = function () { return []; };
