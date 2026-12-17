@@ -580,7 +580,7 @@ impl App {
                 (error_page(&e, &self.device), Some(message), ImageSource::default())
             }
         };
-        let mut js = page.run_scripts();
+        let mut js = page.run_scripts_with_layout(&mut self.fonts);
         // Styled for the viewport when the load started: a new width restyles, lays out and paints.
         if !page.resize(&self.device, &mut self.fonts) {
             page.layout(&mut self.fonts);
