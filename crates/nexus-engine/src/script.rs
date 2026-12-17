@@ -163,11 +163,16 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
 
 /// Runs `sources` in a new realm, hides `<noscript>` like a browser with scripting on and sends `DOMContentLoaded`
 /// and `load`. Errors only reach the console. The realm belongs to the calling thread.
+/// Whether the pages' scripts run on the Nexus engine (`NEXUS_ENGINE=vm`); that path has no realm to ask for changes.
+pub(crate) fn uses_vm() -> bool {
+    std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "vm")
+}
+
 pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], modules: ModuleSet, location: Option<&Url>) -> Option<Scripting> {
     if sources.is_empty() && modules.is_empty() {
         return None;
     }
-    if std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "vm") {
+    if uses_vm() {
         run_scripts_vm(doc, sources, location);
         return None;
     }

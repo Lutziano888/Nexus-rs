@@ -337,6 +337,40 @@
     };
     g.Intl.DateTimeFormat.supportedLocalesOf = g.Intl.NumberFormat.supportedLocalesOf = g.Intl.PluralRules.supportedLocalesOf = function (l) { return [].concat(l || []); };
   }
+  // ---- constructable stylesheets: adopted sheets become document-level <style> elements (component CSS is pre-scoped) ----
+  g.CSSStyleSheet = function () { this.cssRules = []; this.__t = ''; };
+  g.CSSStyleSheet.prototype.replaceSync = function (t) { this.__t = String(t); if (this.__el) this.__el.textContent = this.__t; };
+  g.CSSStyleSheet.prototype.replace = function (t) { this.replaceSync(t); return Promise.resolve(this); };
+  g.CSSStyleSheet.prototype.insertRule = function (r) { this.__t += r; if (this.__el) this.__el.textContent = this.__t; return 0; };
+  g.CSSStyleSheet.prototype.deleteRule = function () {};
+  Object.defineProperty(NP, 'adoptedStyleSheets', {
+    get: function () { return this.__ass || []; },
+    set: function (list) {
+      Object.defineProperty(this, '__ass', { value: list, writable: true, configurable: true });
+      for (var i = 0; i < list.length; i++) {
+        var sh = list[i];
+        if (!sh || sh.__el) continue;
+        var el = document.createElement('style'); el.setAttribute('data-adopted', ''); el.textContent = sh.__t;
+        Object.defineProperty(sh, '__el', { value: el, writable: true });
+        (document.head || document.documentElement).appendChild(el);
+      }
+    }, configurable: true
+  });
+  // Component code probes for native shadow DOM; the ShadyDOM polyfill still does the real work.
+  (function () {
+    var val;
+    Object.defineProperty(g, 'ShadyDOM', {
+      configurable: true, enumerable: true,
+      get: function () { return val; },
+      set: function (v) {
+        val = v;
+        if (v && typeof v === 'object') {
+          v.inUse = false;
+          NP.attachShadow = function () { var r = document.createDocumentFragment(); Object.defineProperty(this, 'shadowRoot', { value: r, configurable: true }); return r; };
+        }
+      }
+    });
+  })();
   g.CustomElementRegistry = function () {};
   g.customElements = {
     define: function (name, ctor) {

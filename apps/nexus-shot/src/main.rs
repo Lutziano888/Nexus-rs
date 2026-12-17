@@ -489,6 +489,21 @@ fn run(start: Instant) -> Result<(), String> {
         let _ = std::fs::write(f, page.doc.outer_html(root));
     }
     page.layout(&mut fonts);
+    // Diagnostics: `NEXUS_DUMP_STYLES=<file>` lists display/position of every element below `ytd-app` that has no box.
+    if let Some(f) = std::env::var_os("NEXUS_DUMP_STYLES") {
+        let mut out = String::new();
+        for n in page.doc.descendants(page.doc.root()) {
+            if let (Some(name), Some(st)) = (page.doc.local_name(n), page.styles.get(n)) {
+                let has_box = page.boxes.as_ref().is_some_and(|t| t.box_of(n).is_some());
+                out.push_str(&format!("{name} display={:?} position={:?} box={has_box}\n", st.reset.display, st.reset.position));
+            }
+        }
+        let _ = std::fs::write(f, out);
+    }
+    // Diagnostics: the box tree with geometry.
+    if let (Some(f), Some(tree)) = (std::env::var_os("NEXUS_DUMP_BOXES"), page.boxes.as_ref()) {
+        let _ = std::fs::write(f, { let html = page.doc.children(page.doc.root()).find(|&n| page.doc.local_name(n) == Some("html")).unwrap_or(page.doc.root()); tree.dump(&page.doc, html) });
+    }
     page.paint(&fonts);
 
     let view = desktop();

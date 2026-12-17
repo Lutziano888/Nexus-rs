@@ -372,7 +372,7 @@ impl Page {
         self.timings.js_ms += ms_since(t);
         // Styles are only computed again when a script changed the document.
         let mut js = js;
-        if js.as_mut().is_some_and(nexus_js::Scripting::take_dirty) {
+        if js.as_mut().is_some_and(nexus_js::Scripting::take_dirty) || script::uses_vm() {
             self.restyle_quiet();
         }
         js

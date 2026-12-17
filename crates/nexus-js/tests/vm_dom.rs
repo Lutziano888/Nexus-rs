@@ -86,3 +86,17 @@ fn template_content_and_clone() {
     );
     assert_eq!(out, vec!["2 true 0", "2 3 b", "11 2 div", "<div id=\"a\"><span id=\"b\">x</span></div><p id=\"c\"></p>"]);
 }
+
+#[test]
+fn fragments_splice_in_every_insertion() {
+    let out = run(
+        "<ul id=l><li id=x>x</li></ul>",
+        "var l = document.getElementById('l'), x = document.getElementById('x');
+         function frag(a) { var f = document.createDocumentFragment(); for (var i = 0; i < a.length; i++) { var e = document.createElement('i'); e.textContent = a[i]; f.appendChild(e); } return f; }
+         l.insertBefore(frag(['a', 'b']), x);
+         l.appendChild(frag(['c']));
+         l.replaceChild(frag(['d', 'e']), x);
+         console.log(l.innerHTML, l.childNodes.length);",
+    );
+    assert_eq!(out, vec!["<i>a</i><i>b</i><i>d</i><i>e</i><i>c</i> 5"]);
+}

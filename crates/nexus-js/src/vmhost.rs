@@ -323,9 +323,16 @@ fn insert_before(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
         if d.node(c).parent.is_some() {
             d.detach(c);
         }
-        match reference {
-            Some(r) => d.insert_before(r, c),
-            None => d.append(p, c),
+        // A fragment hands over its children.
+        let nodes: Vec<_> = if matches!(d.node(c).data, NodeData::Document) { d.children(c).collect() } else { vec![c] };
+        for k in nodes {
+            if k != c {
+                d.detach(k);
+            }
+            match reference {
+                Some(r) => d.insert_before(r, k),
+                None => d.append(p, k),
+            }
         }
     })?;
     dirty();
@@ -354,7 +361,13 @@ fn replace_child(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
         if d.node(new).parent.is_some() {
             d.detach(new);
         }
-        d.insert_before(old, new);
+        let nodes: Vec<_> = if matches!(d.node(new).data, NodeData::Document) { d.children(new).collect() } else { vec![new] };
+        for k in nodes {
+            if k != new {
+                d.detach(k);
+            }
+            d.insert_before(old, k);
+        }
         d.detach(old);
     })?;
     dirty();

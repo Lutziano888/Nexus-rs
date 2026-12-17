@@ -187,3 +187,10 @@ Offen / nächste Schritte:
 - Ergebnis: Polymer-Elemente stampen ihre Templates (ytd-app, Masthead, Guide …), Skriptphase ≈ 3–5 s, keine unbehandelten Fehler. Das Bild bleibt aber leer.
 - **Blocker:** YouTube setzt `ShadyCSS = {disableRuntime: true}` und liefert Komponenten-CSS nur über `adoptedStyleSheets` in echten Shadow Roots (`css-build:shady`-Kommentare, `_styleSheet`). Unter ShadyDOM kommt dieses CSS nie ins Dokument. Nächster Schritt: echtes Shadow DOM in nexus-dom/css/layout (Shadow Root als Kind-Baum des Hosts, Slot-Verteilung beim Layout, `:host`, `::slotted`, scoped Stylesheets, `adoptedStyleSheets`) und dann ShadyDOM wieder aus dem Weg (`attachShadow` nativ).
 - Diagnose-Tipps: `NEXUS_VM_TRACE=1`, `NEXUS_VM_LOCALS=1`. Seiten-Skripte tragen pro Abruf andere Minifier-Namen; für Analysen die aktuelle Datei laden.
+
+## Nachtrag 14: erste echte YouTube-Komponente auf nexus-vm gerendert
+
+- Der leere Schirm hatte zwei Ursachen im Host, nicht in YouTube: (1) nach dem VM-Skriptlauf wurde nie neu gestylt (`run_scripts` kannte nur das Boa-`take_dirty`) – jetzt `restyle_quiet` bei `NEXUS_ENGINE=vm`; (2) `insertBefore`/`replaceChild` ließen DocumentFragments im Baum statt ihre Kinder zu übergeben (ShadyDOM nutzt beides).
+- `adoptedStyleSheets`/`CSSStyleSheet` (Sheets werden zu `<style data-adopted>` im Dokument), `ShadyDOM.inUse=false` nach dem Laden des Polyfills und ein nativer `attachShadow`-Stub nur für die Feature-Probe; echtes Shadow DOM war nicht nötig, weil YouTubes CSS bereits per `css-build:shady` vorgescopt ist.
+- Diagnosen in nexus-shot: `NEXUS_DUMP_BOXES=<datei>` (Boxbaum mit Geometrie), `NEXUS_DUMP_STYLES=<datei>` (display/position/Box je Element).
+- Stand: Screenshot zeigt die Suchleiste (Text „rick“). Es fehlen die Ergebnisliste (Daten-Pipeline/Layout-Rückkanal `getBoundingClientRect`, `offsetWidth`, IntersectionObserver) und Masthead-Symbole.
