@@ -267,8 +267,21 @@ impl Builder<'_> {
         }
         // Positioned with `z-index: auto`: the positioned boxes in it are the context's, right after it.
         let found = self.positioned(next, chain);
+        let tree = self.tree;
         if let Some(context) = self.contexts.last_mut() {
-            context.waiting.extend(found.into_iter().rev().map(|(b, c)| Waiting::Box(b, c)));
+            // A positive `z-index` belongs to the stacking context around, not to the order of the box it is in:
+            // such a box goes to its place among the boxes the context already waits to paint last.
+            let mut near = Vec::new();
+            for (b, c) in found {
+                let z = z_of(tree.get(b));
+                if z > 0 {
+                    let at = context.waiting.iter().take_while(|w| matches!(w, Waiting::Box(x, _) if z_of(tree.get(*x)) > z)).count();
+                    context.waiting.insert(at, Waiting::Box(b, c));
+                } else {
+                    near.push((b, c));
+                }
+            }
+            context.waiting.extend(near.into_iter().rev().map(|(b, c)| Waiting::Box(b, c)));
         }
         self.work.extend([Task::Content(next, chain), Task::Backgrounds(next)]);
     }

@@ -275,3 +275,8 @@ Offen / nächste Schritte:
 - Wer Werte in Rust über Aufrufe hinweg hält, muss sie als Wurzel melden (bisher nur `St` im vmhost).
 - `PropVal::Accessor` hält Getter/Setter als `u32`-ObjIds (`acc_val`/`acc_id`) → `Prop` 48 → 24 Byte (`Object` bleibt 96 B).
 - Messung Linux (Suchseite, 12 s): max. RSS 1507 → ~700 MB. Rest: Grundlast ~300 MB schon vor dem ersten GC (Skript-Kompilierung/Bytecode, DOM, CSS) und wachsende lebende Menge (780 k Objekte nach 12 s).
+
+## Nachtrag 28 – Stapelreihenfolge: z-index in Nachfahren einer z-index:auto-Box
+- Fehler (Fenster-App, beim Scrollen sichtbar): Der fixierte Kopfbereich (`#masthead-container`, z-index 2020) liegt in `ytd-app` (positioniert, z-index auto). Dessen positionierte Nachfahren wurden in Baumreihenfolge direkt nach der Box gemalt, ohne z-index; der später im Baum kommende Inhalt (`ytd-search`, z-index 0) übermalte den Kopf. Außerdem erstreckte sich `until` des Overlays über die ganze Seite.
+- Fix in `nexus-paint/src/build.rs` (`deferred`): Nachfahren mit positivem z-index werden an ihre Stelle unter den zuletzt zu malenden Boxen des umgebenden Stapelkontexts einsortiert, der Rest bleibt in Baumreihenfolge. Negative z-index in solchen Boxen werden weiter wie 0 behandelt (bekannte Ungenauigkeit).
+- Offen (nur in der Fenster-App mit deutscher IP gesehen, in der Sandbox nicht nachstellbar): Cookie-Dialog erscheint am Seitenende statt als fixiertes Overlay; Logo-Variante „YouTube DE" erscheint schwarz.
