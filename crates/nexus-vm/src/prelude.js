@@ -162,6 +162,7 @@
   g.clearTimeout = g.clearInterval = function (id) { for (var i = 0; i < timers.length; i++) if (timers[i].id === id) { timers.splice(i, 1); return; } };
   g.requestAnimationFrame = function (f) { return g.setTimeout(function () { f(Date.now()); }, 16); };
   g.cancelAnimationFrame = g.clearTimeout;
+  g.__nextTimer = function () { var m = -1; for (var i = 0; i < timers.length; i++) if (!timers[i].every && (m < 0 || timers[i].at < m)) m = timers[i].at; return m; };
   g.__runTimers = function (now) {
     var ran = 0;
     for (var i = 0; i < timers.length; i++) {

@@ -206,3 +206,10 @@ Offen / nächste Schritte:
 - `nexus_js::set_http_fetch` (blockierender Austausch beliebiger Methode mit Headern/Body → Status/Header/Body), Native `__http`, `fetch`/`XMLHttpRequest` in `vmdom.js` nutzen es (Status, `ok`, Antwort-Header, `setRequestHeader`, POST-Body). `nexus-shot` registriert es (Log `load: POST … -> status` mit `NEXUS_JS_CONSOLE=1`).
 - Ergebnis: YouTube-POSTs (`/youtubei/v1/player`, `log_event`) kommen an (aktuell HTTP 400, nicht fatal); `BiscottiMissingError` ist weg.
 - Offen: die Ergebnisliste der Suchseite rendert weiterhin nicht (kein `yt-navigate*`, `ytd-page-manager` leer); Fenster-App kennt `set_http_fetch` noch nicht.
+
+## Nachtrag 17: Timer-Schleife wartet auf einmalige Timer (YouTube navigiert)
+
+- Ursache der leeren Seite: `run_scripts_with_layout` brach ab, sobald gerade kein Timer fällig war, obwohl Einmal-Timer in der Zukunft anstanden. YouTubes Lifecycle-Scheduler (`parkOrScheduleJob`, Zustände initialized→rendering→rendered) hängt an verzögerten Jobs und kam deshalb nie voran.
+- Fix: `__nextTimer` (prelude.js) / `Vm::next_timer` / `VmScripting::next_timer_in`; die Schleife schläft bis zum nächsten Einmal-Timer (max. 50 ms je Schritt), Intervalle halten sie nicht wach; Gesamtbudget bleibt 8 s.
+- Ergebnis: `yt-navigate-finish` kommt, DOM 2304 → 5532 Knoten; Burger-Menü, Logo, Suchsymbol, Löschen-Kreuz und Chip-Platzhalter sind sichtbar.
+- Offen: Ergebnisliste (Video-Karten) fehlt noch; Meldung `ytd-watch-flexy.connectedCallback` (Error-Objekt), `Polymer::Attributes: couldn't decode Array as JSON: [[shownItems]]`; Anmelden-Knopf/Rechte Kopfleiste noch nicht sichtbar.

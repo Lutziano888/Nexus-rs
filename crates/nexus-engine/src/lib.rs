@@ -428,9 +428,14 @@ impl Page {
                 js.set_layout(self.node_rects(), self.viewport);
             }
             if js.run_due_timers(&mut self.doc) == 0 {
-                std::thread::sleep(Duration::from_millis(10));
-                if js.run_due_timers(&mut self.doc) == 0 && !js.take_dirty() {
-                    break;
+                // Nothing due: wait for the next one-shot timer (pages chain delayed jobs), else the page is idle.
+                match js.next_timer_in() {
+                    Some(ms) => std::thread::sleep(Duration::from_millis((ms as u64).clamp(1, 50))),
+                    None => {
+                        if !js.take_dirty() {
+                            break;
+                        }
+                    }
                 }
             }
         }

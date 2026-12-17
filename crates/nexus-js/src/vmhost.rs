@@ -794,6 +794,12 @@ impl VmScripting {
         n
     }
 
+    /// Milliseconds until the next one-shot timer is due (0 when overdue); `None` without pending timers.
+    pub fn next_timer_in(&mut self) -> Option<f64> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        self.vm.next_timer().map(|at| (at - now).max(0.0))
+    }
+
     /// Sends `DOMContentLoaded` and `load`.
     pub fn finish_loading(&mut self, doc: &mut Document) {
         let _lend = Self::enter(doc);
