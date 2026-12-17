@@ -5,7 +5,7 @@ use std::collections::HashMap as StdHashMap;
 
 /// A fast, non-cryptographic hasher for the engine's own keys (string and property handles, interned text).
 #[derive(Default, Clone, Copy)]
-pub(crate) struct FxHasher(u64);
+pub struct FxHasher(u64);
 
 impl std::hash::Hasher for FxHasher {
     fn finish(&self) -> u64 {
@@ -34,6 +34,9 @@ impl std::hash::Hasher for FxHasher {
 }
 
 pub(crate) type HashMap<K, V> = StdHashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+/// The fast hash map and set of the engine (and of its host): integer and short-string keys, no DoS concern.
+pub type FxMap<K, V> = HashMap<K, V>;
+pub type FxSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<FxHasher>>;
 use std::rc::Rc;
 
 use crate::compile::{FuncProto, Op, compile};
@@ -256,7 +259,7 @@ struct Marker {
     objs: Vec<bool>,
     strs: Vec<bool>,
     work: Vec<u32>,
-    envs: std::collections::HashSet<*const Env>,
+    envs: FxSet<*const Env>,
 }
 
 impl Marker {
@@ -291,7 +294,7 @@ impl Marker {
 impl Vm {
     /// Live objects by kind, for `NEXUS_VM_GCLOG`: `(plain, arrays, functions, props, array slots)`.
     pub fn census(&self) -> (usize, usize, usize, usize, usize) {
-        let free: std::collections::HashSet<u32> = self.free_objs.iter().copied().collect();
+        let free: FxSet<u32> = self.free_objs.iter().copied().collect();
         let (mut pl, mut ar, mut fu, mut pr, mut sl) = (0, 0, 0, 0, 0);
         for (i, o) in self.objs.iter().enumerate() {
             if free.contains(&(i as u32)) {
@@ -457,7 +460,7 @@ impl Drop for Vm {
             for st in big.iter().step_by((big.len() / 8).max(1)).take(8) {
                 eprintln!("prof: big string {} B: {:?}", st.len(), st.chars().take(70).collect::<String>());
             }
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = FxSet::default();
             let (mut own, mut bufs, mut nbufs) = (0usize, 0usize, 0usize);
             for st in &self.strs {
                 match st {

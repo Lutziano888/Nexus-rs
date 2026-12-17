@@ -22,4 +22,4 @@ pub fn coverage(source: &str) -> Result<Coverage, String> {
 
 pub use compile::{Coverage, FuncProto, Op};
 pub use value::{ObjId, StrId, Value};
-pub use vm::{NativeFn, Res, Throw, Vm};
+pub use vm::{FxMap, FxSet, NativeFn, Res, Throw, Vm};

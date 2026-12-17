@@ -4,7 +4,7 @@
 //! through the [`Document`] that is lent to the engine while it runs (a thread-local pointer, set only then).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use nexus_vm::FxMap as HashMap;
 
 use nexus_css::{matches, parse_selector_list, SelectorList};
 use nexus_dom::{Document, NodeData, NodeId};
@@ -23,7 +23,7 @@ struct St {
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::new(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::new(), viewport: (1280.0, 800.0) });
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0) });
 }
 
 fn with_doc<R>(vm: &mut Vm, f: impl FnOnce(&mut Document) -> R) -> Res<R> {
@@ -748,7 +748,7 @@ impl Drop for Lend {
 impl VmScripting {
     pub fn new() -> VmScripting {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::new(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::new(), viewport: (1280.0, 800.0) });
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0) });
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
