@@ -527,23 +527,76 @@ fn fetch_text(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     })
 }
 
-/// `__http(method, url, headerLines, body)`: `"status\nName: value\n…\n\u{1}body"`, or null when the exchange failed.
+/// Encodes an exchange as `"status\nName: value\n…\n\u{1}body"`.
+fn encode_http(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option<String> {
+    r.map(|(status, hs, b)| {
+        let mut out = format!("{status}\n");
+        for (k, v) in hs {
+            out.push_str(&format!("{k}: {}\n", v.replace('\n', " ")));
+        }
+        out.push('\u{1}');
+        out.push_str(&String::from_utf8_lossy(&b));
+        out
+    })
+}
+
+fn parse_headers(lines: &str) -> Vec<(String, String)> {
+    lines.lines().filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))).collect()
+}
+
+/// `__http(method, url, headerLines, body)`: blocks; the encoded exchange, or null when it failed.
 fn http(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let method = arg_str(vm, a, 0);
     let url = arg_str(vm, a, 1);
-    let lines = arg_str(vm, a, 2);
+    let headers = parse_headers(&arg_str(vm, a, 2));
     let body = arg_str(vm, a, 3);
-    let headers: Vec<(String, String)> =
-        lines.lines().filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))).collect();
-    Ok(match crate::modules::http_fetch(&method, &url, &headers, body.as_bytes()) {
-        Some((status, hs, b)) => {
-            let mut out = format!("{status}\n");
-            for (k, v) in hs {
-                out.push_str(&format!("{k}: {}\n", v.replace('\n', " ")));
-            }
-            out.push('\u{1}');
-            out.push_str(&String::from_utf8_lossy(&b));
-            vm.str_value(&out)
+    Ok(match encode_http(crate::modules::http_fetch(&method, &url, &headers, body.as_bytes())) {
+        Some(t) => vm.str_value(&t),
+        None => Value::Null,
+    })
+}
+
+/// Exchanges that finished on a background thread: `(id, encoded result)`.
+static HTTP_DONE: std::sync::Mutex<Vec<(u32, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+/// Started exchanges whose result `__httpTake` has not handed out yet.
+static HTTP_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HTTP_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// Number of exchanges still running or waiting to be collected.
+pub fn http_open() -> usize {
+    HTTP_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// `__httpStart(method, url, headerLines, body)`: starts the exchange on its own thread, returns its id.
+fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let method = arg_str(vm, a, 0);
+    let url = arg_str(vm, a, 1);
+    let headers = parse_headers(&arg_str(vm, a, 2));
+    let body = arg_str(vm, a, 3).into_bytes();
+    let id = HTTP_NEXT.fetch_add(1, SeqCst);
+    HTTP_OPEN.fetch_add(1, SeqCst);
+    let spawned = std::thread::Builder::new().spawn(move || {
+        let r = encode_http(crate::modules::http_fetch(&method, &url, &headers, &body));
+        if let Ok(mut d) = HTTP_DONE.lock() {
+            d.push((id, r));
+        }
+    });
+    if spawned.is_err() {
+        if let Ok(mut d) = HTTP_DONE.lock() {
+            d.push((id, None));
+        }
+    }
+    Ok(Value::Num(id as f64))
+}
+
+/// `__httpTake()`: `"id\u{2}encoded"` (`"id\u{2}"` for a failed exchange) of one finished exchange, or null.
+fn http_take(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
+    let item = HTTP_DONE.lock().ok().and_then(|mut d| if d.is_empty() { None } else { Some(d.remove(0)) });
+    Ok(match item {
+        Some((id, r)) => {
+            HTTP_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            vm.str_value(&format!("{id}\u{2}{}", r.unwrap_or_default()))
         }
         None => Value::Null,
     })
@@ -729,6 +782,8 @@ impl VmScripting {
         let gl = vm.global_object();
         vm.def_fn(gl, "__fetchText", fetch_text);
         vm.def_fn(gl, "__http", http);
+        vm.def_fn(gl, "__httpStart", http_start);
+        vm.def_fn(gl, "__httpTake", http_take);
         vm.def_fn(gl, "__runScript", run_script);
         vm.def_fn(gl, "eval", global_eval);
         vm.def_fn(gl, "__rect", node_rect);
@@ -796,7 +851,16 @@ impl VmScripting {
     pub fn run_due_timers(&mut self, doc: &mut Document) -> usize {
         let _lend = Self::enter(doc);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-        let n = self.vm.run_timers(now);
+        let mut n = 0;
+        if http_open() > 0 {
+            if let Ok(f) = self.vm.eval("__pumpHttp") {
+                if let Ok(Value::Num(k)) = self.vm.call(f, Value::Undefined, &[]) {
+                    n += k as usize;
+                }
+            }
+            self.vm.run_jobs();
+        }
+        n += self.vm.run_timers(now);
         self.vm.run_jobs();
         n
     }
@@ -804,7 +868,12 @@ impl VmScripting {
     /// Milliseconds until the next one-shot timer is due (0 when overdue); `None` without pending timers.
     pub fn next_timer_in(&mut self) -> Option<f64> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-        self.vm.next_timer().map(|at| (at - now).max(0.0))
+        let timer = self.vm.next_timer().map(|at| (at - now).max(0.0));
+        // Running exchanges deliver within moments: poll for them.
+        if http_open() > 0 {
+            return Some(timer.map_or(1.0, |t| t.min(1.0)));
+        }
+        timer
     }
 
     /// Sends `DOMContentLoaded` and `load`.

@@ -239,3 +239,7 @@ Offen / nächste Schritte:
 - `HTMLMediaElement`-Stubs `load/play/pause/canPlayType` (die Sprachsuche rief `load()` auf).
 - Mit laufenden Effekten verhungern YouTubes Idle-Jobs (Priorität 0, u. a. Icon-Laden) im Scheduler, solange unser Interpreter die höheren Prioritäten beschäftigt hält. Abhilfe: `yt.config_.EXPERIMENT_FLAGS` wird beim Setzen um `wil_icon_render_when_idle=false` und `wil_icon_load_immediately=true` ergänzt (Seiten-eigene Flags, siehe Kommentar in vmdom.js). Auf lange Sicht hilft nur ein schnellerer Interpreter.
 - Offen: `caches`/CacheStorage-Stub (ein Stub verschlechterte die Seite stark, daher nicht gesetzt), `Unexpected token in JSON` bei Polymer-Attributen, player-/guide-/search-POST liefern 400 (`BiscottiMissingError`), Anmelden/Drei-Punkte rechts oben fehlen noch.
+
+### Nachtrag 22 – parallele Netzabrufe
+- `fetch`/`XMLHttpRequest` (asynchron) laufen jetzt auf eigenen Threads: `__httpStart` startet, `__httpTake` liefert fertige Ergebnisse, `__pumpHttp` (vmdom.js) ruft die Callbacks; `run_due_timers` pumpt, `next_timer_in` pollt (1 ms) solange Abrufe offen sind (`vmhost::http_open`). Synchrone XHR blockieren weiter (`__http`).
+- Messung (Schnellbuild, Suchseite): ~11 600 statt ~9 000 Knoten und 78 statt 55 Icons im gleichen 8-s-Budget. Anmelden/Drei-Punkte rechts oben kommen weiter zu spät: Interpretertempo ist der Engpass.

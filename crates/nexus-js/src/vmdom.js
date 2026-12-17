@@ -239,15 +239,33 @@
   // Video data is not played: refuse it at once instead of blocking the script thread on a slow download.
   // Requests that never matter for what is drawn (video data, ad/tracking pings, the bare-origin probe) fail at once instead of blocking the page on the network.
   function isMedia(url) { return /^https?:\/\/[^\/]*(googlevideo|doubleclick)\.(com|net)\//.test(url) || /\/videoplayback(\?|$)/.test(url); }
-  function http(method, url, hdrs, body) {
-    if (isMedia(url)) return null;
-    var lines = ''; for (var k in hdrs) lines += k + ': ' + hdrs[k] + '\n';
-    var raw = __http(method, url, lines, body === undefined || body === null ? '' : typeof body === 'string' ? body : String(body));
-    if (raw === null) return null;
+  function parseHttp(raw) {
+    if (raw === null || raw === '') return null;
     var i = raw.indexOf('\u0001'), head = raw.slice(0, i).split('\n'), h = {};
     for (var j = 1; j < head.length; j++) { var p = head[j].indexOf(':'); if (p > 0) h[head[j].slice(0, p).toLowerCase()] = head[j].slice(p + 1).trim(); }
     return { status: +head[0], headers: h, text: raw.slice(i + 1) };
   }
+  function hlines(hdrs) { var lines = ''; for (var k in hdrs) lines += k + ': ' + hdrs[k] + '\n'; return lines; }
+  function bstr(body) { return body === undefined || body === null ? '' : typeof body === 'string' ? body : String(body); }
+  // Blocking exchange (synchronous XMLHttpRequest).
+  function http(method, url, hdrs, body) {
+    if (isMedia(url)) return null;
+    return parseHttp(__http(method, url, hlines(hdrs), bstr(body)));
+  }
+  // Exchanges run on their own threads; the host hands the results back through __pumpHttp, so requests overlap.
+  var pend = {};
+  function httpAsync(method, url, hdrs, body, cb) {
+    if (isMedia(url)) { setTimeout(function () { cb(null); }, 0); return; }
+    pend[__httpStart(method, url, hlines(hdrs), bstr(body))] = cb;
+  }
+  g.__pumpHttp = function () {
+    var n = 0, r;
+    while ((r = __httpTake()) !== null) {
+      var i = r.indexOf('\u0002'), id = r.slice(0, i), cb = pend[id]; delete pend[id]; n++;
+      if (cb) { try { cb(parseHttp(r.slice(i + 1))); } catch (e) { setTimeout(function () { throw e; }, 0); } }
+    }
+    return n;
+  };
   function hobj(h) { var o = {}; if (!h) return o; if (h._h) { for (var k in h._h) o[k] = h._h[k]; } else if (Array.isArray(h)) { h.forEach(function (p) { o[p[0]] = p[1]; }); } else { for (var k2 in h) o[k2] = h[k2]; } return o; }
   g.PromiseRejectionEvent = function (type, init) { this.type = type; this.promise = init && init.promise; this.reason = init && init.reason; };
   // Tuning: the page's idle-priority scheduler is starved while our (slower) interpreter keeps higher
@@ -262,9 +280,10 @@
   g.fetch = function (u, o) {
     var url = abs(u && u.url ? u.url : u), method = ((o && o.method) || (u && u.method) || 'GET').toUpperCase();
     return new Promise(function (res, rej) {
-      var r = http(method, url, hobj(o && o.headers), o && o.body);
-      if (!r) return rej(new TypeError('Failed to fetch'));
-      var resp = new Response(r.text, { status: r.status, headers: r.headers }); resp.url = url; res(resp);
+      httpAsync(method, url, hobj(o && o.headers), o && o.body, function (r) {
+        if (!r) return rej(new TypeError('Failed to fetch'));
+        var resp = new Response(r.text, { status: r.status, headers: r.headers }); resp.url = url; res(resp);
+      });
     });
   };
   g.XMLHttpRequest = function () { this.readyState = 0; this.status = 0; this.responseText = ''; this.response = ''; this._h = {}; this._rh = {}; };
@@ -278,8 +297,7 @@
   XP.removeEventListener = function () {};
   XP.send = function (body) {
     var self = this;
-    setTimeout(function () {
-      var r = http(self._m, self._u, self._h, body);
+    httpAsync(self._m, self._u, self._h, body, function (r) {
       self.readyState = 4;
       if (!r) { self.status = 0; if (self.onerror) self.onerror({}); if (self._ev && self._ev.error) self._ev.error({}); }
       else {
@@ -288,7 +306,7 @@
         if (self.onload) self.onload({}); if (self._ev && self._ev.load) self._ev.load({});
       }
       if (self.onreadystatechange) self.onreadystatechange({}); if (self.onloadend) self.onloadend({});
-    }, 0);
+    });
   };
   g.AbortController = function () { var l = []; this.signal = { aborted: false, reason: undefined, addEventListener: function (t, f) { l.push(f); }, removeEventListener: function () {}, throwIfAborted: function () {} }; this.abort = function (r) { this.signal.aborted = true; this.signal.reason = r; l.forEach(function (f) { f({}); }); }; };
   function DOMException(m, n) { this.message = m === undefined ? '' : String(m); this.name = n || 'Error'; this.code = 0; this.stack = this.name + ': ' + this.message; }
