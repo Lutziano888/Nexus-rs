@@ -138,8 +138,14 @@ impl Vm {
 
     /// Runs timers that are due at `now` (milliseconds); the number that ran.
     pub fn run_timers(&mut self, now: f64) -> usize {
+        self.run_timers_until(now, None)
+    }
+
+    /// Like [`Vm::run_timers`]; with `limit` (epoch milliseconds) no further timer starts once it has passed.
+    pub fn run_timers_until(&mut self, now: f64, limit: Option<f64>) -> usize {
         let f = self.lookup_global("__runTimers");
-        match self.call_value(f, Value::Undefined, &[Value::Num(now)]) {
+        let limit = limit.map_or(Value::Undefined, Value::Num);
+        match self.call_value(f, Value::Undefined, &[Value::Num(now), limit]) {
             Ok(Value::Num(n)) => n as usize,
             _ => 0,
         }

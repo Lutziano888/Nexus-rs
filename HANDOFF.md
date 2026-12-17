@@ -296,3 +296,9 @@ Vorher wurde das VM-Realm nach dem Laden verworfen ("Skript nein"): keine Klicks
 ## Nachtrag 32: Suchleiste gleich hoch wie der Mic-Button
 - Flex: Ein auf `auto` hoehe gestrecktes Item in einem einzeiligen Row-Container mit definiter Hoehe gibt diese Hoehe an seine Kinder weiter (`forced_height` in `layout.rs`/`block.rs`/`flex.rs`); `height:100%` darin loest jetzt auf (Suchfeld war 28 statt 40 px hoch). Test `percentage_height_inside_a_stretched_item_resolves`.
 - UA-CSS: `button` ist `inline-flex` (column, zentriert), sein Inhalt sitzt wie in Chrome mittig, wenn der Button hoeher ist (Lupe im Such-Button). `form_controls_are_inline_block` entsprechend angepasst.
+
+## Nachtrag 33: Fenster malt vor dem Settlen
+- `Page::run_scripts_live` (Fenster-App) wartet bei der VM nicht mehr bis zu 8 s auf die Timer-Schleife: Skripte + `load`, dann Rueckgabe; die App arbeitet die Timer pro Frame in 12-ms-Scheiben ab (`run_due_timers_within` mit Budget fuer die VM, `__runTimers(now, limit)`), die Seite baut sich sichtbar auf. nexus-shot bleibt beim Settlen (`NEXUS_JS_BUDGET_MS`, Default 8 s). Sobald `NEXUS_JS_BUDGET_MS` gesetzt ist, gilt es auch im Fenster.
+- Timer-Verwaltung (prelude.js): Zaehler fuer Einmal-Timer und Aufraeumen abgebrochener Timer in `__nextTimer`.
+- Diagnose: `NEXUS_JS_CONSOLE=1` zeigt "waiting X ms" (Schlafzeit der Schleife). Messung Suche "rick": 229 von 10 000 ms Warten → die VM ist rechenlimitiert (~14 M Ops/s), Netz spielt kaum eine Rolle. Der Sampling-Profiler zeigt Leerlauf als letzte Funktion (`__nextTimer`), nicht als echten Verbrauch.
+- Fenster unter Linux testbar: `apt-get install libxkbcommon-x11-0`, dann `xvfb-run -a -s "-screen 0 1920x1040x24" skript` mit `import -window root x.png` (Beispiel /tmp/win.sh). Im Fenster ist das Logo schwarz (Variante `yt-ringo2`?), in nexus-shot rot: offen.

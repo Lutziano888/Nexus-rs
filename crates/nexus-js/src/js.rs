@@ -140,7 +140,7 @@ impl Js {
     pub fn run_due_timers_within(&mut self, doc: &mut Document, now: Instant, budget: Option<Duration>) -> usize {
         match self {
             Js::Boa(j) => j.run_due_timers_within(doc, now, budget),
-            Js::Vm(j) => j.run_due_timers(doc),
+            Js::Vm(j) => j.run_due_timers_within(doc, budget),
         }
     }
 

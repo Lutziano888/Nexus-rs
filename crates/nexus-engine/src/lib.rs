@@ -385,19 +385,21 @@ impl Page {
         if !script::uses_vm() {
             return self.run_scripts();
         }
-        let _ = self.run_vm(fonts);
+        let _ = self.run_vm(fonts, false);
         None
     }
 
     /// Like [`Page::run_scripts_with_layout`], but keeps the realm of either engine for events and timers.
     pub fn run_scripts_live(&mut self, fonts: &mut Fonts) -> Option<Js> {
         if script::uses_vm() {
-            return self.run_vm(fonts).map(Js::from);
+            return self.run_vm(fonts, true).map(Js::from);
         }
         self.run_scripts().map(Js::from)
     }
 
-    fn run_vm(&mut self, fonts: &mut Fonts) -> Option<nexus_js::VmScripting> {
+    /// `live`: the window keeps the realm and goes on with the timers itself, a bit each frame, so the first paint
+    /// does not wait for the page to settle; otherwise the timers run here until the page is quiet or the budget ends.
+    fn run_vm(&mut self, fonts: &mut Fonts, live: bool) -> Option<nexus_js::VmScripting> {
         let sources = std::mem::take(&mut self.scripts);
         let _ = std::mem::take(&mut self.modules);
         if sources.is_empty() {
@@ -435,7 +437,9 @@ impl Page {
         let mut relayouts = 0;
         // How long scripts may keep running after the page loaded (NEXUS_JS_BUDGET_MS overrides, for measuring).
         let budget = Duration::from_millis(std::env::var("NEXUS_JS_BUDGET_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8000));
+        let budget = if live && std::env::var_os("NEXUS_JS_BUDGET_MS").is_none() { Duration::ZERO } else { budget };
         let mut last_change = Duration::ZERO;
+        let mut idle = Duration::ZERO;
         while started.elapsed() < budget {
             if js.take_dirty() && relayouts < 200 {
                 relayouts += 1;
@@ -447,7 +451,11 @@ impl Page {
             if js.run_due_timers(&mut self.doc) == 0 {
                 // Nothing due: wait for the next one-shot timer (pages chain delayed jobs), else the page is idle.
                 match js.next_timer_in() {
-                    Some(ms) => std::thread::sleep(Duration::from_millis((ms as u64).clamp(1, 50))),
+                    Some(ms) => {
+                        let t = Instant::now();
+                        std::thread::sleep(Duration::from_millis((ms as u64).clamp(1, 50)));
+                        idle += t.elapsed();
+                    }
                     None => {
                         if !js.take_dirty() {
                             break;
@@ -469,7 +477,7 @@ impl Page {
             for line in js.take_console() {
                 eprintln!("js: {line}");
             }
-            eprintln!("run[vm]: total {:.0} ms, {relayouts} layouts, last change at {:.0} ms", ms_since(started), last_change.as_secs_f64() * 1000.0);
+            eprintln!("run[vm]: total {:.0} ms (waiting {:.0} ms), {relayouts} layouts, last change at {:.0} ms", ms_since(started), idle.as_secs_f64() * 1000.0, last_change.as_secs_f64() * 1000.0);
         }
         let noscripts: Vec<_> = self.doc.descendants(self.doc.root()).filter(|&n| self.doc.local_name(n) == Some("noscript")).collect();
         for n in noscripts {

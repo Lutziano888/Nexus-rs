@@ -167,28 +167,33 @@
 
   // ---- timers (the host runs `__runTimers(now)`) ----
   // Timers live in an array sorted by (due time, id): the next one is at the front, and cancelling just marks one.
-  var timers = [], tid = 0, tmap = {};
+  var timers = [], tid = 0, tmap = {}, oneN = 0, deadN = 0;
   function addTimer(t) {
     var lo = 0, hi = timers.length;
     while (lo < hi) { var mid = (lo + hi) >> 1, m = timers[mid]; if (m.at < t.at || (m.at === t.at && m.id < t.id)) lo = mid + 1; else hi = mid; }
     timers.splice(lo, 0, t);
   }
-  g.setTimeout = function (f, ms) { var a = Array.prototype.slice.call(arguments, 2); var t = { id: ++tid, f: f, at: Date.now() + (+ms || 0), a: a }; tmap[t.id] = t; addTimer(t); return tid; };
+  g.setTimeout = function (f, ms) { var a = Array.prototype.slice.call(arguments, 2); var t = { id: ++tid, f: f, at: Date.now() + (+ms || 0), a: a }; tmap[t.id] = t; oneN++; addTimer(t); return tid; };
   g.setInterval = function (f, ms) { var a = Array.prototype.slice.call(arguments, 2); var t = { id: ++tid, f: f, at: Date.now() + (+ms || 0), a: a, every: Math.max(+ms || 0, 1) }; tmap[t.id] = t; addTimer(t); return tid; };
-  g.clearTimeout = g.clearInterval = function (id) { var t = tmap[id]; if (t) { t.dead = true; delete tmap[id]; } };
+  g.clearTimeout = g.clearInterval = function (id) { var t = tmap[id]; if (t && !t.dead) { t.dead = true; deadN++; if (!t.every) oneN--; delete tmap[id]; } };
   g.requestAnimationFrame = function (f) { return g.setTimeout(function () { f(Date.now()); }, 16); };
   g.cancelAnimationFrame = g.clearTimeout;
+  // The host asks for the next one-shot after every task: a counter answers "none" at once, and cancelled timers are
+  // dropped from the array when they pile up (the scan below would walk over them every time).
   g.__nextTimer = function () {
-    while (timers.length && timers[0].dead) timers.shift();
+    while (timers.length && timers[0].dead) { timers.shift(); deadN--; }
+    if (!oneN) return -1;
+    if (deadN > 128 && deadN * 2 > timers.length) { timers = timers.filter(function (t) { return !t.dead; }); deadN = 0; }
     for (var i = 0; i < timers.length; i++) if (!timers[i].dead && !timers[i].every) return timers[i].at;
     return -1;
   };
-  g.__runTimers = function (now) {
+  g.__runTimers = function (now, limit) {
     var ran = 0;
     while (timers.length && timers[0].at <= now) {
+      if (limit && ran && Date.now() > limit) break;
       var t = timers.shift();
-      if (t.dead) continue;
-      if (t.every) { t.at = now + t.every; addTimer(t); } else delete tmap[t.id];
+      if (t.dead) { deadN--; continue; }
+      if (t.every) { t.at = now + t.every; addTimer(t); } else { delete tmap[t.id]; oneN--; }
       t.f.apply(undefined, t.a); ran++;
       g.__runJobs();
     }

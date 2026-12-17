@@ -892,6 +892,11 @@ impl VmScripting {
 
     /// Timers whose time has come; how many ran.
     pub fn run_due_timers(&mut self, doc: &mut Document) -> usize {
+        self.run_due_timers_within(doc, None)
+    }
+
+    /// Like [`Self::run_due_timers`]; once `budget` has passed no further timer starts (the rest is due next time).
+    pub fn run_due_timers_within(&mut self, doc: &mut Document, budget: Option<std::time::Duration>) -> usize {
         let _lend = Self::enter(doc);
         self.collect_garbage();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
@@ -904,7 +909,7 @@ impl VmScripting {
             }
             self.vm.run_jobs();
         }
-        n += self.vm.run_timers(now);
+        n += self.vm.run_timers_until(now, budget.map(|b| now + b.as_secs_f64() * 1000.0));
         self.vm.run_jobs();
         self.refresh_due();
         n
