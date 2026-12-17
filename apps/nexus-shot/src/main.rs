@@ -452,10 +452,12 @@ fn run(start: Instant) -> Result<(), String> {
     let http = client.clone();
     nexus_js::set_http_fetch(Box::new(move |method, url, headers, body| {
         let req = ScriptRequest { method: method.into(), url: Url::parse(url).ok()?, headers: headers.to_vec(), body: body.to_vec() };
-        let r = http.send(&req).ok()?;
+        let started = Instant::now();
+        let r = http.send(&req).ok();
         if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
-            eprintln!("load: {method} {url} -> {}", r.status);
+            eprintln!("load: {method} {url} -> {} ({:.0} ms)", r.as_ref().map_or(0, |r| r.status), started.elapsed().as_secs_f64() * 1000.0);
         }
+        let r = r?;
         Some((r.status, r.headers, r.body))
     }));
     let (mut page, encoding, source) = open(&args.path, &Device { scale: args.scale, ..desktop() }, &client)?;

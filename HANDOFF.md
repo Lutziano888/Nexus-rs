@@ -226,3 +226,10 @@ Offen / nächste Schritte:
 - `document.all` ist ein wahrheitswertiges Ersatzobjekt: YouTube prüft `!m && m !== document.all`; ohne Objekt wurde `undefined` fälschlich sanitisiert (`hidden="undefined"`).
 - Ergebnis (Schnellbuild): Chips, Titel, Kanäle, Zusammenfassung, Abonnieren-Knopf, Filter sichtbar; ~8900 Knoten. Es fehlen Vorschaubilder und Avatare, rechts oben bleiben drei Skelett-Kreise (Anmelden/Einstellungen), Lauf dauert 10–23 s (stark schwankend, Timer-Rechenzeit).
 - Offen: `load is not a function` (`audioFeedbackHolder`, Voice-Search-Manager), `Unexpected token in JSON` (Attribut-Deserialisierung), Bilder laden/anzeigen, Laufzeit.
+
+## Nachtrag 20: Vorschaubilder, Observer, Medien-Abruf
+
+- `IntersectionObserverEntry` hat jetzt `intersectionRatio` & Co. am Prototyp: YouTubes `intersection-observer`-Polyfill erkennt nativen Support und ersetzt `window.IntersectionObserver` nicht mehr (der Polyfill sah in unserer Umgebung nie "sichtbar", die Thumbnails bekamen kein `src`).
+- `<img src>` meldet asynchron `load` (+ `complete`, `naturalWidth/Height`): Wiz-Komponenten (`ytCoreImageHost`) sind per CSS `visibility:hidden`, bis das Ereignis kommt. Die Pixel lädt weiterhin der Host nach den Skripten.
+- `fetch`/XHR lehnen `googlevideo.com`/`/videoplayback` sofort ab. Vorher blockierte der Vorschau-Player den Skript-Thread 2×10 s im synchronen Netz-Aufruf (jeder zweite Lauf dauerte 23 s statt 10 s). `nexus-shot` loggt Netz-Aufrufe jetzt mit Dauer.
+- Offen: rechte Kopfleiste (Anmelden/Mikrofon) erscheint nur in manchen Läufen, Avatare (`yt-img-shadow` ohne `src`), restliche ~10 s Skriptzeit (Interpreter), `load is not a function` (Voice-Search).

@@ -120,3 +120,23 @@ fn data_only_on_character_data_and_document_all_is_truthy() {
     );
     assert_eq!(out, vec!["false true t c false 3 true true", "u"]);
 }
+
+#[test]
+fn images_report_load_and_media_fetches_fail_fast() {
+    let mut doc = parse_html("<div id=h></div>");
+    let mut js = VmScripting::new();
+    js.set_location("https://example.com/");
+    js.run(
+        &mut doc,
+        "var i = document.createElement('img'); i.addEventListener('load', function () { console.log('load', i.complete, i.naturalWidth); }); i.setAttribute('src', 'https://example.com/a.png'); document.getElementById('h').appendChild(i);
+         fetch('https://rr1---sn-x.googlevideo.com/videoplayback?id=1').then(function () { console.log('fetched'); }, function () { console.log('refused'); });",
+    )
+    .unwrap();
+    js.finish_loading(&mut doc);
+    for _ in 0..5 {
+        js.run_due_timers(&mut doc);
+    }
+    let out = js.take_console();
+    assert!(out.contains(&"load true 1".to_string()), "{out:?}");
+    assert!(out.contains(&"refused".to_string()), "{out:?}");
+}
