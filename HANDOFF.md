@@ -219,3 +219,10 @@ Offen / nächste Schritte:
 - Ursache des falschen Layouts (Skelett-CSS `ytd-masthead.shell` aktiv, winziges Logo): YouTubes `@query`-Dekoratoren lesen `shadowRoot` am **unverpackten** Element (`ShadyDOM.inUse=false` ⇒ `wrap` = Identität), das Polyfill hält die Wurzel aber am Wrapper. `this.background` war `undefined`, `attached` brach ab, `shell` wurde nie entfernt.
 - Fix: Accessor `Node.prototype.shadowRoot` in `vmdom.js`, liefert `ShadyDOM.wrap(this).shadowRoot`.
 - Ergebnis: Logo, Burger-Menü, Suchleiste sitzen richtig; Ergebnisliste/Anmelden-Knopf/Guide weiter offen.
+
+## Nachtrag 19: Suchergebnisse erscheinen
+
+- `data` gehört nur zu Text-/Kommentarknoten: eigener Prototyp `__CDataProto` (erbt vom Knoten-Prototyp), `'data' in element` ist jetzt `false`. Polymers Resin-Sanitizer behandelte sonst jedes `data`-Binding eines Custom Elements als unsicheren Wert (`Failed to sanitize attribute`).
+- `document.all` ist ein wahrheitswertiges Ersatzobjekt: YouTube prüft `!m && m !== document.all`; ohne Objekt wurde `undefined` fälschlich sanitisiert (`hidden="undefined"`).
+- Ergebnis (Schnellbuild): Chips, Titel, Kanäle, Zusammenfassung, Abonnieren-Knopf, Filter sichtbar; ~8900 Knoten. Es fehlen Vorschaubilder und Avatare, rechts oben bleiben drei Skelett-Kreise (Anmelden/Einstellungen), Lauf dauert 10–23 s (stark schwankend, Timer-Rechenzeit).
+- Offen: `load is not a function` (`audioFeedbackHolder`, Voice-Search-Manager), `Unexpected token in JSON` (Attribut-Deserialisierung), Bilder laden/anzeigen, Laufzeit.

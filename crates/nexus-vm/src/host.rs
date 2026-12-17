@@ -26,6 +26,11 @@ impl Vm {
         self.new_object()
     }
 
+    /// A plain object whose prototype is `proto`.
+    pub fn object_with_proto(&mut self, proto: ObjId) -> ObjId {
+        self.alloc(Object::new(Some(proto), Kind::Plain))
+    }
+
     pub fn array_value(&mut self, items: Vec<Value>) -> Value {
         Value::Obj(self.new_array(items))
     }

@@ -13,6 +13,8 @@ use nexus_vm::{NativeFn, ObjId, Res, Throw, Value, Vm};
 struct St {
     wrappers: HashMap<u32, Value>,
     proto: Option<ObjId>,
+    /// Prototype of text and comment nodes: the node prototype plus `data`.
+    cdata_proto: Option<ObjId>,
     dirty: bool,
     location: String,
     rects: HashMap<u32, [f32; 4]>,
@@ -21,7 +23,7 @@ struct St {
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::new(), proto: None, dirty: false, location: String::new(), rects: HashMap::new(), viewport: (1280.0, 800.0) });
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::new(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::new(), viewport: (1280.0, 800.0) });
 }
 
 fn with_doc<R>(vm: &mut Vm, f: impl FnOnce(&mut Document) -> R) -> Res<R> {
@@ -69,7 +71,8 @@ fn wrap(vm: &mut Vm, n: NodeId) -> Value {
         return v;
     }
     let proto = ST.with(|s| s.borrow().proto).expect("node prototype");
-    let v = vm.new_host(proto, idx);
+    let char_data = ST.with(|s| s.borrow().cdata_proto).filter(|_| matches!(with_doc(vm, |d| kind_of(d, n)), Ok(3 | 8)));
+    let v = vm.new_host(char_data.unwrap_or(proto), idx);
     ST.with(|s| s.borrow_mut().wrappers.insert(idx, v));
     v
 }
@@ -653,7 +656,7 @@ impl Drop for Lend {
 impl VmScripting {
     pub fn new() -> VmScripting {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::new(), proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::new(), viewport: (1280.0, 800.0) });
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::new(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::new(), viewport: (1280.0, 800.0) });
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
@@ -680,7 +683,11 @@ impl VmScripting {
         }
         vm.def_accessor(proto, "content", Some(template_content), None);
         vm.def_accessor(proto, "nodeValue", Some(get_text), Some(set_text));
-        vm.def_accessor(proto, "data", Some(get_text), Some(set_text));
+        // Only text and comment nodes have `data` (page code probes `'data' in element`).
+        let cdata = vm.object_with_proto(proto);
+        vm.def_accessor(cdata, "data", Some(get_text), Some(set_text));
+        ST.with(|s| s.borrow_mut().cdata_proto = Some(cdata));
+        vm.set_global("__CDataProto", Value::Obj(cdata));
         vm.def_accessor(proto, "innerText", Some(get_text), Some(set_text));
         let methods: [(&str, NativeFn); 22] = [
             ("getAttribute", get_attribute),

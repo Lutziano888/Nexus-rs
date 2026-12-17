@@ -111,3 +111,12 @@ fn layout_rects_reach_scripts() {
     js.run(&mut doc, "console.log(a.offsetWidth, a.offsetHeight, a.getBoundingClientRect().top, a.getBoundingClientRect().right);").unwrap();
     assert_eq!(js.take_console(), vec!["0 0 1280".to_string(), "300 41 20 310".to_string()]);
 }
+
+#[test]
+fn data_only_on_character_data_and_document_all_is_truthy() {
+    let out = run(
+        "<div id=a>t<!--c--></div>",
+        "var a = document.getElementById('a'); var t = a.firstChild, c = a.lastChild; console.log('data' in a, 'data' in t, t.data, c.data, 'data' in document.createElement('x-y'), t.nodeType, !!document.all, undefined !== document.all); t.data = 'u'; console.log(a.textContent);",
+    );
+    assert_eq!(out, vec!["false true t c false 3 true true", "u"]);
+}

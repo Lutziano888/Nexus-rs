@@ -156,7 +156,7 @@
 
   // ---- document, window and the rest of the browser surface ----
   g.__bootDocument = function (d) {
-    d.readyState = 'loading'; d.cookie = ''; d.defaultView = g; d.hidden = false; d.visibilityState = 'visible'; d.title = '';
+    d.all = { length: 0 }; /* a truthy stand-in: page code compares values with document.all to tell undefined apart */ d.readyState = 'loading'; d.cookie = ''; d.defaultView = g; d.hidden = false; d.visibilityState = 'visible'; d.title = '';
     d.characterSet = 'UTF-8'; d.contentType = 'text/html'; d.compatMode = 'CSS1Compat'; d.referrer = ''; d.activeElement = null;
     d.createElementNS = function (ns, n) { return d.createElement(n); };
     d.createEvent = function (n) { n = String(n); var C = g[n] || g[n.replace(/s$/, '')] || Event; return new C(''); };
