@@ -243,9 +243,18 @@ impl Layouter<'_> {
             let (cm0, cm1) = it.margins(row, false);
             if row {
                 self.forced_width = Some(it.main);
+                // A single-line container with a definite height stretches an `auto`-height item to it, and that
+                // height is definite for what is inside (`height: 100%` of a stretched item).
+                let it_cm = it.margin;
+                if let (AlignItems::Stretch, false, Some(h), true) = (align, wrap, ch, matches!(st.reset.height, SizeC::Auto)) {
+                    if let (Some(a), Some(b)) = (it_cm[0], it_cm[2]) {
+                        self.forced_height = Some((h - a - b).max(0.0));
+                    }
+                }
                 // A percentage height of the item refers to the container's content height when that is definite.
                 self.layout_box(it.id, clamp_len(it.main + cm0 * 0.0), ch, Fit::Block);
                 self.forced_width = None;
+                self.forced_height = None;
                 let g = &self.tree.get(it.id).geo;
                 it.cross = clamp_len(border_box_height(g) + cm0 + cm1);
             } else {

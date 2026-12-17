@@ -271,6 +271,7 @@ impl Layouter<'_> {
     fn layout_box_in(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
         let parent_centers = self.center_parent;
         let forced = self.forced_width.take();
+        let forced_h = self.forced_height.take();
         self.collapse_borders(id);
         let b = self.tree.get(id);
         let style = b.style.clone();
@@ -332,7 +333,7 @@ impl Layouter<'_> {
 
         let height = match replaced {
             Some((_, h)) => Some(h),
-            None => size(r.height, cb_h).map(|h| content(h, v_edges)),
+            None => forced_h.map(|h| (h - v_edges).max(0.0)).or_else(|| size(r.height, cb_h).map(|h| content(h, v_edges))),
         };
         // `aspect-ratio` with an `auto` height: the height follows the used width (of the border box with
         // `box-sizing: border-box`). `min-height` and `max-height` apply afterwards, as for any height.

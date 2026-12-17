@@ -24,7 +24,7 @@ pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
     let cell = Mutex::new(tree);
     let run = |cell: &Mutex<&mut BoxTree>| {
         let mut tree = cell.lock().unwrap_or_else(PoisonError::into_inner);
-        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new(), late: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0), forced_width: None, center_in: false, center_parent: false }
+        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new(), late: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0), forced_width: None, forced_height: None, center_in: false, center_parent: false }
             .run();
     };
     std::thread::scope(|s| {
@@ -62,6 +62,8 @@ pub(crate) struct Layouter<'t> {
     pub(crate) origin: (f32, f32),
     /// The border box width the next box laid out gets whatever its `width` says (table cells).
     pub(crate) forced_width: Option<f32>,
+    /// The border box height the next box laid out gets (a stretched flex item): percentage heights inside resolve.
+    pub(crate) forced_height: Option<f32>,
     /// Whether the box being laid out has `text-align: -webkit-center`, and whether its parent had it.
     pub(crate) center_in: bool,
     pub(crate) center_parent: bool,

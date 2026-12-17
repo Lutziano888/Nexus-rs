@@ -93,6 +93,13 @@ fn centered_item_larger_than_the_container_overflows_on_both_sides() {
 }
 
 #[test]
+fn percentage_height_inside_a_stretched_item_resolves() {
+    let l = lay(&flex("height:40px", "<div id=w><div id=in style=\"height:100%\"></div></div>"));
+    assert_eq!(rect(&l, "w").3, 40.0);
+    assert_eq!(rect(&l, "in").3, 40.0);
+}
+
+#[test]
 fn gaps() {
     let l = lay(&flex("gap:10px 20px;flex-wrap:wrap", &(item("a", "width:90px;height:10px") + &item("b", "width:90px;height:10px") + &item("w3", "width:90px;height:10px"))));
     // Two fit in a line with the 20 px column gap (90 + 20 + 90); the third is on the next line 10 px lower.

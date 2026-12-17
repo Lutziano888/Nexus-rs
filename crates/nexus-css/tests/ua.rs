@@ -137,9 +137,11 @@ fn blockquote_and_hr() {
 
 #[test]
 fn form_controls_are_inline_block() {
-    for tag in ["input", "button", "select", "textarea"] {
+    for tag in ["input", "select", "textarea"] {
         assert_eq!(ua(&format!("<{tag} id=t>"), "t").reset.display, Display::InlineBlock, "{tag}");
     }
+    // A button is an inline flex box (a column) so that its content sits in the middle of a taller button.
+    assert_eq!(ua("<button id=t>", "t").reset.display, Display::InlineFlex);
 }
 
 #[test]

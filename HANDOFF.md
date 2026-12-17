@@ -292,3 +292,7 @@ Vorher wurde das VM-Realm nach dem Laden verworfen ("Skript nein"): keine Klicks
 - Flex: `align-items:center`/`flex-end` mit Kind groesser als Container ueberragt jetzt wie im Standard an beiden Seiten (vorher auf 0 begrenzt) → Loesch-X im Suchfeld sass zu tief. Test `centered_item_larger_than_the_container_overflows_on_both_sides`.
 - `NEXUS_EVAL=<datei>` laeuft jetzt auch mit `NEXUS_ENGINE=vm` (nexus-shot), Ausgabe `eval: ...`.
 - Offen: Masthead-Skeleton (graue Kreise) bleibt, bis die Topbar-Buttons gestampt sind; das ist ein niedrig priorisierter Job des Kevlar-Schedulers und kommt in der VM erst nach ~10-14 s (mit 8 s Budget fehlt "Anmelden"). Gehoert zum Thema Ladezeit.
+
+## Nachtrag 32: Suchleiste gleich hoch wie der Mic-Button
+- Flex: Ein auf `auto` hoehe gestrecktes Item in einem einzeiligen Row-Container mit definiter Hoehe gibt diese Hoehe an seine Kinder weiter (`forced_height` in `layout.rs`/`block.rs`/`flex.rs`); `height:100%` darin loest jetzt auf (Suchfeld war 28 statt 40 px hoch). Test `percentage_height_inside_a_stretched_item_resolves`.
+- UA-CSS: `button` ist `inline-flex` (column, zentriert), sein Inhalt sitzt wie in Chrome mittig, wenn der Button hoeher ist (Lupe im Such-Button). `form_controls_are_inline_block` entsprechend angepasst.
