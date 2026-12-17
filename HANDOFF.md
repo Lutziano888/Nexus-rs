@@ -233,3 +233,9 @@ Offen / nächste Schritte:
 - `<img src>` meldet asynchron `load` (+ `complete`, `naturalWidth/Height`): Wiz-Komponenten (`ytCoreImageHost`) sind per CSS `visibility:hidden`, bis das Ereignis kommt. Die Pixel lädt weiterhin der Host nach den Skripten.
 - `fetch`/XHR lehnen `googlevideo.com`/`/videoplayback` sofort ab. Vorher blockierte der Vorschau-Player den Skript-Thread 2×10 s im synchronen Netz-Aufruf (jeder zweite Lauf dauerte 23 s statt 10 s). `nexus-shot` loggt Netz-Aufrufe jetzt mit Dauer.
 - Offen: rechte Kopfleiste (Anmelden/Mikrofon) erscheint nur in manchen Läufen, Avatare (`yt-img-shadow` ohne `src`), restliche ~10 s Skriptzeit (Interpreter), `load is not a function` (Voice-Search).
+
+### Nachtrag 21 – MutationObserver, Medien-Stubs, Icon-Tuning
+- `vmdom.js`: echte `MutationObserver`-Implementierung (childList/attributes/characterData, Zustellung per Microtask; Wrapper um DOM-Mutatoren und Setter). Grund: YouTubes Effekt-Scheduler (`$P`/`HNf`) flusht über ein beobachtetes Textknoten-Update; ohne Zustellung liefen `yt-img-shadow`-Effekte nie (keine Avatare).
+- `HTMLMediaElement`-Stubs `load/play/pause/canPlayType` (die Sprachsuche rief `load()` auf).
+- Mit laufenden Effekten verhungern YouTubes Idle-Jobs (Priorität 0, u. a. Icon-Laden) im Scheduler, solange unser Interpreter die höheren Prioritäten beschäftigt hält. Abhilfe: `yt.config_.EXPERIMENT_FLAGS` wird beim Setzen um `wil_icon_render_when_idle=false` und `wil_icon_load_immediately=true` ergänzt (Seiten-eigene Flags, siehe Kommentar in vmdom.js). Auf lange Sicht hilft nur ein schnellerer Interpreter.
+- Offen: `caches`/CacheStorage-Stub (ein Stub verschlechterte die Seite stark, daher nicht gesetzt), `Unexpected token in JSON` bei Polymer-Attributen, player-/guide-/search-POST liefern 400 (`BiscottiMissingError`), Anmelden/Drei-Punkte rechts oben fehlen noch.

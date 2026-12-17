@@ -248,6 +248,16 @@
     return { status: +head[0], headers: h, text: raw.slice(i + 1) };
   }
   function hobj(h) { var o = {}; if (!h) return o; if (h._h) { for (var k in h._h) o[k] = h._h[k]; } else if (Array.isArray(h)) { h.forEach(function (p) { o[p[0]] = p[1]; }); } else { for (var k2 in h) o[k2] = h[k2]; } return o; }
+  g.PromiseRejectionEvent = function (type, init) { this.type = type; this.promise = init && init.promise; this.reason = init && init.reason; };
+  // Tuning: the page's idle-priority scheduler is starved while our (slower) interpreter keeps higher
+  // priorities busy, so icons never load. Ask the page's own flags to load icons immediately instead.
+  (function () {
+    var cfg = {}, flags = {}, over = { wil_icon_render_when_idle: false, wil_icon_load_immediately: true };
+    Object.defineProperty(cfg, 'EXPERIMENT_FLAGS', { configurable: true, enumerable: true,
+      get: function () { return flags; },
+      set: function (v) { flags = v || {}; for (var k in over) flags[k] = over[k]; } });
+    g.yt = g.yt || {}; if (!g.yt.config_) g.yt.config_ = cfg;
+  })();
   g.fetch = function (u, o) {
     var url = abs(u && u.url ? u.url : u), method = ((o && o.method) || (u && u.method) || 'GET').toUpperCase();
     return new Promise(function (res, rej) {
@@ -286,6 +296,10 @@
   g.AbortSignal = function () { this.aborted = false; }; g.AbortSignal.abort = function () { var s = new g.AbortSignal(); s.aborted = true; return s; }; g.AbortSignal.timeout = function () { return new g.AbortSignal(); };
   g.Image = function (w, h) { var i = document.createElement('img'); if (w !== undefined) i.setAttribute('width', w); if (h !== undefined) i.setAttribute('height', h); return i; };
   g.Audio = function () { return document.createElement('audio'); };
+  // Media elements are inert: nothing is decoded or played, but the methods exist (pages call `load()` on audio cues).
+  NP.load = NP.pause = function () {};
+  NP.play = function () { return Promise.resolve(); };
+  NP.canPlayType = function () { return ''; };
   Event.prototype.initEvent = function (t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; };
   g.CustomEvent.prototype.initCustomEvent = function (t, b, c, d) { this.initEvent(t, b, c); this.detail = d; };
 
@@ -324,7 +338,7 @@
   });
   g.MessageChannel = function () { var a = { onmessage: null, postMessage: function (m) { var p = b; setTimeout(function () { if (p.onmessage) p.onmessage({ data: m }); }, 0); }, close: function () {}, start: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; var b = { onmessage: null, postMessage: function (m) { setTimeout(function () { if (a.onmessage) a.onmessage({ data: m }); }, 0); }, close: function () {}, start: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; this.port1 = a; this.port2 = b; };
   g.postMessage = function (m) { setTimeout(function () { dispatch(g, new g.MessageEvent('message', { data: m })); }, 0); };
-  ['MutationObserver', 'PerformanceObserver', 'ReportingObserver'].forEach(function (n) {
+  ['PerformanceObserver', 'ReportingObserver'].forEach(function (n) {
     var C = function (cb) { this.cb = cb; }; ['observe', 'unobserve', 'disconnect', 'takeRecords'].forEach(function (m) { C.prototype[m] = function () { return []; }; }); g[n] = C;
   });
   function rectOf(el) { var r = el.getBoundingClientRect(); return r; }
@@ -476,4 +490,71 @@
   g.atob = function (s) { var c = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', o = '', b = 0, n = 0; s = String(s).replace(/=+$/, ''); for (var i = 0; i < s.length; i++) { b = (b << 6) | c.indexOf(s.charAt(i)); n += 6; if (n >= 8) { n -= 8; o += String.fromCharCode((b >> n) & 255); } } return o; };
   g.btoa = function (s) { var c = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', o = ''; s = String(s); for (var i = 0; i < s.length; i += 3) { var a = s.charCodeAt(i), b = s.charCodeAt(i + 1), d = s.charCodeAt(i + 2); o += c.charAt(a >> 2) + c.charAt(((a & 3) << 4) | (b >> 4 || 0)) + (i + 1 < s.length ? c.charAt(((b & 15) << 2) | (d >> 6 || 0)) : '=') + (i + 2 < s.length ? c.charAt(d & 63) : '='); } return o; };
   g.crypto = { getRandomValues: function (a) { for (var i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return a; }, randomUUID: function () { return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) { var r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }); }, subtle: {} };
+  // ---- MutationObserver: records for child lists, attributes and text, delivered in a microtask ----
+  // (Page schedulers flush their work by changing a text node that a MutationObserver watches.)
+  (function () {
+    var observers = [], pending = false;
+    function target(o, node) {
+      for (var i = 0; i < o.targets.length; i++) {
+        var t = o.targets[i];
+        if (t.node === node) return t;
+        if (t.opts.subtree) for (var n = node.parentNode; n; n = n.parentNode) if (n === t.node) return t;
+      }
+      return null;
+    }
+    function flush() {
+      pending = false;
+      observers.slice().forEach(function (o) {
+        if (!o.records.length) return;
+        var r = o.records; o.records = [];
+        try { o.cb.call(o, r, o); } catch (e) { setTimeout(function () { throw e; }, 0); }
+      });
+    }
+    function emit(rec) {
+      var hit = false;
+      observers.forEach(function (o) {
+        var t = target(o, rec.target); if (!t) return; var op = t.opts, ok;
+        if (rec.type === 'childList') ok = op.childList;
+        else if (rec.type === 'attributes') ok = op.attributes && (!op.attributeFilter || op.attributeFilter.indexOf(rec.attributeName) >= 0);
+        else ok = op.characterData;
+        if (ok) { o.records.push(rec); hit = true; }
+      });
+      if (hit && !pending) { pending = true; Promise.resolve().then(flush); }
+    }
+    function rec(type, node, extra) {
+      var r = { type: type, target: node, addedNodes: [], removedNodes: [], previousSibling: null, nextSibling: null, attributeName: null, attributeNamespace: null, oldValue: null };
+      for (var k in extra) r[k] = extra[k];
+      return r;
+    }
+    function kids(n) { return n ? Array.prototype.slice.call(n.childNodes) : []; }
+    function adding(c) { return c && c.nodeType === 11 ? kids(c) : [c]; }
+    function wrapM(name, fn) { var orig = NP[name]; if (!orig) return; NP[name] = function () { if (!observers.length) return orig.apply(this, arguments); return fn.call(this, orig, arguments); }; }
+    function moved(c) { var old = c && c.nodeType !== 11 ? c.parentNode : null; if (old) emit(rec('childList', old, { removedNodes: [c] })); }
+    wrapM('appendChild', function (orig, a) { var add = adding(a[0]); moved(a[0]); var r = orig.apply(this, a); emit(rec('childList', this, { addedNodes: add })); return r; });
+    wrapM('insertBefore', function (orig, a) { var add = adding(a[0]); moved(a[0]); var r = orig.apply(this, a); emit(rec('childList', this, { addedNodes: add })); return r; });
+    wrapM('removeChild', function (orig, a) { var r = orig.apply(this, a); emit(rec('childList', this, { removedNodes: [a[0]] })); return r; });
+    wrapM('replaceChild', function (orig, a) { var add = adding(a[0]); moved(a[0]); var r = orig.apply(this, a); emit(rec('childList', this, { addedNodes: add, removedNodes: [a[1]] })); return r; });
+    wrapM('remove', function (orig, a) { var p = this.parentNode, r = orig.apply(this, a); if (p) emit(rec('childList', p, { removedNodes: [this] })); return r; });
+    wrapM('setAttribute', function (orig, a) { var old = this.getAttribute(a[0]), r = orig.apply(this, a); emit(rec('attributes', this, { attributeName: String(a[0]), oldValue: old })); return r; });
+    wrapM('removeAttribute', function (orig, a) { var old = this.getAttribute(a[0]), r = orig.apply(this, a); if (old !== null) emit(rec('attributes', this, { attributeName: String(a[0]), oldValue: old })); return r; });
+    function wrapSet(obj, name) {
+      var d = Object.getOwnPropertyDescriptor(obj, name); if (!d || !d.set) return;
+      Object.defineProperty(obj, name, { configurable: true, get: d.get, set: function (v) {
+        if (!observers.length) return d.set.call(this, v);
+        if (this.nodeType === 3 || this.nodeType === 8) { var old = this.nodeValue; d.set.call(this, v); emit(rec('characterData', this, { oldValue: old })); return; }
+        var before = kids(this); d.set.call(this, v); emit(rec('childList', this, { addedNodes: kids(this), removedNodes: before }));
+      } });
+    }
+    wrapSet(NP, 'textContent'); wrapSet(NP, 'nodeValue'); wrapSet(NP, 'innerHTML'); if (g.__CDataProto) wrapSet(g.__CDataProto, 'data');
+    g.MutationObserver = function (cb) { this.cb = cb; this.targets = []; this.records = []; };
+    g.MutationObserver.prototype.observe = function (node, opts) {
+      opts = opts || {};
+      var o = { childList: !!opts.childList, subtree: !!opts.subtree, attributes: !!opts.attributes || !!opts.attributeOldValue || !!opts.attributeFilter, characterData: !!opts.characterData || !!opts.characterDataOldValue, attributeFilter: opts.attributeFilter || null };
+      for (var i = 0; i < this.targets.length; i++) if (this.targets[i].node === node) { this.targets[i].opts = o; return; }
+      this.targets.push({ node: node, opts: o });
+      if (observers.indexOf(this) < 0) observers.push(this);
+    };
+    g.MutationObserver.prototype.disconnect = function () { this.targets = []; this.records = []; var i = observers.indexOf(this); if (i >= 0) observers.splice(i, 1); };
+    g.MutationObserver.prototype.takeRecords = function () { var r = this.records; this.records = []; return r; };
+  })();
 })(this);
