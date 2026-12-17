@@ -213,3 +213,9 @@ Offen / nächste Schritte:
 - Fix: `__nextTimer` (prelude.js) / `Vm::next_timer` / `VmScripting::next_timer_in`; die Schleife schläft bis zum nächsten Einmal-Timer (max. 50 ms je Schritt), Intervalle halten sie nicht wach; Gesamtbudget bleibt 8 s.
 - Ergebnis: `yt-navigate-finish` kommt, DOM 2304 → 5532 Knoten; Burger-Menü, Logo, Suchsymbol, Löschen-Kreuz und Chip-Platzhalter sind sichtbar.
 - Offen: Ergebnisliste (Video-Karten) fehlt noch; Meldung `ytd-watch-flexy.connectedCallback` (Error-Objekt), `Polymer::Attributes: couldn't decode Array as JSON: [[shownItems]]`; Anmelden-Knopf/Rechte Kopfleiste noch nicht sichtbar.
+
+## Nachtrag 18: `host.shadowRoot` für ShadyDOM
+
+- Ursache des falschen Layouts (Skelett-CSS `ytd-masthead.shell` aktiv, winziges Logo): YouTubes `@query`-Dekoratoren lesen `shadowRoot` am **unverpackten** Element (`ShadyDOM.inUse=false` ⇒ `wrap` = Identität), das Polyfill hält die Wurzel aber am Wrapper. `this.background` war `undefined`, `attached` brach ab, `shell` wurde nie entfernt.
+- Fix: Accessor `Node.prototype.shadowRoot` in `vmdom.js`, liefert `ShadyDOM.wrap(this).shadowRoot`.
+- Ergebnis: Logo, Burger-Menü, Suchleiste sitzen richtig; Ergebnisliste/Anmelden-Knopf/Guide weiter offen.

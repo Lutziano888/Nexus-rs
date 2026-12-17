@@ -398,6 +398,8 @@
         val = v;
         if (v && typeof v === 'object') {
           v.inUse = false;
+          // Page code reads `host.shadowRoot` on the unwrapped element; the polyfill keeps the root on its wrapper.
+          Object.defineProperty(NP, 'shadowRoot', { configurable: true, get: function () { var S = val; if (!S || typeof S.wrap !== 'function') return undefined; var w = S.wrap(this); return w && w !== this ? w.shadowRoot : undefined; } });
           NP.attachShadow = function () { var r = document.createDocumentFragment(); Object.defineProperty(this, 'shadowRoot', { value: r, configurable: true }); return r; };
         }
       }
