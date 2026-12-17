@@ -122,8 +122,13 @@
   define('value', function () { return this.getAttribute('value') || ''; }, function (v) { this.setAttribute('value', v); });
   define('type', function () { return this.getAttribute('type') || ''; }, function (v) { this.setAttribute('type', v); });
   define('name', function () { return this.getAttribute('name') || ''; }, function (v) { this.setAttribute('name', v); });
-  ['clientWidth', 'clientHeight', 'offsetWidth', 'offsetHeight', 'offsetTop', 'offsetLeft', 'scrollTop', 'scrollLeft', 'scrollWidth', 'scrollHeight', 'clientTop', 'clientLeft'].forEach(function (k) { define(k, function () { return 0; }, function () {}); });
-  NP.getBoundingClientRect = function () { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }; };
+  function boxOf(el) { var r = __rect(el); return r ? { x: r[0], y: r[1], w: r[2], h: r[3] } : { x: 0, y: 0, w: 0, h: 0 }; }
+  [['clientWidth', 'w'], ['offsetWidth', 'w'], ['scrollWidth', 'w'], ['clientHeight', 'h'], ['offsetHeight', 'h'], ['scrollHeight', 'h'], ['offsetTop', 'y'], ['offsetLeft', 'x']].forEach(function (p) {
+    define(p[0], function () { return this.nodeType === 1 ? Math.round(boxOf(this)[p[1]]) : 0; }, function () {});
+  });
+  ['scrollTop', 'scrollLeft', 'clientTop', 'clientLeft'].forEach(function (k) { define(k, function () { return 0; }, function () {}); });
+  NP.getBoundingClientRect = function () { var b = boxOf(this); return { left: b.x, top: b.y, right: b.x + b.w, bottom: b.y + b.h, width: b.w, height: b.h, x: b.x, y: b.y, toJSON: function () { return this; } }; };
+  NP.getClientRects = function () { return this.nodeType === 1 && __rect(this) ? [this.getBoundingClientRect()] : []; };
   NP.getClientRects = function () { return []; };
   NP.focus = NP.blur = NP.click = NP.scrollIntoView = NP.scrollTo = NP.scroll = NP.setAttributeNS = function () {};
   NP.append = function () { for (var i = 0; i < arguments.length; i++) this.appendChild(typeof arguments[i] === 'object' ? arguments[i] : document.createTextNode(String(arguments[i]))); };
@@ -184,7 +189,7 @@
   g.navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', language: 'en-US', languages: ['en-US', 'en'], platform: 'Linux x86_64', onLine: true, cookieEnabled: true, hardwareConcurrency: 4, deviceMemory: 8, maxTouchPoints: 0, vendor: 'Google Inc.', webdriver: false, sendBeacon: function () { return true; }, mediaDevices: {}, serviceWorker: undefined, clipboard: {}, userAgentData: undefined };
   g.screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary' } };
   g.history = { length: 1, state: null, pushState: function (s) { this.state = s; }, replaceState: function (s) { this.state = s; }, back: function () {}, forward: function () {}, go: function () {}, scrollRestoration: 'auto' };
-  g.innerWidth = 1920; g.innerHeight = 1080; g.outerWidth = 1920; g.outerHeight = 1080; g.devicePixelRatio = 1; g.scrollX = g.scrollY = g.pageXOffset = g.pageYOffset = 0;
+  ['innerWidth', 'outerWidth'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[0]); }, set: function () {}, configurable: true, enumerable: true }); }); ['innerHeight', 'outerHeight'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[1]); }, set: function () {}, configurable: true, enumerable: true }); }); g.devicePixelRatio = 1; g.scrollX = g.scrollY = g.pageXOffset = g.pageYOffset = 0;
   g.matchMedia = function (q) { return { matches: false, media: q, addListener: function () {}, removeListener: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; };
   g.getComputedStyle = function (el) { var s = el.style || {}; var r = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', getPropertyValue: function (k) { return s[k] === undefined ? '' : s[k]; } }; for (var k in s) r[k] = s[k]; return r; };
   g.scrollTo = g.scrollBy = g.scroll = g.focus = g.blur = g.open = g.close = g.alert = g.print = function () {};
@@ -301,9 +306,21 @@
   });
   g.MessageChannel = function () { var a = { onmessage: null, postMessage: function (m) { var p = b; setTimeout(function () { if (p.onmessage) p.onmessage({ data: m }); }, 0); }, close: function () {}, start: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; var b = { onmessage: null, postMessage: function (m) { setTimeout(function () { if (a.onmessage) a.onmessage({ data: m }); }, 0); }, close: function () {}, start: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; this.port1 = a; this.port2 = b; };
   g.postMessage = function (m) { setTimeout(function () { dispatch(g, new g.MessageEvent('message', { data: m })); }, 0); };
-  ['MutationObserver', 'IntersectionObserver', 'ResizeObserver', 'PerformanceObserver', 'ReportingObserver'].forEach(function (n) {
+  ['MutationObserver', 'PerformanceObserver', 'ReportingObserver'].forEach(function (n) {
     var C = function (cb) { this.cb = cb; }; ['observe', 'unobserve', 'disconnect', 'takeRecords'].forEach(function (m) { C.prototype[m] = function () { return []; }; }); g[n] = C;
   });
+  function rectOf(el) { var r = el.getBoundingClientRect(); return r; }
+  g.IntersectionObserver = function (cb, o) { this.cb = cb; this.root = null; this.rootMargin = '0px'; this.thresholds = [0]; };
+  g.IntersectionObserver.prototype.observe = function (el) {
+    var self = this; setTimeout(function () { var r = rectOf(el); self.cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: Date.now() }], self); }, 0);
+  };
+  g.IntersectionObserver.prototype.unobserve = g.IntersectionObserver.prototype.disconnect = function () {};
+  g.IntersectionObserver.prototype.takeRecords = function () { return []; };
+  g.ResizeObserver = function (cb) { this.cb = cb; };
+  g.ResizeObserver.prototype.observe = function (el) {
+    var self = this; setTimeout(function () { var r = rectOf(el), sz = [{ inlineSize: r.width, blockSize: r.height }]; self.cb([{ target: el, contentRect: r, borderBoxSize: sz, contentBoxSize: sz, devicePixelContentBoxSize: sz }], self); }, 0);
+  };
+  g.ResizeObserver.prototype.unobserve = g.ResizeObserver.prototype.disconnect = function () {};
   // ---- custom elements: definitions, upgrades and lifecycle callbacks ----
   var CE = {}, CEN = 0, ceSel = '', ceWait = {};
   function flag(el, k, v) { Object.defineProperty(el, k, { value: v, writable: true, configurable: true }); }
@@ -370,6 +387,11 @@
         }
       }
     });
+  })();
+  (function () {
+    var fail = function () { var req = { readyState: 'pending', result: undefined, error: null }; setTimeout(function () { req.readyState = 'done'; req.error = new DOMException('IndexedDB is not available', 'NotSupportedError'); if (typeof req.onerror === 'function') req.onerror({ target: req, type: 'error', preventDefault: function () {}, stopPropagation: function () {} }); }, 0); return req; };
+    g.indexedDB = { open: fail, deleteDatabase: fail, databases: function () { return Promise.resolve([]); }, cmp: function () { return 0; } };
+    g.IDBKeyRange = g.IDBKeyRange || function () {};
   })();
   g.CustomElementRegistry = function () {};
   g.customElements = {

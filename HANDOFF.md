@@ -194,3 +194,9 @@ Offen / nächste Schritte:
 - `adoptedStyleSheets`/`CSSStyleSheet` (Sheets werden zu `<style data-adopted>` im Dokument), `ShadyDOM.inUse=false` nach dem Laden des Polyfills und ein nativer `attachShadow`-Stub nur für die Feature-Probe; echtes Shadow DOM war nicht nötig, weil YouTubes CSS bereits per `css-build:shady` vorgescopt ist.
 - Diagnosen in nexus-shot: `NEXUS_DUMP_BOXES=<datei>` (Boxbaum mit Geometrie), `NEXUS_DUMP_STYLES=<datei>` (display/position/Box je Element).
 - Stand: Screenshot zeigt die Suchleiste (Text „rick“). Es fehlen die Ergebnisliste (Daten-Pipeline/Layout-Rückkanal `getBoundingClientRect`, `offsetWidth`, IntersectionObserver) und Masthead-Symbole.
+
+## Nachtrag 15: Layout-Rückkanal für nexus-vm
+
+- `Page::run_scripts_with_layout(&mut fonts)` (nexus-shot nutzt es): bei `NEXUS_ENGINE=vm` wird vor den Skripten und nach jeder Änderung des Dokuments gestylt und gelayoutet; `VmScripting::set_layout(rects, viewport)` reicht die Boxen weiter. Skriptseitig: `__rect(node)`/`__viewport()`, daraus `getBoundingClientRect`, `getClientRects`, `offsetWidth/Height/Top/Left`, `clientWidth/Height`, `scrollWidth/Height`, `innerWidth/innerHeight`.
+- `IntersectionObserver` meldet jedes beobachtete Element sofort als sichtbar, `ResizeObserver` einmal mit der aktuellen Größe; `indexedDB`-Stub schlägt asynchron sauber fehl.
+- **Blocker (YouTube):** Die Seite navigiert nie zur Anfangsseite: kein `yt-navigate*`-Ereignis, `ytd-page-manager` bleibt leer, obwohl `yt-page-manager-attached` ankommt. Es fehlt außerdem `fetch`/`XMLHttpRequest` mit POST (der Modul-Fetch ist GET-only), YouTube fragt `/youtubei/v1/player` und scheitert mit `BiscottiMissingError`. Nächste Schritte: herausfinden, was die Anfangsnavigation auslöst (Kevlar-Controller, `ytAtP`/`ytAtN`), POST-Fetch im Host.

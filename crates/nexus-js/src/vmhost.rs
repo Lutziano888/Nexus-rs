@@ -15,11 +15,13 @@ struct St {
     proto: Option<ObjId>,
     dirty: bool,
     location: String,
+    rects: HashMap<u32, [f32; 4]>,
+    viewport: (f32, f32),
 }
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::new(), proto: None, dirty: false, location: String::new() });
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::new(), proto: None, dirty: false, location: String::new(), rects: HashMap::new(), viewport: (1280.0, 800.0) });
 }
 
 fn with_doc<R>(vm: &mut Vm, f: impl FnOnce(&mut Document) -> R) -> Res<R> {
@@ -548,6 +550,25 @@ fn global_eval(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     }
 }
 
+/// `__rect(node)`: `[x, y, width, height]` of the last layout, or `null` for a node without a box.
+fn node_rect(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let Some(n) = node_of(vm, arg(a, 0)) else { return Ok(Value::Null) };
+    let r = ST.with(|s| s.borrow().rects.get(&(n.index() as u32)).copied());
+    Ok(match r {
+        Some(r) => {
+            let items: Vec<Value> = r.iter().map(|&v| Value::Num(v as f64)).collect();
+            vm.array_value(items)
+        }
+        None => Value::Null,
+    })
+}
+
+/// `__viewport()`: `[width, height]`.
+fn viewport(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
+    let (w, h) = ST.with(|s| s.borrow().viewport);
+    Ok(vm.array_value(vec![Value::Num(w as f64), Value::Num(h as f64)]))
+}
+
 /// `__resolveUrl(relative, base)`: the absolute URL, or `''`.
 fn resolve_url(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let (rel, base) = (arg_str(vm, a, 0), arg_str(vm, a, 1));
@@ -610,7 +631,7 @@ impl Drop for Lend {
 impl VmScripting {
     pub fn new() -> VmScripting {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::new(), proto: None, dirty: false, location: "about:blank".into() });
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::new(), proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::new(), viewport: (1280.0, 800.0) });
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
@@ -680,6 +701,8 @@ impl VmScripting {
         vm.def_fn(gl, "__fetchText", fetch_text);
         vm.def_fn(gl, "__runScript", run_script);
         vm.def_fn(gl, "eval", global_eval);
+        vm.def_fn(gl, "__rect", node_rect);
+        vm.def_fn(gl, "__viewport", viewport);
         vm.def_fn(gl, "__resolveUrl", resolve_url);
         vm.def_fn(gl, "__urlParts", url_parts);
         let loc = vm.plain_object();
@@ -769,6 +792,15 @@ impl VmScripting {
         let r = self.vm.call(f, Value::Undefined, &[t, tyv, Value::Bool(bubbles)]);
         self.vm.run_jobs();
         !matches!(r, Ok(Value::Bool(false)))
+    }
+
+    /// Hands the script realm the boxes of the last layout (`(node index, [x, y, width, height])`) and the viewport.
+    pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
+            s.viewport = viewport;
+        });
     }
 
     pub fn take_dirty(&mut self) -> bool {

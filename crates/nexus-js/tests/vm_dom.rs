@@ -100,3 +100,14 @@ fn fragments_splice_in_every_insertion() {
     );
     assert_eq!(out, vec!["<i>a</i><i>b</i><i>d</i><i>e</i><i>c</i> 5"]);
 }
+
+#[test]
+fn layout_rects_reach_scripts() {
+    let mut doc = parse_html("<div id=a></div>");
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "var a = document.getElementById('a'); console.log(a.offsetWidth, JSON.stringify(a.getBoundingClientRect().width), innerWidth);").unwrap();
+    let a = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("a")).unwrap();
+    js.set_layout(vec![(a.index(), [10.0, 20.0, 300.0, 40.5])], (800.0, 600.0));
+    js.run(&mut doc, "console.log(a.offsetWidth, a.offsetHeight, a.getBoundingClientRect().top, a.getBoundingClientRect().right);").unwrap();
+    assert_eq!(js.take_console(), vec!["0 0 1280".to_string(), "300 41 20 310".to_string()]);
+}

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nexus_css::{
     compute_styles_in, parse_media_query_list, recompute_styles, state_changed_nodes, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
@@ -376,6 +376,77 @@ impl Page {
             self.restyle_quiet();
         }
         js
+    }
+
+    /// Like [`Page::run_scripts`], but on the Nexus engine (`NEXUS_ENGINE=vm`) the scripts see the layout: it is
+    /// computed before the scripts run and again whenever they changed the document, so `getBoundingClientRect` and
+    /// `offsetWidth` answer with real boxes. Falls back to [`Page::run_scripts`] for the other engine.
+    pub fn run_scripts_with_layout(&mut self, fonts: &mut Fonts) -> Option<nexus_js::Scripting> {
+        if !script::uses_vm() {
+            return self.run_scripts();
+        }
+        let sources = std::mem::take(&mut self.scripts);
+        let _ = std::mem::take(&mut self.modules);
+        if sources.is_empty() {
+            return None;
+        }
+        let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
+        let started = Instant::now();
+        let mut js = nexus_js::VmScripting::new();
+        if let Some(l) = self.base.as_ref() {
+            js.set_location(l.as_str());
+        }
+        self.restyle_quiet();
+        self.layout(fonts);
+        js.set_layout(self.node_rects(), self.viewport);
+        for (i, source) in sources.iter().enumerate() {
+            let t = Instant::now();
+            let r = js.run(&mut self.doc, source);
+            if report {
+                let head: String = source.chars().take(60).collect::<String>().replace('\n', " ");
+                match r {
+                    Ok(()) => eprintln!("run[vm]: #{i} ok {:.0} ms  {head}", ms_since(t)),
+                    Err(e) => eprintln!("run[vm]: #{i} ERROR {e}  [{head}]"),
+                }
+                for line in js.take_console() {
+                    eprintln!("js: {line}");
+                }
+            }
+            if js.take_dirty() {
+                self.restyle_quiet();
+                self.layout(fonts);
+                js.set_layout(self.node_rects(), self.viewport);
+            }
+        }
+        js.finish_loading(&mut self.doc);
+        let mut relayouts = 0;
+        while started.elapsed() < Duration::from_secs(8) {
+            if js.take_dirty() && relayouts < 200 {
+                relayouts += 1;
+                self.restyle_quiet();
+                self.layout(fonts);
+                js.set_layout(self.node_rects(), self.viewport);
+            }
+            if js.run_due_timers(&mut self.doc) == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+                if js.run_due_timers(&mut self.doc) == 0 && !js.take_dirty() {
+                    break;
+                }
+            }
+        }
+        if report {
+            for line in js.take_console() {
+                eprintln!("js: {line}");
+            }
+            eprintln!("run[vm]: total {:.0} ms, {relayouts} layouts", ms_since(started));
+        }
+        let noscripts: Vec<_> = self.doc.descendants(self.doc.root()).filter(|&n| self.doc.local_name(n) == Some("noscript")).collect();
+        for n in noscripts {
+            self.doc.set_attr(n, "hidden", "");
+        }
+        self.timings.js_ms += ms_since(started);
+        self.restyle_quiet();
+        None
     }
 
     /// Computes the styles again from the stored sheets (the document changed); call [`Page::layout`] and

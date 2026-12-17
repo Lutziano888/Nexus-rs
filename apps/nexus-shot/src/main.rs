@@ -454,7 +454,7 @@ fn run(start: Instant) -> Result<(), String> {
     let t = Instant::now();
     fonts.ready();
     let fonts_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let mut realm = page.run_scripts();
+    let mut realm = page.run_scripts_with_layout(&mut fonts);
     if let (Some(js), true) = (&realm, std::env::var_os("NEXUS_JS_CONSOLE").is_some()) {
         for line in js.console() {
             eprintln!("js: {line}");
