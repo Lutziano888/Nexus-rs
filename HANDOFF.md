@@ -305,3 +305,8 @@ Vorher wurde das VM-Realm nach dem Laden verworfen ("Skript nein"): keine Klicks
 
 ## Nachtrag 34: Fenster-App lieferte kein Skript-`fetch` (schwarzes Logo)
 Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster: `apps/nexus` setzte nur `set_module_fetch`, nicht `set_http_fetch` fuer die VM (nexus-shot schon). YouTubes Icon-Manager laedt SVG-Icons per `fetch`; schlaegt das fehl, faellt er auf die einfarbige Maske (`-webkit-mask` + `background-color: currentcolor`) zurueck → schwarzer Klotz. Jetzt gesetzt (`NEXUS_JS_CONSOLE=1` zeigt `load: GET ...`). Geprueft unter Xvfb: Logo rot, Seitenleiste, Haken rund.
+
+## Nachtrag 35: Hasher + Benchmarks, Messbefunde zur Optimierung
+- `FxHasher`/`FxMap`/`FxSet` (nexus-vm, exportiert) ersetzen SipHash in GC-Sets und in `vmhost` (`ST.wrappers`, `rects`). `examples/bench.rs` hat jetzt 8 Programme (fib 30 ≈ 300 ms, Schleife 10M ≈ 1,3 s, Closures 1M ≈ 200 ms).
+- Versuch: Eigener-Property-Schnellpfad für `GetGlobal`/`SetGlobal` – kein messbarer Gewinn, verworfen. Der Index (`Object::find`) ist schon ein Fx-HashMap.
+- Befund Code-Cache: Kompilieren des 9,5-MB-Bundles dauert nur ~0,4 s → Cache lohnt kaum. Die Zeit steckt im Interpretieren (~14 M Ops/s); echter Gewinn bräuchte Inline-Caches/kleineres Objektlayout (größerer Umbau).
