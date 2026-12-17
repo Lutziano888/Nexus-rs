@@ -420,9 +420,13 @@ impl Page {
         }
         js.finish_loading(&mut self.doc);
         let mut relayouts = 0;
-        while started.elapsed() < Duration::from_secs(8) {
+        // How long scripts may keep running after the page loaded (NEXUS_JS_BUDGET_MS overrides, for measuring).
+        let budget = Duration::from_millis(std::env::var("NEXUS_JS_BUDGET_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8000));
+        let mut last_change = Duration::ZERO;
+        while started.elapsed() < budget {
             if js.take_dirty() && relayouts < 200 {
                 relayouts += 1;
+                last_change = started.elapsed();
                 self.restyle_quiet();
                 self.layout(fonts);
                 js.set_layout(self.node_rects(), self.viewport);
@@ -443,7 +447,7 @@ impl Page {
             for line in js.take_console() {
                 eprintln!("js: {line}");
             }
-            eprintln!("run[vm]: total {:.0} ms, {relayouts} layouts", ms_since(started));
+            eprintln!("run[vm]: total {:.0} ms, {relayouts} layouts, last change at {:.0} ms", ms_since(started), last_change.as_secs_f64() * 1000.0);
         }
         let noscripts: Vec<_> = self.doc.descendants(self.doc.root()).filter(|&n| self.doc.local_name(n) == Some("noscript")).collect();
         for n in noscripts {

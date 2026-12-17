@@ -16,6 +16,20 @@ fn def(vm: &mut Vm, obj: ObjId, name: &str, f: crate::vm::NativeFn) {
     vm.define(obj, name, v);
 }
 
+/// `Function.prototype.call` (the interpreter runs calls to it inline; this is the fallback for other callers).
+pub(crate) fn fn_call(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    vm.call_value(this, arg(a, 0), a.get(1..).unwrap_or(&[]))
+}
+
+/// `Function.prototype.apply`, likewise.
+pub(crate) fn fn_apply(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
+    let list = match arg(a, 1) {
+        Value::Undefined | Value::Null => Vec::new(),
+        v => arr_copy(vm, v)?,
+    };
+    vm.call_value(this, arg(a, 0), &list)
+}
+
 fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
@@ -63,7 +77,7 @@ fn this_string(vm: &mut Vm, this: Value) -> String {
 }
 
 /// `this` as a pure-ASCII string (shared, not copied), when it is one: the common case, where UTF-16 positions are bytes.
-fn ascii_this(vm: &Vm, this: Value) -> Option<std::rc::Rc<str>> {
+fn ascii_this(vm: &Vm, this: Value) -> Option<crate::vm::VStr> {
     match this {
         Value::Str(id) if vm.str_ascii(id) => Some(vm.str_rc(id)),
         _ => None,
@@ -313,6 +327,7 @@ pub(crate) fn install(vm: &mut Vm) {
             vm.truthy(e)
         };
         if !matches!(get, Value::Undefined) || !matches!(set, Value::Undefined) {
+            vm.mark_accessor(k);
             let obj = &mut vm.objs[id.0 as usize];
             let p = crate::vm::Prop { key: k, val: PropVal::Accessor { get, set }, enumerable };
             match obj.find(k) {
@@ -368,14 +383,8 @@ pub(crate) fn install(vm: &mut Vm) {
     vm.put(function_id, pk, Value::Obj(fp), false);
     vm.put(fp, ck, function, false);
     vm.define(g, "Function", function);
-    def(vm, fp, "call", |vm, this, a| vm.call_value(this, arg(a, 0), a.get(1..).unwrap_or(&[])));
-    def(vm, fp, "apply", |vm, this, a| {
-        let list = match arg(a, 1) {
-            Value::Undefined | Value::Null => Vec::new(),
-            v => arr_copy(vm, v)?,
-        };
-        vm.call_value(this, arg(a, 0), &list)
-    });
+    def(vm, fp, "call", fn_call);
+    def(vm, fp, "apply", fn_apply);
     def(vm, fp, "bind", |vm, this, a| {
         if !vm.is_callable(this) {
             return Err(vm.type_error("Bind must be called on a function"));

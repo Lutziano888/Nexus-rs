@@ -54,10 +54,11 @@
   Map.prototype.keys = function () { var r = []; for (var i = 0; i < this._k.length; i++) if (this._k[i] !== DEL) r.push(this._k[i]); return arrayIter(r); };
   Map.prototype.values = function () { var r = []; for (var i = 0; i < this._k.length; i++) if (this._k[i] !== DEL) r.push(this._v[i]); return arrayIter(r); };
   Map.prototype.entries = function () { var r = []; for (var i = 0; i < this._k.length; i++) if (this._k[i] !== DEL) r.push([this._k[i], this._v[i]]); return arrayIter(r); };
-  function arrayIter(a) { var i = 0; var it = { next: function () { return i < a.length ? { value: a[i++], done: false } : { value: undefined, done: true }; }, length: a.length }; it['@@sym.iterator'] = function () { return this; }; for (var j = 0; j < a.length; j++) it[j] = a[j]; return it; }
+  function arrayIter(a) { var i = 0; var it = { next: function () { return i < a.length ? { value: a[i++], done: false } : { value: undefined, done: true }; }, length: a.length }; it['@@sym.iterator'] = iterSelf; Object.assign(it, a); return it; }
+  function iterSelf() { return this; }
   var SI = '@@sym.iterator';
   function defIter(proto, f) { Object.defineProperty(proto, SI, { value: f, writable: true, configurable: true, enumerable: false }); }
-  defIter(Array.prototype, function () { return arrayIter(this.slice()); });
+  defIter(Array.prototype, function () { return arrayIter(this); });
   defIter(String.prototype, function () { return arrayIter(String(this).split('')); });
   defIter(Map.prototype, function () { return this.entries(); });
   function Set(it) { this._m = new Map(); this.size = 0; if (it) for (var i = 0; i < it.length; i++) this.add(it[i]); }
@@ -104,15 +105,18 @@
   };
   function Promise(ex) {
     if (typeof ex !== 'function') throw new TypeError('Promise resolver is not a function');
-    this._s = 0; this._v = undefined; this._h = [];
+    this._s = 0; this._v = undefined; this._h = null;
     var self = this;
     try { ex(function (v) { resolve(self, v); }, function (e) { settle(self, 2, e); }); } catch (e) { settle(self, 2, e); }
   }
+  // A promise without an executor (what then() returns): no resolver closures to build.
+  function PromiseCore() { this._s = 0; this._v = undefined; this._h = null; }
+  PromiseCore.prototype = Promise.prototype;
   function settle(p, s, v) {
     if (p._s) return;
     p._s = s; p._v = v;
     var h = p._h; p._h = null;
-    for (var i = 0; i < h.length; i++) schedule(p, h[i]);
+    if (h) for (var i = 0; i < h.length; i++) schedule(p, h[i]);
   }
   function resolve(p, v) {
     if (p._s) return;
@@ -139,15 +143,15 @@
     });
   }
   Promise.prototype.then = function (f, r) {
-    var np = new Promise(function () {});
+    var np = new PromiseCore();
     var h = { f: f, r: r, p: np };
-    if (this._s) schedule(this, h); else this._h.push(h);
+    if (this._s) schedule(this, h); else (this._h || (this._h = [])).push(h);
     return np;
   };
   Promise.prototype['catch'] = function (r) { return this.then(undefined, r); };
   Promise.prototype['finally'] = function (f) { return this.then(function (v) { f(); return v; }, function (e) { f(); throw e; }); };
-  Promise.resolve = function (v) { if (v instanceof Promise) return v; return new Promise(function (res) { res(v); }); };
-  Promise.reject = function (e) { return new Promise(function (_, rej) { rej(e); }); };
+  Promise.resolve = function (v) { if (v instanceof Promise) return v; var p = new PromiseCore(); resolve(p, v); return p; };
+  Promise.reject = function (e) { var p = new PromiseCore(); settle(p, 2, e); return p; };
   Promise.all = function (a) {
     return new Promise(function (res, rej) {
       var out = [], left = a.length;

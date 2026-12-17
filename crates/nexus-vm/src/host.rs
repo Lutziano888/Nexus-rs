@@ -78,6 +78,7 @@ impl Vm {
         let k = self.intern(name);
         let g = get.map_or(Value::Undefined, |f| self.native(f));
         let s = set.map_or(Value::Undefined, |f| self.native(f));
+        self.mark_accessor(k);
         let o = &mut self.objs[obj.0 as usize];
         let p = Prop { key: k, val: PropVal::Accessor { get: g, set: s }, enumerable: false };
         match o.find(k) {

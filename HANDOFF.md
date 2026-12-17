@@ -251,3 +251,10 @@ Offen / nächste Schritte:
 - vmdom: Custom-Element-Suche nativ (`__ceFind`/`__ceName`, statt Selektor mit hunderten Namen), Skripte aus `<script src>` laden auf eigenem Thread (`@script` in `__httpStart`).
 - Messung (Schnellbuild, Suchseite, gleiches 8-s-Budget): Knoten im DOM ~9 000 → ~16 500.
 - Offen: `arrayIter` kopiert das Array (Iteratoren), `go` = Parse/Compile großer Skripte (~6 %), String-`+=` ist quadratisch (20 000 Anhänge ≈ 190 ms), Inline-Caches für Eigenschaftszugriffe, Bytecode-Cache.
+
+## Nachtrag 24 – VM-Tempo/Speicher (Env-Pool, Promise, Rope-Strings)
+- `env_pool`: `Rc<Env>` werden bei `Return` wiederverwendet; `PromiseCore` ohne Executor/Closures; Promise-Ketten ~3× schneller.
+- Setter-Suche in `set_prop` nur für Schlüssel, die je Accessor waren (`accessor_keys`).
+- `Function.prototype.call/apply` inline im `Op::Call`.
+- Strings: `VStr::{Own, View}` mit gemeinsamem `Buf` – Anhängen (`a + b`, ≥256 B) schreibt in-place in freie Kapazität. 20k-Konkatenationen 185 → 3 ms; RSS der Suchseite 2,2 GB → ~0,6 GB.
+- Offen: ~49 000 Strings von 4–64 KB (Herkunft unbekannt, Profiler: `NEXUS_VM_PROF=1` zeigt die Größen-Buckets); Boa bleibt bei YouTube schneller (23 000 Knoten in 2,7 s); GC fehlt weiterhin.

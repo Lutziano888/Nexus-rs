@@ -85,7 +85,7 @@ pub(crate) struct Object {
     pub proto: Option<ObjId>,
     pub props: Vec<Prop>,
     /// Key -> position in `props`, built once an object has many properties.
-    index: Option<HashMap<StrId, u32>>,
+    index: Option<Box<HashMap<StrId, u32>>>,
     pub kind: Kind,
 }
 
@@ -109,7 +109,7 @@ impl Object {
                 ix.insert(p.key, n as u32 - 1);
             }
             None if n > 12 => {
-                self.index = Some(self.props.iter().enumerate().map(|(i, p)| (p.key, i as u32)).collect());
+                self.index = Some(Box::new(self.props.iter().enumerate().map(|(i, p)| (p.key, i as u32)).collect()));
             }
             None => {}
         }
@@ -119,7 +119,7 @@ impl Object {
         self.props.remove(i);
         self.index = None;
         if self.props.len() > 12 {
-            self.index = Some(self.props.iter().enumerate().map(|(i, p)| (p.key, i as u32)).collect());
+            self.index = Some(Box::new(self.props.iter().enumerate().map(|(i, p)| (p.key, i as u32)).collect()));
         }
     }
 }
@@ -141,6 +141,10 @@ const MAX_FRAMES: usize = 9000;
 // ---- sampling profiler (NEXUS_VM_PROF=1): a thread reads what the interpreter is running ----
 static PROF_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PROF_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Native function name by address, and (calls, nanoseconds, nanoseconds spent in nested calls) per address.
+static NATIVE_NAMES: std::sync::Mutex<Option<HashMap<usize, String>>> = std::sync::Mutex::new(None);
+static NATIVE_STATS: std::sync::Mutex<Option<HashMap<usize, (u64, u64)>>> = std::sync::Mutex::new(None);
+static PROF_OPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PROF_OP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn start_profiler() {
@@ -170,11 +174,19 @@ fn start_profiler() {
                 last = std::time::Instant::now();
                 let mut v: Vec<_> = by_fn.iter().collect();
                 v.sort_by(|a, b| b.1.cmp(a.1));
-                eprintln!("prof: {total} samples; top functions:");
+                eprintln!("prof: {total} samples, {} M ops; top functions:", PROF_OPS.load(Relaxed) / 1_000_000);
                 for (f, n) in v.iter().take(18) {
                     // Functions are never freed (no GC), so the pointer stays valid.
                     let fp = unsafe { &*(**f as *const FuncProto) };
                     eprintln!("prof: {:5.1}%  {:?} ({} ops)", **n as f64 * 100.0 / total as f64, fp.name, fp.code.len());
+                }
+                if let (Ok(st), Ok(nm)) = (NATIVE_STATS.lock(), NATIVE_NAMES.lock()) {
+                    if let (Some(st), Some(nm)) = (st.as_ref(), nm.as_ref()) {
+                        let mut v: Vec<_> = st.iter().collect();
+                        v.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+                        let line: Vec<String> = v.iter().take(14).map(|(f, (n, ns))| format!("{} {}x {:.0}ms", nm.get(f).map_or("?", |s| s.as_str()), n, *ns as f64 / 1e6)).collect();
+                        eprintln!("prof: natives (inclusive): {}", line.join(", "));
+                    }
                 }
                 let mut o: Vec<_> = by_op.iter().collect();
                 o.sort_by(|a, b| b.1.cmp(a.1));
@@ -185,10 +197,58 @@ fn start_profiler() {
 }
 const MAX_NATIVE_DEPTH: u32 = 160;
 
+
+/// A growable byte buffer shared by strings that are prefixes of one another. Appending to the longest of them writes
+/// into spare capacity in place (existing prefixes never change or move), so `s += x` loops stay linear.
+struct Buf {
+    ptr: *mut u8,
+    cap: usize,
+    used: std::cell::Cell<usize>,
+}
+
+impl Buf {
+    fn with_capacity(cap: usize) -> Rc<Buf> {
+        let b: Box<[u8]> = vec![0u8; cap].into_boxed_slice();
+        let ptr = Box::into_raw(b) as *mut u8;
+        Rc::new(Buf { ptr, cap, used: std::cell::Cell::new(0) })
+    }
+}
+
+impl Drop for Buf {
+    fn drop(&mut self) {
+        // SAFETY: `ptr`/`cap` came from `Box::into_raw` of a boxed slice of exactly this length.
+        unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.ptr, self.cap))) }
+    }
+}
+
+/// The text of one string value: its own allocation, or the first `len` bytes of a shared [`Buf`].
+#[derive(Clone)]
+pub(crate) enum VStr {
+    Own(Rc<str>),
+    View { buf: Rc<Buf>, len: usize },
+}
+
+impl std::ops::Deref for VStr {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            VStr::Own(r) => r,
+            // SAFETY: the first `len` bytes were written from valid UTF-8 and are never modified afterwards.
+            VStr::View { buf, len } => unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(buf.ptr, *len)) },
+        }
+    }
+}
+
 pub struct Vm {
-    strs: Vec<Rc<str>>,
+    strs: Vec<VStr>,
     /// Per string: is it pure ASCII (then UTF-16 index = byte index, no conversion needed).
     ascii: Vec<bool>,
+    /// Per string: the interned string with the same text once known (`u32::MAX` before), so property keys hash once.
+    canon: Vec<u32>,
+    /// Property keys that some object defines as an accessor: assignments to other keys skip the setter search.
+    accessor_keys: Vec<bool>,
+    /// Environments of finished calls that nobody captured, ready for the next call (their slot vectors keep their capacity).
+    env_pool: Vec<Rc<Env>>,
     /// Interned one-character ASCII strings, filled on demand.
     char_strs: Vec<Option<StrId>>,
     interned: HashMap<Rc<str>, StrId>,
@@ -218,6 +278,24 @@ pub struct Vm {
 
 impl Drop for Vm {
     fn drop(&mut self) {
+        if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            let bytes: usize = self.strs.iter().map(|s| s.len()).sum();
+            let props: usize = self.objs.iter().map(|o| o.props.capacity()).sum();
+            let arrays: usize = self.objs.iter().map(|o| if let Kind::Array(a) = &o.kind { a.capacity() } else { 0 }).sum();
+            let mut buckets = [(0usize, 0usize); 8];
+            for st in &self.strs {
+                let b = match st.len() { 0..=15 => 0, 16..=63 => 1, 64..=255 => 2, 256..=1023 => 3, 1024..=4095 => 4, 4096..=16383 => 5, 16384..=65535 => 6, _ => 7 };
+                buckets[b].0 += 1;
+                buckets[b].1 += st.len();
+            }
+            eprintln!("prof: string sizes (count, KB) <16:{:?} <64:{:?} <256:{:?} <1K:{:?} <4K:{:?} <16K:{:?} <64K:{:?} more:{:?}", (buckets[0].0, buckets[0].1 / 1024), (buckets[1].0, buckets[1].1 / 1024), (buckets[2].0, buckets[2].1 / 1024), (buckets[3].0, buckets[3].1 / 1024), (buckets[4].0, buckets[4].1 / 1024), (buckets[5].0, buckets[5].1 / 1024), (buckets[6].0, buckets[6].1 / 1024), (buckets[7].0, buckets[7].1 / 1024));
+            let mut big: Vec<&VStr> = self.strs.iter().filter(|s| s.len() >= 4096).collect();
+            big.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            for st in big.iter().step_by((big.len() / 8).max(1)).take(8) {
+                eprintln!("prof: big string {} B: {:?}", st.len(), st.chars().take(70).collect::<String>());
+            }
+            eprintln!("prof: heap at exit: {} objects ({} B each, {} props, {} array slots), {} strings ({} KB text)", self.objs.len(), std::mem::size_of::<Object>(), props, arrays, self.strs.len(), bytes / 1024);
+        }
         // The profiler thread reads function records that die with the engine.
         PROF_FN.store(0, std::sync::atomic::Ordering::Relaxed);
     }
@@ -282,6 +360,9 @@ impl Vm {
         let mut vm = Vm {
             strs: Vec::new(),
             ascii: Vec::new(),
+            canon: Vec::new(),
+            accessor_keys: Vec::new(),
+            env_pool: Vec::new(),
             char_strs: vec![None; 128],
             interned: HashMap::default(),
             objs: Vec::new(),
@@ -332,19 +413,83 @@ impl Vm {
         let rc: Rc<str> = Rc::from(s);
         let id = StrId(self.strs.len() as u32);
         self.ascii.push(s.is_ascii());
-        self.strs.push(rc.clone());
+        self.canon.push(id.0);
+        self.strs.push(VStr::Own(rc.clone()));
         self.interned.insert(rc, id);
         id
     }
 
     pub(crate) fn new_string(&mut self, s: String) -> Value {
+        let ascii = s.is_ascii();
+        self.new_string_flagged(s, ascii)
+    }
+
+    /// `x + y` for two strings. When `x` is the longest string of its buffer, `y` is appended in place (amortised
+    /// constant time); otherwise a buffer with room to grow is started.
+    pub(crate) fn concat(&mut self, x: StrId, y: StrId) -> Value {
+        let ascii = self.str_ascii(x) && self.str_ascii(y);
+        let ylen = self.strs[y.0 as usize].len();
+        if ylen == 0 {
+            return Value::Str(x);
+        }
+        let xlen = self.strs[x.0 as usize].len();
+        // Short results stay plain: a buffer is not worth it below this size.
+        if xlen + ylen < 256 {
+            let mut s = String::with_capacity(xlen + ylen);
+            s.push_str(self.str(x));
+            s.push_str(self.str(y));
+            return self.new_string_flagged(s, ascii);
+        }
+        let total = xlen + ylen;
+        let view = match &self.strs[x.0 as usize] {
+            VStr::View { buf, len } if *len == buf.used.get() && *len + ylen <= buf.cap => {
+                let buf = buf.clone();
+                // SAFETY: the bytes after `used` are not part of any string; `y` is a different string's text and
+                // cannot overlap the spare capacity of this buffer (it lies inside a buffer's used range).
+                let (src, n) = { let t: &str = &self.strs[y.0 as usize]; (t.as_ptr(), t.len()) };
+                unsafe { std::ptr::copy(src, buf.ptr.add(*len), n) };
+                buf.used.set(total);
+                VStr::View { buf, len: total }
+            }
+            _ => {
+                let buf = Buf::with_capacity((total * 2).max(512));
+                // SAFETY: `total <= cap`; both sources are valid strings of the given lengths.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(self.str(x).as_ptr(), buf.ptr, xlen);
+                    std::ptr::copy_nonoverlapping(self.str(y).as_ptr(), buf.ptr.add(xlen), ylen);
+                }
+                buf.used.set(total);
+                VStr::View { buf, len: total }
+            }
+        };
         let id = StrId(self.strs.len() as u32);
-        self.ascii.push(s.is_ascii());
-        self.strs.push(Rc::from(s));
+        self.ascii.push(ascii);
+        self.canon.push(u32::MAX);
+        self.strs.push(view);
         Value::Str(id)
     }
 
-    pub(crate) fn str_rc(&self, id: StrId) -> Rc<str> {
+    pub(crate) fn new_string_flagged(&mut self, s: String, ascii: bool) -> Value {
+        let id = StrId(self.strs.len() as u32);
+        self.ascii.push(ascii);
+        self.canon.push(u32::MAX);
+        self.strs.push(VStr::Own(Rc::from(s)));
+        Value::Str(id)
+    }
+
+    pub(crate) fn mark_accessor(&mut self, k: StrId) {
+        let i = k.0 as usize;
+        if self.accessor_keys.len() <= i {
+            self.accessor_keys.resize(i + 1, false);
+        }
+        self.accessor_keys[i] = true;
+    }
+
+    fn is_accessor_key(&self, k: StrId) -> bool {
+        self.accessor_keys.get(k.0 as usize).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn str_rc(&self, id: StrId) -> VStr {
         self.strs[id.0 as usize].clone()
     }
 
@@ -393,6 +538,15 @@ impl Vm {
 
     /// A data property that `for-in` does not list (how built-ins are installed).
     pub(crate) fn define(&mut self, obj: ObjId, name: &str, v: Value) {
+        if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Value::Obj(o) = v {
+                if let Kind::Native(f) = &self.objs[o.0 as usize].kind {
+                    if let Ok(mut n) = NATIVE_NAMES.lock() {
+                        n.get_or_insert_with(HashMap::default).insert(*f as usize, name.to_string());
+                    }
+                }
+            }
+        }
         let k = self.intern(name);
         self.put(obj, k, v, false);
     }
@@ -512,14 +666,14 @@ impl Vm {
     pub(crate) fn to_key(&mut self, v: Value) -> StrId {
         match v {
             Value::Str(id) => {
-                let canonical = self.interned.get(self.str(id)).copied();
-                match canonical {
-                    Some(c) => c,
-                    None => {
-                        let s = self.strs[id.0 as usize].clone();
-                        self.intern(&s)
-                    }
+                let c = self.canon[id.0 as usize];
+                if c != u32::MAX {
+                    return StrId(c);
                 }
+                let s = self.strs[id.0 as usize].clone();
+                let k = self.intern(&s);
+                self.canon[id.0 as usize] = k.0;
+                k
             }
             other => {
                 let s = self.display(other);
@@ -690,11 +844,13 @@ impl Vm {
                     return Ok(());
                 }
                 // An inherited setter takes the assignment.
-                if let Some(PropVal::Accessor { set, .. }) = self.lookup(self.objs[id.0 as usize].proto, k) {
-                    if !matches!(set, Value::Undefined) {
-                        self.call_value(set, o, &[v])?;
+                if self.is_accessor_key(k) {
+                    if let Some(PropVal::Accessor { set, .. }) = self.lookup(self.objs[id.0 as usize].proto, k) {
+                        if !matches!(set, Value::Undefined) {
+                            self.call_value(set, o, &[v])?;
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
                 self.objs[id.0 as usize].push(Prop { key: k, val: PropVal::Data(v), enumerable: true });
                 Ok(())
@@ -832,7 +988,11 @@ impl Vm {
 
     /// Compiles and runs `source`; the result is the value of its last expression statement.
     pub fn eval(&mut self, source: &str) -> Result<Value, String> {
+        let t0 = std::time::Instant::now();
         let main = compile(self, source)?;
+        if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) && source.len() > 20_000 {
+            eprintln!("prof: compiled {} KB in {:.0} ms", source.len() / 1024, t0.elapsed().as_secs_f64() * 1000.0);
+        }
         let proto = self.funcs[main].clone();
         let mut slots = vec![Value::Undefined; proto.nslots];
         slots[0] = Value::Obj(self.global);
@@ -847,6 +1007,7 @@ impl Vm {
     pub(crate) fn add_values(&mut self, a: Value, b: Value) -> Value {
         match (a, b) {
             (Value::Num(x), Value::Num(y)) => Value::Num(x + y),
+            (Value::Str(x), Value::Str(y)) => self.concat(x, y),
             (Value::Str(_), _) | (_, Value::Str(_)) | (Value::Obj(_), _) | (_, Value::Obj(_)) => {
                 let mut s = self.display(a);
                 s.push_str(&self.display(b));
@@ -876,6 +1037,17 @@ impl Vm {
         match &self.objs[id.0 as usize].kind {
             Kind::Native(nf) => {
                 let nf = *nf;
+                if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                    let t0 = std::time::Instant::now();
+                    let r = nf(self, this, args);
+                    let ns = t0.elapsed().as_nanos() as u64;
+                    if let Ok(mut st) = NATIVE_STATS.lock() {
+                        let e = st.get_or_insert_with(HashMap::default).entry(nf as usize).or_insert((0, 0));
+                        e.0 += 1;
+                        e.1 += ns;
+                    }
+                    return r;
+                }
                 nf(self, this, args)
             }
             Kind::Bound { target, this: bt, args: ba } => {
@@ -933,19 +1105,32 @@ impl Vm {
 
     fn make_frame(&mut self, fidx: usize, penv: Rc<Env>, this: Value, args: &[Value], base: usize, construct: Option<Value>) -> Frame {
         let func = self.funcs[fidx].clone();
-        let mut slots = vec![Value::Undefined; func.nslots];
+        let env = match self.env_pool.pop() {
+            Some(mut e) => {
+                if let Some(m) = Rc::get_mut(&mut e) {
+                    let sl = m.slots.get_mut();
+                    sl.clear();
+                    sl.resize(func.nslots, Value::Undefined);
+                    m.parent = Some(penv);
+                }
+                e
+            }
+            None => Rc::new(Env { slots: RefCell::new(vec![Value::Undefined; func.nslots]), parent: Some(penv) }),
+        };
         let first = if func.is_arrow { 0 } else { 1 };
-        if !func.is_arrow {
-            slots[0] = this;
-        }
-        for i in 0..args.len().min(func.nparams) {
-            slots[first + i] = args[i];
+        {
+            let mut slots = env.slots.borrow_mut();
+            if !func.is_arrow {
+                slots[0] = this;
+            }
+            for i in 0..args.len().min(func.nparams) {
+                slots[first + i] = args[i];
+            }
         }
         if let Some(s) = func.arguments_slot {
             let a = self.new_array(args.to_vec());
-            slots[s as usize] = Value::Obj(a);
+            env.slots.borrow_mut()[s as usize] = Value::Obj(a);
         }
-        let env = Rc::new(Env { slots: RefCell::new(slots), parent: Some(penv) });
         Frame { func, pc: 0, env, base, construct, handlers: Vec::new() }
     }
 
@@ -1021,13 +1206,17 @@ impl Vm {
                 }
             };
         }
+        let prof = PROF_ON.load(std::sync::atomic::Ordering::Relaxed);
         loop {
             let frame = frames.last_mut().expect("a frame");
-            let op = frame.func.code[frame.pc];
+            // The compiler ends every function with a return, so `pc` stays inside the code.
+            debug_assert!(frame.pc < frame.func.code.len());
+            let op = unsafe { *frame.func.code.get_unchecked(frame.pc) };
             frame.pc += 1;
-            if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            if prof {
                 PROF_FN.store(Rc::as_ptr(&frame.func) as usize, std::sync::atomic::Ordering::Relaxed);
                 PROF_OP.store(frame.pc - 1, std::sync::atomic::Ordering::Relaxed);
+                PROF_OPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             match op {
                 Op::Undef => stack.push(Value::Undefined),
@@ -1286,6 +1475,7 @@ impl Vm {
                 Op::InitAccessor(k, is_setter) => {
                     let f = pop!();
                     let Value::Obj(o) = *stack.last().expect("an object") else { unreachable!() };
+                    self.mark_accessor(k);
                     let obj = &mut self.objs[o.0 as usize];
                     match obj.find(k) {
                         Some(i) => {
@@ -1324,8 +1514,48 @@ impl Vm {
                 }
                 Op::Call(argc) | Op::New(argc) => {
                     let construct = matches!(op, Op::New(_));
-                    let argc = argc as usize;
+                    let mut argc = argc as usize;
                     let base = stack.len() - argc - 2;
+                    if !construct {
+                        // `f.call(t, ...)` and `f.apply(t, list)` become a direct call of `f`: no native frame, no nested interpreter.
+                        loop {
+                            let Value::Obj(cid) = stack[base] else { break };
+                            let Kind::Native(nf) = &self.objs[cid.0 as usize].kind else { break };
+                            let nf = *nf as usize;
+                            let target = stack[base + 1];
+                            if (nf != crate::builtins::fn_call as usize && nf != crate::builtins::fn_apply as usize) || !self.is_callable(target) {
+                                break;
+                            }
+                            if nf == crate::builtins::fn_call as usize {
+                                stack[base] = target;
+                                if argc == 0 {
+                                    stack[base + 1] = Value::Undefined;
+                                } else {
+                                    stack[base + 1] = stack[base + 2];
+                                    stack.remove(base + 2);
+                                    argc -= 1;
+                                }
+                            } else {
+                                let this_arg = if argc >= 1 { stack[base + 2] } else { Value::Undefined };
+                                let list: Option<Vec<Value>> = if argc < 2 || matches!(stack[base + 3], Value::Undefined | Value::Null) {
+                                    Some(Vec::new())
+                                } else if let Value::Obj(aid) = stack[base + 3] {
+                                    match &self.objs[aid.0 as usize].kind {
+                                        Kind::Array(items) => Some(items.iter().map(|&v| if v == Value::Hole { Value::Undefined } else { v }).collect()),
+                                        _ => None,
+                                    }
+                                } else {
+                                    None
+                                };
+                                let Some(list) = list else { break };
+                                stack.truncate(base);
+                                stack.push(target);
+                                stack.push(this_arg);
+                                argc = list.len();
+                                stack.extend(list);
+                            }
+                        }
+                    }
                     let (callee, this) = (stack[base], stack[base + 1]);
                     let Value::Obj(cid) = callee else {
                         let hint = frame.func.code[..frame.pc].iter().rev().find_map(|o| match o {
@@ -1389,6 +1619,14 @@ impl Vm {
                         }
                     }
                     stack.truncate(fr.base);
+                    // No closure took the environment: its slot vector serves the next call.
+                    let mut env = fr.env;
+                    if self.env_pool.len() < 512 {
+                        if let Some(m) = Rc::get_mut(&mut env) {
+                            m.parent = None;
+                            self.env_pool.push(env);
+                        }
+                    }
                     if frames.is_empty() {
                         return Ok(v);
                     }
@@ -1402,7 +1640,7 @@ impl Vm {
 impl Vm {
     /// Stores a data property by name key, as `Object.defineProperty` does (also on array indices).
     pub(crate) fn set_elem_data(&mut self, id: ObjId, k: StrId, v: Value, enumerable: bool) {
-        if let (Kind::Array(items), Some(i)) = (&mut self.objs[id.0 as usize].kind, index_of(self.strs[k.0 as usize].as_ref())) {
+        if let (Kind::Array(items), Some(i)) = (&mut self.objs[id.0 as usize].kind, index_of(&self.strs[k.0 as usize])) {
             if i >= items.len() {
                 items.resize(i + 1, Value::Hole);
             }
