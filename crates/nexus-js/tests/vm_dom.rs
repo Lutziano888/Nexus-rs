@@ -140,3 +140,14 @@ fn images_report_load_and_media_fetches_fail_fast() {
     assert!(out.contains(&"load true 1".to_string()), "{out:?}");
     assert!(out.contains(&"refused".to_string()), "{out:?}");
 }
+
+#[test]
+fn inline_style_writes_through_to_attribute() {
+    let out = run(
+        "<div id=a style='color: red'></div>",
+        "var a = document.getElementById('a'); a.style.position = 'fixed'; a.style.marginLeft = '4px'; console.log(a.getAttribute('style')); a.style.removeProperty('color'); console.log(a.style.position, a.style.getPropertyValue('margin-left'), a.getAttribute('style'));",
+    );
+    assert_eq!(out.len(), 2);
+    assert!(out[0].contains("position: fixed") && out[0].contains("margin-left: 4px") && out[0].contains("color: red"), "{}", out[0]);
+    assert!(out[1].starts_with("fixed 4px") && !out[1].contains("color"), "{}", out[1]);
+}

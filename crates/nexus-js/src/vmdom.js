@@ -94,14 +94,47 @@
   function define(name, get, set) { Object.defineProperty(NP, name, { get: get, set: set }); }
   function cache(el, key, make) { var v = el['__' + key]; if (!v) { v = make(el); Object.defineProperty(el, '__' + key, { value: v }); } return v; }
   define('classList', function () { return cache(this, 'cl', classList); });
-  function styleObj(el) {
-    var s = {};
-    Object.defineProperty(s, 'setProperty', { value: function (k, v) { s[k] = v; } });
-    Object.defineProperty(s, 'getPropertyValue', { value: function (k) { return s[k] === undefined ? '' : s[k]; } });
-    Object.defineProperty(s, 'removeProperty', { value: function (k) { var v = s[k]; delete s[k]; return v === undefined ? '' : v; } });
-    Object.defineProperty(s, 'cssText', { get: function () { var o = ''; for (var k in s) o += k + ':' + s[k] + ';'; return o; }, set: function (v) { String(v).split(';').forEach(function (p) { var i = p.indexOf(':'); if (i > 0) s[p.slice(0, i).trim()] = p.slice(i + 1).trim(); }); } });
-    return s;
+  // `el.style`: a declaration block that writes through to the `style` attribute, which is what styling reads.
+  function dash(k) { return k.replace(/^webkit/, '-webkit-').replace(/^moz/, '-moz-').replace(/^ms([A-Z])/, '-ms-$1').replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
+  function parseDecls(text) {
+    var out = {}, cur = '', depth = 0, q = '';
+    function flush() { var i = cur.indexOf(':'); if (i > 0) { var k = cur.slice(0, i).trim(), v = cur.slice(i + 1).trim(); if (k && v) out[k.charAt(0) === '-' && k.charAt(1) === '-' ? k : k.toLowerCase()] = v; } cur = ''; }
+    for (var i = 0; i < text.length; i++) {
+      var c = text.charAt(i);
+      if (q) { if (c === q) q = ''; cur += c; continue; }
+      if (c === '"' || c === "'") { q = c; cur += c; continue; }
+      if (c === '(') depth++; else if (c === ')') depth--;
+      if (c === ';' && depth <= 0) flush(); else cur += c;
+    }
+    flush();
+    return out;
   }
+  function StyleDecl(el) { Object.defineProperty(this, '_el', { value: el }); Object.defineProperty(this, '_m', { value: {}, writable: true }); Object.defineProperty(this, '_last', { value: null, writable: true }); }
+  var SP = StyleDecl.prototype;
+  function sync(d) { var a = d._el.getAttribute('style'); a = a === null || a === undefined ? '' : a; if (a !== d._last) { d._m = parseDecls(a); d._last = a; } }
+  function write(d) {
+    var o = ''; for (var k in d._m) o += k + ': ' + d._m[k] + '; ';
+    o = o.replace(/ $/, ''); d._last = o;
+    if (o) d._el.setAttribute('style', o); else d._el.removeAttribute('style');
+  }
+  function setDecl(d, name, v) {
+    sync(d);
+    if (v === null || v === undefined || v === '') { if (!(name in d._m)) return; delete d._m[name]; } else { v = String(v); if (d._m[name] === v) return; d._m[name] = v; }
+    write(d);
+  }
+  ['alignContent', 'alignItems', 'alignSelf', 'animation', 'animationDelay', 'animationDuration', 'animationName', 'animationPlayState', 'appearance', 'aspectRatio', 'backdropFilter', 'background', 'backgroundColor', 'backgroundImage', 'backgroundPosition', 'backgroundRepeat', 'backgroundSize', 'border', 'borderBottom', 'borderBottomColor', 'borderBottomWidth', 'borderColor', 'borderLeft', 'borderLeftColor', 'borderLeftWidth', 'borderRadius', 'borderRight', 'borderRightColor', 'borderRightWidth', 'borderStyle', 'borderTop', 'borderTopColor', 'borderTopWidth', 'borderWidth', 'bottom', 'boxShadow', 'boxSizing', 'clip', 'clipPath', 'color', 'columnGap', 'contain', 'content', 'contentVisibility', 'cursor', 'direction', 'display', 'filter', 'flex', 'flexBasis', 'flexDirection', 'flexFlow', 'flexGrow', 'flexShrink', 'flexWrap', 'float', 'font', 'fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'gap', 'grid', 'gridArea', 'gridColumn', 'gridRow', 'gridTemplateColumns', 'gridTemplateRows', 'height', 'inset', 'justifyContent', 'justifyItems', 'justifySelf', 'left', 'letterSpacing', 'lineHeight', 'margin', 'marginBottom', 'marginLeft', 'marginRight', 'marginTop', 'maxHeight', 'maxWidth', 'minHeight', 'minWidth', 'objectFit', 'objectPosition', 'opacity', 'order', 'outline', 'outlineOffset', 'overflow', 'overflowX', 'overflowY', 'overscrollBehavior', 'padding', 'paddingBottom', 'paddingLeft', 'paddingRight', 'paddingTop', 'pointerEvents', 'position', 'resize', 'right', 'rowGap', 'scrollBehavior', 'stroke', 'fill', 'textAlign', 'textDecoration', 'textIndent', 'textOverflow', 'textShadow', 'textTransform', 'top', 'transform', 'transformOrigin', 'transition', 'transitionDelay', 'transitionDuration', 'transitionProperty', 'transitionTimingFunction', 'userSelect', 'verticalAlign', 'visibility', 'whiteSpace', 'width', 'willChange', 'wordBreak', 'wordSpacing', 'zIndex', 'webkitLineClamp', 'webkitBoxOrient', 'webkitTransform', 'webkitTransition', 'webkitAppearance', 'webkitUserSelect', 'webkitTapHighlightColor'].forEach(function (n) {
+    var d = dash(n);
+    Object.defineProperty(SP, n, { enumerable: true, configurable: true, get: function () { sync(this); var v = this._m[d]; return v === undefined ? '' : v; }, set: function (v) { setDecl(this, d, v); } });
+  });
+  Object.defineProperty(SP, 'cssFloat', { enumerable: true, configurable: true, get: function () { return this.float; }, set: function (v) { this.float = v; } });
+  Object.defineProperty(SP, 'cssText', { enumerable: false, configurable: true, get: function () { sync(this); var o = ''; for (var k in this._m) o += k + ': ' + this._m[k] + '; '; return o.replace(/ $/, ''); }, set: function (v) { this._m = parseDecls(String(v)); write(this); } });
+  Object.defineProperty(SP, 'length', { enumerable: false, configurable: true, get: function () { sync(this); return Object.keys(this._m).length; } });
+  Object.defineProperty(SP, 'setProperty', { enumerable: false, value: function (k, v, pr) { k = String(k); if (k.charAt(0) !== '-') k = dash(k.replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); })); setDecl(this, k, v === null || v === undefined || v === '' ? v : (pr === 'important' ? v + ' !important' : v)); } });
+  Object.defineProperty(SP, 'getPropertyValue', { enumerable: false, value: function (k) { sync(this); var v = this._m[String(k)]; return v === undefined ? '' : v; } });
+  Object.defineProperty(SP, 'getPropertyPriority', { enumerable: false, value: function () { return ''; } });
+  Object.defineProperty(SP, 'removeProperty', { enumerable: false, value: function (k) { sync(this); var v = this._m[String(k)]; setDecl(this, String(k), null); return v === undefined ? '' : v; } });
+  Object.defineProperty(SP, 'item', { enumerable: false, value: function (i) { sync(this); return Object.keys(this._m)[i] || ''; } });
+  function styleObj(el) { return new StyleDecl(el); }
   define('style', function () { return cache(this, 'st', styleObj); });
   define('dataset', function () { return cache(this, 'ds', function () { return {}; }); });
   define('attributes', function () { var self = this, n = this.getAttributeNames().map(function (k) { return { name: k, value: self.getAttribute(k), nodeName: k, nodeValue: self.getAttribute(k), specified: true, ownerElement: self }; }).map(function (a) { return a; }); var out = n; Object.defineProperty(out, 'getNamedItem', { value: function (k) { for (var i = 0; i < out.length; i++) if (out[i].name === k) return out[i]; return null; } }); Object.defineProperty(out, 'item', { value: function (i) { return out[i] || null; } }); Object.defineProperty(out, 'setNamedItem', { value: function (a) { self.setAttribute(a.name, a.value); return null; } }); Object.defineProperty(out, 'removeNamedItem', { value: function (k) { self.removeAttribute(k); return null; } }); return out; });
@@ -191,7 +224,7 @@
   g.history = { length: 1, state: null, pushState: function (s) { this.state = s; }, replaceState: function (s) { this.state = s; }, back: function () {}, forward: function () {}, go: function () {}, scrollRestoration: 'auto' };
   ['innerWidth', 'outerWidth'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[0]); }, set: function () {}, configurable: true, enumerable: true }); }); ['innerHeight', 'outerHeight'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[1]); }, set: function () {}, configurable: true, enumerable: true }); }); g.devicePixelRatio = 1; g.scrollX = g.scrollY = g.pageXOffset = g.pageYOffset = 0;
   g.matchMedia = function (q) { return { matches: false, media: q, addListener: function () {}, removeListener: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; };
-  g.getComputedStyle = function (el) { var s = el.style || {}; var r = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', getPropertyValue: function (k) { return s[k] === undefined ? '' : s[k]; } }; for (var k in s) r[k] = s[k]; return r; };
+  g.getComputedStyle = function (el) { var s = (el && el.style) || {}; var r = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', getPropertyValue: function (k) { var v = s.getPropertyValue ? s.getPropertyValue(k) : ''; return v; } }; if (s._m) { sync(s); for (var k in s._m) { var c = k.replace(/-([a-z])/g, function (m, x) { return x.toUpperCase(); }); r[c] = s._m[k]; } } return r; };
   g.scrollTo = g.scrollBy = g.scroll = g.focus = g.blur = g.open = g.close = g.alert = g.print = function () {};
   g.getSelection = function () { return { rangeCount: 0, removeAllRanges: function () {}, addRange: function () {}, toString: function () { return ''; } }; };
   var store = function () { var d = {}; return { getItem: function (k) { return d.hasOwnProperty(k) ? d[k] : null; }, setItem: function (k, v) { d[k] = String(v); }, removeItem: function (k) { delete d[k]; }, clear: function () { d = {}; }, key: function (i) { return Object.keys(d)[i] || null; }, get length() { return Object.keys(d).length; } }; };
