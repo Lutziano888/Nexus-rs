@@ -331,10 +331,7 @@
       if (type && !/^(text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript)$/.test(type)) return;
       Object.defineProperty(n, '__ran', { value: true });
       var src = n.getAttribute('src');
-      var go = function () {
-        var text;
-        if (src) { var a = abs(src); if (g.__brokenScripts[a]) return; text = __fetchText(a); if (text === null) { try { dispatch(n, new Event('error')); } catch (e) {} return; } }
-        else text = n.textContent;
+      var go = function (text) {
         var prev = document.currentScript;
         Object.defineProperty(document, 'currentScript', { value: n, configurable: true, writable: true });
         var err = __runScript(String(text));
@@ -343,7 +340,15 @@
         if (src) { try { dispatch(n, new Event(err ? 'error' : 'load')); } catch (e) {} }
       };
       // A script with a source loads asynchronously: the caller (and its pending promise jobs) finish first.
-      if (src) setTimeout(go, 0); else go();
+      // (the download runs on its own thread, so several scripts load at once)
+      if (src) {
+        var a = abs(src);
+        if (g.__brokenScripts[a]) return;
+        httpAsync('@script', a, {}, null, function (r) {
+          if (!r) { try { dispatch(n, new Event('error')); } catch (e) {} return; }
+          go(r.text);
+        });
+      } else go(n.textContent);
     });
   }
   function scriptsIn(c) {
@@ -391,7 +396,7 @@
   }
   function connect(el) { if (el.__ce && !el.__conn && el.isConnected) { flag(el, '__conn', true); ceCall(el, 'connectedCallback'); } }
   function disconnect(el) { if (el.__ce && el.__conn) { flag(el, '__conn', false); ceCall(el, 'disconnectedCallback'); } }
-  function ceTree(root, fn) { if (!CEN || !root) return; if (root.nodeType === 1) fn(root); if (root.nodeType === 1 || root.nodeType === 11) { var l = root.querySelectorAll(ceSel); for (var i = 0; i < l.length; i++) fn(l[i]); } }
+  function ceTree(root, fn) { if (!CEN || !root) return; if (root.nodeType === 1) fn(root); if (root.nodeType === 1 || root.nodeType === 11) { var l = root.__ceFind(); for (var i = 0; i < l.length; i++) fn(l[i]); } }
   function ceUp(el) { upgrade(el); connect(el); }
   if (typeof g.Intl === 'undefined') {
     var pad = function (n) { return n < 10 ? '0' + n : String(n); };
@@ -455,7 +460,7 @@
       name = String(name).toLowerCase();
       if (CE[name]) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': the name \"" + name + '" has already been used with this registry', 'NotSupportedError');
       CE[name] = { ctor: ctor, observed: (ctor.observedAttributes || []).slice() };
-      CEN++; ceSel = ceSel ? ceSel + ',' + name : name;
+      CEN++; ceSel = ceSel ? ceSel + ',' + name : name; __ceName(name);
       var list = document.querySelectorAll(name); for (var i = 0; i < list.length; i++) ceUp(list[i]);
       if (ceWait[name]) { ceWait[name](ctor); delete ceWait[name]; }
     },
@@ -494,7 +499,7 @@
     if (d && d.observed.indexOf(n) >= 0 && old !== null) ceCall(this, 'attributeChangedCallback', n, old, null); return r;
   };
   var ihd = Object.getOwnPropertyDescriptor(NP, 'innerHTML');
-  if (ihd && ihd.set) Object.defineProperty(NP, 'innerHTML', { get: ihd.get, set: function (v) { ihd.set.call(this, v); if (CEN) { var l = this.querySelectorAll(ceSel); for (var i = 0; i < l.length; i++) ceUp(l[i]); } }, configurable: true, enumerable: false });
+  if (ihd && ihd.set) Object.defineProperty(NP, 'innerHTML', { get: ihd.get, set: function (v) { ihd.set.call(this, v); if (CEN) { var l = this.__ceFind(); for (var i = 0; i < l.length; i++) ceUp(l[i]); } }, configurable: true, enumerable: false });
   g.Node = function () { if (g.__pending) return g.__pending; };
   [['ELEMENT_NODE', 1], ['ATTRIBUTE_NODE', 2], ['TEXT_NODE', 3], ['CDATA_SECTION_NODE', 4], ['PROCESSING_INSTRUCTION_NODE', 7], ['COMMENT_NODE', 8], ['DOCUMENT_NODE', 9], ['DOCUMENT_TYPE_NODE', 10], ['DOCUMENT_FRAGMENT_NODE', 11]].forEach(function (p) { g.Node[p[0]] = p[1]; NP[p[0]] = p[1]; }); g.Node.prototype = NP; g.Element = g.HTMLElement = g.EventTarget = g.Node;
   ['Document', 'DocumentFragment', 'ShadowRoot', 'Text', 'Comment', 'CharacterData', 'HTMLSlotElement', 'HTMLTemplateElement', 'HTMLDivElement', 'HTMLInputElement', 'HTMLImageElement', 'HTMLVideoElement', 'HTMLFormElement', 'HTMLTextAreaElement', 'HTMLAnchorElement', 'HTMLCanvasElement', 'HTMLIFrameElement', 'SVGElement', 'HTMLStyleElement', 'HTMLLinkElement', 'HTMLScriptElement', 'HTMLButtonElement', 'HTMLSelectElement', 'HTMLSpanElement', 'HTMLBodyElement', 'HTMLHeadElement', 'HTMLHtmlElement', 'HTMLMetaElement', 'HTMLOptionElement', 'HTMLLabelElement', 'HTMLAudioElement', 'HTMLMediaElement'].forEach(function (n) { var C = function () { throw new TypeError('Illegal constructor'); }; C.prototype = NP; g[n] = C; });

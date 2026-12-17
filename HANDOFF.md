@@ -243,3 +243,11 @@ Offen / nächste Schritte:
 ### Nachtrag 22 – parallele Netzabrufe
 - `fetch`/`XMLHttpRequest` (asynchron) laufen jetzt auf eigenen Threads: `__httpStart` startet, `__httpTake` liefert fertige Ergebnisse, `__pumpHttp` (vmdom.js) ruft die Callbacks; `run_due_timers` pumpt, `next_timer_in` pollt (1 ms) solange Abrufe offen sind (`vmhost::http_open`). Synchrone XHR blockieren weiter (`__http`).
 - Messung (Schnellbuild, Suchseite): ~11 600 statt ~9 000 Knoten und 78 statt 55 Icons im gleichen 8-s-Budget. Anmelden/Drei-Punkte rechts oben kommen weiter zu spät: Interpretertempo ist der Engpass.
+
+### Nachtrag 23 – Tempo (Profiler, Strings, Timer, Skriptladen)
+- `NEXUS_VM_PROF=1`: Sampling-Profiler in `vm.rs` (Funktion + Opcode, alle 3 s ein Bericht auf stderr). Wartezeit der Timer-Schleife landet bei `__runJobs`/`__nextTimer` – nicht mitzählen.
+- Strings: ASCII-Flag pro String (`Vm::ascii`), `length`/Index/`charAt`/`charCodeAt`/`indexOf`/`includes`/`slice`/`substring`/`substr` ohne UTF-16-Umwandlung (vorher O(n) pro Aufruf); Ein-Zeichen-Strings werden geteilt. Native Aufrufe kopieren die Argumente nicht mehr. Schneller Hasher (Fx) für interne Tabellen.
+- Prelude: Timer als nach Fälligkeit sortierte Liste (statt zweimal die ganze Liste pro Schleifenlauf), Microtask-Warteschlange ohne `shift()`.
+- vmdom: Custom-Element-Suche nativ (`__ceFind`/`__ceName`, statt Selektor mit hunderten Namen), Skripte aus `<script src>` laden auf eigenem Thread (`@script` in `__httpStart`).
+- Messung (Schnellbuild, Suchseite, gleiches 8-s-Budget): Knoten im DOM ~9 000 → ~16 500.
+- Offen: `arrayIter` kopiert das Array (Iteratoren), `go` = Parse/Compile großer Skripte (~6 %), String-`+=` ist quadratisch (20 000 Anhänge ≈ 190 ms), Inline-Caches für Eigenschaftszugriffe, Bytecode-Cache.

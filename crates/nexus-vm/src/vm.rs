@@ -1,7 +1,39 @@
 //! The interpreter: arenas for strings and objects, the stack machine, exceptions and property access.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::HashMap as StdHashMap;
+
+/// A fast, non-cryptographic hasher for the engine's own keys (string and property handles, interned text).
+#[derive(Default, Clone, Copy)]
+pub(crate) struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            h = (h.rotate_left(5) ^ u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        for &b in chunks.remainder() {
+            h = (h.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+pub(crate) type HashMap<K, V> = StdHashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 use std::rc::Rc;
 
 use crate::compile::{FuncProto, Op, compile};
@@ -105,10 +137,60 @@ struct Frame {
 }
 
 const MAX_FRAMES: usize = 9000;
+
+// ---- sampling profiler (NEXUS_VM_PROF=1): a thread reads what the interpreter is running ----
+static PROF_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PROF_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PROF_OP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn start_profiler() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if PROF_ON.swap(true, Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut by_fn: StdHashMap<usize, u32> = StdHashMap::new();
+        let mut by_op: StdHashMap<String, u32> = StdHashMap::new();
+        let mut total = 0u32;
+        let mut last = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_micros(300));
+            let (f, o) = (PROF_FN.load(Relaxed), PROF_OP.load(Relaxed));
+            if f != 0 && PROF_ON.load(Relaxed) {
+                *by_fn.entry(f).or_default() += 1;
+                // The function and position are read apart; a mismatch only blurs one sample.
+                let fp = unsafe { &*(f as *const FuncProto) };
+                if let Some(op) = fp.code.get(o) {
+                    let d = format!("{op:?}");
+                    *by_op.entry(d.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_string()).or_default() += 1;
+                }
+                total += 1;
+            }
+            if last.elapsed().as_secs() >= 3 {
+                last = std::time::Instant::now();
+                let mut v: Vec<_> = by_fn.iter().collect();
+                v.sort_by(|a, b| b.1.cmp(a.1));
+                eprintln!("prof: {total} samples; top functions:");
+                for (f, n) in v.iter().take(18) {
+                    // Functions are never freed (no GC), so the pointer stays valid.
+                    let fp = unsafe { &*(**f as *const FuncProto) };
+                    eprintln!("prof: {:5.1}%  {:?} ({} ops)", **n as f64 * 100.0 / total as f64, fp.name, fp.code.len());
+                }
+                let mut o: Vec<_> = by_op.iter().collect();
+                o.sort_by(|a, b| b.1.cmp(a.1));
+                eprintln!("prof: top ops: {}", o.iter().take(12).map(|(i, n)| format!("{} {:.1}%", i, **n as f64 * 100.0 / total as f64)).collect::<Vec<_>>().join(", "));
+            }
+        }
+    });
+}
 const MAX_NATIVE_DEPTH: u32 = 160;
 
 pub struct Vm {
     strs: Vec<Rc<str>>,
+    /// Per string: is it pure ASCII (then UTF-16 index = byte index, no conversion needed).
+    ascii: Vec<bool>,
+    /// Interned one-character ASCII strings, filled on demand.
+    char_strs: Vec<Option<StrId>>,
     interned: HashMap<Rc<str>, StrId>,
     pub(crate) objs: Vec<Object>,
     funcs: Vec<Rc<FuncProto>>,
@@ -132,6 +214,13 @@ pub struct Vm {
     pub(crate) k_name: StrId,
     depth: u32,
     trace: bool,
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        // The profiler thread reads function records that die with the engine.
+        PROF_FN.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl Default for Vm {
@@ -187,9 +276,14 @@ pub(crate) fn index_of(s: &str) -> Option<usize> {
 
 impl Vm {
     pub fn new() -> Vm {
+        if std::env::var_os("NEXUS_VM_PROF").is_some() {
+            start_profiler();
+        }
         let mut vm = Vm {
             strs: Vec::new(),
-            interned: HashMap::new(),
+            ascii: Vec::new(),
+            char_strs: vec![None; 128],
+            interned: HashMap::default(),
             objs: Vec::new(),
             funcs: Vec::new(),
             global: ObjId(0),
@@ -237,6 +331,7 @@ impl Vm {
         }
         let rc: Rc<str> = Rc::from(s);
         let id = StrId(self.strs.len() as u32);
+        self.ascii.push(s.is_ascii());
         self.strs.push(rc.clone());
         self.interned.insert(rc, id);
         id
@@ -244,7 +339,26 @@ impl Vm {
 
     pub(crate) fn new_string(&mut self, s: String) -> Value {
         let id = StrId(self.strs.len() as u32);
+        self.ascii.push(s.is_ascii());
         self.strs.push(Rc::from(s));
+        Value::Str(id)
+    }
+
+    pub(crate) fn str_rc(&self, id: StrId) -> Rc<str> {
+        self.strs[id.0 as usize].clone()
+    }
+
+    pub(crate) fn str_ascii(&self, id: StrId) -> bool {
+        self.ascii[id.0 as usize]
+    }
+
+    /// The one-character string for an ASCII byte (shared, so repeated `charAt` allocates nothing).
+    pub(crate) fn ascii_char(&mut self, b: u8) -> Value {
+        if let Some(id) = self.char_strs[b as usize] {
+            return Value::Str(id);
+        }
+        let id = self.intern(std::str::from_utf8(&[b]).unwrap_or(""));
+        self.char_strs[b as usize] = Some(id);
         Value::Str(id)
     }
 
@@ -509,9 +623,16 @@ impl Vm {
             }
             Value::Str(s) => {
                 if k == self.k_length {
-                    return Ok(Value::Num(self.str(s).encode_utf16().count() as f64));
+                    let n = if self.str_ascii(s) { self.str(s).len() } else { self.str(s).encode_utf16().count() };
+                    return Ok(Value::Num(n as f64));
                 }
                 if let Some(i) = index_of(self.str(k)) {
+                    if self.str_ascii(s) {
+                        return Ok(match self.str(s).as_bytes().get(i).copied() {
+                            Some(b) => self.ascii_char(b),
+                            None => Value::Undefined,
+                        });
+                    }
                     let unit = self.str(s).encode_utf16().nth(i);
                     return Ok(match unit {
                         Some(u) => self.new_string(String::from_utf16_lossy(&[u])),
@@ -904,6 +1025,10 @@ impl Vm {
             let frame = frames.last_mut().expect("a frame");
             let op = frame.func.code[frame.pc];
             frame.pc += 1;
+            if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                PROF_FN.store(Rc::as_ptr(&frame.func) as usize, std::sync::atomic::Ordering::Relaxed);
+                PROF_OP.store(frame.pc - 1, std::sync::atomic::Ordering::Relaxed);
+            }
             match op {
                 Op::Undef => stack.push(Value::Undefined),
                 Op::Null => stack.push(Value::Null),
@@ -1234,17 +1359,17 @@ impl Vm {
                             frames.push(new_frame);
                         }
                         Kind::Native(_) | Kind::Bound { .. } => {
-                            let args: Vec<Value> = stack[base + 2..].to_vec();
-                            stack.truncate(base);
+                            let args = &stack[base + 2..];
                             let r = if construct && matches!(self.objs[cid.0 as usize].kind, Kind::Bound { .. }) {
                                 // `new` on a bound function constructs its target.
                                 let Kind::Bound { target, args: ba, .. } = &self.objs[cid.0 as usize].kind else { unreachable!() };
                                 let (target, mut all) = (*target, ba.clone());
-                                all.extend_from_slice(&args);
+                                all.extend_from_slice(args);
                                 self.construct_value(target, &all)
                             } else {
-                                self.call_value(callee, this, &args)
+                                self.call_value(callee, this, args)
                             };
+                            stack.truncate(base);
                             let r = tri!(r);
                             stack.push(r);
                         }

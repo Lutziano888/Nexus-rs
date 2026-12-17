@@ -62,6 +62,25 @@ fn this_string(vm: &mut Vm, this: Value) -> String {
     vm.display(this)
 }
 
+/// `this` as a pure-ASCII string (shared, not copied), when it is one: the common case, where UTF-16 positions are bytes.
+fn ascii_this(vm: &Vm, this: Value) -> Option<std::rc::Rc<str>> {
+    match this {
+        Value::Str(id) if vm.str_ascii(id) => Some(vm.str_rc(id)),
+        _ => None,
+    }
+}
+
+/// `s[a..b]` of an ASCII string as a value (one character: the shared string).
+fn ascii_sub(vm: &mut Vm, s: &str, a: usize, b: usize) -> Value {
+    if b == a + 1 {
+        return vm.ascii_char(s.as_bytes()[a]);
+    }
+    if a >= b {
+        return vm.new_string(String::new());
+    }
+    vm.new_string(s[a..b].to_string())
+}
+
 /// Own property names of `v` (enumerable ones only, or all), array indices first.
 fn own_keys(vm: &mut Vm, v: Value, only_enumerable: bool) -> Vec<crate::value::StrId> {
     let mut out = Vec::new();
@@ -604,12 +623,20 @@ pub(crate) fn install(vm: &mut Vm) {
     def(vm, sp, "toString", |vm, this, _a| Ok(vm.new_string(vm.display(this))));
     def(vm, sp, "valueOf", |_vm, this, _a| Ok(this));
     def(vm, sp, "charAt", |vm, this, a| {
+        if let Some(s) = ascii_this(vm, this) {
+            let i = int_arg(vm, a, 0, 0.0);
+            return Ok(if i >= 0.0 && (i as usize) < s.len() { ascii_sub(vm, &s, i as usize, i as usize + 1) } else { vm.new_string(String::new()) });
+        }
         let u = units(&this_string(vm, this));
         let i = int_arg(vm, a, 0, 0.0);
         let r: Vec<u16> = if i >= 0.0 { u.get(i as usize).copied().into_iter().collect() } else { Vec::new() };
         Ok(from_units(vm, &r))
     });
     def(vm, sp, "charCodeAt", |vm, this, a| {
+        if let Some(s) = ascii_this(vm, this) {
+            let i = int_arg(vm, a, 0, 0.0);
+            return Ok(Value::Num(if i >= 0.0 { s.as_bytes().get(i as usize).map_or(f64::NAN, |&c| c as f64) } else { f64::NAN }));
+        }
         let u = units(&this_string(vm, this));
         let i = int_arg(vm, a, 0, 0.0);
         Ok(Value::Num(if i >= 0.0 { u.get(i as usize).map_or(f64::NAN, |&c| c as f64) } else { f64::NAN }))
@@ -627,6 +654,13 @@ pub(crate) fn install(vm: &mut Vm) {
         })
     });
     def(vm, sp, "indexOf", |vm, this, a| {
+        if let Some(s) = ascii_this(vm, this) {
+            let t = vm.display(arg(a, 0));
+            if t.is_ascii() {
+                let from = rel(int_arg(vm, a, 1, 0.0), s.len());
+                return Ok(Value::Num(s[from..].find(t.as_str()).map_or(-1.0, |i| (i + from) as f64)));
+            }
+        }
         let (s, t) = (units(&this_string(vm, this)), units(&vm.display(arg(a, 0))));
         let from = rel(int_arg(vm, a, 1, 0.0), s.len());
         Ok(Value::Num(find_units(&s, &t, from).map_or(-1.0, |i| i as f64)))
@@ -642,6 +676,12 @@ pub(crate) fn install(vm: &mut Vm) {
         Ok(Value::Num(best))
     });
     def(vm, sp, "includes", |vm, this, a| {
+        if let Some(s) = ascii_this(vm, this) {
+            let t = vm.display(arg(a, 0));
+            if t.is_ascii() {
+                return Ok(Value::Bool(s.contains(t.as_str())));
+            }
+        }
         let (s, t) = (units(&this_string(vm, this)), units(&vm.display(arg(a, 0))));
         Ok(Value::Bool(find_units(&s, &t, 0).is_some()))
     });
@@ -659,11 +699,22 @@ pub(crate) fn install(vm: &mut Vm) {
         Ok(Value::Bool(s.ends_with(&t)))
     });
     def(vm, sp, "slice", |vm, this, a| {
+        if let Some(s) = ascii_this(vm, this) {
+            let n = s.len();
+            let (x, y) = (rel(int_arg(vm, a, 0, 0.0), n), rel(int_arg(vm, a, 1, n as f64), n));
+            return Ok(ascii_sub(vm, &s, x, y));
+        }
         let u = units(&this_string(vm, this));
         let (s, e) = (rel(int_arg(vm, a, 0, 0.0), u.len()), rel(int_arg(vm, a, 1, u.len() as f64), u.len()));
         Ok(from_units(vm, if s < e { &u[s..e] } else { &[] }))
     });
     def(vm, sp, "substring", |vm, this, a| {
+        if let Some(s) = ascii_this(vm, this) {
+            let n = s.len();
+            let clamp = |v: f64| if v.is_nan() || v < 0.0 { 0 } else { (v as usize).min(n) };
+            let (x, y) = (clamp(int_arg(vm, a, 0, 0.0)), clamp(int_arg(vm, a, 1, n as f64)));
+            return Ok(ascii_sub(vm, &s, x.min(y), x.max(y)));
+        }
         let u = units(&this_string(vm, this));
         let clamp = |n: f64| if n.is_nan() || n < 0.0 { 0 } else { (n as usize).min(u.len()) };
         let (x, y) = (clamp(int_arg(vm, a, 0, 0.0)), clamp(int_arg(vm, a, 1, u.len() as f64)));
@@ -671,6 +722,11 @@ pub(crate) fn install(vm: &mut Vm) {
         Ok(from_units(vm, &u[s..e]))
     });
     def(vm, sp, "substr", |vm, this, a| {
+        if let Some(s) = ascii_this(vm, this) {
+            let st = rel(int_arg(vm, a, 0, 0.0), s.len());
+            let n = (int_arg(vm, a, 1, (s.len() - st) as f64).max(0.0) as usize).min(s.len() - st);
+            return Ok(ascii_sub(vm, &s, st, st + n));
+        }
         let u = units(&this_string(vm, this));
         let s = rel(int_arg(vm, a, 0, 0.0), u.len());
         let n = (int_arg(vm, a, 1, (u.len() - s) as f64).max(0.0) as usize).min(u.len() - s);

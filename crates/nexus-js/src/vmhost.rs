@@ -400,6 +400,30 @@ fn query_selector_all(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     Ok(wrap_list(vm, found))
 }
 
+thread_local! {
+    /// Names of the defined custom elements (see `__ceName`).
+    static CE_NAMES: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+}
+
+/// `__ceName(name)`: remembers a defined custom element name.
+fn ce_name(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let n = arg_str(vm, a, 0).to_lowercase();
+    CE_NAMES.with(|c| c.borrow_mut().insert(n));
+    Ok(Value::Undefined)
+}
+
+/// `node.__ceFind()`: the descendants whose tag is a defined custom element (one pass, no selector matching).
+fn ce_find(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    let root = this_node(vm, this)?;
+    let found = with_doc(vm, |d| {
+        CE_NAMES.with(|c| {
+            let names = c.borrow();
+            d.descendants(root).filter(|&n| n != root && d.local_name(n).is_some_and(|t| t.contains('-') && names.contains(t))).collect::<Vec<_>>()
+        })
+    })?;
+    Ok(wrap_list(vm, found))
+}
+
 fn by_tag(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let root = this_node(vm, this)?;
     let want = arg_str(vm, a, 0).to_lowercase();
@@ -577,7 +601,12 @@ fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let id = HTTP_NEXT.fetch_add(1, SeqCst);
     HTTP_OPEN.fetch_add(1, SeqCst);
     let spawned = std::thread::Builder::new().spawn(move || {
-        let r = encode_http(crate::modules::http_fetch(&method, &url, &headers, &body));
+        // "@script" fetches script text through the module loader (its cache and limits).
+        let r = if method == "@script" {
+            crate::modules::fetch_text(&url).map(|t| format!("200\n\u{1}{t}"))
+        } else {
+            encode_http(crate::modules::http_fetch(&method, &url, &headers, &body))
+        };
         if let Ok(mut d) = HTTP_DONE.lock() {
             d.push((id, r));
         }
@@ -742,7 +771,7 @@ impl VmScripting {
         ST.with(|s| s.borrow_mut().cdata_proto = Some(cdata));
         vm.set_global("__CDataProto", Value::Obj(cdata));
         vm.def_accessor(proto, "innerText", Some(get_text), Some(set_text));
-        let methods: [(&str, NativeFn); 22] = [
+        let methods: [(&str, NativeFn); 23] = [
             ("getAttribute", get_attribute),
             ("setAttribute", set_attribute),
             ("removeAttribute", remove_attribute),
@@ -757,6 +786,7 @@ impl VmScripting {
             ("querySelector", query_selector),
             ("querySelectorAll", query_selector_all),
             ("getElementsByTagName", by_tag),
+            ("__ceFind", ce_find),
             ("getElementsByClassName", by_class),
             ("getElementById", by_id),
             ("matches", matches_sel),
@@ -782,6 +812,7 @@ impl VmScripting {
         let gl = vm.global_object();
         vm.def_fn(gl, "__fetchText", fetch_text);
         vm.def_fn(gl, "__http", http);
+        vm.def_fn(gl, "__ceName", ce_name);
         vm.def_fn(gl, "__httpStart", http_start);
         vm.def_fn(gl, "__httpTake", http_take);
         vm.def_fn(gl, "__runScript", run_script);

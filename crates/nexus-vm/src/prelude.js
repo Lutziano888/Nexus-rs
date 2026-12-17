@@ -95,7 +95,13 @@
   // ---- Promise and the job queue ----
   var jobs = [];
   g.queueMicrotask = function (f) { jobs.push(f); };
-  g.__runJobs = function () { var guard = 0; while (jobs.length && guard++ < 1000000) { var j = jobs.shift(); j(); } };
+  var jhead = 0;
+  // The queue is consumed from the front by position (shift() would move every remaining job each time).
+  g.__runJobs = function () {
+    var guard = 0;
+    while (jhead < jobs.length && guard++ < 1000000) { var j = jobs[jhead]; jobs[jhead++] = undefined; j(); }
+    if (jhead >= jobs.length) { jobs.length = 0; jhead = 0; }
+  };
   function Promise(ex) {
     if (typeof ex !== 'function') throw new TypeError('Promise resolver is not a function');
     this._s = 0; this._v = undefined; this._h = [];
@@ -156,22 +162,31 @@
   g.Promise = Promise;
 
   // ---- timers (the host runs `__runTimers(now)`) ----
-  var timers = [], tid = 0;
-  g.setTimeout = function (f, ms) { var a = Array.prototype.slice.call(arguments, 2); timers.push({ id: ++tid, f: f, at: Date.now() + (+ms || 0), a: a }); return tid; };
-  g.setInterval = function (f, ms) { var a = Array.prototype.slice.call(arguments, 2); timers.push({ id: ++tid, f: f, at: Date.now() + (+ms || 0), a: a, every: Math.max(+ms || 0, 1) }); return tid; };
-  g.clearTimeout = g.clearInterval = function (id) { for (var i = 0; i < timers.length; i++) if (timers[i].id === id) { timers.splice(i, 1); return; } };
+  // Timers live in an array sorted by (due time, id): the next one is at the front, and cancelling just marks one.
+  var timers = [], tid = 0, tmap = {};
+  function addTimer(t) {
+    var lo = 0, hi = timers.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1, m = timers[mid]; if (m.at < t.at || (m.at === t.at && m.id < t.id)) lo = mid + 1; else hi = mid; }
+    timers.splice(lo, 0, t);
+  }
+  g.setTimeout = function (f, ms) { var a = Array.prototype.slice.call(arguments, 2); var t = { id: ++tid, f: f, at: Date.now() + (+ms || 0), a: a }; tmap[t.id] = t; addTimer(t); return tid; };
+  g.setInterval = function (f, ms) { var a = Array.prototype.slice.call(arguments, 2); var t = { id: ++tid, f: f, at: Date.now() + (+ms || 0), a: a, every: Math.max(+ms || 0, 1) }; tmap[t.id] = t; addTimer(t); return tid; };
+  g.clearTimeout = g.clearInterval = function (id) { var t = tmap[id]; if (t) { t.dead = true; delete tmap[id]; } };
   g.requestAnimationFrame = function (f) { return g.setTimeout(function () { f(Date.now()); }, 16); };
   g.cancelAnimationFrame = g.clearTimeout;
-  g.__nextTimer = function () { var m = -1; for (var i = 0; i < timers.length; i++) if (!timers[i].every && (m < 0 || timers[i].at < m)) m = timers[i].at; return m; };
+  g.__nextTimer = function () {
+    while (timers.length && timers[0].dead) timers.shift();
+    for (var i = 0; i < timers.length; i++) if (!timers[i].dead && !timers[i].every) return timers[i].at;
+    return -1;
+  };
   g.__runTimers = function (now) {
     var ran = 0;
-    for (var i = 0; i < timers.length; i++) {
-      var t = timers[i];
-      if (t.at <= now) {
-        if (t.every) t.at = now + t.every; else { timers.splice(i, 1); i--; }
-        t.f.apply(undefined, t.a); ran++;
-        g.__runJobs();
-      }
+    while (timers.length && timers[0].at <= now) {
+      var t = timers.shift();
+      if (t.dead) continue;
+      if (t.every) { t.at = now + t.every; addTimer(t); } else delete tmap[t.id];
+      t.f.apply(undefined, t.a); ran++;
+      g.__runJobs();
     }
     return ran;
   };
