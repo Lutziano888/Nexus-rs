@@ -152,6 +152,19 @@ pub fn set_module_fetch(fetch: ModuleFetch) {
     let _ = MODULE_FETCH.set(fetch);
 }
 
+/// A blocking HTTP exchange of the host: `(method, url, headers, body)` to `(status, headers, body)`.
+pub type HttpFetch = Box<dyn Fn(&str, &str, &[(String, String)], &[u8]) -> Option<(u16, Vec<(String, String)>, Vec<u8>)> + Send + Sync>;
+static HTTP_FETCH: std::sync::OnceLock<HttpFetch> = std::sync::OnceLock::new();
+
+/// Installs the host's blocking HTTP exchange (any method) for the VM's `fetch` and `XMLHttpRequest`.
+pub fn set_http_fetch(fetch: HttpFetch) {
+    let _ = HTTP_FETCH.set(fetch);
+}
+
+pub(crate) fn http_fetch(method: &str, url: &str, headers: &[(String, String)], body: &[u8]) -> Option<(u16, Vec<(String, String)>, Vec<u8>)> {
+    HTTP_FETCH.get().and_then(|f| f(method, url, headers, body))
+}
+
 /// The text at `url` through the host's blocking fetch, when one is installed.
 pub(crate) fn fetch_text(url: &str) -> Option<String> {
     MODULE_FETCH.get().and_then(|f| f(url))

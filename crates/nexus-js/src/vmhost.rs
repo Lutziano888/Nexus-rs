@@ -524,6 +524,28 @@ fn fetch_text(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     })
 }
 
+/// `__http(method, url, headerLines, body)`: `"status\nName: value\n…\n\u{1}body"`, or null when the exchange failed.
+fn http(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let method = arg_str(vm, a, 0);
+    let url = arg_str(vm, a, 1);
+    let lines = arg_str(vm, a, 2);
+    let body = arg_str(vm, a, 3);
+    let headers: Vec<(String, String)> =
+        lines.lines().filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))).collect();
+    Ok(match crate::modules::http_fetch(&method, &url, &headers, body.as_bytes()) {
+        Some((status, hs, b)) => {
+            let mut out = format!("{status}\n");
+            for (k, v) in hs {
+                out.push_str(&format!("{k}: {}\n", v.replace('\n', " ")));
+            }
+            out.push('\u{1}');
+            out.push_str(&String::from_utf8_lossy(&b));
+            vm.str_value(&out)
+        }
+        None => Value::Null,
+    })
+}
+
 /// `__runScript(text)`: runs a script in the global scope; the error text, or `''`.
 fn run_script(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let text = arg_str(vm, a, 0);
@@ -699,6 +721,7 @@ impl VmScripting {
         vm.set_global("console", Value::Obj(console));
         let gl = vm.global_object();
         vm.def_fn(gl, "__fetchText", fetch_text);
+        vm.def_fn(gl, "__http", http);
         vm.def_fn(gl, "__runScript", run_script);
         vm.def_fn(gl, "eval", global_eval);
         vm.def_fn(gl, "__rect", node_rect);

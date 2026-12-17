@@ -200,3 +200,9 @@ Offen / nächste Schritte:
 - `Page::run_scripts_with_layout(&mut fonts)` (nexus-shot nutzt es): bei `NEXUS_ENGINE=vm` wird vor den Skripten und nach jeder Änderung des Dokuments gestylt und gelayoutet; `VmScripting::set_layout(rects, viewport)` reicht die Boxen weiter. Skriptseitig: `__rect(node)`/`__viewport()`, daraus `getBoundingClientRect`, `getClientRects`, `offsetWidth/Height/Top/Left`, `clientWidth/Height`, `scrollWidth/Height`, `innerWidth/innerHeight`.
 - `IntersectionObserver` meldet jedes beobachtete Element sofort als sichtbar, `ResizeObserver` einmal mit der aktuellen Größe; `indexedDB`-Stub schlägt asynchron sauber fehl.
 - **Blocker (YouTube):** Die Seite navigiert nie zur Anfangsseite: kein `yt-navigate*`-Ereignis, `ytd-page-manager` bleibt leer, obwohl `yt-page-manager-attached` ankommt. Es fehlt außerdem `fetch`/`XMLHttpRequest` mit POST (der Modul-Fetch ist GET-only), YouTube fragt `/youtubei/v1/player` und scheitert mit `BiscottiMissingError`. Nächste Schritte: herausfinden, was die Anfangsnavigation auslöst (Kevlar-Controller, `ytAtP`/`ytAtN`), POST-Fetch im Host.
+
+## Nachtrag 16: POST-Fetch im VM-Pfad
+
+- `nexus_js::set_http_fetch` (blockierender Austausch beliebiger Methode mit Headern/Body → Status/Header/Body), Native `__http`, `fetch`/`XMLHttpRequest` in `vmdom.js` nutzen es (Status, `ok`, Antwort-Header, `setRequestHeader`, POST-Body). `nexus-shot` registriert es (Log `load: POST … -> status` mit `NEXUS_JS_CONSOLE=1`).
+- Ergebnis: YouTube-POSTs (`/youtubei/v1/player`, `log_event`) kommen an (aktuell HTTP 400, nicht fatal); `BiscottiMissingError` ist weg.
+- Offen: die Ergebnisliste der Suchseite rendert weiterhin nicht (kein `yt-navigate*`, `ytd-page-manager` leer); Fenster-App kennt `set_http_fetch` noch nicht.

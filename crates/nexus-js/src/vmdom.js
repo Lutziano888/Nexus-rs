@@ -236,28 +236,43 @@
   Response.error = function () { return new Response('', { status: 0 }); };
   g.Response = Response;
   g.Request = function (u, o) { this.url = abs(u); this.method = (o && o.method) || 'GET'; };
+  function http(method, url, hdrs, body) {
+    var lines = ''; for (var k in hdrs) lines += k + ': ' + hdrs[k] + '\n';
+    var raw = __http(method, url, lines, body === undefined || body === null ? '' : typeof body === 'string' ? body : String(body));
+    if (raw === null) return null;
+    var i = raw.indexOf('\u0001'), head = raw.slice(0, i).split('\n'), h = {};
+    for (var j = 1; j < head.length; j++) { var p = head[j].indexOf(':'); if (p > 0) h[head[j].slice(0, p).toLowerCase()] = head[j].slice(p + 1).trim(); }
+    return { status: +head[0], headers: h, text: raw.slice(i + 1) };
+  }
+  function hobj(h) { var o = {}; if (!h) return o; if (h._h) { for (var k in h._h) o[k] = h._h[k]; } else if (Array.isArray(h)) { h.forEach(function (p) { o[p[0]] = p[1]; }); } else { for (var k2 in h) o[k2] = h[k2]; } return o; }
   g.fetch = function (u, o) {
-    var url = abs(u && u.url ? u.url : u), method = ((o && o.method) || 'GET').toUpperCase();
+    var url = abs(u && u.url ? u.url : u), method = ((o && o.method) || (u && u.method) || 'GET').toUpperCase();
     return new Promise(function (res, rej) {
-      if (method !== 'GET') return rej(new TypeError('Failed to fetch'));
-      var t = __fetchText(url);
-      if (t === null) return rej(new TypeError('Failed to fetch'));
-      var r = new Response(t); r.url = url; res(r);
+      var r = http(method, url, hobj(o && o.headers), o && o.body);
+      if (!r) return rej(new TypeError('Failed to fetch'));
+      var resp = new Response(r.text, { status: r.status, headers: r.headers }); resp.url = url; res(resp);
     });
   };
-  g.XMLHttpRequest = function () { this.readyState = 0; this.status = 0; this.responseText = ''; this.response = ''; this._h = {}; };
+  g.XMLHttpRequest = function () { this.readyState = 0; this.status = 0; this.responseText = ''; this.response = ''; this._h = {}; this._rh = {}; };
   var XP = g.XMLHttpRequest.prototype;
   XP.open = function (m, u) { this._m = String(m).toUpperCase(); this._u = abs(u); this.readyState = 1; };
-  XP.setRequestHeader = function () {}; XP.abort = function () {}; XP.getResponseHeader = function () { return null; }; XP.getAllResponseHeaders = function () { return ''; };
+  XP.setRequestHeader = function (k, v) { this._h[k] = v; };
+  XP.abort = function () {};
+  XP.getResponseHeader = function (k) { var v = this._rh[String(k).toLowerCase()]; return v === undefined ? null : v; };
+  XP.getAllResponseHeaders = function () { var s = ''; for (var k in this._rh) s += k + ': ' + this._rh[k] + '\r\n'; return s; };
   XP.addEventListener = function (t, f) { (this._ev || (this._ev = {}))[t] = f; };
   XP.removeEventListener = function () {};
-  XP.send = function () {
+  XP.send = function (body) {
     var self = this;
     setTimeout(function () {
-      var t = self._m === 'GET' ? __fetchText(self._u) : null;
+      var r = http(self._m, self._u, self._h, body);
       self.readyState = 4;
-      if (t === null) { self.status = 0; if (self.onerror) self.onerror({}); if (self._ev && self._ev.error) self._ev.error({}); }
-      else { self.status = 200; self.responseText = self.response = t; self.responseURL = self._u; if (self.onload) self.onload({}); if (self._ev && self._ev.load) self._ev.load({}); }
+      if (!r) { self.status = 0; if (self.onerror) self.onerror({}); if (self._ev && self._ev.error) self._ev.error({}); }
+      else {
+        self.status = r.status; self._rh = r.headers; self.responseText = r.text; self.responseURL = self._u;
+        self.response = self.responseType === 'json' ? (function () { try { return JSON.parse(r.text); } catch (e) { return null; } })() : r.text;
+        if (self.onload) self.onload({}); if (self._ev && self._ev.load) self._ev.load({});
+      }
       if (self.onreadystatechange) self.onreadystatechange({}); if (self.onloadend) self.onloadend({});
     }, 0);
   };

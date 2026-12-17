@@ -449,6 +449,15 @@ fn run(start: Instant) -> Result<(), String> {
         }
         Some(String::from_utf8_lossy(&reply?.body).into_owned())
     }));
+    let http = client.clone();
+    nexus_js::set_http_fetch(Box::new(move |method, url, headers, body| {
+        let req = ScriptRequest { method: method.into(), url: Url::parse(url).ok()?, headers: headers.to_vec(), body: body.to_vec() };
+        let r = http.send(&req).ok()?;
+        if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+            eprintln!("load: {method} {url} -> {}", r.status);
+        }
+        Some((r.status, r.headers, r.body))
+    }));
     let (mut page, encoding, source) = open(&args.path, &Device { scale: args.scale, ..desktop() }, &client)?;
 
     let t = Instant::now();
