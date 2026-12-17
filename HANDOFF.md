@@ -286,3 +286,9 @@ Offen / nächste Schritte:
 
 ## Nachtrag 30: Fenster-App mit VM interaktiv
 Vorher wurde das VM-Realm nach dem Laden verworfen ("Skript nein"): keine Klicks, Timer, Events. Jetzt `nexus_js::Js` (enum Boa/Vm, `crates/nexus-js/src/js.rs`), `Page::run_scripts_live` liefert das Realm beider Engines, `apps/nexus` nutzt `Js`. VM neu: `dispatch_ex` (MouseEvent/KeyboardEvent mit clientX usw. über `__dispatchEx`), `has_listener`, `set_scroll`, `next_timer_due`. VM macht Netz selbst (kein take_requests/net_done), kein Styles-Snapshot, keine Textauswahl. Grenze: `ST` ist threadlokal, ein zweites VM-Realm auf demselben Thread (zweiter Tab) ersetzt den Zustand des ersten. Ungeprueft auf dem Nutzer-PC: Klicks im Fenster (Logo, Suche, Cookie-Dialog nicht anklicken), Dialog sitzt noch links statt mittig (kein style/opened-Attribut am tp-yt-paper-dialog im Dump).
+
+## Nachtrag 31: Scope-Klassen, Flex-Überlauf, NEXUS_EVAL fuer die VM
+- Polymer/ShadyCSS: Komponenten-CSS selektiert `tag.style-scope.scope` (z. B. `ytd-video-renderer.ytd-item-section-renderer{margin-top:16px}`, `yt-chip-cloud-chip-renderer.yt-chip-cloud-renderer{margin}`). Dynamisch eingefuegte Knoten (Videos, Chips) bekamen die Klasse nie → keine Abstaende. `vmdom.js` `scopeAdded()` vergibt beim appendChild/insertBefore/replaceChild die Klasse `style-scope <scope des Elternknotens>`.
+- Flex: `align-items:center`/`flex-end` mit Kind groesser als Container ueberragt jetzt wie im Standard an beiden Seiten (vorher auf 0 begrenzt) → Loesch-X im Suchfeld sass zu tief. Test `centered_item_larger_than_the_container_overflows_on_both_sides`.
+- `NEXUS_EVAL=<datei>` laeuft jetzt auch mit `NEXUS_ENGINE=vm` (nexus-shot), Ausgabe `eval: ...`.
+- Offen: Masthead-Skeleton (graue Kreise) bleibt, bis die Topbar-Buttons gestampt sind; das ist ein niedrig priorisierter Job des Kevlar-Schedulers und kommt in der VM erst nach ~10-14 s (mit 8 s Budget fehlt "Anmelden"). Gehoert zum Thema Ladezeit.

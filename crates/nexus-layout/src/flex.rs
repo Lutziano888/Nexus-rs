@@ -359,7 +359,9 @@ impl Layouter<'_> {
                 };
                 let cm = if row { [m[0], m[2]] } else { [m[3], m[1]] };
                 let cross_outer = it.cross;
-                let room = (lc - cross_outer).max(0.0);
+                // Auto margins never take a negative share; `center` and `flex-end` do overflow on the start side.
+                let raw_room = lc - cross_outer;
+                let room = raw_room.max(0.0);
                 let fixed = (cm[0].unwrap_or(0.0), cm[1].unwrap_or(0.0));
                 let offset = match (cm[0], cm[1]) {
                     (None, None) => room / 2.0,
@@ -367,8 +369,8 @@ impl Layouter<'_> {
                     (Some(_), None) => 0.0,
                     _ => match align {
                         AlignItems::Stretch | AlignItems::FlexStart => 0.0,
-                        AlignItems::FlexEnd => room,
-                        AlignItems::Center => room / 2.0,
+                        AlignItems::FlexEnd => raw_room,
+                        AlignItems::Center => raw_room / 2.0,
                     },
                 };
                 it.cross_pos = y_cross + offset + fixed.0;

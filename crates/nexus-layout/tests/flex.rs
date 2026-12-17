@@ -87,6 +87,12 @@ fn align_items_and_self() {
 }
 
 #[test]
+fn centered_item_larger_than_the_container_overflows_on_both_sides() {
+    let l = lay(&flex("align-items:center;justify-content:center;height:24px;width:24px", &item("a", "width:40px;height:40px;flex-shrink:0")));
+    assert_eq!(rect(&l, "a"), (-8.0, -8.0, 40.0, 40.0));
+}
+
+#[test]
 fn gaps() {
     let l = lay(&flex("gap:10px 20px;flex-wrap:wrap", &(item("a", "width:90px;height:10px") + &item("b", "width:90px;height:10px") + &item("w3", "width:90px;height:10px"))));
     // Two fit in a line with the 20 px column gap (90 + 20 + 90); the third is on the next line 10 px lower.

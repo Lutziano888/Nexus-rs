@@ -524,13 +524,30 @@
     upgrade: function (root) { ceTree(root, ceUp); }
   };
   (function () { var impl = g.customElements, R = g.CustomElementRegistry.prototype; g.customElements = Object.create(R); ['define', 'get', 'whenDefined', 'upgrade'].forEach(function (k) { R[k] = impl[k]; }); })();
+  // ShadyCSS scoping: the page's component styles (`css-build:shady`) select `tag.style-scope.scope`; a node put into
+  // the local DOM of a component gets the scope class of the place it joins, as the polyfill does for added nodes.
+  function scopeAdded(parent, nodes) {
+    if (!parent || parent.nodeType !== 1) return;
+    var pc = parent.getAttribute && parent.getAttribute('class');
+    if (!pc || pc.indexOf('style-scope') < 0) return;
+    var m = /(?:^|\s)style-scope\s+([^\s]+)/.exec(pc);
+    if (!m) return;
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (!n || n.nodeType !== 1) continue;
+      var nc = n.getAttribute('class') || '';
+      if (nc.indexOf('style-scope') >= 0) continue;
+      n.setAttribute('class', nc ? nc + ' style-scope ' + m[1] : 'style-scope ' + m[1]);
+    }
+  }
   ['appendChild', 'insertBefore', 'replaceChild'].forEach(function (name) {
     var orig = NP[name];
     NP[name] = function (c) {
-      if (!CEN) return orig.apply(this, arguments);
       var added = c && c.nodeType === 11 ? c.childNodes.slice() : [c];
+      if (!CEN) { var r0 = orig.apply(this, arguments); scopeAdded(this, added); return r0; }
       var old = name === 'replaceChild' ? arguments[1] : null;
       var r = orig.apply(this, arguments);
+      scopeAdded(this, added);
       if (old) ceTree(old, disconnect);
       for (var i = 0; i < added.length; i++) ceTree(added[i], ceUp);
       return r;

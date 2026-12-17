@@ -456,6 +456,15 @@ impl Page {
                 }
             }
         }
+        // Diagnostics: `NEXUS_EVAL=<file>` runs a script after the page settled; its console output is printed.
+        if let Some(src) = std::env::var_os("NEXUS_EVAL").and_then(|f| std::fs::read_to_string(f).ok()) {
+            if let Err(e) = js.run(&mut self.doc, &src) {
+                eprintln!("eval: {e}");
+            }
+            for line in js.take_console() {
+                eprintln!("eval: {line}");
+            }
+        }
         if report {
             for line in js.take_console() {
                 eprintln!("js: {line}");
