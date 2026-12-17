@@ -68,10 +68,22 @@ pub(crate) enum Kind {
     Host(u32),
 }
 
+pub(crate) fn acc_val(x: u32) -> Value {
+    if x == u32::MAX { Value::Undefined } else { Value::Obj(ObjId(x)) }
+}
+
+pub(crate) fn acc_id(v: Value) -> u32 {
+    match v {
+        Value::Obj(o) => o.0,
+        _ => u32::MAX,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum PropVal {
     Data(Value),
-    Accessor { get: Value, set: Value },
+    /// Getter and setter as object ids (`u32::MAX`: none), so a property stays small.
+    Accessor { get: u32, set: u32 },
 }
 
 #[derive(Clone, Copy)]
@@ -239,6 +251,151 @@ impl std::ops::Deref for VStr {
     }
 }
 
+/// Marking state of one collection.
+struct Marker {
+    objs: Vec<bool>,
+    strs: Vec<bool>,
+    work: Vec<u32>,
+    envs: std::collections::HashSet<*const Env>,
+}
+
+impl Marker {
+    fn value(&mut self, v: Value) {
+        match v {
+            Value::Obj(o) => {
+                let i = o.0 as usize;
+                if !self.objs[i] {
+                    self.objs[i] = true;
+                    self.work.push(o.0);
+                }
+            }
+            Value::Str(s) => self.strs[s.0 as usize] = true,
+            _ => {}
+        }
+    }
+
+    fn env(&mut self, env: &Rc<Env>) {
+        let mut cur = Some(env.clone());
+        while let Some(e) = cur {
+            if !self.envs.insert(Rc::as_ptr(&e)) {
+                break;
+            }
+            for v in e.slots.borrow().iter() {
+                self.value(*v);
+            }
+            cur = e.parent.clone();
+        }
+    }
+}
+
+impl Vm {
+    /// Live objects by kind, for `NEXUS_VM_GCLOG`: `(plain, arrays, functions, props, array slots)`.
+    pub fn census(&self) -> (usize, usize, usize, usize, usize) {
+        let free: std::collections::HashSet<u32> = self.free_objs.iter().copied().collect();
+        let (mut pl, mut ar, mut fu, mut pr, mut sl) = (0, 0, 0, 0, 0);
+        for (i, o) in self.objs.iter().enumerate() {
+            if free.contains(&(i as u32)) {
+                continue;
+            }
+            pr += o.props.len();
+            match &o.kind {
+                Kind::Plain => pl += 1,
+                Kind::Array(a) => {
+                    ar += 1;
+                    sl += a.len();
+                }
+                Kind::Func(_) => fu += 1,
+                _ => {}
+            }
+        }
+        (pl, ar, fu, pr, sl)
+    }
+
+    pub fn live_objects(&self) -> usize {
+        self.objs.len() - self.free_objs.len()
+    }
+
+    /// Whether enough objects piled up since the last collection that the host should call [`Vm::collect`].
+    pub fn gc_wanted(&self) -> bool {
+        self.objs.len() - self.free_objs.len() > self.gc_threshold
+    }
+
+    /// Frees the objects and strings no longer reachable from the global object, the built-in prototypes and `roots`
+    /// (values the embedder keeps). Only call it while no script runs: no native function may hold values then.
+    /// Returns `(objects freed, strings freed)`.
+    pub fn collect(&mut self, roots: &[Value]) -> (usize, usize) {
+        let mut m = Marker { objs: vec![false; self.objs.len()], strs: vec![false; self.strs.len()], work: Vec::new(), envs: Default::default() };
+        let mut start: Vec<ObjId> = vec![self.global, self.object_proto, self.array_proto, self.function_proto, self.string_proto, self.number_proto, self.boolean_proto, self.regexp_proto];
+        start.extend(self.error_protos.iter().map(|(_, o)| *o));
+        for o in start {
+            m.value(Value::Obj(o));
+        }
+        for r in roots {
+            m.value(*r);
+        }
+        while let Some(i) = m.work.pop() {
+            let o = &self.objs[i as usize];
+            if let Some(p) = o.proto {
+                m.value(Value::Obj(p));
+            }
+            for p in &o.props {
+                m.strs[p.key.0 as usize] = true;
+                match p.val {
+                    PropVal::Data(v) => m.value(v),
+                    PropVal::Accessor { get, set } => {
+                        m.value(acc_val(get));
+                        m.value(acc_val(set));
+                    }
+                }
+            }
+            match &o.kind {
+                Kind::Array(items) => {
+                    for v in items {
+                        m.value(*v);
+                    }
+                }
+                Kind::Func(c) => m.env(&c.env),
+                Kind::Bound { target, this, args } => {
+                    m.value(*target);
+                    m.value(*this);
+                    for v in args {
+                        m.value(*v);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.free_objs.clear();
+        let (mut fo, mut fs) = (0, 0);
+        for i in 0..self.objs.len() {
+            if !m.objs[i] {
+                if !matches!(self.objs[i].kind, Kind::Plain) || !self.objs[i].props.is_empty() || self.objs[i].proto.is_some() {
+                    fo += 1;
+                }
+                self.objs[i] = Object::new(None, Kind::Plain);
+                self.free_objs.push(i as u32);
+            }
+        }
+        self.free_strs.clear();
+        for i in 0..self.strs.len() {
+            // Interned strings (their own canonical form) are referenced by compiled code and stay.
+            if !m.strs[i] && self.canon[i] != i as u32 {
+                if !self.strs[i].is_empty() {
+                    fs += 1;
+                    self.strs[i] = VStr::Own(self.empty_str.clone());
+                }
+                self.canon[i] = u32::MAX;
+                self.free_strs.push(i as u32);
+            }
+        }
+        // Free the objects the freed environments held, then compact the pool of spare environments.
+        self.env_pool.clear();
+        let live = self.objs.len() - self.free_objs.len();
+        self.gc_threshold = (live * 2).max(150_000);
+        (fo, fs)
+    }
+}
+
 pub struct Vm {
     strs: Vec<VStr>,
     /// Per string: is it pure ASCII (then UTF-16 index = byte index, no conversion needed).
@@ -249,6 +406,12 @@ pub struct Vm {
     accessor_keys: Vec<bool>,
     /// Environments of finished calls that nobody captured, ready for the next call (their slot vectors keep their capacity).
     env_pool: Vec<Rc<Env>>,
+    /// Arena slots freed by the collector, reused by the next allocations.
+    free_objs: Vec<u32>,
+    free_strs: Vec<u32>,
+    /// Live objects above which the host should collect at its next safe point.
+    gc_threshold: usize,
+    empty_str: Rc<str>,
     /// Interned one-character ASCII strings, filled on demand.
     char_strs: Vec<Option<StrId>>,
     interned: HashMap<Rc<str>, StrId>,
@@ -294,6 +457,20 @@ impl Drop for Vm {
             for st in big.iter().step_by((big.len() / 8).max(1)).take(8) {
                 eprintln!("prof: big string {} B: {:?}", st.len(), st.chars().take(70).collect::<String>());
             }
+            let mut seen = std::collections::HashSet::new();
+            let (mut own, mut bufs, mut nbufs) = (0usize, 0usize, 0usize);
+            for st in &self.strs {
+                match st {
+                    VStr::Own(r) => own += r.len(),
+                    VStr::View { buf, .. } => {
+                        if seen.insert(buf.ptr as usize) {
+                            bufs += buf.cap;
+                            nbufs += 1;
+                        }
+                    }
+                }
+            }
+            eprintln!("prof: strings own {} KB, {} shared buffers {} KB", own / 1024, nbufs, bufs / 1024);
             eprintln!("prof: heap at exit: {} objects ({} B each, {} props, {} array slots), {} strings ({} KB text)", self.objs.len(), std::mem::size_of::<Object>(), props, arrays, self.strs.len(), bytes / 1024);
         }
         // The profiler thread reads function records that die with the engine.
@@ -363,6 +540,10 @@ impl Vm {
             canon: Vec::new(),
             accessor_keys: Vec::new(),
             env_pool: Vec::new(),
+            free_objs: Vec::new(),
+            free_strs: Vec::new(),
+            gc_threshold: 150_000,
+            empty_str: Rc::from(""),
             char_strs: vec![None; 128],
             interned: HashMap::default(),
             objs: Vec::new(),
@@ -419,6 +600,22 @@ impl Vm {
         id
     }
 
+    /// A new non-interned string, in a slot the collector freed when there is one.
+    fn push_str(&mut self, v: VStr, ascii: bool) -> StrId {
+        if let Some(i) = self.free_strs.pop() {
+            let u = i as usize;
+            self.strs[u] = v;
+            self.ascii[u] = ascii;
+            self.canon[u] = u32::MAX;
+            return StrId(i);
+        }
+        let id = StrId(self.strs.len() as u32);
+        self.ascii.push(ascii);
+        self.canon.push(u32::MAX);
+        self.strs.push(v);
+        id
+    }
+
     pub(crate) fn new_string(&mut self, s: String) -> Value {
         let ascii = s.is_ascii();
         self.new_string_flagged(s, ascii)
@@ -462,19 +659,11 @@ impl Vm {
                 VStr::View { buf, len: total }
             }
         };
-        let id = StrId(self.strs.len() as u32);
-        self.ascii.push(ascii);
-        self.canon.push(u32::MAX);
-        self.strs.push(view);
-        Value::Str(id)
+        Value::Str(self.push_str(view, ascii))
     }
 
     pub(crate) fn new_string_flagged(&mut self, s: String, ascii: bool) -> Value {
-        let id = StrId(self.strs.len() as u32);
-        self.ascii.push(ascii);
-        self.canon.push(u32::MAX);
-        self.strs.push(VStr::Own(Rc::from(s)));
-        Value::Str(id)
+        Value::Str(self.push_str(VStr::Own(Rc::from(s)), ascii))
     }
 
     pub(crate) fn mark_accessor(&mut self, k: StrId) {
@@ -512,6 +701,10 @@ impl Vm {
     }
 
     pub(crate) fn alloc(&mut self, o: Object) -> ObjId {
+        if let Some(i) = self.free_objs.pop() {
+            self.objs[i as usize] = o;
+            return ObjId(i);
+        }
         self.objs.push(o);
         ObjId(self.objs.len() as u32 - 1)
     }
@@ -770,6 +963,7 @@ impl Vm {
                 match self.lookup(Some(id), k) {
                     Some(PropVal::Data(v)) => Ok(v),
                     Some(PropVal::Accessor { get, .. }) => {
+                        let get = acc_val(get);
                         if matches!(get, Value::Undefined) { Ok(Value::Undefined) } else { self.call_value(get, o, &[]) }
                     }
                     None => Ok(Value::Undefined),
@@ -807,6 +1001,7 @@ impl Vm {
         match self.lookup(self.proto_of_primitive(o), k) {
             Some(PropVal::Data(v)) => Ok(v),
             Some(PropVal::Accessor { get, .. }) => {
+                        let get = acc_val(get);
                 if matches!(get, Value::Undefined) { Ok(Value::Undefined) } else { self.call_value(get, o, &[]) }
             }
             None => Ok(Value::Undefined),
@@ -836,6 +1031,7 @@ impl Vm {
                     match obj.props[i].val {
                         PropVal::Data(_) => obj.props[i].val = PropVal::Data(v),
                         PropVal::Accessor { set, .. } => {
+                            let set = acc_val(set);
                             if !matches!(set, Value::Undefined) {
                                 self.call_value(set, o, &[v])?;
                             }
@@ -846,6 +1042,7 @@ impl Vm {
                 // An inherited setter takes the assignment.
                 if self.is_accessor_key(k) {
                     if let Some(PropVal::Accessor { set, .. }) = self.lookup(self.objs[id.0 as usize].proto, k) {
+                        let set = acc_val(set);
                         if !matches!(set, Value::Undefined) {
                             self.call_value(set, o, &[v])?;
                         }
@@ -1257,6 +1454,7 @@ impl Vm {
                     match self.lookup(Some(g), k) {
                         Some(PropVal::Data(v)) => stack.push(v),
                         Some(PropVal::Accessor { get, .. }) => {
+                        let get = acc_val(get);
                             let v = tri!(self.call_value(get, Value::Obj(g), &[]));
                             stack.push(v);
                         }
@@ -1480,15 +1678,15 @@ impl Vm {
                     match obj.find(k) {
                         Some(i) => {
                             let (mut g, mut s) = match obj.props[i].val {
-                                PropVal::Accessor { get, set } => (get, set),
+                                PropVal::Accessor { get, set } => (acc_val(get), acc_val(set)),
                                 PropVal::Data(_) => (Value::Undefined, Value::Undefined),
                             };
                             if is_setter { s = f } else { g = f }
-                            obj.props[i].val = PropVal::Accessor { get: g, set: s };
+                            obj.props[i].val = PropVal::Accessor { get: acc_id(g), set: acc_id(s) };
                         }
                         None => {
                             let (g, s) = if is_setter { (Value::Undefined, f) } else { (f, Value::Undefined) };
-                            obj.push(Prop { key: k, val: PropVal::Accessor { get: g, set: s }, enumerable: true });
+                            obj.push(Prop { key: k, val: PropVal::Accessor { get: acc_id(g), set: acc_id(s) }, enumerable: true });
                         }
                     }
                 }

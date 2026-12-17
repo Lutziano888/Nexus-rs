@@ -881,6 +881,7 @@ impl VmScripting {
             self.install_document(doc);
         }
         let _lend = Self::enter(doc);
+        self.collect_garbage();
         let r = self.vm.eval(source);
         self.vm.run_jobs();
         r.map(|_| ())
@@ -889,6 +890,7 @@ impl VmScripting {
     /// Timers whose time has come; how many ran.
     pub fn run_due_timers(&mut self, doc: &mut Document) -> usize {
         let _lend = Self::enter(doc);
+        self.collect_garbage();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
         let mut n = 0;
         if http_open() > 0 {
@@ -902,6 +904,27 @@ impl VmScripting {
         n += self.vm.run_timers(now);
         self.vm.run_jobs();
         n
+    }
+
+    /// Frees the objects nothing reaches any more. Runs between tasks, when no script holds values; the host's own
+    /// references (node wrappers, prototypes) are roots. `NEXUS_VM_GC=0` turns it off.
+    fn collect_garbage(&mut self) {
+        if !self.vm.gc_wanted() || std::env::var_os("NEXUS_VM_GC").is_some_and(|v| v == "0") {
+            return;
+        }
+        let roots: Vec<Value> = ST.with(|s| {
+            let s = s.borrow();
+            let mut v: Vec<Value> = s.wrappers.values().copied().collect();
+            v.extend(s.proto.map(Value::Obj));
+            v.extend(s.cdata_proto.map(Value::Obj));
+            v
+        });
+        let t = std::time::Instant::now();
+        let (o, st) = self.vm.collect(&roots);
+        if std::env::var_os("NEXUS_VM_GCLOG").is_some() {
+            let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|t| t.split_whitespace().nth(1).and_then(|x| x.parse::<usize>().ok())).unwrap_or(0) * 4 / 1024;
+            eprintln!("gc: rss {rss} MB; freed {o} objects, {st} strings in {:.1} ms; {} objects live {:?} (plain, arrays, fns, props, slots)", t.elapsed().as_secs_f64() * 1000.0, self.vm.live_objects(), self.vm.census());
+        }
     }
 
     /// Milliseconds until the next one-shot timer is due (0 when overdue); `None` without pending timers.

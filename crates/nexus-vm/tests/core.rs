@@ -281,3 +281,28 @@ fn di_container_shape() {
 fn proto_assignment() {
     assert_eq!(run("var P={f:function(){return 7}}; var o={}; o.__proto__=P; o.f()+':'+(Object.getPrototypeOf(o)===P)+':'+(o.__proto__===P)"), "7:true:true");
 }
+
+#[test]
+fn collector_frees_garbage_and_keeps_what_is_reachable() {
+    let mut vm = Vm::new();
+    vm.eval(
+        "var keep = { list: [1, 2, { name: 'x' + 'y' }] };
+         function make() { var n = 0; return function () { n++; return keep.list[2].name + n; }; }
+         var counter = make();
+         var acc = { get v() { return 7; } };
+         for (var i = 0; i < 2000; i++) { var junk = { i: i, s: 'junk' + i, a: [i, i + 1], f: function () { return i; } }; }",
+    )
+    .unwrap();
+    let before = vm.live_objects();
+    let (objects, strings) = vm.collect(&[]);
+    assert!(objects > 1500, "freed only {objects} of {before}");
+    assert!(strings > 1500, "freed only {strings} strings");
+    let v = vm.eval("counter() + counter() + acc.v").unwrap();
+    assert_eq!(vm.display(v), "xy1xy27");
+    // The freed slots serve new objects without disturbing the live ones.
+    let v = vm.eval("var s = 0, all = []; for (var j = 0; j < 3000; j++) { all.push({ k: j, t: 'n' + j }); } for (var j = 0; j < all.length; j++) { s += all[j].k + all[j].t.length; } s + keep.list[1]").unwrap();
+    assert_eq!(vm.display(v), "4512392");
+    vm.collect(&[]);
+    let v = vm.eval("all[2999].t + counter()").unwrap();
+    assert_eq!(vm.display(v), "n2999xy3");
+}

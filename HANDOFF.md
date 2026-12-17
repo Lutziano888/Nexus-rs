@@ -268,3 +268,10 @@ Offen / nächste Schritte:
 ## Nachtrag 26 – IntersectionObserver meldet echte Position
 - Vorher meldete der Stub immer `isIntersecting: true` → YouTube lud per Endlos-Scroll dauernd Folgeseiten (50 983 Knoten, 2,2 GB RAM, 13+ search-POSTs). Jetzt: Prüfung gegen Viewport + `rootMargin`, Meldung nur bei Änderung, drei Nachprüfungen (0/0,7/1,4 s).
 - `apps/nexus` ruft `run_scripts_with_layout` (Engine-Wahl per `NEXUS_ENGINE=vm`), nur auf Linux per `cargo check` geprüft.
+
+## Nachtrag 27 – Garbage Collection (Mark & Sweep)
+- `Vm::collect(&roots)` (vm.rs): markiert ab Global, Built-in-Prototypen und den Host-Wurzeln (`St.wrappers`, `proto`, `cdata_proto`), folgt Props, Prototypen, Array-Slots, Closure-Umgebungsketten (Rc<Env>, Besuchsmenge nach Zeiger) und Bound-Funktionen. Freie Slots in `objs`/`strs` kommen auf Free-Listen (`alloc`/`push_str` nutzen sie). Interned Strings (canon[i]==i) bleiben (der Compiler referenziert sie).
+- Sicherer Zeitpunkt: nur wenn kein Skript läuft – `VmScripting::run` und `run_due_timers` rufen `collect_garbage()` bei `gc_wanted()` (live > max(150 000, 2×live nach letzter GC)). `NEXUS_VM_GC=0` schaltet ab, `NEXUS_VM_GCLOG=1` protokolliert (RSS, freigegeben, lebend, Zählung nach Art).
+- Wer Werte in Rust über Aufrufe hinweg hält, muss sie als Wurzel melden (bisher nur `St` im vmhost).
+- `PropVal::Accessor` hält Getter/Setter als `u32`-ObjIds (`acc_val`/`acc_id`) → `Prop` 48 → 24 Byte (`Object` bleibt 96 B).
+- Messung Linux (Suchseite, 12 s): max. RSS 1507 → ~700 MB. Rest: Grundlast ~300 MB schon vor dem ersten GC (Skript-Kompilierung/Bytecode, DOM, CSS) und wachsende lebende Menge (780 k Objekte nach 12 s).

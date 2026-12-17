@@ -80,7 +80,7 @@ impl Vm {
         let s = set.map_or(Value::Undefined, |f| self.native(f));
         self.mark_accessor(k);
         let o = &mut self.objs[obj.0 as usize];
-        let p = Prop { key: k, val: PropVal::Accessor { get: g, set: s }, enumerable: false };
+        let p = Prop { key: k, val: PropVal::Accessor { get: crate::vm::acc_id(g), set: crate::vm::acc_id(s) }, enumerable: false };
         match o.find(k) {
             Some(i) => o.props[i] = p,
             None => o.push(p),

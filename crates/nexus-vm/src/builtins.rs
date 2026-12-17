@@ -329,7 +329,7 @@ pub(crate) fn install(vm: &mut Vm) {
         if !matches!(get, Value::Undefined) || !matches!(set, Value::Undefined) {
             vm.mark_accessor(k);
             let obj = &mut vm.objs[id.0 as usize];
-            let p = crate::vm::Prop { key: k, val: PropVal::Accessor { get, set }, enumerable };
+            let p = crate::vm::Prop { key: k, val: PropVal::Accessor { get: crate::vm::acc_id(get), set: crate::vm::acc_id(set) }, enumerable };
             match obj.find(k) {
                 Some(i) => obj.props[i] = p,
                 None => obj.push(p),
@@ -1093,7 +1093,7 @@ pub(crate) fn install(vm: &mut Vm) {
             if let Some(i) = vm.objs[id.0 as usize].find(k) {
                 enumerable = vm.objs[id.0 as usize].props[i].enumerable;
                 if let PropVal::Accessor { get, set } = vm.objs[id.0 as usize].props[i].val {
-                    accessor = Some((get, set));
+                    accessor = Some((crate::vm::acc_val(get), crate::vm::acc_val(set)));
                 }
             }
         }
