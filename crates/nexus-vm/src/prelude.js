@@ -54,7 +54,12 @@
   Map.prototype.keys = function () { var r = []; for (var i = 0; i < this._k.length; i++) if (this._k[i] !== DEL) r.push(this._k[i]); return arrayIter(r); };
   Map.prototype.values = function () { var r = []; for (var i = 0; i < this._k.length; i++) if (this._k[i] !== DEL) r.push(this._v[i]); return arrayIter(r); };
   Map.prototype.entries = function () { var r = []; for (var i = 0; i < this._k.length; i++) if (this._k[i] !== DEL) r.push([this._k[i], this._v[i]]); return arrayIter(r); };
-  function arrayIter(a) { var i = 0; var it = { next: function () { return i < a.length ? { value: a[i++], done: false } : { value: undefined, done: true }; }, length: a.length }; for (var j = 0; j < a.length; j++) it[j] = a[j]; return it; }
+  function arrayIter(a) { var i = 0; var it = { next: function () { return i < a.length ? { value: a[i++], done: false } : { value: undefined, done: true }; }, length: a.length }; it['@@sym.iterator'] = function () { return this; }; for (var j = 0; j < a.length; j++) it[j] = a[j]; return it; }
+  var SI = '@@sym.iterator';
+  function defIter(proto, f) { Object.defineProperty(proto, SI, { value: f, writable: true, configurable: true, enumerable: false }); }
+  defIter(Array.prototype, function () { return arrayIter(this.slice()); });
+  defIter(String.prototype, function () { return arrayIter(String(this).split('')); });
+  defIter(Map.prototype, function () { return this.entries(); });
   function Set(it) { this._m = new Map(); this.size = 0; if (it) for (var i = 0; i < it.length; i++) this.add(it[i]); }
   Set.prototype.add = function (v) { this._m.set(v, v); this.size = this._m.size; return this; };
   Set.prototype.has = function (v) { return this._m.has(v); };
@@ -63,6 +68,7 @@
   Set.prototype.forEach = function (f, t) { var s = this; this._m.forEach(function (v) { f.call(t, v, v, s); }); };
   Set.prototype.values = Set.prototype.keys = function () { return this._m.keys(); };
   Set.prototype.entries = function () { var r = []; this._m.forEach(function (v) { r.push([v, v]); }); return arrayIter(r); };
+  defIter(Set.prototype, function () { return this.values(); });
   function WeakMap(it) { Map.call(this, it); }
   WeakMap.prototype = Object.create(Map.prototype);
   function WeakSet(it) { Set.call(this, it); }

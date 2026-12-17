@@ -219,6 +219,8 @@ struct Compiler<'v> {
     fns: Vec<FnCtx>,
     /// Coverage mode: a function that cannot be compiled is counted and replaced by `undefined`.
     cov: Option<Coverage>,
+    /// Name an anonymous function expression takes from the binding it is assigned to.
+    hint: Option<String>,
 }
 
 fn unsupported<T>(what: &str) -> R<T> {
@@ -242,7 +244,7 @@ fn compile_with(vm: &mut Vm, source: &str, cov: bool) -> Result<(usize, Option<C
         let msg = ret.errors.first().map_or("parse failure".to_string(), |e| e.to_string());
         return Err(format!("SyntaxError: {msg}"));
     }
-    let mut c = Compiler { vm, fns: vec![FnCtx::new("main".into(), false)], cov: cov.then(Coverage::default) };
+    let mut c = Compiler { vm, fns: vec![FnCtx::new("main".into(), false)], cov: cov.then(Coverage::default), hint: None };
     let result = c.fns[0].temp();
     let mut body = || -> R {
         c.hoist_vars(&ret.program.body)?;
@@ -567,9 +569,10 @@ impl Compiler<'_> {
         if f.generator || f.r#async {
             return self.recover("unsupported: generator or async function".into());
         }
-        let name = f.id.as_ref().map_or(String::new(), |i| i.name.to_string());
+        let hinted = self.hint.take();
+        let name = f.id.as_ref().map_or_else(|| hinted.unwrap_or_default(), |i| i.name.to_string());
         // A named function expression can call itself by name: bind the name to a hidden slot that receives the closure.
-        let self_bind = if f.r#type == FunctionType::FunctionExpression && !name.is_empty() {
+        let self_bind = if f.r#type == FunctionType::FunctionExpression && f.id.is_some() {
             let slot = self.cur().temp();
             let prev = self.cur().scopes.last_mut().expect("scope").insert(name.clone(), slot);
             Some((slot, prev))
@@ -608,7 +611,8 @@ impl Compiler<'_> {
         if a.r#async {
             return self.recover("unsupported: async arrow function".into());
         }
-        self.fns.push(FnCtx::new(String::new(), true));
+        let hinted = self.hint.take().unwrap_or_default();
+        self.fns.push(FnCtx::new(hinted, true));
         let expr = if a.expression {
             match a.body.statements.first() {
                 Some(Statement::ExpressionStatement(e)) => Some(&e.expression),
@@ -1070,6 +1074,12 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    fn hint_for(&mut self, e: &Expression, name: &str) {
+        if matches!(e, Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_)) {
+            self.hint = Some(name.to_string());
+        }
+    }
+
     fn var_decl(&mut self, d: &VariableDeclaration) -> R {
         for decl in &d.declarations {
             let name = binding_name(&decl.id)?;
@@ -1084,6 +1094,7 @@ impl Compiler<'_> {
             }
             match &decl.init {
                 Some(init) => {
+                    self.hint_for(init, name);
                     self.expr(init)?;
                     self.set_var(name);
                 }
@@ -1388,6 +1399,7 @@ impl Compiler<'_> {
                     self.expr(&a.right)?;
                     self.emit(op);
                 } else {
+                    self.hint_for(&a.right, name);
                     self.expr(&a.right)?;
                 }
                 self.emit(Op::Dup);
@@ -1402,6 +1414,8 @@ impl Compiler<'_> {
                     self.expr(&a.right)?;
                     self.emit(op);
                 } else {
+                    let pn = m.property.name.to_string();
+                    self.hint_for(&a.right, &pn);
                     self.expr(&a.right)?;
                 }
                 self.emit(Op::SetProp(k));

@@ -214,3 +214,65 @@ fn regular_expressions() {
     assert_eq!(run("'a.b'.replace('.', '-') + 'aaa'.replaceAll('a', 'b')"), "a-bbbb");
     assert_eq!(run("'héllo wörld'.replace(/ö/, 'o').search(/w/)"), "6");
 }
+
+#[test]
+fn finally_runs_on_return() {
+    assert_eq!(
+        run("var log=[]; function f(){ try { return 1; } finally { log.push('f'); } } f(); f(); log.length"),
+        "2"
+    );
+    assert_eq!(
+        run("var n=0; function g(){ for(var i=0;i<3;i++){ try { if(i==1) continue; if(i==2) break; } finally { n++; } } return n; } g()"),
+        "3"
+    );
+}
+
+#[test]
+fn includes_and_pop_semantics() {
+    assert_eq!(run("var a={},b={}; var r=[a]; [r.includes(b), r.includes(a)].join()"), "false,true");
+    assert_eq!(run("var a={},r=[]; r.push(a); r.pop(); r.includes(a)"), "false");
+    assert_eq!(run("var r=[]; function f(y){ if(r.includes(y)) throw Error('c'); r.push(y); try { return g(y) } finally { r.pop() } } function g(y){ return y.n>0 ? f({n:y.n-1}) : 1 } f({n:3})"), "1");
+    assert_eq!(run("var r=[]; var k={}; function f(y,d){ if(r.includes(y)) return 'circ'; r.push(y); try { var m=1; if(d==0) return 'ok'; return f({},d-1)+f(y,0)==='x'?1:'v' } finally { r.pop() } } f(k,2)"), "v");
+}
+
+#[test]
+fn finally_on_throw_across_frames() {
+    assert_eq!(run("var r=[1]; function f(){ try { throw 1 } finally { r.pop() } } try { f() } catch(e){} r.length"), "0");
+    assert_eq!(run("var r=[1,2]; function f(){ try { g() } finally { r.pop() } } function g(){ try { throw 1 } finally { r.pop() } } try { f() } catch(e){} r.length"), "0");
+    assert_eq!(run("var r=[1]; function f(){ try { return 5 } finally { r.pop() } } var x=0; try { x=f() } catch(e){} x+':'+r.length"), "5:0");
+    assert_eq!(run("var r=[1]; function f(){ try { try { return 5 } finally { r.pop() } } catch(e){ return 9 } } f()+':'+r.length"), "5:0");
+    assert_eq!(run("var r=[1]; function f(){ try { return (function(){ throw 1 })() } catch(e){ return 7 } finally { r.pop() } } f()+':'+r.length"), "7:0");
+}
+
+#[test]
+fn symbol_iterator_protocol() {
+    assert_eq!(
+        run("function c(G){var y=typeof Symbol!='undefined'&&Symbol.iterator&&G[Symbol.iterator]; if(y) return y.call(G); throw Error('no')} var m=new Map(); m.set('a',1); var it=c(m); var r=it.next(); var s=c(new Set([5,6])); var t=c('hi'); r.value[0]+r.value[1]+':'+s.next().value+':'+t.next().value+':'+c([7]).next().value"),
+        "a1:5:h:7"
+    );
+}
+
+#[test]
+fn di_container_shape() {
+    let src = r#"
+    var Iie = function(k){this.key=k};
+    var ahr, Uht;
+    ahr=function(G,y,k){k=k===void 0?!1:k;
+      if(G.resolving.includes(y))throw Error("yd`"+y);if(G.cachedValues.has(y))return G.cachedValues.get(y);
+      if(G.providers.has(y)){G.resolving.push(y);try{var m=G.providers.get(y);var a=k;
+        if(m.useValue!==void 0)var U=m.useValue;
+        else if(m.useFactory){var q=m.deps?Uht(G,m.deps):[];U=m.useFactory.apply(m,q)}
+        else{if(!a)throw Error("Ad`"+y);U=void 0}
+        m.skipCache||G.cachedValues.set(y,U);
+        return U}finally{G.resolving.pop()}}
+      if(!k)throw Error("zd`"+y);};
+    Uht=function(G,y){return y?y.map(function(k){return k instanceof Iie?ahr(G,k.key,!0):ahr(G,k)}):[]};
+    var A={},B={},C={};
+    var G={resolving:[],cachedValues:new Map(),providers:new Map()};
+    G.providers.set(A,{useValue:1});
+    G.providers.set(B,{useFactory:function(a){return a+1},deps:[A]});
+    G.providers.set(C,{useFactory:function(a,b){return a+b},deps:[A,B]});
+    ahr(G,C)+':'+ahr(G,B)+':'+G.resolving.length
+    "#;
+    assert_eq!(run(src), "3:2:0");
+}

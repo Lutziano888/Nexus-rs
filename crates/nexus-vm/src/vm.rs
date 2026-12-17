@@ -849,6 +849,32 @@ impl Vm {
                             format!("{o:?}={nm:?}")
                         } o => format!("{o:?}") }).collect();
                     eprintln!("throw {d} in {names:?} ops {ops:?}");
+                    if std::env::var_os("NEXUS_VM_LOCALS").is_some() {
+                        { let fr = frames.last().expect("frame"); let lo = fr.pc.saturating_sub(24); for (i, o) in fr.func.code[lo..fr.pc.min(fr.func.code.len())].iter().enumerate() { eprintln!("    {:4} {:?}", lo + i, o); } }
+                        let snap: Vec<(String, Vec<Value>)> = frames.iter().rev().take(4).map(|f| (f.func.name.clone(), f.env.slots.borrow().clone())).collect();
+                        for (n, slots) in snap {
+                            let parts: Vec<String> = slots.iter().take(10).map(|v| { let t = self.describe(*v); t.chars().take(60).collect() }).collect();
+                            eprintln!("  frame {n:?}: {parts:?}");
+                                        }
+                        if let Some(Value::Obj(yo)) = frames.last().and_then(|f| f.env.slots.borrow().get(2).copied()) {
+                            let props: Vec<(StrId, PropVal)> = self.objs[yo.0 as usize].props.iter().map(|p| (p.key, p.val)).collect();
+                            for (k, pv) in props { if let PropVal::Data(v) = pv { let t = self.describe(v); eprintln!("  y.{} = {}", self.str(k), t.chars().take(80).collect::<String>()); } }
+                            if let Some(po) = self.objs[yo.0 as usize].proto { let props: Vec<StrId> = self.objs[po.0 as usize].props.iter().map(|p| p.key).collect(); let ks: Vec<&str> = props.iter().map(|k| self.str(*k)).collect(); eprintln!("  y.proto keys {ks:?}"); }
+                        }
+                        let g0 = frames.last().and_then(|_| frames.iter().rev().next()).map(|f| f.env.slots.borrow().get(1).copied());
+                        if let Some(Some(Value::Obj(go))) = g0 {
+                            let props: Vec<(StrId, PropVal)> = self.objs[go.0 as usize].props.iter().map(|p| (p.key, p.val)).collect();
+                            for (k, pv) in props {
+                                if let PropVal::Data(Value::Obj(o)) = pv {
+                                    if let Kind::Array(items) = &self.objs[o.0 as usize].kind {
+                                        let items = items.clone();
+                                        let d: Vec<String> = items.iter().map(|v| { let t = self.describe(*v); t.chars().take(30).collect() }).collect();
+                                        eprintln!("  G.{} = array{:?}", self.str(k), d);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 loop {
                     let fr = frames.last_mut().expect("a frame");

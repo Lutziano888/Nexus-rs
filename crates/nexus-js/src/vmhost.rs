@@ -520,6 +520,21 @@ fn run_script(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     Ok(vm.str_value(&msg))
 }
 
+/// Indirect `eval`: runs the text in the global scope and returns its completion value.
+fn global_eval(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    match a.first() {
+        Some(v) if matches!(v, Value::Str(_)) => {
+            let text = arg_str(vm, a, 0);
+            match vm.eval(&text) {
+                Ok(v) => Ok(v),
+                Err(e) => Err(vm.throw_error("Error", &e)),
+            }
+        }
+        Some(v) => Ok(*v),
+        None => Ok(Value::Undefined),
+    }
+}
+
 /// `__resolveUrl(relative, base)`: the absolute URL, or `''`.
 fn resolve_url(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let (rel, base) = (arg_str(vm, a, 0), arg_str(vm, a, 1));
@@ -651,6 +666,7 @@ impl VmScripting {
         let gl = vm.global_object();
         vm.def_fn(gl, "__fetchText", fetch_text);
         vm.def_fn(gl, "__runScript", run_script);
+        vm.def_fn(gl, "eval", global_eval);
         vm.def_fn(gl, "__resolveUrl", resolve_url);
         vm.def_fn(gl, "__urlParts", url_parts);
         let loc = vm.plain_object();

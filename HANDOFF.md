@@ -171,3 +171,10 @@ Offen / nächste Schritte:
   bricht dann mit einem YouTube-internen `Error: yd`…` ab (Ursache noch unbekannt, vermutlich fehlende Browser-API). Ohne Rendern noch kein sichtbares Ergebnis.
 - Nächste Schritte: die Ursache dieses Fehlers finden (`NEXUS_VM_TRACE=1`), Layout-/Stil-Rückkanal (`getBoundingClientRect`, `getComputedStyle`) anbinden,
   `style`-Objekt mit dem `style`-Attribut verknüpfen, dann Schalter in der Fenster-App; danach GC.
+
+## Nachtrag 12: YouTube-App läuft auf nexus-vm ohne Skriptfehler
+
+- Ursache des `yd`…`-Fehlers (DI-Container, `LIFECYCLE_TOKEN` ohne Provider): nachgeladene `<script src>` liefen synchron im `appendChild`, bevor die Promise-Jobs (`fco` → `fEz`) liefen. Jetzt laufen sie über `setTimeout(0)` wie im Browser.
+- Weitere Lücken geschlossen: `Symbol.iterator` für Array/String/Map/Set (YouTubes `c()`-Helfer für Spread/for-of), Funktionsnamen aus Zuweisungen für lesbare Traces, globales `eval`, `getComputedStyle().fontSize`.
+- Trace-Hilfen: `NEXUS_VM_TRACE=1`, zusätzlich `NEXUS_VM_LOCALS=1` (Slots, Bytecode-Ausschnitt, Felder des ersten Parameters).
+- Stand: Suchseite baut ~1500 Knoten, keine Skriptfehler, aber der Bildschirm zeigt nur das Gerüst (Kopfzeile). Nächster Schritt: `customElements.define` echt umsetzen (Upgrade vorhandener Elemente, Lifecycle-Callbacks) und Layout-Rückkanal (`getBoundingClientRect`, `offsetWidth`).

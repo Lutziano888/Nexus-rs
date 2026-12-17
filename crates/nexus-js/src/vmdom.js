@@ -169,7 +169,7 @@
   g.history = { length: 1, state: null, pushState: function (s) { this.state = s; }, replaceState: function (s) { this.state = s; }, back: function () {}, forward: function () {}, go: function () {}, scrollRestoration: 'auto' };
   g.innerWidth = 1920; g.innerHeight = 1080; g.outerWidth = 1920; g.outerHeight = 1080; g.devicePixelRatio = 1; g.scrollX = g.scrollY = g.pageXOffset = g.pageYOffset = 0;
   g.matchMedia = function (q) { return { matches: false, media: q, addListener: function () {}, removeListener: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; };
-  g.getComputedStyle = function (el) { var s = el.style || {}; var r = { getPropertyValue: function (k) { return s[k] === undefined ? '' : s[k]; } }; for (var k in s) r[k] = s[k]; return r; };
+  g.getComputedStyle = function (el) { var s = el.style || {}; var r = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', getPropertyValue: function (k) { return s[k] === undefined ? '' : s[k]; } }; for (var k in s) r[k] = s[k]; return r; };
   g.scrollTo = g.scrollBy = g.scroll = g.focus = g.blur = g.open = g.close = g.alert = g.print = function () {};
   g.getSelection = function () { return { rangeCount: 0, removeAllRanges: function () {}, addRange: function () {}, toString: function () { return ''; } }; };
   var store = function () { var d = {}; return { getItem: function (k) { return d.hasOwnProperty(k) ? d[k] : null; }, setItem: function (k, v) { d[k] = String(v); }, removeItem: function (k) { delete d[k]; }, clear: function () { d = {}; }, key: function (i) { return Object.keys(d)[i] || null; }, get length() { return Object.keys(d).length; } }; };
@@ -257,15 +257,20 @@
       var type = String(n.getAttribute('type') || '').toLowerCase();
       if (type && !/^(text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript)$/.test(type)) return;
       Object.defineProperty(n, '__ran', { value: true });
-      var src = n.getAttribute('src'), text;
-      if (src) { var a = abs(src); if (g.__brokenScripts[a]) return; text = __fetchText(a); if (text === null) { try { dispatch(n, new Event('error')); } catch (e) {} return; } }
-      else text = n.textContent;
-      var prev = document.currentScript;
-      Object.defineProperty(document, 'currentScript', { value: n, configurable: true, writable: true });
-      var err = __runScript(String(text));
-      Object.defineProperty(document, 'currentScript', { value: prev || null, configurable: true, writable: true });
-      if (err) console.error('script error: ' + (src || 'inline') + ' ' + err.slice(0, 300));
-      if (src) { try { dispatch(n, new Event(err ? 'error' : 'load')); } catch (e) {} }
+      var src = n.getAttribute('src');
+      var go = function () {
+        var text;
+        if (src) { var a = abs(src); if (g.__brokenScripts[a]) return; text = __fetchText(a); if (text === null) { try { dispatch(n, new Event('error')); } catch (e) {} return; } }
+        else text = n.textContent;
+        var prev = document.currentScript;
+        Object.defineProperty(document, 'currentScript', { value: n, configurable: true, writable: true });
+        var err = __runScript(String(text));
+        Object.defineProperty(document, 'currentScript', { value: prev || null, configurable: true, writable: true });
+        if (err) console.error('script error: ' + (src || 'inline') + ' ' + err.slice(0, 300));
+        if (src) { try { dispatch(n, new Event(err ? 'error' : 'load')); } catch (e) {} }
+      };
+      // A script with a source loads asynchronously: the caller (and its pending promise jobs) finish first.
+      if (src) setTimeout(go, 0); else go();
     });
   }
   function scriptsIn(c) {
