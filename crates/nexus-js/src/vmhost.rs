@@ -728,6 +728,8 @@ fn log(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
 /// A scripting realm backed by the Nexus engine. Mirrors the parts of [`crate::Scripting`] the page code uses.
 pub struct VmScripting {
     vm: Vm,
+    /// When the next one-shot timer is due (epoch ms); refreshed after every task so [`Self::next_timer_due`] needs no VM.
+    due: Option<f64>,
 }
 
 impl Default for VmScripting {
@@ -832,7 +834,7 @@ impl VmScripting {
         let loc = vm.plain_object();
         vm.def_accessor(loc, "href", Some(get_href), None);
         vm.set_global("__location", Value::Obj(loc));
-        let mut s = VmScripting { vm };
+        let mut s = VmScripting { vm, due: None };
         s.vm.eval(include_str!("vmdom.js")).unwrap_or_else(|e| panic!("DOM prelude failed: {e}"));
         s
     }
@@ -884,6 +886,7 @@ impl VmScripting {
         self.collect_garbage();
         let r = self.vm.eval(source);
         self.vm.run_jobs();
+        self.refresh_due();
         r.map(|_| ())
     }
 
@@ -903,7 +906,22 @@ impl VmScripting {
         }
         n += self.vm.run_timers(now);
         self.vm.run_jobs();
+        self.refresh_due();
         n
+    }
+
+    fn refresh_due(&mut self) {
+        self.due = self.vm.next_timer();
+    }
+
+    /// When the next timer (or a running exchange's delivery) is due; no script runs for the answer.
+    pub fn next_timer_due(&self) -> Option<std::time::Instant> {
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        let mut wait = self.due.map(|at| (at - now_ms).max(0.0));
+        if http_open() > 0 {
+            wait = Some(wait.map_or(2.0, |w| w.min(2.0)));
+        }
+        wait.map(|ms| std::time::Instant::now() + std::time::Duration::from_secs_f64(ms / 1000.0))
     }
 
     /// Frees the objects nothing reaches any more. Runs between tasks, when no script holds values; the host's own
@@ -945,6 +963,7 @@ impl VmScripting {
             let _ = self.vm.call(f, Value::Undefined, &[]);
         }
         self.vm.run_jobs();
+        self.refresh_due();
     }
 
     /// Dispatches an event at `target` (or the document); true unless a listener called `preventDefault`.
@@ -958,7 +977,48 @@ impl VmScripting {
         let tyv = self.vm.str_value(ty);
         let r = self.vm.call(f, Value::Undefined, &[t, tyv, Value::Bool(bubbles)]);
         self.vm.run_jobs();
+        self.refresh_due();
         !matches!(r, Ok(Value::Bool(false)))
+    }
+
+    /// Like [`Self::dispatch`] with an event of `class` carrying numbers and strings (`clientX`, `key`, ...).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_ex(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)], texts: &[(&str, &str)]) -> bool {
+        let _lend = Self::enter(doc);
+        let t = match target {
+            Some(n) => wrap(&mut self.vm, n),
+            None => self.vm.get_global("document"),
+        };
+        let f = self.vm.get_global("__dispatchEx");
+        let tyv = self.vm.str_value(ty);
+        let cls = self.vm.str_value(class);
+        let obj = self.vm.plain_object();
+        for (k, v) in props {
+            self.vm.set_field(obj, k, Value::Num(*v));
+        }
+        for (k, v) in texts {
+            let v = self.vm.str_value(v);
+            self.vm.set_field(obj, k, v);
+        }
+        let r = self.vm.call(f, Value::Undefined, &[t, tyv, Value::Bool(bubbles), cls, Value::Obj(obj)]);
+        self.vm.run_jobs();
+        self.refresh_due();
+        !matches!(r, Ok(Value::Bool(false)))
+    }
+
+    /// Whether a script listens for `ty` on the node itself.
+    pub fn has_listener(&mut self, node: usize, ty: &str) -> bool {
+        let Some(w) = ST.with(|s| s.borrow().wrappers.get(&(node as u32)).copied()) else { return false };
+        let f = self.vm.get_global("__hasListener");
+        let tyv = self.vm.str_value(ty);
+        matches!(self.vm.call(f, Value::Undefined, &[w, tyv]), Ok(Value::Bool(true)))
+    }
+
+    /// The page's vertical scroll offset, for `scrollY`.
+    pub fn set_scroll(&mut self, y: f32) {
+        for k in ["scrollY", "pageYOffset"] {
+            self.vm.set_global(k, Value::Num(f64::from(y)));
+        }
     }
 
     /// Hands the script realm the boxes of the last layout (`(node index, [x, y, width, height])`) and the viewport.

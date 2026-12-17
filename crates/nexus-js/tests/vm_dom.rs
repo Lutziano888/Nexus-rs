@@ -151,3 +151,17 @@ fn inline_style_writes_through_to_attribute() {
     assert!(out[0].contains("position: fixed") && out[0].contains("margin-left: 4px") && out[0].contains("color: red"), "{}", out[0]);
     assert!(out[1].starts_with("fixed 4px") && !out[1].contains("color"), "{}", out[1]);
 }
+
+#[test]
+fn window_events_carry_props_and_listeners_are_found() {
+    let mut doc = parse_html("<div id=o><button id=b>go</button></div>");
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "var b = document.getElementById('b'); window.seen = []; b.addEventListener('click', function (e) { seen.push(e.type + ':' + e.clientX + ':' + (e instanceof MouseEvent)); e.preventDefault(); });").unwrap();
+    let b = doc.descendants(doc.root()).find(|&n| doc.local_name(n) == Some("button")).unwrap();
+    assert!(js.has_listener(b.index(), "click"));
+    assert!(!js.has_listener(b.index(), "keydown"));
+    let ok = js.dispatch_ex(&mut doc, Some(b), "click", true, "MouseEvent", &[("clientX", 12.0)], &[]);
+    assert!(!ok, "preventDefault is reported");
+    js.run(&mut doc, "console.log(seen.join())").unwrap();
+    assert_eq!(js.take_console(), vec!["click:12:true"]);
+}

@@ -13,7 +13,7 @@ use nexus_engine::{
     control_value, error_page, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
-use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Probe, Scripting, Target, Update, Url};
+use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Probe, Js, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
 use nexus_paint::{DisplayList, Frame};
@@ -62,7 +62,7 @@ struct Shown {
     net_ms: Option<f64>,
     page: Page,
     /// The page's JavaScript realm (it lives on this thread), for events and timers.
-    js: Option<Scripting>,
+    js: Option<Js>,
     scroll: Scroll,
     frame: Option<Frame>,
 }
@@ -580,7 +580,7 @@ impl App {
                 (error_page(&e, &self.device), Some(message), ImageSource::default())
             }
         };
-        let mut js = page.run_scripts_with_layout(&mut self.fonts);
+        let mut js = page.run_scripts_live(&mut self.fonts);
         // Styled for the viewport when the load started: a new width restyles, lays out and paints.
         if !page.resize(&self.device, &mut self.fonts) {
             page.layout(&mut self.fonts);
@@ -1008,7 +1008,7 @@ impl App {
     /// Applies a selection a script asked for (`setSelectionRange`, `select`, `selectionStart =`) to the caret.
     fn take_pending_selection(&mut self) -> bool {
         let Some(s) = &mut self.shown else { return false };
-        let Some((node, start, end)) = s.js.as_mut().and_then(Scripting::take_selection) else { return false };
+        let Some((node, start, end)) = s.js.as_mut().and_then(Js::take_selection) else { return false };
         let Some(value) = control_value(&s.page.doc, node) else { return false };
         let (start, end) = (start.min(value.len()), end.min(value.len()));
         s.page.caret = Some(Caret { node, anchor: start, head: end });
@@ -1028,13 +1028,13 @@ impl App {
 
     /// Whether a click at the mouse position does something (see [`nexus_engine::is_clickable`], or a script
     /// listens for `click` on the element or above it).
-    fn clickable_under_mouse(&self) -> bool {
+    fn clickable_under_mouse(&mut self) -> bool {
         let Some((node, ..)) = self.element_under_mouse() else { return false };
-        let Some(s) = &self.shown else { return false };
+        let Some(s) = &mut self.shown else { return false };
         if nexus_engine::is_clickable(&s.page.doc, node) {
             return true;
         }
-        let Some(js) = &s.js else { return false };
+        let Some(js) = &mut s.js else { return false };
         let mut cur = Some(node);
         while let Some(n) = cur {
             if js.has_listener(n.index(), "click") {
@@ -1051,7 +1051,7 @@ impl App {
         self.pump_net();
         let selected = self.take_pending_selection();
         let Some(s) = &mut self.shown else { return };
-        let dirty = s.js.as_mut().is_some_and(Scripting::take_dirty);
+        let dirty = s.js.as_mut().is_some_and(Js::take_dirty);
         if !dirty {
             // The first `getComputedStyle` call finds no values yet: hand them over for the next ones.
             if let Some(j) = &mut s.js {

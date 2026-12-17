@@ -1,0 +1,153 @@
+//! One script realm for the window app: Boa or the Nexus VM behind the same calls.
+
+use std::time::{Duration, Instant};
+
+use nexus_dom::{Document, NodeId};
+
+use crate::{NetReply, NetRequest, Scripting, VmScripting};
+
+pub enum Js {
+    Boa(Box<Scripting>),
+    Vm(Box<VmScripting>),
+}
+
+impl From<Scripting> for Js {
+    fn from(s: Scripting) -> Js {
+        Js::Boa(Box::new(s))
+    }
+}
+
+impl From<VmScripting> for Js {
+    fn from(s: VmScripting) -> Js {
+        Js::Vm(Box::new(s))
+    }
+}
+
+impl Js {
+    pub fn run(&mut self, doc: &mut Document, source: &str) -> Result<(), String> {
+        match self {
+            Js::Boa(j) => j.run(doc, source),
+            Js::Vm(j) => j.run(doc, source),
+        }
+    }
+
+    pub fn take_console(&mut self) -> Vec<String> {
+        match self {
+            Js::Boa(j) => j.take_console(),
+            Js::Vm(j) => j.take_console(),
+        }
+    }
+
+    pub fn take_dirty(&mut self) -> bool {
+        match self {
+            Js::Boa(j) => j.take_dirty(),
+            Js::Vm(j) => j.take_dirty(),
+        }
+    }
+
+    pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
+        match self {
+            Js::Boa(j) => j.set_layout(rects, viewport),
+            Js::Vm(j) => j.set_layout(rects, viewport),
+        }
+    }
+
+    pub fn set_scroll(&mut self, y: f32) {
+        match self {
+            Js::Boa(j) => j.set_scroll(y),
+            Js::Vm(j) => j.set_scroll(y),
+        }
+    }
+
+    pub fn wants_styles(&self) -> bool {
+        match self {
+            Js::Boa(j) => j.wants_styles(),
+            Js::Vm(_) => false,
+        }
+    }
+
+    pub fn has_styles(&self) -> bool {
+        match self {
+            Js::Boa(j) => j.has_styles(),
+            Js::Vm(_) => false,
+        }
+    }
+
+    pub fn set_styles(&mut self, styles: Vec<(usize, std::sync::Arc<Vec<(&'static str, String)>>)>) {
+        if let Js::Boa(j) = self {
+            j.set_styles(styles);
+        }
+    }
+
+    pub fn dispatch(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)]) -> bool {
+        self.dispatch_ex(doc, target, ty, bubbles, class, props, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_ex(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)], texts: &[(&str, &str)]) -> bool {
+        match self {
+            Js::Boa(j) => j.dispatch_ex(doc, target, ty, bubbles, class, props, texts),
+            Js::Vm(j) => j.dispatch_ex(doc, target, ty, bubbles, class, props, texts),
+        }
+    }
+
+    pub fn focus_change(&mut self, doc: &mut Document, old: Option<NodeId>, new: Option<NodeId>) {
+        match self {
+            Js::Boa(j) => j.focus_change(doc, old, new),
+            Js::Vm(_) => {
+                for (node, ty, bubbles) in [(old, "blur", false), (old, "focusout", true), (new, "focusin", true), (new, "focus", false)] {
+                    if let Some(n) = node {
+                        self.dispatch(doc, Some(n), ty, bubbles, "FocusEvent", &[]);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn has_listener(&mut self, node: usize, ty: &str) -> bool {
+        match self {
+            Js::Boa(j) => j.has_listener(node, ty),
+            Js::Vm(j) => j.has_listener(node, ty),
+        }
+    }
+
+    pub fn set_selection(&mut self, node: Option<NodeId>, anchor: usize, head: usize) {
+        if let Js::Boa(j) = self {
+            j.set_selection(node, anchor, head);
+        }
+    }
+
+    pub fn take_selection(&mut self) -> Option<(NodeId, usize, usize)> {
+        match self {
+            Js::Boa(j) => j.take_selection(),
+            Js::Vm(_) => None,
+        }
+    }
+
+    pub fn take_requests(&mut self) -> Vec<NetRequest> {
+        match self {
+            Js::Boa(j) => j.take_requests(),
+            Js::Vm(_) => Vec::new(),
+        }
+    }
+
+    pub fn net_done(&mut self, doc: &mut Document, id: u32, reply: Result<NetReply, ()>) {
+        if let Js::Boa(j) = self {
+            j.net_done(doc, id, reply);
+        }
+    }
+
+    pub fn run_due_timers_within(&mut self, doc: &mut Document, now: Instant, budget: Option<Duration>) -> usize {
+        match self {
+            Js::Boa(j) => j.run_due_timers_within(doc, now, budget),
+            Js::Vm(j) => j.run_due_timers(doc),
+        }
+    }
+
+    pub fn next_timer_due(&self) -> Option<Instant> {
+        match self {
+            Js::Boa(j) => j.next_timer_due(),
+            Js::Vm(j) => j.next_timer_due(),
+        }
+    }
+}

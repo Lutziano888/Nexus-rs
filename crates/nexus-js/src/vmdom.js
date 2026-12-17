@@ -72,6 +72,8 @@
   }
   NP.dispatchEvent = function (ev) { return dispatch(this, ev); };
   g.dispatchEvent = function (ev) { return dispatch(g, ev); };
+  g.__dispatchEx = function (t, type, bubbles, cls, props) { var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };
+  g.__hasListener = function (t, type) { var l = t.__l && t.__l[type]; return !!(l && l.length); };
   g.__dispatch = function (t, type, bubbles) { var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; return dispatch(t, ev); };
 
   // ---- classList, style, dataset ----

@@ -33,7 +33,7 @@ pub use focus::focus_order;
 pub use form::{invalid_control, submission, submitter};
 pub use select::OpenSelect;
 pub use nexus_dom::NodeId;
-pub use nexus_js::{NetReply, NetRequest, Scripting};
+pub use nexus_js::{Js, NetReply, NetRequest, Scripting};
 mod nav;
 mod scroll;
 mod srcset;
@@ -385,6 +385,19 @@ impl Page {
         if !script::uses_vm() {
             return self.run_scripts();
         }
+        let _ = self.run_vm(fonts);
+        None
+    }
+
+    /// Like [`Page::run_scripts_with_layout`], but keeps the realm of either engine for events and timers.
+    pub fn run_scripts_live(&mut self, fonts: &mut Fonts) -> Option<Js> {
+        if script::uses_vm() {
+            return self.run_vm(fonts).map(Js::from);
+        }
+        self.run_scripts().map(Js::from)
+    }
+
+    fn run_vm(&mut self, fonts: &mut Fonts) -> Option<nexus_js::VmScripting> {
         let sources = std::mem::take(&mut self.scripts);
         let _ = std::mem::take(&mut self.modules);
         if sources.is_empty() {
@@ -455,7 +468,7 @@ impl Page {
         }
         self.timings.js_ms += ms_since(started);
         self.restyle_quiet();
-        None
+        Some(js)
     }
 
     /// Computes the styles again from the stored sheets (the document changed); call [`Page::layout`] and
