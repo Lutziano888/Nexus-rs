@@ -1923,6 +1923,18 @@ fn browser_client() -> Client {
         let reply = f.send(&req).ok().filter(|r| (200..300).contains(&r.status))?;
         Some(String::from_utf8_lossy(&reply.body).into_owned())
     }));
+    // `fetch` and `XMLHttpRequest` of the Nexus engine (`NEXUS_ENGINE=vm`) go out from the engine's own threads.
+    let http = client.clone();
+    nexus_js::set_http_fetch(Box::new(move |method, url, headers, body| {
+        let req = nexus_net::ScriptRequest { method: method.into(), url: Url::parse(url).ok()?, headers: headers.to_vec(), body: body.to_vec() };
+        let started = Instant::now();
+        let r = http.send(&req).ok();
+        if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+            eprintln!("load: {method} {url} -> {} ({:.0} ms)", r.as_ref().map_or(0, |r| r.status), started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let r = r?;
+        Some((r.status, r.headers, r.body))
+    }));
     client
 }
 

@@ -302,3 +302,6 @@ Vorher wurde das VM-Realm nach dem Laden verworfen ("Skript nein"): keine Klicks
 - Timer-Verwaltung (prelude.js): Zaehler fuer Einmal-Timer und Aufraeumen abgebrochener Timer in `__nextTimer`.
 - Diagnose: `NEXUS_JS_CONSOLE=1` zeigt "waiting X ms" (Schlafzeit der Schleife). Messung Suche "rick": 229 von 10 000 ms Warten → die VM ist rechenlimitiert (~14 M Ops/s), Netz spielt kaum eine Rolle. Der Sampling-Profiler zeigt Leerlauf als letzte Funktion (`__nextTimer`), nicht als echten Verbrauch.
 - Fenster unter Linux testbar: `apt-get install libxkbcommon-x11-0`, dann `xvfb-run -a -s "-screen 0 1920x1040x24" skript` mit `import -window root x.png` (Beispiel /tmp/win.sh). Im Fenster ist das Logo schwarz (Variante `yt-ringo2`?), in nexus-shot rot: offen.
+
+## Nachtrag 34: Fenster-App lieferte kein Skript-`fetch` (schwarzes Logo)
+Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster: `apps/nexus` setzte nur `set_module_fetch`, nicht `set_http_fetch` fuer die VM (nexus-shot schon). YouTubes Icon-Manager laedt SVG-Icons per `fetch`; schlaegt das fehl, faellt er auf die einfarbige Maske (`-webkit-mask` + `background-color: currentcolor`) zurueck → schwarzer Klotz. Jetzt gesetzt (`NEXUS_JS_CONSOLE=1` zeigt `load: GET ...`). Geprueft unter Xvfb: Logo rot, Seitenleiste, Haken rund.
