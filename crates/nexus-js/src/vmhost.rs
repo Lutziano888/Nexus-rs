@@ -564,6 +564,14 @@ fn encode_http(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option<Strin
     })
 }
 
+/// A request body: text, or `"\0BIN:"` followed by one char per byte for binary data.
+fn body_bytes(s: String) -> Vec<u8> {
+    match s.strip_prefix("\0BIN:") {
+        Some(rest) => rest.chars().map(|c| c as u32 as u8).collect(),
+        None => s.into_bytes(),
+    }
+}
+
 fn parse_headers(lines: &str) -> Vec<(String, String)> {
     lines.lines().filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))).collect()
 }
@@ -573,8 +581,8 @@ fn http(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let method = arg_str(vm, a, 0);
     let url = arg_str(vm, a, 1);
     let headers = parse_headers(&arg_str(vm, a, 2));
-    let body = arg_str(vm, a, 3);
-    Ok(match encode_http(crate::modules::http_fetch(&method, &url, &headers, body.as_bytes())) {
+    let body = body_bytes(arg_str(vm, a, 3));
+    Ok(match encode_http(crate::modules::http_fetch(&method, &url, &headers, &body)) {
         Some(t) => vm.str_value(&t),
         None => Value::Null,
     })
@@ -597,7 +605,7 @@ fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let method = arg_str(vm, a, 0);
     let url = arg_str(vm, a, 1);
     let headers = parse_headers(&arg_str(vm, a, 2));
-    let body = arg_str(vm, a, 3).into_bytes();
+    let body = body_bytes(arg_str(vm, a, 3));
     let id = HTTP_NEXT.fetch_add(1, SeqCst);
     HTTP_OPEN.fetch_add(1, SeqCst);
     let spawned = std::thread::Builder::new().spawn(move || {

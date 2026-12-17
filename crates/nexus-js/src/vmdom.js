@@ -221,7 +221,7 @@
   URL.prototype.toString = URL.prototype.toJSON = function () { return this.href; };
   URL.createObjectURL = function () { return 'blob:nexus'; }; URL.revokeObjectURL = function () {};
   g.URL = URL;
-  function Headers(init) { this._h = {}; if (init) for (var k in init) this._h[k.toLowerCase()] = init[k]; }
+  function Headers(init) { this._h = {}; if (!init) return; if (init._h) init = init._h; if (Array.isArray(init)) { for (var i = 0; i < init.length; i++) this._h[String(init[i][0]).toLowerCase()] = init[i][1]; } else for (var k in init) this._h[k.toLowerCase()] = init[k]; }
   Headers.prototype.get = function (k) { var v = this._h[String(k).toLowerCase()]; return v === undefined ? null : v; };
   Headers.prototype.set = function (k, v) { this._h[String(k).toLowerCase()] = String(v); };
   Headers.prototype.has = function (k) { return String(k).toLowerCase() in this._h; };
@@ -235,7 +235,8 @@
   Response.prototype.arrayBuffer = function () { return Promise.resolve(new ArrayBuffer(0)); };
   Response.error = function () { return new Response('', { status: 0 }); };
   g.Response = Response;
-  g.Request = function (u, o) { this.url = abs(u); this.method = (o && o.method) || 'GET'; };
+  if (!g.Animation) { g.Animation = function () { this.currentTime = 0; this.playState = 'finished'; this.finished = Promise.resolve(this); }; g.Animation.prototype = { play: function () {}, pause: function () {}, cancel: function () {}, finish: function () {}, reverse: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; }
+  g.Request = function (u, o) { var r = u && u.url ? u : null; this.url = abs(r ? r.url : u); this.method = ((o && o.method) || (r && r.method) || 'GET').toUpperCase(); this.headers = new Headers((o && o.headers) || (r && r.headers)); this.body = o && o.body !== undefined ? o.body : r ? r.body : null; };
   // Video data is not played: refuse it at once instead of blocking the script thread on a slow download.
   // Requests that never matter for what is drawn (video data, ad/tracking pings, the bare-origin probe) fail at once instead of blocking the page on the network.
   function isMedia(url) { return /^https?:\/\/[^\/]*(googlevideo|doubleclick)\.(com|net)\//.test(url) || /\/videoplayback(\?|$)/.test(url); }
@@ -246,7 +247,14 @@
     return { status: +head[0], headers: h, text: raw.slice(i + 1) };
   }
   function hlines(hdrs) { var lines = ''; for (var k in hdrs) lines += k + ': ' + hdrs[k] + '\n'; return lines; }
-  function bstr(body) { return body === undefined || body === null ? '' : typeof body === 'string' ? body : String(body); }
+  function bstr(body) {
+    if (body === undefined || body === null) return '';
+    if (typeof body === 'string') return body;
+    // Binary bodies (typed arrays, ArrayBuffers) cross as one char per byte behind a marker.
+    var a = body.BYTES_PER_ELEMENT === 1 ? body : body._b ? body._b : body.buffer && body.buffer._b ? body.buffer._b : null;
+    if (a) { var parts = ['\u0000BIN:']; for (var i = 0; i < a.length; i++) parts.push(String.fromCharCode(a[i] & 255)); return parts.join(''); }
+    return String(body);
+  }
   // Blocking exchange (synchronous XMLHttpRequest).
   function http(method, url, hdrs, body) {
     if (isMedia(url)) return null;
@@ -279,8 +287,9 @@
   })();
   g.fetch = function (u, o) {
     var url = abs(u && u.url ? u.url : u), method = ((o && o.method) || (u && u.method) || 'GET').toUpperCase();
+    var hd = hobj((o && o.headers) || (u && u.headers)), body = o && o.body !== undefined ? o.body : u && u.body;
     return new Promise(function (res, rej) {
-      httpAsync(method, url, hobj(o && o.headers), o && o.body, function (r) {
+      httpAsync(method, url, hd, body, function (r) {
         if (!r) return rej(new TypeError('Failed to fetch'));
         var resp = new Response(r.text, { status: r.status, headers: r.headers }); resp.url = url; res(resp);
       });

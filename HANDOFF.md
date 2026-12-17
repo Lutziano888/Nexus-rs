@@ -258,3 +258,9 @@ Offen / nächste Schritte:
 - `Function.prototype.call/apply` inline im `Op::Call`.
 - Strings: `VStr::{Own, View}` mit gemeinsamem `Buf` – Anhängen (`a + b`, ≥256 B) schreibt in-place in freie Kapazität. 20k-Konkatenationen 185 → 3 ms; RSS der Suchseite 2,2 GB → ~0,6 GB.
 - Offen: ~49 000 Strings von 4–64 KB (Herkunft unbekannt, Profiler: `NEXUS_VM_PROF=1` zeigt die Größen-Buckets); Boa bleibt bei YouTube schneller (23 000 Knoten in 2,7 s); GC fehlt weiterhin.
+
+## Nachtrag 25 – fetch mit Binär-Body, Request, Animation
+- Ursache der 400er bei `guide`/`search`/`player`/`log_event`: YouTube sendet gzip-komprimierte Typed-Array-Bodies; `String(body)` machte daraus "31,139,8,…". Jetzt `bstr` → Marker `\0BIN:` + ein Zeichen je Byte, Host dekodiert (`body_bytes` in vmhost.rs).
+- `Request` behält Header/Body, `Headers` nimmt Headers/Arrays; `fetch(Request)` nutzt sie.
+- `Animation`-Stub (Polyfill wird übersprungen).
+- Windows-Messung: VM 9,8 s bis zum Bild vs. Boa 52,7 s (nexus-shot, Suchseite); in PowerShell Variablen mit `$env:NEXUS_ENGINE="vm"` setzen.
