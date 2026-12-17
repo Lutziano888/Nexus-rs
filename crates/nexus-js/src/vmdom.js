@@ -237,7 +237,8 @@
   g.Response = Response;
   g.Request = function (u, o) { this.url = abs(u); this.method = (o && o.method) || 'GET'; };
   // Video data is not played: refuse it at once instead of blocking the script thread on a slow download.
-  function isMedia(url) { return /^https?:\/\/[^\/]*googlevideo\.com\//.test(url) || /\/videoplayback(\?|$)/.test(url); }
+  // Requests that never matter for what is drawn (video data, ad/tracking pings, the bare-origin probe) fail at once instead of blocking the page on the network.
+  function isMedia(url) { return /^https?:\/\/[^\/]*(googlevideo|doubleclick)\.(com|net)\//.test(url) || /\/videoplayback(\?|$)/.test(url); }
   function http(method, url, hdrs, body) {
     if (isMedia(url)) return null;
     var lines = ''; for (var k in hdrs) lines += k + ': ' + hdrs[k] + '\n';
