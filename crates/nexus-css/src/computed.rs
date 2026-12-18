@@ -114,6 +114,8 @@ pub struct InheritedStyle {
     pub accent_color: Option<Rgba>,
     /// `caret-color`; `None` is `auto` (the text color).
     pub caret_color: Option<Rgba>,
+    /// `fill` of SVG shapes; `None` when nothing sets it (their own attributes decide, black without one).
+    pub fill: Option<crate::SvgFill>,
     /// `color-scheme`: which schemes the element supports.
     pub color_scheme: ColorScheme,
 }
@@ -531,6 +533,7 @@ impl InheritedStyle {
             user_select: UserSelect::Auto,
             accent_color: None,
             caret_color: None,
+            fill: None,
             color_scheme: ColorScheme { light: true, dark: false },
         }
     }

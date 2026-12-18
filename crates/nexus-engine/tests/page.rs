@@ -755,3 +755,28 @@ fn styles_and_scripts_inside_noscript_do_not_apply_when_scripting_is_on() {
     let t = d.descendants(d.root()).find(|&n| d.attr(n, "id") == Some("t")).unwrap();
     assert_eq!(d.text_content(t), "ok");
 }
+
+/// The colour in the middle of the picture the inline `<svg>` of `body` (a square filling it) is drawn as.
+fn svg_pixel(body: &str) -> [u8; 4] {
+    let mut p = load(body, &[]);
+    p.layout(&mut test_fonts());
+    let requests = p.image_requests(0.0);
+    let bytes = data_url(requests.first().expect("a picture").url.as_str()).expect("data url");
+    let bitmap = nexus_image::decode(&bytes, 8, 8).expect("svg");
+    let middle = (4 * 8 + 4) * 4;
+    bitmap.data()[middle..middle + 4].try_into().expect("a pixel")
+}
+
+/// YouTube's icons have no colour of their own: a wrapper says `fill: currentcolor`.
+#[test]
+fn the_css_fill_of_an_inline_svg_colours_its_shapes() {
+    let icon = |root: &str, shape: &str| format!("<svg width=8 height=8 {root}><rect width=8 height=8 {shape} /></svg>");
+    let dark = |wrap: &str, svg: String| format!("<div style='color:#f1f1f1'><div style='{wrap}'>{svg}</div></div>");
+    assert_eq!(svg_pixel(&dark("fill:currentcolor", icon("", ""))), [241, 241, 241, 255]);
+    assert_eq!(svg_pixel(&dark("", icon("", ""))), [0, 0, 0, 255], "black without a fill");
+    assert_eq!(svg_pixel(&dark("fill:red", icon("", "fill=#0000ff"))), [0, 0, 255, 255], "a shape's own wins");
+    assert_eq!(svg_pixel(&dark("fill:red", icon("fill=none", ""))), [0, 0, 0, 0], "so does the svg's own");
+    assert_eq!(svg_pixel(&dark("", icon("fill=currentColor", ""))), [241, 241, 241, 255]);
+    let ruled = format!("<style>svg {{ fill: #00ff00 }}</style>{}", icon("fill=red", ""));
+    assert_eq!(svg_pixel(&ruled), [0, 255, 0, 255], "a style rule beats the attribute");
+}

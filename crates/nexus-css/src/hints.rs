@@ -158,6 +158,12 @@ pub fn parse_legacy_color(input: &str) -> Option<Rgba> {
     Some(Rgba { r: channel(parts[0]), g: channel(parts[1]), b: channel(parts[2]), a: 255 })
 }
 
+/// The `fill` attribute of `<svg>`, in CSS syntax.
+fn svg_fill(value: Option<&str>, out: &mut Vec<P>) {
+    let Some(value) = value else { return };
+    let _ = crate::properties::parse_property("fill", &mut Parser::new(value), out);
+}
+
 fn color_decl(value: &str, make: fn(Color) -> P, out: &mut Vec<P>) {
     if let Some(c) = parse_legacy_color(value) {
         out.push(make(Color::Rgba(c)));
@@ -269,6 +275,7 @@ pub(crate) fn presentational_hints(doc: &Document, el: NodeId, out: &mut Vec<P>)
             if let Some(h) = attr("height").and_then(svg_length) {
                 out.push(P::Height(h));
             }
+            svg_fill(attr("fill"), out);
         }
         return;
     }
@@ -316,7 +323,10 @@ pub(crate) fn presentational_hints(doc: &Document, el: NodeId, out: &mut Vec<P>)
         }
         // Not canvas: its width and height are the bitmap size, its natural size (HTML §15.4.3).
         // `svg` takes its `width` and `height` as presentation attributes too.
-        "svg" => dimensions(attr("width"), attr("height"), false, out),
+        "svg" => {
+            dimensions(attr("width"), attr("height"), false, out);
+            svg_fill(attr("fill"), out);
+        }
         "img" | "iframe" | "video" | "embed" | "object" => {
             dimensions(attr("width"), attr("height"), false, out);
             if local != "video" {

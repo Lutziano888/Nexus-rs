@@ -518,6 +518,20 @@ fn parse_accent_color<'i>(input: &mut Parser<'i>) -> Result<AccentColor, PErr> {
     parse_color(input).map(AccentColor::Color)
 }
 
+/// `fill`, the paint of SVG shapes: `none` or a color (`currentcolor` stays a keyword until it is used).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SvgFill {
+    None,
+    Color(Color),
+}
+
+fn parse_fill<'i>(input: &mut Parser<'i>) -> Result<SvgFill, PErr> {
+    if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
+        return Ok(SvgFill::None);
+    }
+    parse_color(input).map(SvgFill::Color)
+}
+
 /// `caret-color`: `auto` (the text color) or a color.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CaretColor {
@@ -750,6 +764,7 @@ longhands! {
     Appearance: "appearance", Appearance, inherited = false, Appearance::parse;
     AccentColor: "accent-color", AccentColor, inherited = true, parse_accent_color;
     CaretColor: "caret-color", CaretColor, inherited = true, parse_caret_color;
+    Fill: "fill", SvgFill, inherited = true, parse_fill;
     ColorScheme: "color-scheme", ColorScheme, inherited = true, ColorScheme::parse;
     MaskImage: "mask-image", Arc<[Option<Arc<str>>]>, inherited = false, parse_background_image;
     MaskPosition: "mask-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;

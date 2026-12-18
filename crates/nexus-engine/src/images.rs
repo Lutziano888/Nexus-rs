@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use nexus_css::{ComputedStyle, Device, SizeC, StyleMap};
+use nexus_css::{SvgFill, ComputedStyle, Device, SizeC, StyleMap};
 use nexus_dom::{Document, NodeId};
 use nexus_layout::{BoxTree, Children, FragKind, ImageState, ImageStates, Source};
 use nexus_paint::{DisplayList, ImageLookup, Item};
@@ -138,8 +138,9 @@ impl PageImages {
             .collect();
         // Inline `<svg>`s are pictures too: their markup travels as a `data:` URL.
         for n in doc.descendants(doc.root()).filter(|&n| is_outer_svg(doc, n)) {
-            let color = styles.get(n).map(|s| s.inherited.color);
-            let sel = svg_data_url(doc, n, color).and_then(|written| {
+            let style = styles.get(n);
+            let color = style.map(|s| s.inherited.color);
+            let sel = svg_data_url(doc, n, color, style.and_then(|s| s.inherited.fill)).and_then(|written| {
                 let (url, key) = self.resolve(&written)?;
                 Some(Selected { url, key, density: 1.0 })
             });
@@ -440,9 +441,41 @@ fn is_outer_svg(doc: &Document, n: NodeId) -> bool {
     true
 }
 
+/// `markup` of an `<svg>` with its content in a group that carries `fill`, which so overrides the root's attribute.
+fn with_fill(markup: String, fill: SvgFill, current: nexus_css::Rgba) -> String {
+    let mut quote = None;
+    let open = markup.char_indices().find(|&(_, ch)| match quote {
+        Some(q) => {
+            if ch == q {
+                quote = None;
+            }
+            false
+        }
+        None if ch == '"' || ch == '\'' => {
+            quote = Some(ch);
+            false
+        }
+        None => ch == '>',
+    });
+    let (Some((open, _)), Some(close)) = (open, markup.rfind("</svg")) else { return markup };
+    if close <= open {
+        return markup;
+    }
+    let paint = match fill {
+        SvgFill::None => "fill=\"none\"".to_owned(),
+        SvgFill::Color(value) => {
+            let c = value.resolve(current);
+            let opacity = if c.a < 255 { format!(" fill-opacity=\"{}\"", f32::from(c.a) / 255.0) } else { String::new() };
+            format!("fill=\"#{:02x}{:02x}{:02x}\"{opacity}", c.r, c.g, c.b)
+        }
+    };
+    format!("{}<g {paint}>{}</g>{}", &markup[..=open], &markup[open + 1..close], &markup[close..])
+}
+
 /// The `data:image/svg+xml` URL of inline `<svg>` `n`: its markup with the XML namespace, and `currentColor` replaced
-/// by `color` (the element's text color; black without one). Page style sheets do not reach into it.
-fn svg_data_url(doc: &Document, n: NodeId, color: Option<nexus_css::Rgba>) -> Option<String> {
+/// by `color` (the element's text color; black without one). Of the page's style sheets only the `fill` of the `<svg>`
+/// itself reaches into it: shapes without a `fill` of their own take it.
+fn svg_data_url(doc: &Document, n: NodeId, color: Option<nexus_css::Rgba>, fill: Option<SvgFill>) -> Option<String> {
     let mut markup = doc.outer_html(n);
     if markup.len() > 256 * 1024 {
         return None;
@@ -455,6 +488,9 @@ fn svg_data_url(doc: &Document, n: NodeId, color: Option<nexus_css::Rgba>) -> Op
     }
     let c = color.unwrap_or(nexus_css::Rgba { r: 0, g: 0, b: 0, a: 255 });
     let hex = format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+    if let Some(fill) = fill {
+        markup = with_fill(markup, fill, c);
+    }
     let lower = markup.to_ascii_lowercase();
     if lower.contains("currentcolor") {
         let mut out = String::with_capacity(markup.len());

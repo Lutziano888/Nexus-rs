@@ -22,7 +22,7 @@ use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
-    format_counter, parse_property, AccentColor, Appearance, CaretColor, AspectRatio, BgPos, BgSize, BorderStyle, Content, ContentItem,
+    format_counter, parse_property, AccentColor, Appearance, CaretColor, AspectRatio, SvgFill, BgPos, BgSize, BorderStyle, Content, ContentItem,
     CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Quotes, Size, TextDecorationThickness,
     TextUnderlineOffset, UnparsedValue, VerticalAlign,
@@ -1496,6 +1496,12 @@ fn set_value(
                 CaretColor::Color(c) => Some(c.resolve(color)),
             }
         }
+        P::Fill(v) => {
+            inh.fill = Some(match *v {
+                SvgFill::Color(c) if c != Color::CurrentColor => SvgFill::Color(Color::Rgba(c.resolve(color))),
+                keyword => keyword,
+            })
+        }
         P::ColorScheme(v) => inh.color_scheme = *v,
         P::MaskImage(v) => reset.mask_image = v.clone(),
         P::MaskPosition(v) => reset.mask_position = v.iter().map(|p| bg_pos(p)).collect(),
@@ -1758,6 +1764,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::Appearance => dr.appearance = sr.appearance,
         L::AccentColor => di.accent_color = si.accent_color,
         L::CaretColor => di.caret_color = si.caret_color,
+        L::Fill => di.fill = si.fill,
         L::ColorScheme => di.color_scheme = si.color_scheme,
         L::MaskImage => dr.mask_image = sr.mask_image.clone(),
         L::MaskPosition => dr.mask_position = sr.mask_position.clone(),

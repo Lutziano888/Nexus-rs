@@ -28,7 +28,7 @@ pub use properties::{BlendMode, ClipShape, FilterFn, GRADIENT_MARK,
     FontSize, FontStyle, FontWeight, GenericFamily, LineHeight, ListStylePosition, ListStyleType, LonghandId, MaxSize,
     ObjectFit, Overflow, TransformOp, Position, PropertyDeclaration, ShadowSpec, ShorthandId, Size, TextAlign, TextDecorationThickness, TextTransform, UnparsedValue, VerticalAlign,
     GridAutoFlow, GridLine, RepeatCount, TrackBound, TrackEntry, TrackSize, AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, Hyphens, JustifyContent, OverflowWrap, TableLayout, TextDecorationStyle, TextOverflow, TextWrap, Visibility, WhiteSpace, WordBreak, ZIndex,
-    AccentColor, Appearance, AspectRatio, CaretColor, ColorScheme, Cursor, PointerEvents, UserSelect,
+    AccentColor, Appearance, AspectRatio, CaretColor, SvgFill, ColorScheme, Cursor, PointerEvents, UserSelect,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};
 pub use selectors::{matches, matches_in, parse_selector_list, MatchContext, PseudoElement, RuleKey, Selector, SelectorList};
