@@ -2108,6 +2108,16 @@ fn data_dir() -> Option<std::path::PathBuf> {
     var("APPDATA").map(|p| p.join("Nexus")).or_else(|| var("XDG_DATA_HOME").map(|p| p.join("nexus"))).or_else(|| var("HOME").map(|p| p.join(".local/share/nexus")))
 }
 
+/// Whether a second `nexus.exe` is running (only Windows is asked).
+fn another_nexus_runs() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let (name, own) = ("IMAGENAME eq nexus.exe", format!("PID ne {}", std::process::id()));
+    let list = std::process::Command::new("tasklist").args(["/FI", name, "/FI", &own, "/FO", "CSV", "/NH"]).output();
+    list.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"nexus.exe\""))
+}
+
 /// `nexus --import-cookies <file>`: takes over another browser's sign-ins from its cookie export. It prints counts
 /// only, never names or values. Returns the exit code.
 fn import_cookies(file: Option<String>) -> i32 {
@@ -2122,6 +2132,10 @@ fn import_cookies(file: Option<String>) -> i32 {
             return 1;
         }
     };
+    if another_nexus_runs() {
+        eprintln!("error: Nexus is still open and would overwrite the import when it exits. Close all its windows first.");
+        return 1;
+    }
     let jar = dir.join("cookies.json");
     let client = Client::new();
     client.load_cookies(&jar);
