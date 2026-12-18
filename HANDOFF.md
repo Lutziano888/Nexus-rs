@@ -382,5 +382,6 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - Korrektur: Die frühere Annahme hier („bis ~2–3 s wird nichts gemalt“) war falsch. Die Lade-Skripte dauern nur ~0,15 s, die Platzhalter der Seite sind schon nach ~0,6 s (warm) bzw. ~1,7 s (kalt) zu sehen. Ein zusätzliches Zeichnen vor den Skripten wurde probiert und verworfen.
 
 ## Nachtrag 50: Wo die Ladezeit jetzt bleibt
-- Warmer Cache: Platzhalter ~0,6 s, Inhalt ~3 s. Größte Einzellücke (~0,8 s) ist das Übersetzen und Ausführen des großen nachgeladenen Moduls auf dem UI-Thread; der Rest verteilt sich auf die Skripte der Seite. Weiter geht es also nur über die Geschwindigkeit der VM.
+- Warmer Cache: Platzhalter nach ~0,6 s (gemessen). Inhalt nach ~3 s ist nur geschätzt (ab da schreibt das Log nichts mehr, keine Screenshots je Sekunde), und in diesem Profil war die Cookie-Entscheidung schon gespeichert (kein Dialog).
+- Vermutung: Die größte Lücke im Log (~0,8 s) ist das Übersetzen und Ausführen des großen nachgeladenen Moduls auf dem UI-Thread. Vor dem Optimieren mit `NEXUS_VM_PROF` belegen.
 - Nachgeladene Skripte gehen jetzt durch den Plattencache (`Client::module_text`). Spart ~3 MB Übertragung je Besuch; schneller wurde es auf schneller Leitung nicht messbar. Der Cache wird nie aufgeräumt, er wächst mit jeder neuen YouTube-Version.
