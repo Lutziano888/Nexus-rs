@@ -5,6 +5,7 @@ use nexus_vm::Vm;
 
 const PROGRAMS: &[(&str, &str)] = &[
     ("fib(30)", "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } fib(30)"),
+    ("loop-in-fn 10M", "function f(){ var s = 0; for (var i = 0; i < 10000000; i++) { s += i & 7; } return s } f()"),
     ("loop 10M", "var s = 0; for (var i = 0; i < 10000000; i++) { s += i & 7; } s"),
     (
         "objects 1M",
