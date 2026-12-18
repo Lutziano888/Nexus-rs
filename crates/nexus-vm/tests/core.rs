@@ -348,6 +348,8 @@ fn a_reused_regex_keeps_objects_and_flags_apart() {
 fn a_higher_loading_floor_puts_collecting_off() {
     let fill = "var keep = []; for (var i = 0; i < 400000; i++) keep.push({});";
     let mut usual = Vm::new();
+    // Whatever `NEXUS_GC_FLOOR` says in this shell.
+    usual.set_loading_gc_floor(0);
     usual.eval(fill).expect("runs");
     assert!(usual.gc_wanted());
     let mut patient = Vm::new();
