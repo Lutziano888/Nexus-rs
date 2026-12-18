@@ -617,6 +617,23 @@ pub fn set_cookie_hooks(get: CookieGet, set: CookieSet) {
     let _ = COOKIE_HOOKS.set((get, set));
 }
 
+/// The readable cookies of `base` for the other script engine (none without hooks or for a non-http page).
+pub(crate) fn cookie_read(base: &str) -> String {
+    match COOKIE_HOOKS.get() {
+        Some((get, _)) if base.starts_with("http") => get(base),
+        _ => String::new(),
+    }
+}
+
+/// Stores a cookie a script of the page at `base` set through `document.cookie`.
+pub(crate) fn cookie_write(base: &str, text: &str) {
+    if let Some((_, set)) = COOKIE_HOOKS.get() {
+        if base.starts_with("http") {
+            set(base, text);
+        }
+    }
+}
+
 fn cookie_get(_: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let Some((get, _)) = COOKIE_HOOKS.get() else { return Ok(JsValue::undefined()) };
     let base = st(cx).borrow().base.clone();

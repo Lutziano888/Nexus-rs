@@ -45,6 +45,14 @@ impl Js {
         }
     }
 
+    /// The address a script asked to navigate to (`location.reload()`, `location.href = …`), if any.
+    pub fn take_navigation(&mut self) -> Option<String> {
+        match self {
+            Js::Boa(_) => None,
+            Js::Vm(j) => j.take_navigation(),
+        }
+    }
+
     pub fn take_dirty(&mut self) -> bool {
         match self {
             Js::Boa(j) => j.take_dirty(),

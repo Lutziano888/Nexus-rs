@@ -120,6 +120,8 @@ struct App {
     last_glide: Option<Instant>,
     /// A script changed the document since the last frame: restyle and layout happen once, before the next frame.
     script_dirty: bool,
+    /// When a script last navigated (`location.reload()`): one navigation per few seconds stops reload loops.
+    last_script_nav: Option<Instant>,
     /// When the last redraw ended and how long it took: a script that keeps changing the page redraws at a pace that
     /// leaves the script most of the time.
     last_redraw: Option<(Instant, Duration)>,
@@ -374,6 +376,7 @@ impl App {
             frame_ms: 0.0,
             last_glide: None,
             script_dirty: false,
+            last_script_nav: None,
             last_redraw: None,
             redraw_due: None,
         }
@@ -1054,6 +1057,21 @@ impl App {
     /// script asked for goes to the caret.
     fn after_script(&mut self) {
         self.pump_net();
+        // A script asked to navigate (`location.reload()` after a consent choice, `location.href = …`).
+        let nav = self.shown.as_mut().and_then(|s| s.js.as_mut()).and_then(Js::take_navigation);
+        if let Some(raw) = nav {
+            let recent = self.last_script_nav.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+            if let (false, Ok(url)) = (recent, Url::parse(&raw)) {
+                if matches!(url.scheme(), "http" | "https") {
+                    if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+                        eprintln!("script navigates to {url}");
+                    }
+                    self.last_script_nav = Some(Instant::now());
+                    self.follow(&url);
+                    return;
+                }
+            }
+        }
         let selected = self.take_pending_selection();
         let Some(s) = &mut self.shown else { return };
         let dirty = s.js.as_mut().is_some_and(Js::take_dirty);

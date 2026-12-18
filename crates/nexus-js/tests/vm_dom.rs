@@ -203,3 +203,26 @@ fn measuring_after_a_change_asks_the_layouter() {
     assert_eq!(js.take_console(), vec!["123 45 3 123"]);
     assert_eq!(calls, 1);
 }
+
+#[test]
+fn a_loaded_page_can_navigate_but_a_loading_one_cannot() {
+    let mut doc = parse_html("<p></p>");
+    let mut js = VmScripting::new();
+    js.set_location("https://example.com/a/b?x=1#h");
+    // While loading, a navigation request is dropped.
+    js.run(&mut doc, "location.replace('/early'); console.log(location.href);").unwrap();
+    js.finish_loading(&mut doc);
+    assert_eq!(js.take_navigation(), None);
+    assert_eq!(js.take_console(), vec!["https://example.com/a/b?x=1#h"]);
+    // Afterwards each way of navigating ends up as a request with an absolute address; the last one wins.
+    js.run(&mut doc, "location.assign('/next'); console.log(location.href);").unwrap();
+    assert_eq!(js.take_navigation().as_deref(), Some("https://example.com/next"));
+    js.run(&mut doc, "location.href = 'https://other.test/x';").unwrap();
+    assert_eq!(js.take_navigation().as_deref(), Some("https://other.test/x"));
+    js.run(&mut doc, "location.reload();").unwrap();
+    assert_eq!(js.take_navigation().as_deref(), Some("https://example.com/a/b?x=1#h"));
+    assert_eq!(js.take_navigation(), None);
+    // `document.cookie` exists and reads as a string even without a cookie jar.
+    js.run(&mut doc, "document.cookie = 'a=1'; console.log(typeof document.cookie);").unwrap();
+    assert_eq!(js.take_console().last().map(String::as_str), Some("string"));
+}

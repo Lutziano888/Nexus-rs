@@ -21,13 +21,17 @@ struct St {
     viewport: (f32, f32),
     /// The document changed since the last layout the scripts were given.
     stale: bool,
+    /// Set once the page finished loading: from then on a script may navigate (`location.reload()`, `location.href = …`).
+    live: bool,
+    /// The address a script asked to go to; the browser takes it with [`VmScripting::take_navigation`].
+    nav: Option<String>,
     /// Layouts the scripts may still ask for in this call (see [`VmScripting::with_layouter`]).
     on_demand: u32,
 }
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, on_demand: 0 });
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, live: false, nav: None, on_demand: 0 });
     static LAYOUTER: Cell<Option<*mut (dyn FnMut(&mut Document) -> LayoutOut + 'static)>> = const { Cell::new(None) };
 }
 
@@ -576,6 +580,33 @@ fn get_href(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
     str_result(vm, h)
 }
 
+/// `__cookieGet()`: the cookies of the page's address, shared with the browser's jar.
+fn cookie_get_native(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
+    let base = ST.with(|s| s.borrow().location.clone());
+    str_result(vm, crate::bridge::cookie_read(&base))
+}
+
+/// `__cookieSet(text)`: `document.cookie = text`.
+fn cookie_set_native(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let base = ST.with(|s| s.borrow().location.clone());
+    let text = arg_str(vm, a, 0);
+    crate::bridge::cookie_write(&base, &text);
+    Ok(Value::Undefined)
+}
+
+/// `__navigate(url)`: a script asks to go to `url` (`location.href = …`, `assign`, `replace`, `reload`). Only honoured
+/// once the page is loaded; the last request wins.
+fn navigate_native(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let url = arg_str(vm, a, 0);
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.live {
+            s.nav = Some(url);
+        }
+    });
+    Ok(Value::Undefined)
+}
+
 fn fetch_text(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let url = arg_str(vm, a, 0);
     Ok(match crate::modules::fetch_text(&url) {
@@ -809,7 +840,7 @@ impl Drop for Lend {
 impl VmScripting {
     pub fn new() -> VmScripting {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, on_demand: 0 });
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, live: false, nav: None, on_demand: 0 });
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
@@ -889,6 +920,9 @@ impl VmScripting {
         vm.def_fn(gl, "__runScript", run_script);
         vm.def_fn(gl, "eval", global_eval);
         vm.def_fn(gl, "__rect", node_rect);
+        vm.def_fn(gl, "__cookieGet", cookie_get_native);
+        vm.def_fn(gl, "__cookieSet", cookie_set_native);
+        vm.def_fn(gl, "__navigate", navigate_native);
         vm.def_fn(gl, "__viewport", viewport);
         vm.def_fn(gl, "__resolveUrl", resolve_url);
         vm.def_fn(gl, "__urlParts", url_parts);
@@ -1030,6 +1064,12 @@ impl VmScripting {
         }
         self.vm.run_jobs();
         self.refresh_due();
+        // From here on the page may navigate; what it asked for while loading is dropped.
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.live = true;
+            s.nav = None;
+        });
     }
 
     /// Dispatches an event at `target` (or the document); true unless a listener called `preventDefault`.
@@ -1099,6 +1139,11 @@ impl VmScripting {
 
     pub fn take_dirty(&mut self) -> bool {
         ST.with(|s| std::mem::take(&mut s.borrow_mut().dirty))
+    }
+
+    /// The address a script asked to navigate to since the last call.
+    pub fn take_navigation(&mut self) -> Option<String> {
+        ST.with(|s| s.borrow_mut().nav.take())
     }
 
     pub fn take_console(&mut self) -> Vec<String> {

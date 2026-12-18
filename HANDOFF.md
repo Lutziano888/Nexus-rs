@@ -347,3 +347,9 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 
 ## Nachtrag 43: echtere Klick-Ereignisse
 - Klick sendet jetzt pointerdown/mousedown/pointerup/mouseup/click mit `detail=1`, `which=1`, `buttons`, `screenX/Y` (Polymer-`tap` hält Klicks ohne `detail` für synthetisch). Hintergrund: im EU-Cookie-Dialog trafen Klicks die Buttons (js=true), lösten aber nichts aus. Ob das die Ursache war, ist ungeprüft (kein EU-Dialog unter Linux). `NEXUS_JS_CONSOLE` loggt zusätzlich `default prevented by script`.
+
+## Nachtrag 44: Cookies und Navigation aus Skripten (VM)
+- Ursache der wirkungslosen Cookie-Buttons: in der VM war `document.cookie` eine leere Eigenschaft (kein Cookie-Speicher) und `location.reload/assign/replace` taten nichts. YouTubes `saveConsentAction` setzt per Skript das SOCS-Cookie und lädt neu.
+- `document.cookie` liest/schreibt jetzt den echten Cookie-Speicher (`bridge::cookie_read/cookie_write` über die vorhandenen Hooks, `__cookieGet/__cookieSet`).
+- `location.href = …`, `assign`, `replace`, `reload` -> `__navigate`; nur nach `finish_loading` (Anfragen beim Laden werden verworfen). `Js::take_navigation` -> App `after_script` ruft `follow`; höchstens eine Skript-Navigation je 3 s (Schutz vor Reload-Schleifen); Log `script navigates to …` bei `NEXUS_JS_CONSOLE`.
+- Weiterhin ungeklärt: der Aufruf `GET https://youtube.com/` nach dem Klick (Quelle unbekannt). Der Handler-Code für `saveConsentAction` steht weder im HTML noch im base.js, das ohne EU-Dialog geladen wird. Test `a_loaded_page_can_navigate_but_a_loading_one_cannot`.

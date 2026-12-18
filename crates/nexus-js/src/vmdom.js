@@ -191,7 +191,7 @@
 
   // ---- document, window and the rest of the browser surface ----
   g.__bootDocument = function (d) {
-    d.all = { length: 0 }; /* a truthy stand-in: page code compares values with document.all to tell undefined apart */ d.readyState = 'loading'; d.cookie = ''; d.defaultView = g; d.hidden = false; d.visibilityState = 'visible'; d.title = '';
+    d.all = { length: 0 }; /* a truthy stand-in: page code compares values with document.all to tell undefined apart */ d.readyState = 'loading'; Object.defineProperty(d, 'cookie', { configurable: true, enumerable: true, get: function () { return g.__cookieGet(); }, set: function (v) { g.__cookieSet(String(v)); } }); d.defaultView = g; d.hidden = false; d.visibilityState = 'visible'; d.title = '';
     d.characterSet = 'UTF-8'; d.contentType = 'text/html'; d.compatMode = 'CSS1Compat'; d.referrer = ''; d.activeElement = null;
     d.createElementNS = function (ns, n) { return d.createElement(n); };
     d.createEvent = function (n) { n = String(n); var C = g[n] || g[n.replace(/s$/, '')] || Event; return new C(''); };
@@ -210,8 +210,15 @@
   };
   g.__setLocation = function (parts) {
     var loc = g.location = g.location || {};
-    for (var k in parts) loc[k] = parts[k];
-    loc.assign = loc.replace = loc.reload = function () {};
+    if (!loc.__setHref) {
+      // `location.href = url`, `assign`, `replace` and `reload` ask the browser to navigate (once the page is loaded).
+      var cur = loc.href;
+      Object.defineProperty(loc, 'href', { configurable: true, enumerable: true, get: function () { return cur; }, set: function (v) { g.__navigate(abs(v)); } });
+      Object.defineProperty(loc, '__setHref', { value: function (v) { cur = v; } });
+    }
+    for (var k in parts) { if (k === 'href') loc.__setHref(parts[k]); else loc[k] = parts[k]; }
+    loc.assign = loc.replace = function (u) { g.__navigate(abs(u)); };
+    loc.reload = function () { g.__navigate(String(loc.href)); };
     loc.toString = function () { return loc.href; };
   };
   g.__finishLoading = function () {
