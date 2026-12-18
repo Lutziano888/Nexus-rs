@@ -317,3 +317,6 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - `FnCtx::emit` verschmilzt Vergleich + `JumpIfFalse` zu `JumpIfNotLt/Gt/Le/Ge/StrictEq/StrictNe`; `here()` setzt eine Barriere (`barrier`), damit kein Sprungziel zwischen den beiden Ops verloren geht (Test `fused_compare_jumps_keep_semantics`).
 - `NEXUS_VM_DISASM=1` gibt den Bytecode jeder Funktion aus. Bench: loop-in-fn 10M 990 → ~725 ms, loop 10M 1240 → ~970 ms.
 - Nicht gebracht (verworfen): Zahlen-Schnellpfade in `Add/Lt/…`, Global-Schnellpfad. Nächste Kandidaten: Frame-Zugriff aus der Dispatch-Schleife heben, Register-Bytecode.
+
+## Nachtrag 37: Titelzeile zeigt die Skript-Engine
+- Titel endet immer mit `Skript: Nexus-VM | Boa | aus` (vorher nur mit `NEXUS_MEM=1`). `NEXUS_JS_CONSOLE=1` loggt `click: node N (tag) js=…`. Unter Xvfb verifiziert: Klick auf einen Video-Titel löst die SPA-Navigation (`/browse`) aus.

@@ -722,7 +722,12 @@ impl App {
                 if s.js.is_some() { "ja" } else { "nein" }
             )
         } else {
-            String::new()
+            let engine = match &s.js {
+                Some(Js::Vm(_)) => "Skript: Nexus-VM",
+                Some(Js::Boa(_)) => "Skript: Boa",
+                None => "Skript: aus",
+            };
+            format!(" — {engine}")
         };
         format!("Nexus — {} — RAM {ram:.1} MB — Bild {:.1} ms — erstes Bild {first}{net}{mem}", s.name, self.frame_ms)
     }
@@ -1667,6 +1672,10 @@ impl App {
                     }
                     self.relayout_now();
                     return;
+                }
+                if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+                    let has = self.shown.as_ref().is_some_and(|s| s.js.is_some());
+                    eprintln!("click: node {} ({:?}) js={has}", node.index(), self.shown.as_ref().and_then(|s| s.page.doc.local_name(node).map(str::to_string)));
                 }
                 let props = [("clientX", cx as f64), ("clientY", cy as f64), ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0)];
                 if let Some(s) = &mut self.shown {
