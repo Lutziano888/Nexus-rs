@@ -2,6 +2,9 @@
 //! line, `<seconds after start> <command>`: `click <x> <y>` (CSS px in the page's viewport), `shot <file.png>`
 //! (the page as it was last drawn), `eval <file.js>` (runs on the shown page, console printed)
 //! or `quit`. Lines that do not parse are skipped; `#` starts a comment.
+//!
+//! A driven window does not take the focus and ignores the real mouse and keyboard: it may open over what someone
+//! is doing, and their clicks and typing must not end up in the page under test.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -18,18 +21,20 @@ pub enum Command {
 #[derive(Default)]
 pub struct Drive {
     steps: Vec<(Instant, Command)>,
+    /// `NEXUS_DRIVE` is set: the window is driven, not used.
+    pub on: bool,
 }
 
 impl Drive {
     pub fn from_env(start: Instant) -> Drive {
         let text = std::env::var_os("NEXUS_DRIVE").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-        Drive::parse(&text, start)
+        Drive { on: std::env::var_os("NEXUS_DRIVE").is_some(), ..Drive::parse(&text, start) }
     }
 
     fn parse(text: &str, start: Instant) -> Drive {
         let mut steps: Vec<(Instant, Command)> = text.lines().filter_map(|l| step(l, start)).collect();
         steps.sort_by_key(|s| std::cmp::Reverse(s.0));
-        Drive { steps }
+        Drive { steps, on: false }
     }
 
     /// When the next step is due.

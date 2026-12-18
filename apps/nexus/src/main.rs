@@ -1898,6 +1898,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let attrs = Window::default_attributes()
+            .with_active(!self.drive.on)
             .with_title(self.title())
             .with_inner_size(LogicalSize::new(1280.0, 800.0));
         let window = match event_loop.create_window(attrs) {
@@ -1963,6 +1964,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let input = matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) | WindowEvent::CursorMoved { .. });
+        if self.drive.on && input {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.save_cookies();
