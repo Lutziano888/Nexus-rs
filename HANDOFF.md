@@ -406,3 +406,11 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - Ideen: Funktionsrümpfe erst beim ersten Aufruf übersetzen (Schätzung: höchstens ~0,2 s); `arrayIter` kopiert je Iterator die Liste (~140.000 Aufrufe, im Schnitt 3 Einträge).
 - Zwei einzelne Zeitscheiben dauern ~0,85 und ~0,65 s statt 12 ms, das Fenster reagiert dann nicht. Vermutlich Übersetzen der großen Module.
 - Messen: Marke „erstes `ytd-video-renderer`" vorübergehend in `run_timers` setzen; `js_ms` von `nexus-shot` zeigt nur das Zeitbudget.
+
+## Nachtrag 54: Skripte und CSS laden gleichzeitig; Stand V8 und Videoklick
+- Klassische Skripte wurden einzeln nacheinander geholt, das CSS erst danach. Jetzt kündigt `Page::load` beides vorab an (`ResourceLoader::prefetch_page`), `NetLoader` holt beides gleichzeitig.
+- Gemessen mit `nexus-shot`, YouTube-Suche, Median aus 5: Seite empfangen → Skripte, CSS, Schriften da: kalt 887 → 506 ms, warm 396 → 305 ms. Im Fenster nicht neu gemessen.
+- Gleiche Rechenproben, ms (Node/V8 gegen Nexus-VM): Aufrufe 7/73, Objekte 24/123, Arrays 24/138, Texte 27/50. Echte Seiten hängen auch an DOM-Aufrufen und GC, der Abstand ist dort kleiner.
+- V8 (`v8`-Crate 158.1.0) wäre eine dritte Engine hinter `NEXUS_ENGINE`; `vmdom.js` bleibt vermutlich, die nativen Funktionen aus `vmhost.rs` müssen portiert werden. Der Build lädt `rusty_v8_release_x86_64-pc-windows-msvc.lib.gz` (41,5 MB, github.com/denoland/rusty_v8): erst nach Ja des Nutzers.
+- GPU liegt nicht auf dem Ladeweg (Relayout ~50 ms; Zeichnen nicht gemessen). Das Layout läuft in einem Thread, der nur für den größeren Stack da ist.
+- Offen: Klick auf ein Video in der Trefferliste (ohne Anmeldung getestet) lässt die Seite leer: schwarzer Player-Kasten, `KeyframeEffect is not defined`; Platzhalter dafür reicht nicht. Direkter Aufruf der Watch-URL geht. Idee: bei Klick auf `/watch` ganz neu laden.

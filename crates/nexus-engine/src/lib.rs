@@ -70,6 +70,10 @@ pub trait ResourceLoader {
     fn prefetch_scripts(&self, urls: &[Url]) {
         self.prefetch(urls);
     }
+
+    /// Announces the stylesheets and classic scripts the page's markup names, before the first of them is asked
+    /// for, so a loader can fetch both kinds at once. A loader that cannot need not do anything.
+    fn prefetch_page(&self, _sheets: &[Url], _scripts: &[Url]) {}
 }
 
 /// Loads nothing: pages render with inline styles only.
@@ -244,6 +248,10 @@ impl Page {
         let parse_ms = ms_since(t);
 
         let t = Instant::now();
+        {
+            let base = document_base(&doc, base_url);
+            loader.prefetch_page(&linked_sheets(&doc, base.as_ref(), device), &script::classic_script_urls(&doc, base.as_ref()));
+        }
         let scripts = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader);
         let modules = script::collect_modules(&doc, document_base(&doc, base_url).as_ref(), loader);
         let js_ms = ms_since(t);
@@ -1195,6 +1203,16 @@ struct SheetSource {
     sheets: Vec<Stylesheet>,
 }
 
+/// The stylesheets the page links, each once, at most `MAX_SHEETS`.
+fn linked_sheets(doc: &Document, base: Option<&Url>, device: &Device) -> Vec<Url> {
+    let mut seen = HashSet::new();
+    doc.descendants(doc.root())
+        .filter_map(|el| link_url(doc, el, base, device))
+        .filter(|url| seen.insert(url.clone()))
+        .take(MAX_SHEETS)
+        .collect()
+}
+
 /// `<style>` and `<link rel=stylesheet>` in document order, with imports first.
 fn collect_stylesheets(
     doc: &Document,
@@ -1204,15 +1222,8 @@ fn collect_stylesheets(
 ) -> Vec<SheetSource> {
     let mut out = Vec::new();
     let mut imports = Imports { chain: Vec::new(), sheets: 0, loads: 0, urls: HashSet::new() };
-    let mut first = Vec::new();
-    for url in doc.descendants(doc.root()).filter_map(|el| link_url(doc, el, base, device)) {
-        if imports.urls.len() >= MAX_SHEETS {
-            break;
-        }
-        if imports.urls.insert(url.clone()) {
-            first.push(url);
-        }
-    }
+    let first = linked_sheets(doc, base, device);
+    imports.urls.extend(first.iter().cloned());
     if !first.is_empty() {
         loader.prefetch(&first);
     }

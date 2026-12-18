@@ -780,3 +780,27 @@ fn the_css_fill_of_an_inline_svg_colours_its_shapes() {
     let ruled = format!("<style>svg {{ fill: #00ff00 }}</style>{}", icon("fill=red", ""));
     assert_eq!(svg_pixel(&ruled), [0, 255, 0, 255], "a style rule beats the attribute");
 }
+
+/// Stylesheets and classic scripts of the markup are announced together, before the first of them is read.
+#[test]
+fn a_page_announces_its_sheets_and_scripts_at_once_before_reading_any() {
+    struct Announced(std::sync::Mutex<Vec<String>>);
+    impl ResourceLoader for Announced {
+        fn load(&self, url: &Url) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().push(format!("load {url}"));
+            Some(Vec::new())
+        }
+        fn prefetch_page(&self, sheets: &[Url], scripts: &[Url]) {
+            let list = |u: &[Url]| u.iter().map(Url::path).collect::<Vec<_>>().join(" ");
+            self.0.lock().unwrap().push(format!("page [{}] [{}]", list(sheets), list(scripts)));
+        }
+    }
+    let html = "<script src=one.js></script><link rel=stylesheet href=a.css>\
+        <script type=text/template src=no.js></script><script nomodule src=old.js></script>\
+        <script src=web-animations-next.min.js></script><script src=two.js></script>";
+    let loader = Announced(Default::default());
+    let base = Url::parse("https://x.test/").unwrap();
+    Page::load(html.as_bytes(), None, Some(&base), &loader, &Device::DESKTOP);
+    let calls = loader.0.into_inner().unwrap();
+    assert_eq!(calls.first().map(String::as_str), Some("page [/a.css] [/one.js /two.js]"), "{calls:?}");
+}

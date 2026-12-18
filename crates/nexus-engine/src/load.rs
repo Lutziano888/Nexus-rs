@@ -262,4 +262,11 @@ impl ResourceLoader for NetLoader<'_> {
     fn prefetch_scripts(&self, urls: &[Url]) {
         self.get_many(urls, Kind::Script);
     }
+
+    fn prefetch_page(&self, sheets: &[Url], scripts: &[Url]) {
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.get_many(scripts, Kind::Script));
+            self.get_many(sheets, Kind::Stylesheet);
+        });
+    }
 }

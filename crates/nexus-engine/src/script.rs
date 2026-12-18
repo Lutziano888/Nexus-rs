@@ -119,6 +119,26 @@ pub(crate) fn drop_noscript_content(doc: &mut Document) {
     }
 }
 
+/// The classic script elements that count, in document order.
+fn classic_scripts(doc: &Document) -> impl Iterator<Item = nexus_dom::NodeId> + '_ {
+    doc.descendants(doc.root())
+        .filter(|&n| doc.local_name(n) == Some("script") && is_classic(doc.attr(n, "type")) && doc.attr(n, "nomodule").is_none())
+        .take(MAX_SCRIPTS)
+}
+
+fn script_url(base: Option<&Url>, src: &str) -> Option<Url> {
+    base.and_then(|b| b.join(src.trim()).ok()).or_else(|| Url::parse(src.trim()).ok())
+}
+
+/// The external classic scripts that `collect_scripts` is going to read, for fetching them ahead.
+pub(crate) fn classic_script_urls(doc: &Document, base: Option<&Url>) -> Vec<Url> {
+    let player = std::env::var_os("NEXUS_PLAYER").is_some();
+    classic_scripts(doc)
+        .filter_map(|n| script_url(base, doc.attr(n, "src")?))
+        .filter(|url| player || !(is_player_script(url) || is_animation_polyfill(url)))
+        .collect()
+}
+
 /// The text of the page's classic scripts in document order (external ones fetched through `loader`; `async` and
 /// `defer` count as plain). Run later, on the thread that owns the realm.
 pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> Vec<String> {
@@ -132,14 +152,10 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
             }
         }
     }
-    for n in doc
-        .descendants(doc.root())
-        .filter(|&n| doc.local_name(n) == Some("script") && is_classic(doc.attr(n, "type")) && doc.attr(n, "nomodule").is_none())
-        .take(MAX_SCRIPTS)
-    {
+    for n in classic_scripts(doc) {
         match doc.attr(n, "src") {
             Some(src) => {
-                let Some(url) = base.and_then(|b| b.join(src.trim()).ok()).or_else(|| Url::parse(src.trim()).ok()) else {
+                let Some(url) = script_url(base, src) else {
                     if report {
                         eprintln!("load: bad script url {src}");
                     }
