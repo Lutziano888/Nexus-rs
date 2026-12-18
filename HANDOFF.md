@@ -379,4 +379,8 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - Ursache: `VmScripting::next_timer_due` gab bei offenen Abrufen immer „jetzt + 2 ms" zurück. Die App führt Aufgaben nur aus, wenn der Zeitpunkt vorbei ist, also nie; fertige Antworten (u. a. das Modul `m=late,app`) lagen, bis ein YouTube-Timer (5000 ms) fällig war. Die Schleife wachte dabei alle 2 ms sinnlos auf.
 - Fix (`vmhost.rs`): liegt eine Antwort in `HTTP_DONE`, ist sie sofort fällig. Test `crates/nexus-js/tests/vm_http_due.rs`.
 - Messung (Windows, Startseite, `NEXUS_DRIVE`-Screenshots je Sekunde): Inhalt/Dialog nach ~4 s statt 8–9 s.
-- Nächster Brocken: bis zum ersten Bild (~2–3 s) wird nichts gemalt, weil die Seite erst nach allen Lade-Skripten gezeigt wird (`App::loaded` -> `run_scripts_live` auf dem UI-Thread).
+- Korrektur: Die frühere Annahme hier („bis ~2–3 s wird nichts gemalt“) war falsch. Die Lade-Skripte dauern nur ~0,15 s, die Platzhalter der Seite sind schon nach ~0,6 s (warm) bzw. ~1,7 s (kalt) zu sehen. Ein zusätzliches Zeichnen vor den Skripten wurde probiert und verworfen.
+
+## Nachtrag 50: Wo die Ladezeit jetzt bleibt
+- Warmer Cache: Platzhalter ~0,6 s, Inhalt ~3 s. Größte Einzellücke (~0,8 s) ist das Übersetzen und Ausführen des großen nachgeladenen Moduls auf dem UI-Thread; der Rest verteilt sich auf die Skripte der Seite. Weiter geht es also nur über die Geschwindigkeit der VM.
+- Nachgeladene Skripte gehen jetzt durch den Plattencache (`Client::module_text`). Spart ~3 MB Übertragung je Besuch; schneller wurde es auf schneller Leitung nicht messbar. Der Cache wird nie aufgeräumt, er wächst mit jeder neuen YouTube-Version.
