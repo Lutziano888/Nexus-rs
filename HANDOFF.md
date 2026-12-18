@@ -455,3 +455,31 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - V8 (`v8`-Crate 158.1.0) wäre eine dritte Engine hinter `NEXUS_ENGINE`; `vmdom.js` bleibt vermutlich, die nativen Funktionen aus `vmhost.rs` müssen portiert werden. Der Build lädt `rusty_v8_release_x86_64-pc-windows-msvc.lib.gz` (41,5 MB, github.com/denoland/rusty_v8): erst nach Ja des Nutzers.
 - GPU liegt nicht auf dem Ladeweg (Relayout ~50 ms; Zeichnen nicht gemessen). Das Layout läuft in einem Thread, der nur für den größeren Stack da ist.
 - Offen: Klick auf ein Video in der Trefferliste (ohne Anmeldung getestet) lässt die Seite leer: schwarzer Player-Kasten, `KeyframeEffect is not defined`; Platzhalter dafür reicht nicht. Direkter Aufruf der Watch-URL geht. Idee: bei Klick auf `/watch` ganz neu laden.
+
+## Nachtrag 55: VM-Tempo aus der Cloud (18.12.2026, Linux) – Stand je Schritt
+Alle Zahlen sind von Linux (Cloud, 4 Kerne), nicht von Windows. Auftrag: `docs/CLOUD-AUFTRAG.md`. Jeder Schritt hat einen Schalter, damit man vorher/nachher abwechselnd messen kann.
+
+### Schritt 1: Code-Cache auf der Platte (fertig)
+- `crates/nexus-vm/src/codecache.rs`. Der übersetzte Bytecode (alle `FuncProto` eines Skripts) wird im Cache-Ordner unter `code/` abgelegt, Schlüssel = 128-Bit-Hash des Skripttextes. Die Datei hat eine eigene Stringtabelle (die `StrId`s gelten nur in einer VM) und `Closure`-Ziele relativ zur ersten Funktion; beim Laden wird neu interniert und umgerechnet.
+- Ordner: `nexus_js::set_code_cache_dir` (das Fenster nutzt `<AppData>\Nexus\cache`), sonst `NEXUS_CACHE_DIR` (so macht es `nexus-shot`). Ohne Ordner kein Cache. **Aus:** `NEXUS_CODE_CACHE=0`.
+- Versionsstempel = Format-Nummer + Hash von `compile.rs`: ändert sich der Compiler, sind alte Dateien automatisch ungültig. Prüfsumme am Ende: kaputte, abgeschnittene oder fremde Dateien werden gelöscht und als Fehlgriff gezählt (Test `tests/codecache.rs`).
+- Größe begrenzt: `NEXUS_CODE_CACHE_MB` (Standard 256); die ältesten Dateien fliegen zuerst (Treffer setzen die Zeit neu). Skripte unter 4 KB werden nie gespeichert.
+- Große Skripte (≥ 512 KB) werden erst beim **zweiten** Mal gespeichert (`code/seen.idx`; `NEXUS_CODE_CACHE_SEEN=0` = sofort). Grund: YouTube ohne Cookies liefert das 9,8-MB-Bündel bei jedem Laden mit anderen Zufallstexten (gemessen: zwei Läufe unterscheiden sich in Zeichenketten und in `_F_toggles_initialize([...])`); es würde nur 7,4 MB Müll je Besuch schreiben.
+- `NEXUS_JS_CONSOLE=1` zeigt je Skript `hit`/`miss` mit Kurzschlüssel, Dauer und (bei Treffern) wie lange das Übersetzen früher gedauert hat, und am Ende die Summe (`nexus-shot`).
+- Messung (YouTube-Suche, `nexus-shot`, warm): das stabile 3,3-MB-Skript: Laden 29 ms statt Übersetzen 173 ms. Alle anderen stabilen Skripte zusammen: ~1 ms je 100 KB statt 3–5 ms. Das 9,8-MB-Bündel (341 ms) und zwei weitere (1,2 MB, 0,8 MB) wechselten **bei jedem Laden** ihren Text: ohne Cookies kein Treffer.
+- **Offen, nur der Nutzer kann es prüfen:** Ob die Bündel für den angemeldeten Nutzer stabil sind. Prüfen (PowerShell, im Ordner `D:\ZMC\Nexus-rs`, Nexus vorher schließen; Fenster zweimal öffnen, jeweils nach dem Laden schließen):
+
+```powershell
+$env:NEXUS_ENGINE="vm"; $env:NEXUS_JS_CONSOLE="1"
+```
+```powershell
+.\target\release\nexus.exe https://www.youtube.com 2> $env:TEMP\nx1.log
+```
+```powershell
+.\target\release\nexus.exe https://www.youtube.com 2> $env:TEMP\nx2.log
+```
+```powershell
+Select-String -Path $env:TEMP\nx2.log -Pattern "code cache" | Select-Object -ExpandProperty Line | Where-Object { $_ -match "[0-9]{3,} KB" }
+```
+  Steht bei den großen Skripten (über 1000 KB) in beiden Logs derselbe Kurzschlüssel (die 8 Zeichen hinter `hit`/`miss`), sind sie stabil und der Cache wirkt ab dem dritten Laden. Wechseln die Kurzschlüssel, bringt der Cache dort nichts. Die Logs enthalten nur Größen und Kurzschlüssel, keine Skriptinhalte.
+

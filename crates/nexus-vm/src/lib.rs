@@ -10,6 +10,7 @@
 //! Anything else is reported as an `unsupported` error and never silently ignored. There is no garbage collector yet.
 
 mod builtins;
+mod codecache;
 mod compile;
 mod host;
 mod value;
@@ -20,6 +21,7 @@ pub fn coverage(source: &str) -> Result<Coverage, String> {
     compile::coverage(&mut Vm::new(), source)
 }
 
+pub use codecache::{CodeCacheStats, code_cache_stats, set_code_cache_dir};
 pub use compile::{Coverage, FuncProto, Op};
 pub use value::{ObjId, StrId, Value};
 pub use vm::{FxMap, FxSet, NativeFn, Res, Throw, Vm};

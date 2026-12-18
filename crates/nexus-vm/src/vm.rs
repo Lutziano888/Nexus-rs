@@ -39,7 +39,7 @@ pub type FxMap<K, V> = HashMap<K, V>;
 pub type FxSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<FxHasher>>;
 use std::rc::Rc;
 
-use crate::compile::{FuncProto, Op, compile};
+use crate::compile::{FuncProto, Op};
 use crate::value::{ObjId, StrId, Value};
 
 /// A JavaScript exception in flight: the thrown value.
@@ -756,6 +756,14 @@ impl Vm {
         self.funcs.len() - 1
     }
 
+    pub(crate) fn func_count(&self) -> usize {
+        self.funcs.len()
+    }
+
+    pub(crate) fn func_at(&self, i: usize) -> &FuncProto {
+        &self.funcs[i]
+    }
+
     pub(crate) fn native(&mut self, f: NativeFn) -> Value {
         let proto = Some(self.function_proto);
         Value::Obj(self.alloc(Object::new(proto, Kind::Native(f))))
@@ -1223,7 +1231,7 @@ impl Vm {
     /// Compiles and runs `source`; the result is the value of its last expression statement.
     pub fn eval(&mut self, source: &str) -> Result<Value, String> {
         let t0 = std::time::Instant::now();
-        let main = compile(self, source)?;
+        let main = crate::codecache::compile_cached(self, source)?;
         if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) && source.len() > 20_000 {
             eprintln!("prof: compiled {} KB in {:.0} ms", source.len() / 1024, t0.elapsed().as_secs_f64() * 1000.0);
         }

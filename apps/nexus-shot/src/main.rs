@@ -583,6 +583,9 @@ fn run(start: Instant) -> Result<(), String> {
             println!("image {url}");
         }
     }
+    if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+        eprintln!("{}", nexus_js::code_cache_stats());
+    }
     let stats = page.image_stats();
     let rules = ua_stylesheet().style_rule_count() + page.stylesheets.iter().map(|s| s.style_rule_count()).sum::<usize>();
     let (inherited, reset) = page.styles.distinct();

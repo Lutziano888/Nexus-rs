@@ -12,6 +12,7 @@ mod net;
 mod vmhost;
 
 pub use events::timer_profile;
+pub use nexus_vm::{CodeCacheStats, code_cache_stats, set_code_cache_dir};
 pub use modules::{set_http_fetch, set_module_fetch, HttpFetch};
 pub use bridge::{set_cookie_hooks, set_storage_dir, Scripting};
 pub use modules::{import_specifiers, ImportMap, ModuleSet};
