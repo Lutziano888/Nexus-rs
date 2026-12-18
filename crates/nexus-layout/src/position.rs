@@ -19,7 +19,12 @@ impl Layouter<'_> {
             self.cbs.last()
         };
         let (cb_w, cb_h) = cb.map_or((self.vw, Some(self.vh)), |&(w, h, _)| (w, h));
-        if cb_h.is_none() && r.position == Position::Absolute && r.height == SizeC::Auto && r.inset[0] != SizeC::Auto && r.inset[2] != SizeC::Auto {
+        // The box needs the height: `top` and `bottom` with an `auto` height, or a percentage one.
+        let wants_height = match r.height {
+            SizeC::Auto => r.inset[0] != SizeC::Auto && r.inset[2] != SizeC::Auto,
+            h => size(h, None).is_none(),
+        };
+        if cb_h.is_none() && r.position == Position::Absolute && wants_height {
             if let Some(late) = self.late.last_mut() {
                 late.push((id, avail_w));
             }

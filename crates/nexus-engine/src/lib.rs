@@ -240,6 +240,7 @@ impl Page {
         let t = Instant::now();
         let mut doc = parse_html_bytes(html, content_type);
         doc.flatten_shadow_roots();
+        script::drop_noscript_content(&mut doc);
         let parse_ms = ms_since(t);
 
         let t = Instant::now();

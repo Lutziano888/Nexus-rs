@@ -737,3 +737,21 @@ fn a_style_element_changed_by_a_script_is_read_again() {
     );
     assert_eq!(color(&p, "a"), RED);
 }
+
+/// Google's sign-in page blanks itself in `<noscript><style>body{opacity:0}</style></noscript>`: with scripting on
+/// a browser reads that as text.
+#[test]
+fn styles_and_scripts_inside_noscript_do_not_apply_when_scripting_is_on() {
+    let p = load(
+        "<head><noscript><meta http-equiv=refresh content='0;url=/no-js'><style>body{opacity:0} #t{color:red}</style></noscript></head>\
+         <body><p id=t>ok</p><noscript><script>document.getElementById('t').textContent='ran'</script></noscript>\
+         <script>var x = 1;</script></body>",
+        &[],
+    );
+    let d = &p.doc;
+    let body = d.find_first("body").unwrap();
+    assert_eq!(p.styles.get(body).unwrap().reset.opacity.0, 1.0);
+    assert_eq!(color(&p, "t"), Rgba { r: 0, g: 0, b: 0, a: 255 });
+    let t = d.descendants(d.root()).find(|&n| d.attr(n, "id") == Some("t")).unwrap();
+    assert_eq!(d.text_content(t), "ok");
+}

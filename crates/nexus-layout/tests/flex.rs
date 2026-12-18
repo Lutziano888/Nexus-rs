@@ -215,3 +215,19 @@ fn a_percent_height_item_of_a_row_container_with_definite_height_fills_it() {
     assert_eq!(rect(&l, "a").3, 20.0);
     assert_eq!(rect(&l, "b").3, 20.0);
 }
+
+/// The outline of Google's sign-in field: an absolute flex box, `height:100%`, whose pieces have no height of
+/// their own and fill it.
+#[test]
+fn items_of_an_absolute_flex_box_with_percent_height_stretch() {
+    // Built like the page: the containing block gets its height from the input, and the outline sits inside two
+    // flex boxes.
+    let html = "<div id=p style=\"position:relative;width:200px\"><div style=\"display:flex;height:100%\">\
+        <label style=\"display:flex;align-items:center;width:100%\"><div style=\"height:56px;width:100%\"></div>\
+        <div id=c style=\"display:flex;position:absolute;top:0;left:0;width:100%;height:100%\">\
+        <div id=a style=\"width:8px\"></div><div id=b style=\"font-size:12px\">x</div></div></label></div></div>";
+    let l = lay(html);
+    assert_eq!(rect(&l, "c").3, 56.0);
+    assert_eq!(rect(&l, "a").3, 56.0);
+    assert_eq!(rect(&l, "b").3, 56.0);
+}

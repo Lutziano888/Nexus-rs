@@ -102,6 +102,23 @@ fn is_animation_polyfill(url: &Url) -> bool {
     url.path().contains("/web-animations-next")
 }
 
+/// With scripting on, a browser reads what is inside `<noscript>` as text, so none of its styles, scripts or
+/// refreshes may apply. A page without a script keeps it: nothing else would take its place.
+pub(crate) fn drop_noscript_content(doc: &mut Document) {
+    let count = |doc: &Document, from| doc.descendants(from).filter(|&n| doc.local_name(n) == Some("script")).count();
+    let noscripts: Vec<_> = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("noscript")).collect();
+    let inside: usize = noscripts.iter().map(|&n| count(doc, n)).sum();
+    if count(doc, doc.root()) <= inside {
+        return;
+    }
+    for n in noscripts {
+        let children: Vec<_> = doc.children(n).collect();
+        for child in children {
+            doc.detach(child);
+        }
+    }
+}
+
 /// The text of the page's classic scripts in document order (external ones fetched through `loader`; `async` and
 /// `defer` count as plain). Run later, on the thread that owns the realm.
 pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> Vec<String> {
