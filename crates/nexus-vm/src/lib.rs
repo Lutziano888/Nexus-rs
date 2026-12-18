@@ -30,4 +30,4 @@ pub fn lazy_stats() -> (u64, u64) {
     (vm::LAZY_COMPILED.load(Relaxed), vm::LAZY_US.load(Relaxed))
 }
 
-pub use vm::{FxMap, FxSet, NativeFn, Res, Throw, Vm};
+pub use vm::{GcStats, FxMap, FxSet, NativeFn, Res, Throw, Vm};

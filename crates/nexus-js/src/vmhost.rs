@@ -1043,9 +1043,12 @@ impl VmScripting {
             v
         });
         let t = std::time::Instant::now();
+        let majors_before = self.vm.gc_stats.majors;
         let (o, st) = self.vm.collect(&roots);
         if std::env::var_os("NEXUS_VM_GCLOG").is_some() {
             let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|t| t.split_whitespace().nth(1).and_then(|x| x.parse::<usize>().ok())).unwrap_or(0) * 4 / 1024;
+            let gs = self.vm.gc_stats;
+            eprintln!("gc: {} (minor {}/{:.0} ms total, major {}/{:.0} ms total)", if gs.majors > majors_before { "full" } else { "young" }, gs.minors, gs.minor_us as f64 / 1000.0, gs.majors, gs.major_us as f64 / 1000.0);
             eprintln!("gc: rss {rss} MB; freed {o} objects, {st} strings in {:.1} ms; {} objects live {:?} (plain, arrays, fns, props, slots)", t.elapsed().as_secs_f64() * 1000.0, self.vm.live_objects(), self.vm.census());
         }
     }

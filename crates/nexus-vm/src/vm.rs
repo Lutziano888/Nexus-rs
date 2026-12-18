@@ -53,6 +53,16 @@ pub type NativeFn = fn(&mut Vm, Value, &[Value]) -> Res<Value>;
 pub(crate) struct Env {
     slots: RefCell<Vec<Value>>,
     parent: Option<Rc<Env>>,
+    /// Survived a collection (generational GC): writes of objects into it must be remembered.
+    old: std::cell::Cell<bool>,
+    /// Already in `Vm::dirty_envs`.
+    dirty: std::cell::Cell<bool>,
+}
+
+impl Env {
+    fn new(slots: Vec<Value>, parent: Option<Rc<Env>>) -> Env {
+        Env { slots: RefCell::new(slots), parent, old: std::cell::Cell::new(false), dirty: std::cell::Cell::new(false) }
+    }
 }
 
 pub(crate) struct Closure {
@@ -254,39 +264,159 @@ impl std::ops::Deref for VStr {
     }
 }
 
-/// Marking state of one collection.
-struct Marker {
-    objs: Vec<bool>,
-    strs: Vec<bool>,
+/// Flags of an arena slot (generational collector).
+const OLD: u8 = 1;
+/// An old object that was handed out mutably since the last collection: it may now point to young objects.
+const DIRTY: u8 = 2;
+const MARK: u8 = 4;
+
+/// The object arena. Reading is plain indexing; every `&mut` access to an *old* object is a write barrier: the object
+/// is remembered, so a young collection finds the references it holds to young objects.
+pub(crate) struct Heap {
+    items: Vec<Object>,
+    flags: Vec<u8>,
+    /// Old objects handed out mutably since the last collection.
+    remembered: Vec<u32>,
+    /// Slots allocated since the last collection.
+    young: Vec<u32>,
+}
+
+impl Heap {
+    fn new() -> Heap {
+        Heap { items: Vec::new(), flags: Vec::new(), remembered: Vec::new(), young: Vec::new() }
+    }
+
+    fn push(&mut self, o: Object) -> usize {
+        self.items.push(o);
+        self.flags.push(0);
+        self.young.push(self.items.len() as u32 - 1);
+        self.items.len() - 1
+    }
+
+    /// Puts a new object into a slot the collector freed.
+    fn reuse(&mut self, i: usize, o: Object) {
+        self.items[i] = o;
+        self.flags[i] = 0;
+        self.young.push(i as u32);
+    }
+}
+
+impl std::ops::Deref for Heap {
+    type Target = [Object];
+    fn deref(&self) -> &[Object] {
+        &self.items
+    }
+}
+
+impl std::ops::Index<usize> for Heap {
+    type Output = Object;
+    #[inline]
+    fn index(&self, i: usize) -> &Object {
+        &self.items[i]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Heap {
+    #[inline]
+    fn index_mut(&mut self, i: usize) -> &mut Object {
+        let f = &mut self.flags[i];
+        if *f & (OLD | DIRTY) == OLD {
+            *f |= DIRTY;
+            self.remembered.push(i as u32);
+        }
+        &mut self.items[i]
+    }
+}
+
+/// Marking state of one collection. `of` / `sf` are the flags of the objects and strings (`MARK` is set on what is
+/// reachable). A young collection (`minor`) treats old objects and strings as already live and does not look into
+/// them; a full one traces everything.
+struct Gc {
+    of: Vec<u8>,
+    sf: Vec<u8>,
     work: Vec<u32>,
+    minor: bool,
     envs: FxSet<*const Env>,
 }
 
-impl Marker {
+impl Gc {
+    #[inline]
     fn value(&mut self, v: Value) {
         match v {
             Value::Obj(o) => {
-                let i = o.0 as usize;
-                if !self.objs[i] {
-                    self.objs[i] = true;
+                let f = &mut self.of[o.0 as usize];
+                let skip = if self.minor { OLD | MARK } else { MARK };
+                if *f & skip == 0 {
+                    *f |= MARK;
                     self.work.push(o.0);
                 }
             }
-            Value::Str(s) => self.strs[s.0 as usize] = true,
+            Value::Str(s) => self.string(s),
             _ => {}
+        }
+    }
+
+    #[inline]
+    fn string(&mut self, s: StrId) {
+        let f = &mut self.sf[s.0 as usize];
+        if !(self.minor && *f & OLD != 0) {
+            *f |= MARK;
         }
     }
 
     fn env(&mut self, env: &Rc<Env>) {
         let mut cur = Some(env.clone());
         while let Some(e) = cur {
-            if !self.envs.insert(Rc::as_ptr(&e)) {
+            if self.minor {
+                // An old environment was traced when it was promoted; what it gained since is in `dirty_envs`.
+                if e.old.get() {
+                    break;
+                }
+            } else if !self.envs.insert(Rc::as_ptr(&e)) {
                 break;
             }
+            e.old.set(true);
+            e.dirty.set(false);
             for v in e.slots.borrow().iter() {
                 self.value(*v);
             }
             cur = e.parent.clone();
+        }
+    }
+
+    /// Traces from the objects on the work list.
+    fn run(&mut self, objs: &Heap) {
+        while let Some(i) = self.work.pop() {
+            let o = &objs[i as usize];
+            if let Some(p) = o.proto {
+                self.value(Value::Obj(p));
+            }
+            for p in &o.props {
+                self.string(p.key);
+                match p.val {
+                    PropVal::Data(v) => self.value(v),
+                    PropVal::Accessor { get, set } => {
+                        self.value(acc_val(get));
+                        self.value(acc_val(set));
+                    }
+                }
+            }
+            match &o.kind {
+                Kind::Array(items) => {
+                    for v in items {
+                        self.value(*v);
+                    }
+                }
+                Kind::Func(c) => self.env(&c.env),
+                Kind::Bound { target, this, args } => {
+                    self.value(*target);
+                    self.value(*this);
+                    for v in args {
+                        self.value(*v);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -318,87 +448,201 @@ impl Vm {
         self.objs.len() - self.free_objs.len()
     }
 
-    /// Whether enough objects piled up since the last collection that the host should call [`Vm::collect`].
+    /// Objects that survived a collection and are still live.
+    fn old_live(&self) -> usize {
+        self.live_objects().saturating_sub(self.objs.young.len())
+    }
+
+    /// Whether enough objects piled up since the last collection that the host should call [`Vm::collect`]: many
+    /// new ones (a young collection is due) or many old ones (a full one).
     pub fn gc_wanted(&self) -> bool {
-        self.objs.len() - self.free_objs.len() > self.gc_threshold
+        if !self.gen_gc {
+            return self.live_objects() > self.gc_threshold;
+        }
+        // A raised floor for the loading time (`set_loading_gc_floor`) puts young collections off as well.
+        let patient = self.loading_gc_floor > GC_FLOOR && self.born.elapsed() < LOADING;
+        (!patient && (self.objs.young.len() > self.young_limit || self.young_strs.len() > self.young_limit * 2)) || self.old_live() > self.gc_threshold
+    }
+
+    /// Remembers that the old environment `env` now holds `v` (a young object or string may be among them).
+    #[cold]
+    fn env_written(&mut self, env: &Rc<Env>, v: Value) {
+        if matches!(v, Value::Obj(_) | Value::Str(_)) && !env.dirty.get() {
+            env.dirty.set(true);
+            self.dirty_envs.push(env.clone());
+        }
     }
 
     /// Frees the objects and strings no longer reachable from the global object, the built-in prototypes and `roots`
     /// (values the embedder keeps). Only call it while no script runs: no native function may hold values then.
+    /// A young collection (only what was made since the last collection) when that suffices, else a full one.
     /// Returns `(objects freed, strings freed)`.
     pub fn collect(&mut self, roots: &[Value]) -> (usize, usize) {
-        let mut m = Marker { objs: vec![false; self.objs.len()], strs: vec![false; self.strs.len()], work: Vec::new(), envs: Default::default() };
+        if self.gen_gc && self.old_live() <= self.gc_threshold {
+            self.collect_young(roots)
+        } else {
+            self.collect_full(roots)
+        }
+    }
+
+    fn start_objects(&self) -> Vec<ObjId> {
         let mut start: Vec<ObjId> = vec![self.global, self.object_proto, self.array_proto, self.function_proto, self.string_proto, self.number_proto, self.boolean_proto, self.regexp_proto];
         start.extend(self.error_protos.iter().map(|(_, o)| *o));
-        for o in start {
-            m.value(Value::Obj(o));
+        start
+    }
+
+    /// Full mark and sweep: everything is traced; the survivors become old.
+    pub fn collect_full(&mut self, roots: &[Value]) -> (usize, usize) {
+        let t0 = std::time::Instant::now();
+        let mut g = Gc { of: vec![0; self.objs.len()], sf: vec![0; self.strs.len()], work: Vec::new(), minor: false, envs: Default::default() };
+        for o in self.start_objects() {
+            g.value(Value::Obj(o));
         }
         for r in roots {
-            m.value(*r);
+            g.value(*r);
         }
-        while let Some(i) = m.work.pop() {
-            let o = &self.objs[i as usize];
-            if let Some(p) = o.proto {
-                m.value(Value::Obj(p));
-            }
-            for p in &o.props {
-                m.strs[p.key.0 as usize] = true;
-                match p.val {
-                    PropVal::Data(v) => m.value(v),
-                    PropVal::Accessor { get, set } => {
-                        m.value(acc_val(get));
-                        m.value(acc_val(set));
-                    }
-                }
-            }
-            match &o.kind {
-                Kind::Array(items) => {
-                    for v in items {
-                        m.value(*v);
-                    }
-                }
-                Kind::Func(c) => m.env(&c.env),
-                Kind::Bound { target, this, args } => {
-                    m.value(*target);
-                    m.value(*this);
-                    for v in args {
-                        m.value(*v);
-                    }
-                }
-                _ => {}
-            }
-        }
+        g.run(&self.objs);
+        let Gc { of, sf, .. } = g;
         self.free_objs.clear();
         let (mut fo, mut fs) = (0, 0);
         for i in 0..self.objs.len() {
-            if !m.objs[i] {
+            if of[i] & MARK == 0 {
                 if !matches!(self.objs[i].kind, Kind::Plain) || !self.objs[i].props.is_empty() || self.objs[i].proto.is_some() {
                     fo += 1;
                 }
-                self.objs[i] = Object::new(None, Kind::Plain);
+                self.objs.items[i] = Object::new(None, Kind::Plain);
+                self.objs.flags[i] = 0;
                 self.free_objs.push(i as u32);
+            } else {
+                self.objs.flags[i] = OLD;
             }
         }
         self.free_strs.clear();
         for i in 0..self.strs.len() {
             // Interned strings (their own canonical form) are referenced by compiled code and stay.
-            if !m.strs[i] && self.canon[i] != i as u32 {
+            if sf[i] & MARK == 0 && self.canon[i] != i as u32 {
                 if !self.strs[i].is_empty() {
                     fs += 1;
                     self.strs[i] = VStr::Own(self.empty_str.clone());
                 }
                 self.canon[i] = u32::MAX;
+                self.sflags[i] = 0;
                 self.free_strs.push(i as u32);
+            } else {
+                self.sflags[i] = OLD;
             }
         }
+        self.objs.young.clear();
+        self.objs.remembered.clear();
+        self.young_strs.clear();
+        self.dirty_envs.clear();
         // Free the objects the freed environments held, then compact the pool of spare environments.
         self.env_pool.clear();
         let live = self.objs.len() - self.free_objs.len();
         let floor = if self.born.elapsed() < LOADING { self.loading_gc_floor } else { GC_FLOOR };
         self.gc_threshold = (live * 2).max(floor);
+        self.gc_stats.majors += 1;
+        self.gc_stats.major_us += t0.elapsed().as_micros() as u64;
+        (fo, fs)
+    }
+
+    /// Young collection: traces only what was made since the last collection, starting from the roots, the old
+    /// objects and environments written since then (the write barrier), and frees what they do not reach. Every
+    /// survivor becomes old.
+    pub fn collect_young(&mut self, roots: &[Value]) -> (usize, usize) {
+        let t0 = std::time::Instant::now();
+        let mut g = Gc { of: std::mem::take(&mut self.objs.flags), sf: std::mem::take(&mut self.sflags), work: Vec::new(), minor: true, envs: Default::default() };
+        for o in self.start_objects() {
+            g.value(Value::Obj(o));
+        }
+        for r in roots {
+            g.value(*r);
+        }
+        // Old objects that were written to since the last collection are scanned, but not marked.
+        g.work.extend(self.objs.remembered.iter().copied());
+        for e in self.dirty_envs.drain(..) {
+            e.dirty.set(false);
+            for v in e.slots.borrow().iter() {
+                g.value(*v);
+            }
+        }
+        g.run(&self.objs);
+        let Gc { mut of, mut sf, .. } = g;
+        if self.verify_gc {
+            // Everything reachable from the roots must be old or marked now.
+            let mut full = Gc { of: vec![0; of.len()], sf: vec![0; sf.len()], work: Vec::new(), minor: false, envs: Default::default() };
+            for o in self.start_objects() {
+                full.value(Value::Obj(o));
+            }
+            for r in roots {
+                full.value(*r);
+            }
+            full.run(&self.objs);
+            for i in 0..of.len() {
+                if full.of[i] & MARK != 0 && of[i] & (OLD | MARK) == 0 {
+                    panic!("young GC would free live object {i} (kind {})", match &self.objs[i].kind { Kind::Plain => "plain", Kind::Array(_) => "array", Kind::Func(_) => "function", Kind::Native(_) => "native", Kind::Bound { .. } => "bound", Kind::RegExp(_) => "regexp", Kind::Host(_) => "host" });
+                }
+            }
+            for i in 0..sf.len() {
+                if full.sf[i] & MARK != 0 && sf[i] & (OLD | MARK) == 0 {
+                    panic!("young GC would free live string {i}: {:?}", &self.strs[i][..self.strs[i].len().min(60)]);
+                }
+            }
+        }
+        let (mut fo, mut fs) = (0, 0);
+        for &i in &self.objs.young {
+            let i = i as usize;
+            if of[i] & MARK != 0 {
+                of[i] = OLD;
+            } else {
+                if !matches!(self.objs.items[i].kind, Kind::Plain) || !self.objs.items[i].props.is_empty() || self.objs.items[i].proto.is_some() {
+                    fo += 1;
+                }
+                self.objs.items[i] = Object::new(None, Kind::Plain);
+                of[i] = 0;
+                self.free_objs.push(i as u32);
+            }
+        }
+        for &i in &self.objs.remembered {
+            of[i as usize] &= !DIRTY;
+        }
+        for &i in &self.young_strs {
+            let i = i as usize;
+            if sf[i] & MARK != 0 {
+                sf[i] = OLD;
+            } else {
+                if !self.strs[i].is_empty() {
+                    fs += 1;
+                    self.strs[i] = VStr::Own(self.empty_str.clone());
+                }
+                self.canon[i] = u32::MAX;
+                sf[i] = 0;
+                self.free_strs.push(i as u32);
+            }
+        }
+        self.objs.flags = of;
+        self.sflags = sf;
+        self.objs.young.clear();
+        self.objs.remembered.clear();
+        self.young_strs.clear();
+        self.env_pool.clear();
+        self.gc_stats.minors += 1;
+        self.gc_stats.minor_us += t0.elapsed().as_micros() as u64;
         (fo, fs)
     }
 }
+
+/// Collections so far and what they cost.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GcStats {
+    pub minors: u64,
+    pub majors: u64,
+    pub minor_us: u64,
+    pub major_us: u64,
+}
+
+/// Young objects that may pile up before the host should collect at its next safe point (`NEXUS_VM_YOUNG`; strings: twice as many).
+const YOUNG_OBJS: usize = 40_000;
 
 /// Functions compiled on first call so far, and the time that took (microseconds).
 pub(crate) static LAZY_COMPILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -428,7 +672,18 @@ pub struct Vm {
     /// Interned one-character ASCII strings, filled on demand.
     char_strs: Vec<Option<StrId>>,
     interned: HashMap<Rc<str>, StrId>,
-    pub(crate) objs: Vec<Object>,
+    pub(crate) objs: Heap,
+    /// Per string: OLD / MARK (generational collector). Interned strings are old from the start.
+    sflags: Vec<u8>,
+    /// Non-interned strings made since the last collection.
+    young_strs: Vec<u32>,
+    /// Old environments written since the last collection (they may point to young objects).
+    dirty_envs: Vec<Rc<Env>>,
+    /// Generational collection on (`NEXUS_VM_GEN=0` turns it off: every collection is a full one).
+    gen_gc: bool,
+    verify_gc: bool,
+    young_limit: usize,
+    pub gc_stats: GcStats,
     funcs: Vec<Rc<FuncProto>>,
     pub(crate) global: ObjId,
     /// What `console.log` wrote, one entry per call.
@@ -571,7 +826,14 @@ impl Vm {
             empty_str: Rc::from(""),
             char_strs: vec![None; 128],
             interned: HashMap::default(),
-            objs: Vec::new(),
+            objs: Heap::new(),
+            sflags: Vec::new(),
+            young_strs: Vec::new(),
+            dirty_envs: Vec::new(),
+            gen_gc: std::env::var("NEXUS_VM_GEN").map_or(true, |v| v != "0"),
+            verify_gc: std::env::var_os("NEXUS_VM_GCVERIFY").is_some(),
+            young_limit: std::env::var("NEXUS_VM_YOUNG").ok().and_then(|v| v.parse().ok()).unwrap_or(YOUNG_OBJS),
+            gc_stats: GcStats::default(),
             funcs: Vec::new(),
             global: ObjId(0),
             output: Vec::new(),
@@ -631,6 +893,7 @@ impl Vm {
         let id = StrId(self.strs.len() as u32);
         self.ascii.push(s.is_ascii());
         self.canon.push(id.0);
+        self.sflags.push(OLD);
         self.strs.push(VStr::Own(rc.clone()));
         self.interned.insert(rc, id);
         id
@@ -643,11 +906,15 @@ impl Vm {
             self.strs[u] = v;
             self.ascii[u] = ascii;
             self.canon[u] = u32::MAX;
+            self.sflags[u] = 0;
+            self.young_strs.push(i);
             return StrId(i);
         }
         let id = StrId(self.strs.len() as u32);
         self.ascii.push(ascii);
         self.canon.push(u32::MAX);
+        self.sflags.push(0);
+        self.young_strs.push(id.0);
         self.strs.push(v);
         id
     }
@@ -738,11 +1005,10 @@ impl Vm {
 
     pub(crate) fn alloc(&mut self, o: Object) -> ObjId {
         if let Some(i) = self.free_objs.pop() {
-            self.objs[i as usize] = o;
+            self.objs.reuse(i as usize, o);
             return ObjId(i);
         }
-        self.objs.push(o);
-        ObjId(self.objs.len() as u32 - 1)
+        ObjId(self.objs.push(o) as u32)
     }
 
     pub(crate) fn new_object(&mut self) -> ObjId {
@@ -1274,7 +1540,7 @@ impl Vm {
         let proto = self.funcs[main].clone();
         let mut slots = vec![Value::Undefined; proto.nslots];
         slots[0] = Value::Obj(self.global);
-        let env = Rc::new(Env { slots: RefCell::new(slots), parent: None });
+        let env = Rc::new(Env::new(slots, None));
         let frame = Frame { func: proto, pc: 0, env, base: 0, construct: None, handlers: Vec::new() };
         match self.exec(vec![frame], Vec::new()) {
             Ok(v) => Ok(v),
@@ -1393,10 +1659,12 @@ impl Vm {
                     sl.clear();
                     sl.resize(func.nslots, Value::Undefined);
                     m.parent = Some(penv);
+                    m.old.set(false);
+                    m.dirty.set(false);
                 }
                 e
             }
-            None => Rc::new(Env { slots: RefCell::new(vec![Value::Undefined; func.nslots]), parent: Some(penv) }),
+            None => Rc::new(Env::new(vec![Value::Undefined; func.nslots], Some(penv))),
         };
         let first = if func.is_arrow { 0 } else { 1 };
         {
@@ -1525,6 +1793,8 @@ impl Vm {
                 Op::GetLocal(s) => stack.push(frame.env.slots.borrow()[s as usize]),
                 Op::SetLocal(s) => {
                     let v = pop!();
+                    // No write barrier: the environment of the running call is young (made by `make_frame`, or
+                    // recycled with its flags reset), and no collection happens while a script runs.
                     frame.env.slots.borrow_mut()[s as usize] = v;
                 }
                 Op::GetUp(d, s) => {
@@ -1539,6 +1809,10 @@ impl Vm {
                     let mut e = &frame.env;
                     for _ in 0..d {
                         e = e.parent.as_ref().expect("a parent environment");
+                    }
+                    if e.old.get() {
+                        let e2 = e.clone();
+                        self.env_written(&e2, v);
                     }
                     e.slots.borrow_mut()[s as usize] = v;
                 }
