@@ -357,3 +357,7 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 ## Nachtrag 45: Diagnose für Klicks ohne Wirkung
 - Der Handler für den Cookie-Dialog liegt im nachgeladenen Modul `m=late,app` (nicht in base.js, nicht im HTML): `handleSaveConsent` -> `XJN`: setzt SOCS per `document.cookie`, `POST /upgrade_visitor_cookie?eom=1`, `POST savePreferenceUrl`, dann `location.reload()`. Im Nutzer-Log fehlt schon das erste POST: der Handler läuft nicht an (Klick -> yt-button-shape `onTap` -> `at(command)` -> `yt-action`).
 - Neu: `NEXUS_JS_CONSOLE` druckt beim Klick `listeners:` (Listener entlang der Elternkette, `Js::listener_report`).
+
+## Nachtrag 46: Diagnose Promise-Fehler und Cookies
+- Listener-Bericht (Nutzer-Log): Button hat `click`, `ytd-button-renderer` `click`, `ytd-app` `yt-action`; der Handler läuft also an, es folgt aber kein `POST /upgrade_visitor_cookie`. Vermutung: eine Ausnahme im async `XJN`, von `handleSaveConsent(...).catch` still geschluckt.
+- Neu (nur sichtbar mit `NEXUS_JS_CONSOLE`): `promise caught: <Fehler>` für jedes `.catch` mit Fehler, `cookie set: <Name>` für jeden `document.cookie`-Schreibzugriff.

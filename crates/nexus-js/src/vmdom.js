@@ -202,7 +202,7 @@
 
   // ---- document, window and the rest of the browser surface ----
   g.__bootDocument = function (d) {
-    d.all = { length: 0 }; /* a truthy stand-in: page code compares values with document.all to tell undefined apart */ d.readyState = 'loading'; Object.defineProperty(d, 'cookie', { configurable: true, enumerable: true, get: function () { return g.__cookieGet(); }, set: function (v) { g.__cookieSet(String(v)); } }); d.defaultView = g; d.hidden = false; d.visibilityState = 'visible'; d.title = '';
+    d.all = { length: 0 }; /* a truthy stand-in: page code compares values with document.all to tell undefined apart */ d.readyState = 'loading'; Object.defineProperty(d, 'cookie', { configurable: true, enumerable: true, get: function () { return g.__cookieGet(); }, set: function (v) { v = String(v); try { console.log('cookie set: ' + v.split('=')[0]); } catch (x) {} g.__cookieSet(v); } }); d.defaultView = g; d.hidden = false; d.visibilityState = 'visible'; d.title = '';
     d.characterSet = 'UTF-8'; d.contentType = 'text/html'; d.compatMode = 'CSS1Compat'; d.referrer = ''; d.activeElement = null;
     d.createElementNS = function (ns, n) { return d.createElement(n); };
     d.createEvent = function (n) { n = String(n); var C = g[n] || g[n.replace(/s$/, '')] || Event; return new C(''); };
@@ -346,6 +346,17 @@
       get: function () { return flags; },
       set: function (v) { flags = v || {}; for (var k in over) flags[k] = over[k]; } });
     g.yt = g.yt || {}; if (!g.yt.config_) g.yt.config_ = cfg;
+  })();
+  // Diagnostics (shown with NEXUS_JS_CONSOLE): a promise rejection a page catches silently, and the cookies it writes.
+  (function () {
+    var oc = Promise.prototype.catch;
+    Promise.prototype.catch = function (f) {
+      if (typeof f !== 'function') return oc.call(this, f);
+      return oc.call(this, function (e) {
+        try { console.log('promise caught: ' + String(e && e.stack ? e.stack : e).slice(0, 400)); } catch (x) {}
+        return f.apply(this, arguments);
+      });
+    };
   })();
   g.fetch = function (u, o) {
     var url = abs(u && u.url ? u.url : u), method = ((o && o.method) || (u && u.method) || 'GET').toUpperCase();
