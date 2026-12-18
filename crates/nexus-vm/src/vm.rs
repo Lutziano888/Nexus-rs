@@ -400,6 +400,10 @@ impl Vm {
     }
 }
 
+/// Functions compiled on first call so far, and the time that took (microseconds).
+pub(crate) static LAZY_COMPILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static LAZY_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub struct Vm {
     strs: Vec<VStr>,
     /// Per string: is it pure ASCII (then UTF-16 index = byte index, no conversion needed).
@@ -754,6 +758,27 @@ impl Vm {
     pub(crate) fn add_func(&mut self, f: FuncProto) -> usize {
         self.funcs.push(Rc::new(f));
         self.funcs.len() - 1
+    }
+
+    /// Compiles the body of a function that was left uncompiled (see `Compiler::lazy_span`) and puts it in place.
+    #[cold]
+    fn realize(&mut self, fidx: usize) -> Rc<FuncProto> {
+        let old = self.funcs[fidx].clone();
+        let Some(lz) = old.lazy.as_deref() else { return old };
+        let t0 = std::time::Instant::now();
+        let proto = match crate::compile::compile_lazy(self, &old.name, old.is_arrow, lz) {
+            Ok(p) => p,
+            Err(e) => {
+                // The error surfaces where the function is called, as an exception.
+                let (ek, msg) = (self.intern("Error"), self.intern(&e));
+                FuncProto { name: old.name.clone(), code: vec![Op::GetGlobal(ek), Op::Undef, Op::Str(msg), Op::New(1), Op::Throw], nslots: 1, nparams: old.nparams, is_arrow: old.is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: None }
+            }
+        };
+        LAZY_COMPILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        LAZY_US.fetch_add(t0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        let rc = Rc::new(proto);
+        self.funcs[fidx] = rc.clone();
+        rc
     }
 
     pub(crate) fn func_count(&self) -> usize {
@@ -1235,6 +1260,17 @@ impl Vm {
         if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) && source.len() > 20_000 {
             eprintln!("prof: compiled {} KB in {:.0} ms", source.len() / 1024, t0.elapsed().as_secs_f64() * 1000.0);
         }
+        self.run_main(main)
+    }
+
+    /// Like [`Vm::eval`] without the disk cache, with lazy function compilation switched on or off by the caller
+    /// (for tests and measurements).
+    pub fn eval_with(&mut self, source: &str, lazy: bool) -> Result<Value, String> {
+        let main = crate::compile::compile_mode(self, source, lazy)?;
+        self.run_main(main)
+    }
+
+    fn run_main(&mut self, main: usize) -> Result<Value, String> {
         let proto = self.funcs[main].clone();
         let mut slots = vec![Value::Undefined; proto.nslots];
         slots[0] = Value::Obj(self.global);
@@ -1346,7 +1382,10 @@ impl Vm {
     }
 
     fn make_frame(&mut self, fidx: usize, penv: Rc<Env>, this: Value, args: &[Value], base: usize, construct: Option<Value>) -> Frame {
-        let func = self.funcs[fidx].clone();
+        let func = match &self.funcs[fidx] {
+            f if f.lazy.is_none() => f.clone(),
+            _ => self.realize(fidx),
+        };
         let env = match self.env_pool.pop() {
             Some(mut e) => {
                 if let Some(m) = Rc::get_mut(&mut e) {

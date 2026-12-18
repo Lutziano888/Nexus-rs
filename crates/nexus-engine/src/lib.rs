@@ -450,6 +450,7 @@ impl Page {
         let budget = if live && std::env::var_os("NEXUS_JS_BUDGET_MS").is_none() { Duration::ZERO } else { budget };
         let mut last_change = Duration::ZERO;
         let mut idle = Duration::ZERO;
+        let mark = std::env::var("NEXUS_MARK").ok();
         while started.elapsed() < budget {
             if js.take_dirty() && relayouts < 200 {
                 relayouts += 1;
@@ -457,6 +458,13 @@ impl Page {
                 self.restyle_quiet();
                 self.layout(fonts);
                 js.set_layout(self.node_rects(), self.viewport);
+            }
+            // Measuring: `NEXUS_MARK=<tag>` stops at the first element with that tag and says when that was.
+            if let Some(tag) = &mark {
+                if self.doc.find_first(tag).is_some() {
+                    eprintln!("mark: {tag} after {:.0} ms (since the scripts started)", ms_since(started));
+                    break;
+                }
             }
             if js.run_due_timers(&mut self.doc) == 0 {
                 // Nothing due: wait for the next one-shot timer (pages chain delayed jobs), else the page is idle.

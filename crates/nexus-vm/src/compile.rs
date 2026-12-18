@@ -1,11 +1,12 @@
 //! Syntax tree to bytecode.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_parser::Parser;
-use oxc_span::SourceType;
+use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator};
 
 use crate::value::StrId;
@@ -128,7 +129,68 @@ pub struct FuncProto {
     pub arguments_slot: Option<u32>,
     /// Slot names, only recorded when `NEXUS_VM_TRACE` is set (for diagnostics).
     pub slot_names: Vec<(u32, String)>,
+    /// Set while the body is not compiled yet (`code`, `nslots` are empty): where its text is and what encloses it.
+    pub(crate) lazy: Option<Box<Lazy>>,
 }
+
+/// The name table of one scope. Shared (`Rc`) with the stubs of lazily compiled functions, copied when changed.
+type Scope = Rc<HashMap<String, u32>>;
+
+/// What a function that is compiled later needs of an enclosing function: its scopes at the point of definition.
+#[derive(Debug)]
+pub(crate) struct Frozen {
+    scopes: Vec<Scope>,
+    is_arrow: bool,
+}
+
+/// A function whose body is compiled when it is first called (see [`Compiler::lazy_span`]).
+pub(crate) struct Lazy {
+    src: Rc<str>,
+    /// Sorted offsets of `arguments` in `src`: a function that mentions it is compiled at once (it may need a slot of its parent).
+    args: Rc<Vec<u32>>,
+    start: u32,
+    end: u32,
+    /// The enclosing functions, outermost first, as they were when this function was defined.
+    chain: Rc<Vec<Rc<Frozen>>>,
+}
+
+impl std::fmt::Debug for Lazy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Lazy({}..{})", self.start, self.end)
+    }
+}
+
+/// Functions shorter than this are compiled at once: a stub costs about as much.
+const LAZY_MIN_BYTES: usize = 160;
+
+/// Scripts shorter than this are always compiled eagerly. `NEXUS_LAZY=0` / `=1` forces off / on.
+const LAZY_MIN_SOURCE: usize = 48 * 1024;
+
+pub(crate) fn lazy_wanted(source_len: usize) -> bool {
+    use std::sync::OnceLock;
+    static MODE: OnceLock<Option<String>> = OnceLock::new();
+    let mode = MODE.get_or_init(|| std::env::var("NEXUS_LAZY").ok());
+    if std::env::var_os("NEXUS_VM_DISASM").is_some() || std::env::var_os("NEXUS_VM_TRACE").is_some() {
+        return false;
+    }
+    match mode.as_deref() {
+        Some("0") => false,
+        // For tests: every script, every function that has parameters we can handle.
+        Some("2") => true,
+        Some(_) => source_len >= 4096,
+        None => LAZY_DEFAULT && source_len >= LAZY_MIN_SOURCE,
+    }
+}
+
+/// Functions shorter than this (bytes of text) are compiled at once; `NEXUS_LAZY_MIN` changes it (tests use 0).
+fn lazy_min_bytes() -> usize {
+    use std::sync::OnceLock;
+    static MIN: OnceLock<usize> = OnceLock::new();
+    *MIN.get_or_init(|| std::env::var("NEXUS_LAZY_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(LAZY_MIN_BYTES))
+}
+
+/// Whether lazy compilation is on when `NEXUS_LAZY` is not set.
+const LAZY_DEFAULT: bool = true;
 
 #[derive(Clone, Copy, PartialEq)]
 enum LoopKind {
@@ -155,7 +217,9 @@ struct TryCtx {
 
 struct FnCtx {
     code: Vec<Op>,
-    scopes: Vec<HashMap<String, u32>>,
+    scopes: Vec<Scope>,
+    /// The last snapshot of the scopes (reused while they are unchanged).
+    frozen: Option<Rc<Frozen>>,
     nslots: u32,
     nparams: usize,
     is_arrow: bool,
@@ -170,7 +234,7 @@ struct FnCtx {
 
 impl FnCtx {
     fn new(name: String, is_arrow: bool) -> FnCtx {
-        let mut f = FnCtx { code: Vec::new(), scopes: vec![HashMap::new()], nslots: 0, nparams: 0, is_arrow, name, loops: Vec::new(), tries: Vec::new(), pending: Vec::new(), arguments_slot: None, barrier: usize::MAX };
+        let mut f = FnCtx { code: Vec::new(), scopes: vec![Scope::default()], frozen: None, nslots: 0, nparams: 0, is_arrow, name, loops: Vec::new(), tries: Vec::new(), pending: Vec::new(), arguments_slot: None, barrier: usize::MAX };
         if !is_arrow {
             f.declare("this");
         }
@@ -183,7 +247,7 @@ impl FnCtx {
         }
         let s = self.nslots;
         self.nslots += 1;
-        self.scopes.last_mut().expect("a scope").insert(name.to_string(), s);
+        Rc::make_mut(self.scopes.last_mut().expect("a scope")).insert(name.to_string(), s);
         s
     }
 
@@ -193,8 +257,25 @@ impl FnCtx {
         }
         let s = self.nslots;
         self.nslots += 1;
-        self.scopes[0].insert(name.to_string(), s);
+        Rc::make_mut(&mut self.scopes[0]).insert(name.to_string(), s);
         s
+    }
+
+    /// A snapshot of the scopes for a function that is compiled later (shared while nothing changed).
+    fn freeze(&mut self) -> Rc<Frozen> {
+        if let Some(fr) = &self.frozen {
+            if fr.is_arrow == self.is_arrow && fr.scopes.len() == self.scopes.len() && fr.scopes.iter().zip(&self.scopes).all(|(a, b)| Rc::ptr_eq(a, b)) {
+                return fr.clone();
+            }
+        }
+        let fr = Rc::new(Frozen { scopes: self.scopes.clone(), is_arrow: self.is_arrow });
+        self.frozen = Some(fr.clone());
+        fr
+    }
+
+    /// A stand-in for an enclosing function while a stub is compiled: it only answers name lookups.
+    fn thawed(fr: &Rc<Frozen>) -> FnCtx {
+        FnCtx { code: Vec::new(), scopes: fr.scopes.clone(), frozen: Some(fr.clone()), nslots: 0, nparams: 0, is_arrow: fr.is_arrow, name: String::new(), loops: Vec::new(), tries: Vec::new(), pending: Vec::new(), arguments_slot: None, barrier: usize::MAX }
     }
 
     fn temp(&mut self) -> u32 {
@@ -250,6 +331,17 @@ struct Compiler<'v> {
     cov: Option<Coverage>,
     /// Name an anonymous function expression takes from the binding it is assigned to.
     hint: Option<String>,
+    /// Set when function bodies may be compiled on first call.
+    lazy: Option<LazyCtx>,
+    /// The last chain of enclosing functions handed to a stub (reused while unchanged).
+    chain_cache: Option<Rc<Vec<Rc<Frozen>>>>,
+}
+
+struct LazyCtx {
+    src: Rc<str>,
+    args: Rc<Vec<u32>>,
+    /// Added to a position in the parsed text to get the position in `src` (a stub is parsed as `(` + text + `)`).
+    delta: i64,
 }
 
 fn unsupported<T>(what: &str) -> R<T> {
@@ -258,22 +350,28 @@ fn unsupported<T>(what: &str) -> R<T> {
 
 /// Compiles `source` (a classic script) and returns the index of its main function in the [`Vm`].
 pub fn compile(vm: &mut Vm, source: &str) -> Result<usize, String> {
-    compile_with(vm, source, false).map(|(f, _)| f)
+    compile_with(vm, source, false, lazy_wanted(source.len())).map(|(f, _)| f)
+}
+
+/// Like [`compile`], with lazy compilation chosen by the caller.
+pub(crate) fn compile_mode(vm: &mut Vm, source: &str, lazy: bool) -> Result<usize, String> {
+    compile_with(vm, source, false, lazy).map(|(f, _)| f)
 }
 
 /// Compiles `source` in coverage mode: the result says how much of it the compiler understands.
 pub fn coverage(vm: &mut Vm, source: &str) -> Result<Coverage, String> {
-    compile_with(vm, source, true).map(|(_, c)| c.unwrap_or_default())
+    compile_with(vm, source, true, false).map(|(_, c)| c.unwrap_or_default())
 }
 
-fn compile_with(vm: &mut Vm, source: &str, cov: bool) -> Result<(usize, Option<Coverage>), String> {
+fn compile_with(vm: &mut Vm, source: &str, cov: bool, lazy: bool) -> Result<(usize, Option<Coverage>), String> {
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, SourceType::cjs()).parse();
     if ret.panicked || !ret.errors.is_empty() {
         let msg = ret.errors.first().map_or("parse failure".to_string(), |e| e.to_string());
         return Err(format!("SyntaxError: {msg}"));
     }
-    let mut c = Compiler { vm, fns: vec![FnCtx::new("main".into(), false)], cov: cov.then(Coverage::default), hint: None };
+    let lazy = (lazy && !cov).then(|| LazyCtx { src: Rc::from(source), args: Rc::new(source.match_indices("arguments").map(|(i, _)| i as u32).collect()), delta: 0 });
+    let mut c = Compiler { vm, fns: vec![FnCtx::new("main".into(), false)], cov: cov.then(Coverage::default), hint: None, lazy, chain_cache: None };
     let result = c.fns[0].temp();
     let mut body = || -> R {
         c.hoist_vars(&ret.program.body)?;
@@ -320,7 +418,12 @@ impl Compiler<'_> {
                 eprintln!("  {i:4} {o:?}");
             }
         }
-        self.vm.add_func(FuncProto { name: f.name, code: f.code, nslots: f.nslots as usize, nparams: f.nparams, is_arrow: f.is_arrow, arguments_slot: f.arguments_slot, slot_names: if std::env::var_os("NEXUS_VM_TRACE").is_some() { f.scopes.iter().flat_map(|m| m.iter().map(|(k, &v)| (v, k.clone()))).collect() } else { Vec::new() } })
+        let proto = Self::proto_of(f);
+        self.vm.add_func(proto)
+    }
+
+    fn proto_of(f: FnCtx) -> FuncProto {
+        FuncProto { name: f.name, code: f.code, nslots: f.nslots as usize, nparams: f.nparams, is_arrow: f.is_arrow, arguments_slot: f.arguments_slot, slot_names: if std::env::var_os("NEXUS_VM_TRACE").is_some() { f.scopes.iter().flat_map(|m| m.iter().map(|(k, &v)| (v, k.clone()))).collect() } else { Vec::new() }, lazy: None }
     }
 
     fn cur(&mut self) -> &mut FnCtx {
@@ -402,7 +505,7 @@ impl Compiler<'_> {
     }
 
     fn block(&mut self, b: &BlockStatement) -> R {
-        self.cur().scopes.push(HashMap::new());
+        self.cur().scopes.push(Scope::default());
         let r = self.hoist_lexical(&b.body).and_then(|_| self.hoist_functions(&b.body)).and_then(|_| b.body.iter().try_for_each(|s| self.stmt(s)));
         self.cur().scopes.pop();
         r
@@ -614,37 +717,42 @@ impl Compiler<'_> {
         }
         let hinted = self.hint.take();
         let name = f.id.as_ref().map_or_else(|| hinted.unwrap_or_default(), |i| i.name.to_string());
-        // A named function expression can call itself by name: bind the name to a hidden slot that receives the closure.
-        let self_bind = if f.r#type == FunctionType::FunctionExpression && f.id.is_some() {
+        // A named function expression can call itself by name: the name lives in a scope of its own (on top of the
+        // enclosing function's scopes) that maps to a hidden slot, which receives the closure.
+        let self_slot = if f.r#type == FunctionType::FunctionExpression && f.id.is_some() {
             let slot = self.cur().temp();
-            let prev = self.cur().scopes.last_mut().expect("scope").insert(name.clone(), slot);
-            Some((slot, prev))
+            let mut overlay = HashMap::new();
+            overlay.insert(name.clone(), slot);
+            self.cur().scopes.push(Rc::new(overlay));
+            Some(slot)
         } else {
             None
         };
-        self.fns.push(FnCtx::new(name.clone(), false));
-        let r = self.function_body(&f.params, f.body.as_deref().map(|b| &b.statements[..]).unwrap_or(&[]), None);
-        if r.is_err() {
-            self.fns.pop();
+        let r = match self.lazy_span(f.span, &f.params, false) {
+            Some((start, end)) => Ok(self.stub(name, f.params.items.len(), false, start, end)),
+            None => self.function_ctx(f, name).map(|ctx| self.finish(ctx)),
+        };
+        if self_slot.is_some() {
+            self.cur().scopes.pop();
         }
-        if let Some((_, prev)) = &self_bind {
-            let sc = self.cur().scopes.last_mut().expect("scope");
-            match prev {
-                Some(p) => sc.insert(name.clone(), *p),
-                None => sc.remove(&name),
-            };
-        }
-        if let Err(e) = r {
-            return self.recover(e);
-        }
-        let ctx = self.fns.pop().expect("function");
-        let idx = self.finish(ctx);
+        let idx = match r {
+            Ok(i) => i,
+            Err(e) => return self.recover(e),
+        };
         self.emit(Op::Closure(idx as u32));
-        if let Some((slot, _)) = self_bind {
+        if let Some(slot) = self_slot {
             self.emit(Op::Dup);
             self.emit(Op::SetLocal(slot));
         }
         Ok(())
+    }
+
+    /// Compiles the body of `f` in a new function context and returns it.
+    fn function_ctx(&mut self, f: &Function, name: String) -> R<FnCtx> {
+        self.fns.push(FnCtx::new(name, false));
+        let r = self.function_body(&f.params, f.body.as_deref().map(|b| &b.statements[..]).unwrap_or(&[]), None);
+        let ctx = self.fns.pop().expect("function");
+        r.map(|_| ctx)
     }
 
     fn arrow(&mut self, a: &ArrowFunctionExpression) -> R {
@@ -654,8 +762,22 @@ impl Compiler<'_> {
         if a.r#async {
             return self.recover("unsupported: async arrow function".into());
         }
-        let hinted = self.hint.take().unwrap_or_default();
-        self.fns.push(FnCtx::new(hinted, true));
+        let name = self.hint.take().unwrap_or_default();
+        let r = match self.lazy_span(a.span, &a.params, true) {
+            Some((start, end)) => Ok(self.stub(name, a.params.items.len(), true, start, end)),
+            None => self.arrow_ctx(a, name).map(|ctx| self.finish(ctx)),
+        };
+        match r {
+            Ok(idx) => {
+                self.emit(Op::Closure(idx as u32));
+                Ok(())
+            }
+            Err(e) => self.recover(e),
+        }
+    }
+
+    fn arrow_ctx(&mut self, a: &ArrowFunctionExpression, name: String) -> R<FnCtx> {
+        self.fns.push(FnCtx::new(name, true));
         let expr = if a.expression {
             match a.body.statements.first() {
                 Some(Statement::ExpressionStatement(e)) => Some(&e.expression),
@@ -664,14 +786,48 @@ impl Compiler<'_> {
         } else {
             None
         };
-        if let Err(e) = self.function_body(&a.params, &a.body.statements, expr) {
-            self.fns.pop();
-            return self.recover(e);
-        }
+        let r = self.function_body(&a.params, &a.body.statements, expr);
         let ctx = self.fns.pop().expect("function");
-        let idx = self.finish(ctx);
-        self.emit(Op::Closure(idx as u32));
-        Ok(())
+        r.map(|_| ctx)
+    }
+
+    /// The text range of a function that may be compiled on first call, or `None` when it is compiled now.
+    fn lazy_span(&self, span: oxc_span::Span, params: &FormalParameters, is_arrow: bool) -> Option<(usize, usize)> {
+        let lz = self.lazy.as_ref()?;
+        let (start, end) = ((span.start as i64 + lz.delta) as usize, (span.end as i64 + lz.delta) as usize);
+        if end - start < lazy_min_bytes() || params.rest.is_some() || params.items.iter().any(|p| p.initializer.is_some() || binding_name(&p.pattern).is_err()) {
+            return None;
+        }
+        if !is_arrow && !lz.src[start..].starts_with("function") {
+            return None;
+        }
+        // `arguments` may add a slot to the enclosing function: such a function is compiled in place.
+        let i = lz.args.partition_point(|&p| (p as usize) < start);
+        if lz.args.get(i).is_some_and(|&p| (p as usize) < end) {
+            return None;
+        }
+        Some((start, end))
+    }
+
+    /// Registers a function whose body is compiled when it is first called.
+    fn stub(&mut self, name: String, nparams: usize, is_arrow: bool, start: usize, end: usize) -> usize {
+        let chain = self.chain();
+        let lz = self.lazy.as_ref().expect("lazy mode");
+        let info = Lazy { src: lz.src.clone(), args: lz.args.clone(), start: start as u32, end: end as u32, chain };
+        self.vm.add_func(FuncProto { name, code: Vec::new(), nslots: 0, nparams, is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: Some(Box::new(info)) })
+    }
+
+    /// The enclosing functions as they are now, shared with the previous stub while nothing changed.
+    fn chain(&mut self) -> Rc<Vec<Rc<Frozen>>> {
+        let v: Vec<Rc<Frozen>> = self.fns.iter_mut().map(FnCtx::freeze).collect();
+        if let Some(c) = &self.chain_cache {
+            if c.len() == v.len() && c.iter().zip(&v).all(|(a, b)| Rc::ptr_eq(a, b)) {
+                return c.clone();
+            }
+        }
+        let rc = Rc::new(v);
+        self.chain_cache = Some(rc.clone());
+        rc
     }
 
     fn function_body(&mut self, params: &FormalParameters, body: &[Statement], arrow_expr: Option<&Expression>) -> R {
@@ -754,7 +910,7 @@ impl Compiler<'_> {
             Statement::TryStatement(t) => self.try_stmt(t)?,
             Statement::SwitchStatement(sw) => self.switch_stmt(sw)?,
             Statement::ForInStatement(f) => {
-                self.cur().scopes.push(HashMap::new());
+                self.cur().scopes.push(Scope::default());
                 let r = self.for_in_of(&f.left, &f.right, &f.body, false);
                 self.cur().scopes.pop();
                 r?;
@@ -763,7 +919,7 @@ impl Compiler<'_> {
                 if f.r#await {
                     return unsupported("for await");
                 }
-                self.cur().scopes.push(HashMap::new());
+                self.cur().scopes.push(Scope::default());
                 let r = self.for_in_of(&f.left, &f.right, &f.body, true);
                 self.cur().scopes.pop();
                 r?;
@@ -838,7 +994,7 @@ impl Compiler<'_> {
                 }
             }
             Statement::ForStatement(f) => {
-                self.cur().scopes.push(HashMap::new());
+                self.cur().scopes.push(Scope::default());
                 let r = self.for_loop(f);
                 self.cur().scopes.pop();
                 r?;
@@ -869,7 +1025,7 @@ impl Compiler<'_> {
 
     /// Coverage mode only: the bodies of a statement this compiler does not know are still looked at.
     fn visit_unsupported_children(&mut self, s: &Statement) {
-        self.cur().scopes.push(HashMap::new());
+        self.cur().scopes.push(Scope::default());
         match s {
             Statement::TryStatement(t) => {
                 self.note("unsupported: statement try".into());
@@ -939,7 +1095,7 @@ impl Compiler<'_> {
                 self.emit(Op::TryEnd);
                 let skip = self.emit(Op::Jump(0));
                 self.patch(catch_start);
-                self.cur().scopes.push(HashMap::new());
+                self.cur().scopes.push(Scope::default());
                 let r = (|| -> R {
                     match &h.param {
                         Some(p) => {
@@ -982,7 +1138,7 @@ impl Compiler<'_> {
         let td = self.cur().temp();
         self.expr(&sw.discriminant)?;
         self.emit(Op::SetLocal(td));
-        self.cur().scopes.push(HashMap::new());
+        self.cur().scopes.push(Scope::default());
         let r = (|| -> R {
             let mut tests = Vec::new();
             for c in &sw.cases {
@@ -1645,4 +1801,37 @@ fn expression_name(e: &Expression) -> &'static str {
         Expression::BigIntLiteral(_) => "bigint",
         _ => "of this kind",
     }
+}
+
+/// Compiles the body of a stub made by the compiler (a function that was not compiled when its script was).
+pub(crate) fn compile_lazy(vm: &mut Vm, name: &str, is_arrow: bool, lz: &Lazy) -> Result<FuncProto, String> {
+    let (start, end) = (lz.start as usize, lz.end as usize);
+    let text = format!("({})", &lz.src[start..end]);
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, &text, SourceType::cjs()).parse();
+    if ret.panicked || !ret.errors.is_empty() {
+        let msg = ret.errors.first().map_or("parse failure".to_string(), |e| e.to_string());
+        return Err(format!("SyntaxError: {msg}"));
+    }
+    let mut expr = match ret.program.body.first() {
+        Some(Statement::ExpressionStatement(e)) => &e.expression,
+        _ => return Err("internal error: function text did not parse as an expression".into()),
+    };
+    while let Expression::ParenthesizedExpression(p) = expr {
+        expr = &p.expression;
+    }
+    let mut c = Compiler {
+        vm,
+        fns: lz.chain.iter().map(FnCtx::thawed).collect(),
+        cov: None,
+        hint: None,
+        lazy: Some(LazyCtx { src: lz.src.clone(), args: lz.args.clone(), delta: start as i64 - 1 }),
+        chain_cache: Some(lz.chain.clone()),
+    };
+    let ctx = match expr {
+        Expression::FunctionExpression(f) if !is_arrow => c.function_ctx(f, name.to_string())?,
+        Expression::ArrowFunctionExpression(a) if is_arrow => c.arrow_ctx(a, name.to_string())?,
+        other => return Err(format!("internal error: function text parsed as {}", expression_name(other))),
+    };
+    Ok(Compiler::proto_of(ctx))
 }

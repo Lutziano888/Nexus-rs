@@ -585,6 +585,8 @@ fn run(start: Instant) -> Result<(), String> {
     }
     if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
         eprintln!("{}", nexus_js::code_cache_stats());
+        let (n, us) = nexus_js::lazy_stats();
+        eprintln!("lazy: {n} function bodies compiled on first call, {:.1} ms", us as f64 / 1000.0);
     }
     let stats = page.image_stats();
     let rules = ua_stylesheet().style_rule_count() + page.stylesheets.iter().map(|s| s.style_rule_count()).sum::<usize>();

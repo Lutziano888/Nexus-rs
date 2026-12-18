@@ -496,7 +496,7 @@ fn decode(vm: &mut Vm, data: &[u8], source: &str) -> Option<(Vec<FuncProto>, u32
         if code.iter().any(|o| jump_target(o).is_some_and(|t| t as usize > code.len())) {
             return None;
         }
-        funcs.push(FuncProto { name, code, nslots, nparams, is_arrow, arguments_slot, slot_names: Vec::new() });
+        funcs.push(FuncProto { name, code, nslots, nparams, is_arrow, arguments_slot, slot_names: Vec::new(), lazy: None });
     }
     if r.at != payload.len() {
         return None;
@@ -628,12 +628,13 @@ pub(crate) fn compile_cached(vm: &mut Vm, source: &str) -> Result<usize, String>
     }
     MISSES.fetch_add(1, Relaxed);
     let base = vm.func_count();
-    let t1 = Instant::now();
-    let main = crate::compile::compile(vm, source)?;
-    let compile_us = t1.elapsed().as_micros().min(u32::MAX as u128) as u32;
     // A large script is stored only the second time it is seen: some bundles (YouTube without cookies) differ on every
-    // load and would only fill the disk with files nobody reads again.
+    // load and would only fill the disk with files nobody reads again. What is stored is compiled in full; what is
+    // not may be compiled lazily (function bodies on their first call), which a file could not hold.
     let wrote = source.len() < LARGE || seen_before(&dir, &key);
+    let t1 = Instant::now();
+    let main = crate::compile::compile_mode(vm, source, !wrote && crate::compile::lazy_wanted(source.len()))?;
+    let compile_us = t1.elapsed().as_micros().min(u32::MAX as u128) as u32;
     let data = if wrote { encode(vm, source, base, compile_us) } else { Vec::new() };
     if wrote {
         match write_file(&dir, &key, &data) {
