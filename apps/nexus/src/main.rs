@@ -1676,6 +1676,21 @@ impl App {
                 if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
                     let has = self.shown.as_ref().is_some_and(|s| s.js.is_some());
                     eprintln!("click: node {} ({:?}) js={has}", node.index(), self.shown.as_ref().and_then(|s| s.page.doc.local_name(node).map(str::to_string)));
+                    if let Some(s) = self.shown.as_ref() {
+                        let mut chain = Vec::new();
+                        let mut cur = Some(node);
+                        while let Some(n) = cur.filter(|_| chain.len() < 8) {
+                            let d = &s.page.doc;
+                            chain.push(format!(
+                                "{}#{}.{}",
+                                d.local_name(n).unwrap_or("?"),
+                                d.attr(n, "id").unwrap_or(""),
+                                d.attr(n, "class").unwrap_or("").chars().take(40).collect::<String>()
+                            ));
+                            cur = d.node(n).parent;
+                        }
+                        eprintln!("  chain: {}", chain.join(" < "));
+                    }
                 }
                 let props = [("clientX", cx as f64), ("clientY", cy as f64), ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0)];
                 if let Some(s) = &mut self.shown {

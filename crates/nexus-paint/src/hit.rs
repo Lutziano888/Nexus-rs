@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use nexus_css::{transform_matrix, PointerEvents, Visibility, ZIndex};
+use nexus_css::{transform_matrix, PointerEvents, Visibility};
 use nexus_dom::NodeId;
 use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
 
@@ -26,7 +26,7 @@ pub fn hit_test(tree: &BoxTree, x: f32, y: f32) -> Option<NodeId> {
     if !x.is_finite() || !y.is_finite() {
         return None;
     }
-    hit_from(tree, root, x, y, false)
+    hit_from(tree, root, x, y, None)
 }
 
 /// Like [`hit_test`] for a page scrolled by `scroll` px in a window `view_h` px high: (`x`, `y`) is the point in
@@ -37,27 +37,14 @@ pub fn hit_test_scrolled(tree: &BoxTree, x: f32, y: f32, scroll: f32, view_h: f3
     if !x.is_finite() || !y.is_finite() {
         return None;
     }
-    // Front to back: the higher `z-index` first, and of equal ones the later in the tree (as painted).
-    let mut anchored: Vec<(i32, usize)> = tree
-        .boxes
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.anchor.is_some())
-        .map(|(i, b)| (if let ZIndex::Value(z) = b.style.reset.z_index { z } else { 0 }, i))
-        .collect();
-    anchored.sort_by(|a, b| b.cmp(a));
-    for (_, i) in anchored {
-        let Some(anchor) = tree.boxes[i].anchor else { continue };
-        if let Some(n) = hit_from(tree, BoxId(i as u32), x, y - anchor.offset(scroll, view_h), false) {
-            return Some(n);
-        }
-    }
-    hit_from(tree, root, x, y, true)
+    // One walk in paint order; an anchored box is walked with the point moved by its anchor, so it is in front of
+    // or behind the rest exactly as it is painted (its `z-index` in the stacking context it belongs to).
+    hit_from(tree, root, x, y, Some((scroll, view_h)))
 }
 
-/// The element at (`x`, `y`) in box `start` and what is in it; without the `fixed` and `sticky` boxes in it if
-/// `skip_anchored`.
-fn hit_from(tree: &BoxTree, start: BoxId, x: f32, y: f32, skip_anchored: bool) -> Option<NodeId> {
+/// The element at (`x`, `y`) in box `start` and what is in it; with `scroll` (and the window height) the anchored
+/// boxes in it are where they are painted for that scroll.
+fn hit_from(tree: &BoxTree, start: BoxId, x: f32, y: f32, scroll: Option<(f32, f32)>) -> Option<NodeId> {
     let inline_alpha = inline_alpha(tree);
     let block_inlines = block_inlines(tree);
     let mut hit = Hit {
@@ -71,7 +58,7 @@ fn hit_from(tree: &BoxTree, start: BoxId, x: f32, y: f32, skip_anchored: bool) -
         parents: parents(tree),
         work: Vec::new(),
         contexts: Vec::new(),
-        skip_anchored,
+        scroll,
     };
     hit.work.push(Task::Context(start, node(tree.get(start).source)));
     hit.run();
@@ -90,6 +77,8 @@ enum Task {
     BackgroundsOf(BoxId, Elem),
     /// Ends a clip group; `true` if the point was outside it.
     PopClip(bool),
+    /// Puts the point's row back (after or before an anchored box).
+    SetY(f32),
 }
 
 /// What a stacking context still has to walk, in paint order, the next one last (see [`crate::build`]).
@@ -119,8 +108,8 @@ struct Hit<'a> {
     work: Vec<Task>,
     /// Per open stacking context: its deferred boxes still to walk, the next one last.
     contexts: Vec<HitContext>,
-    /// Boxes with an anchor are left out (they are walked on their own).
-    skip_anchored: bool,
+    /// The scroll and window height: anchored boxes are moved by their anchor (`None`: they stay where laid out).
+    scroll: Option<(f32, f32)>,
     /// Per box: the box it is in.
     parents: Vec<Option<BoxId>>,
     /// The number of open clips the point is outside of: nothing is hit while it is above 0.
@@ -137,6 +126,7 @@ impl Hit<'_> {
                 Task::Frags { owner, ifc, next, elem } => self.frags(owner, ifc, next, elem),
                 Task::Deferred => self.deferred(),
                 Task::PopClip(outside) => self.outside -= u32::from(outside),
+                Task::SetY(y) => self.y = y,
                 Task::BackgroundsOf(id, elem) => self.backgrounds_inner(id, elem),
             }
         }
@@ -194,6 +184,14 @@ impl Hit<'_> {
                 return;
             }
         };
+        // An anchored box is walked with the point moved to where the box was laid out; the row comes back after it.
+        let moved = match (self.scroll, self.tree.get(next).anchor) {
+            (Some((scroll, view_h)), Some(anchor)) => Some(self.y - anchor.offset(scroll, view_h)),
+            _ => None,
+        };
+        if moved.is_some() {
+            self.work.push(Task::SetY(self.y));
+        }
         // A positioned box is cut by the boxes it is contained in (as when painting).
         if self.tree.get(next).anchor.is_none() {
             for (rect, radii) in containing_clips(self.tree, &self.parents, next) {
@@ -202,6 +200,9 @@ impl Hit<'_> {
         }
         if own_context(self.tree.get(next), self.alpha(next)) {
             self.work.push(Task::Context(next, elem));
+            if let Some(y) = moved {
+                self.work.push(Task::SetY(y));
+            }
             return;
         }
         let found = self.positioned(next, elem);
@@ -209,6 +210,9 @@ impl Hit<'_> {
             context.waiting.extend(found.into_iter().rev().map(|(b, e)| Waiting::Box(b, e)));
         }
         self.work.extend([Task::Content(next, elem), Task::Backgrounds(next, elem)]);
+        if let Some(y) = moved {
+            self.work.push(Task::SetY(y));
+        }
     }
 
     /// The deferred descendants of `id` (with element `elem`) in tree order, with their elements; not those inside
@@ -220,7 +224,7 @@ impl Hit<'_> {
         while let Some((c, outer)) = stack.pop() {
             let elem = self.elem(outer, c);
             let b = self.tree.get(c);
-            if screen_reader_only(b) || (self.skip_anchored && b.anchor.is_some()) {
+            if screen_reader_only(b) {
                 continue;
             }
             if deferred(b, self.alpha(c)) {

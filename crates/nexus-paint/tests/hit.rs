@@ -175,6 +175,24 @@ fn fixed_boxes_are_hit_by_z_index_not_by_tree_order() {
 }
 
 #[test]
+fn a_positioned_box_above_a_fixed_backdrop_is_hit() {
+    // The dialog is not fixed itself but has the higher `z-index`; the fixed backdrop is later in the tree.
+    let html = "<div id=a style=\"height:2000px\"></div>\
+                <div id=dlg style=\"position:absolute;top:100px;left:100px;width:200px;height:100px;z-index:5\"><button id=b style=\"width:100px;height:30px\">x</button></div>\
+                <div id=bd style=\"position:fixed;top:0;left:0;width:800px;height:600px;z-index:1\"></div>";
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    let id = |n: Option<nexus_dom::NodeId>| n.map(|n| doc.attr(n, "id").unwrap_or("<no id>").to_owned());
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 110.0, 110.0, 0.0, 600.0)).as_deref(), Some("b"));
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 500.0, 400.0, 0.0, 600.0)).as_deref(), Some("bd"));
+    // The reverse: a fixed box with the higher `z-index` covers the positioned one.
+    let html = "<div id=dlg style=\"position:absolute;top:100px;left:100px;width:200px;height:100px;z-index:1\"></div>\
+                <div id=bd style=\"position:fixed;top:0;left:0;width:800px;height:600px;z-index:5\"></div>";
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    let id = |n: Option<nexus_dom::NodeId>| n.map(|n| doc.attr(n, "id").unwrap_or("<no id>").to_owned());
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 150.0, 150.0, 0.0, 600.0)).as_deref(), Some("bd"));
+}
+
+#[test]
 fn hit_sticky_while_stuck() {
     let html = "<div style=\"height:50px\"></div><div id=p style=\"height:500px\">\
                 <div id=s style=\"position:sticky;top:0;height:10px;width:100px\"></div></div>";

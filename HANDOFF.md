@@ -324,3 +324,7 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 ## Nachtrag 38: Klicks auf fixed-Overlays (Cookie-Dialog)
 - Ursache für „Klick auf Dialog-Button trifft den Backdrop": `hit_test_scrolled` prüfte `fixed`/`sticky`-Boxen strikt in umgekehrter Baumreihenfolge, ohne `z-index`. Jetzt nach `z-index` absteigend, bei Gleichstand spätere zuerst (`crates/nexus-paint/src/hit.rs`). Test `fixed_boxes_are_hit_by_z_index_not_by_tree_order`.
 - Nicht auf dem echten EU-Dialog verifizierbar (keine EU-IP); Prüfung durch den Nutzer: Klick-Log `click: node … (tag)` sollte nicht mehr `tp-yt-iron-overlay-backdrop` zeigen, wenn auf den Dialog geklickt wird.
+
+## Nachtrag 39: Treffertest folgt der Malreihenfolge (auch mit fixed-Boxen)
+- Nachtrag 38 reichte nicht (Klick traf weiter `tp-yt-iron-overlay-backdrop`). `hit_test_scrolled` läuft jetzt in einem Durchgang in Malreihenfolge; eine verankerte (`fixed`/`sticky`) Box wird mit um ihren Anker verschobenem Punkt (`Task::SetY`) durchlaufen. Damit liegt eine positionierte Box mit höherem `z-index` auch über einem späteren `fixed`-Hintergrund. Test `a_positioned_box_above_a_fixed_backdrop_is_hit`.
+- `NEXUS_JS_CONSOLE=1`: Klick-Log zeigt zusätzlich `chain:` (Elternkette mit id/class). Falls es weiter den Backdrop trifft: Kette und `NEXUS_DUMP_STYLES` auswerten (Positionen/z-index von Dialog und Backdrop).
