@@ -332,3 +332,8 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 ## Nachtrag 40: Diagnose Cookie-Dialog (Stapelreihenfolge)
 - Befund aus dem Nutzer-Log: Klick trifft `tp-yt-iron-overlay-backdrop` (Kind von `body`, Klasse `opened`); im Screenshot ist der Dialog grau, also vom Backdrop überdeckt → Mal- und Treffer-Reihenfolge stimmen überein, die z-Werte nicht (Verdacht: Dialog bekommt `z-index` nicht, iron-overlay-manager setzt ihn inline).
 - `NEXUS_JS_CONSOLE=1`: Klick-Log druckt zusätzlich `positioned:`-Zeilen (alle positionierten Boxen am Punkt mit position, z-index, anchor, Rechteck). Test `numeric_z_index_is_written_to_the_style_attribute`.
+
+## Nachtrag 41: getComputedStyle mit CSS-Anfangswerten (Cookie-Dialog zentrieren)
+- Befund (Nutzer-Log, `positioned:`-Zeilen): Der `tp-yt-paper-dialog` war nicht positioniert (nicht in der Liste), Backdrop `fixed` z=2201, Drawer z=2030 → Dialog liegt im Fluss links oben unter dem Backdrop. Ursache: iron-fit prüft `getComputedStyle(el).top !== 'auto'`; unser Stub lieferte `undefined` → „schon positioniert" → `center()` lief nie (kein `position:fixed`, kein `style`-Attribut, kein z-index).
+- `vmdom.js`: `getComputedStyle` liefert CSS-Anfangswerte (`top/left/right/bottom: auto`, `max-*: none`, `min-*: 0px`, Margins/Paddings `0px`, `z-index: auto` …), inline gesetzte Werte überschreiben; `getPropertyValue('max-width')` mit Bindestrich. Test `computed_style_reports_css_initial_values_and_inline_overrides`.
+- Weiterhin Stub: Werte aus Stylesheets (Position/Größe echt) kommen nicht an; dafür müsste `style_snapshot` in die VM (Punkt 6 der Liste).

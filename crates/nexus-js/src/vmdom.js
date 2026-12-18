@@ -226,7 +226,16 @@
   g.history = { length: 1, state: null, pushState: function (s) { this.state = s; }, replaceState: function (s) { this.state = s; }, back: function () {}, forward: function () {}, go: function () {}, scrollRestoration: 'auto' };
   ['innerWidth', 'outerWidth'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[0]); }, set: function () {}, configurable: true, enumerable: true }); }); ['innerHeight', 'outerHeight'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[1]); }, set: function () {}, configurable: true, enumerable: true }); }); g.devicePixelRatio = 1; g.scrollX = g.scrollY = g.pageXOffset = g.pageYOffset = 0;
   g.matchMedia = function (q) { return { matches: false, media: q, addListener: function () {}, removeListener: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; };
-  g.getComputedStyle = function (el) { var s = (el && el.style) || {}; var r = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', getPropertyValue: function (k) { var v = s.getPropertyValue ? s.getPropertyValue(k) : ''; return v; } }; if (s._m) { sync(s); for (var k in s._m) { var c = k.replace(/-([a-z])/g, function (m, x) { return x.toUpperCase(); }); r[c] = s._m[k]; } } return r; };
+  // CSS initial values, so scripts that test `top !== 'auto'` or `maxWidth !== 'none'` (iron-fit, which centres
+  // YouTube's dialogs) see an element that is not positioned; values set inline win.
+  var CSS_INITIAL = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', top: 'auto', right: 'auto', bottom: 'auto', left: 'auto', zIndex: 'auto', width: 'auto', height: 'auto', maxWidth: 'none', maxHeight: 'none', minWidth: '0px', minHeight: '0px', marginTop: '0px', marginRight: '0px', marginBottom: '0px', marginLeft: '0px', paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px', opacity: '1', overflow: 'visible', overflowX: 'visible', overflowY: 'visible', boxSizing: 'content-box', float: 'none', cursor: 'auto', transform: 'none', pointerEvents: 'auto', fontWeight: '400', lineHeight: 'normal', textAlign: 'start', color: 'rgb(0, 0, 0)', backgroundColor: 'rgba(0, 0, 0, 0)' };
+  g.getComputedStyle = function (el) {
+    var s = (el && el.style) || {}; var r = {}; var dashed = {};
+    for (var n in CSS_INITIAL) { r[n] = CSS_INITIAL[n]; dashed[dash(n)] = CSS_INITIAL[n]; }
+    if (s._m) { sync(s); for (var k in s._m) { var c = k.replace(/-([a-z])/g, function (m, x) { return x.toUpperCase(); }); r[c] = s._m[k]; dashed[k] = s._m[k]; } }
+    r.getPropertyValue = function (k) { k = String(k); var v = dashed[k]; return v === undefined ? '' : v; };
+    return r;
+  };
   g.scrollTo = g.scrollBy = g.scroll = g.focus = g.blur = g.open = g.close = g.alert = g.print = function () {};
   g.getSelection = function () { return { rangeCount: 0, removeAllRanges: function () {}, addRange: function () {}, toString: function () { return ''; } }; };
   var store = function () { var d = {}; return { getItem: function (k) { return d.hasOwnProperty(k) ? d[k] : null; }, setItem: function (k, v) { d[k] = String(v); }, removeItem: function (k) { delete d[k]; }, clear: function () { d = {}; }, key: function (i) { return Object.keys(d)[i] || null; }, get length() { return Object.keys(d).length; } }; };

@@ -172,3 +172,12 @@ fn numeric_z_index_is_written_to_the_style_attribute() {
     assert_eq!(out.len(), 1);
     assert!(out[0].contains("z-index: 103") && out[0].contains("max-height: 80px"), "{}", out[0]);
 }
+
+#[test]
+fn computed_style_reports_css_initial_values_and_inline_overrides() {
+    let out = run(
+        "<div id=a></div><div id=b style='position:fixed; top:4px'></div>",
+        "var a = getComputedStyle(document.getElementById('a')), b = getComputedStyle(document.getElementById('b')); console.log([a.top, a.left, a.maxHeight, a.zIndex, a.getPropertyValue('max-width'), a.getPropertyValue('margin-top'), b.top, b.position, b.getPropertyValue('position')].join('|'));",
+    );
+    assert_eq!(out, vec!["auto|auto|none|auto|none|0px|4px|fixed|fixed"]);
+}
