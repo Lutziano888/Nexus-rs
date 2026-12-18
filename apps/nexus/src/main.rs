@@ -2108,11 +2108,50 @@ fn data_dir() -> Option<std::path::PathBuf> {
     var("APPDATA").map(|p| p.join("Nexus")).or_else(|| var("XDG_DATA_HOME").map(|p| p.join("nexus"))).or_else(|| var("HOME").map(|p| p.join(".local/share/nexus")))
 }
 
+/// `nexus --import-cookies <file>`: takes over another browser's sign-ins from its cookie export. It prints counts
+/// only, never names or values. Returns the exit code.
+fn import_cookies(file: Option<String>) -> i32 {
+    let (Some(file), Some(dir)) = (file, data_dir()) else {
+        eprintln!("usage: nexus --import-cookies <cookies.txt | cookies.json>");
+        return 2;
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("error: cannot read {file}: {e}");
+            return 1;
+        }
+    };
+    let jar = dir.join("cookies.json");
+    let client = Client::new();
+    client.load_cookies(&jar);
+    let r = client.import_cookies(&text);
+    println!("{} cookies imported, {} expired, {} session cookies skipped", r.added, r.expired, r.session);
+    if !r.unreadable.is_empty() {
+        println!("unreadable entries: {:?}", r.unreadable);
+    }
+    if r.added == 0 {
+        println!("nothing changed");
+        return 1;
+    }
+    if !client.save_cookies(&jar) {
+        eprintln!("error: cannot write {}", jar.display());
+        return 1;
+    }
+    println!("saved unencrypted in {}", jar.display());
+    println!("now delete the export file: whoever has it can use your accounts");
+    0
+}
+
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     let start = Instant::now();
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--import-cookies") {
+        std::process::exit(import_cookies(args.next()));
+    }
     if let Some(d) = data_dir() {
         nexus_js::set_storage_dir(d.join("storage"));
     }

@@ -1842,6 +1842,7 @@ dependencies = [
  "cookie_store",
  "flate2",
  "nexus-net",
+ "serde_json",
  "ureq",
  "url",
 ]

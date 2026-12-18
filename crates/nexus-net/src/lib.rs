@@ -177,6 +177,9 @@ fn kind_of(err: &ureq::Error) -> NetErrorKind {
     }
 }
 
+mod import;
+pub use import::Imported;
+
 /// An HTTP(S) client. Clones share connections and cookies.
 #[derive(Clone)]
 pub struct Client {
@@ -253,20 +256,18 @@ impl Client {
         }
     }
 
-    /// Writes the persistent (not session) cookies to `path`.
-    pub fn save_cookies(&self, path: &std::path::Path) {
+    /// Writes the persistent (not session) cookies to `path`; `false` if that failed.
+    pub fn save_cookies(&self, path: &std::path::Path) -> bool {
         let mut json = Vec::new();
         let ok = cookie_store::serde::json::save(&self.jar.lock().unwrap_or_else(|e| e.into_inner()), &mut json).is_ok();
         if !ok {
-            return;
+            return false;
         }
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
+        std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path)).is_ok()
     }
 
     /// Runs one request with the jar's cookies, following redirects itself so that every `Set-Cookie` on the way is
@@ -489,9 +490,53 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).expect("url")
+    }
+
+    /// The cookie names a request to `url` would send, `HttpOnly` ones included.
+    fn sent(c: &Client, url: &str) -> Vec<String> {
+        let jar = c.jar.lock().expect("jar");
+        let mut names: Vec<String> = jar.get_request_values(&u(url)).map(|(n, _)| n.to_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn cookies_exported_from_another_browser_are_merged_and_kept() {
+        let c = Client::new();
+        c.set_script_cookie(&u("https://a.test/"), "old=1; Max-Age=3600");
+        let txt = "\u{feff}# Netscape HTTP Cookie File\r\n\r\n\
+            #HttpOnly_.g.test\tTRUE\t/\tTRUE\t4000000000\tSID\ts1\r\n\
+            www.g.test\tFALSE\t/\tFALSE\t4000000000\thost\th\r\n\
+            .g.test\tTRUE\t/\tFALSE\t4000000000\t__Secure-x\tx\r\n\
+            www.g.test\tFALSE\t/\tTRUE\t4000000000\t__Host-y\ty\r\n\
+            .g.test\tTRUE\t/\tFALSE\t1000\tgone\t0\r\n\
+            .g.test\tTRUE\t/\tFALSE\t0\ttmp\t0\r\n\
+            nonsense\r\n";
+        assert_eq!(c.import_cookies(txt), Imported { added: 4, expired: 1, session: 1, unreadable: vec![9] });
+        let json = r#"[{"domain":".j.test","name":"J","value":"1","secure":true,"httpOnly":true,"expirationDate":4000000000.5},
+            {"domain":"j.test","hostOnly":true,"name":"K","value":"2","session":true},
+            {"name":"nowhere","value":"3"},
+            {"domain":".j.test","name":"bad","value":"1; Domain=evil.test","expirationDate":4000000000}]"#;
+        assert_eq!(c.import_cookies(json), Imported { added: 1, expired: 0, session: 1, unreadable: vec![3, 4] });
+        let path = std::env::temp_dir().join(format!("nexus-import-{}.json", std::process::id()));
+        assert!(c.save_cookies(&path));
+        let d = Client::new();
+        d.load_cookies(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(sent(&d, "https://www.g.test/"), ["SID", "__Host-y", "__Secure-x", "host"]);
+        assert_eq!(sent(&d, "https://sub.g.test/"), ["SID", "__Secure-x"], "host-only cookies stay with their host");
+        assert_eq!(sent(&d, "http://www.g.test/"), ["host"], "secure cookies only go out over https");
+        assert_eq!(d.script_cookies(&u("https://sub.g.test/")), "__Secure-x=x", "scripts do not see HttpOnly ones");
+        assert_eq!(sent(&d, "https://www.j.test/"), ["J"]);
+        assert_eq!(sent(&d, "https://a.test/"), ["old"], "what was there stays");
+    }
+
     #[test]
     fn script_cookies_follow_domain_path_secure_and_httponly() {
-        use super::*;
         let c = Client::new();
         let u = |s: &str| Url::parse(s).unwrap();
         c.set_script_cookie(&u("https://www.a.test/x/y"), "a=1; Path=/");
@@ -511,8 +556,6 @@ mod tests {
         assert_eq!(d.script_cookies(&u("https://www.a.test/x/z")), "b=2");
         let _ = std::fs::remove_file(&path);
     }
-
-    use super::*;
 
     #[test]
     fn dns_errors_are_mapped() {
