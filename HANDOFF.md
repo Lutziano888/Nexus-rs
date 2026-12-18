@@ -398,3 +398,10 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - Nutzertest: nach „Weiter“ kommt `signin/rejected` („Browser unterstützt JavaScript nicht“).
 - Ein echter Fehler davon ist behoben: Nexus löste vor dem Abschicken nie `submit` aus, `bgresponse` ging als `js_disabled` raus (`announce_submit`).
 - Auch mit Ereignis liefert Googles Browser-Prüfung (BotGuard) in der VM nur einen Fehlerbericht (`FNL…NaN…[object Object]`). Diese Prüfung ist Googles Missbrauchsschutz; sie wird nicht nachgebaut oder ausgetrickst. OAuth meldet nicht auf youtube.com an (nur API-Zugriff). Stattdessen (vom Nutzer gewählt): `nexus --import-cookies <cookies.txt | cookies.json>` übernimmt den Export aus einem anderen Browser (`crates/nexus-net/src/import.rs`). Nexus muss dabei geschlossen sein, sonst überschreibt es `cookies.json` beim Beenden. Vom Nutzer bestätigt (18.12.2026): angemeldet, persönliche Startseite. Offen dabei: (behoben: CSS `fill` erreicht jetzt Inline-SVGs, vorher waren Icons im dunklen Design schwarz; nur das `fill` des `<svg>` selbst, Regeln auf Pfade darin wirken noch nicht. Dunkles Design headless testen: `NEXUS_COOKIES` mit `PREF=f6=400`); oben bleibt eine große leere Fläche (Videoanzeige, keine Videowiedergabe). Die echten Cookies des Nutzers liest man beim Testen nie.
+
+## Nachtrag 53: Tempo im Fenster gemessen
+- Suchseite, warmer Cache, bis zur ersten Videokachel (Median aus 5 Läufen): 2,84 s. Davon ~1,1 s Netz und Start, ~1,7 s Skripte: Übersetzen ~0,5 s (Parsen mit oxc ~0,28 s), Speicherbereinigung ~0,3 s, Rest Ausführen. Neu-Layouten nur ~50 ms.
+- Übersetzte RegExps werden jetzt zwischengespeichert; in der Gesamtzeit nicht messbar (2,82 s).
+- `NEXUS_GC_FLOOR=1200000` (spätere Bereinigung in den ersten 10 s): 2,63 s, Speicherspitze ~440 → ~670 MB. Wegen des Speicherziels nicht Standard.
+- Ideen: Funktionsrümpfe erst beim ersten Aufruf übersetzen (höchstens ~0,2 s); `arrayIter` kopiert je Iterator die Liste (~140.000 Aufrufe, im Schnitt 3 Einträge).
+- Messen: Marke „erstes `ytd-video-renderer`" vorübergehend in `run_timers` setzen; `js_ms` von `nexus-shot` zeigt nur das Zeitbudget.

@@ -1463,12 +1463,24 @@ fn flag(vm: &mut Vm, re: Value, name: &str) -> bool {
 
 pub(crate) fn make_regexp(vm: &mut Vm, pattern: &str, flags: &str) -> Res<Value> {
     let engine_flags: String = flags.chars().filter(|c| "imsuv".contains(*c)).collect();
-    let re = match regress::Regex::with_flags(pattern, engine_flags.as_str()) {
-        Ok(r) => r,
-        Err(e) => return Err(vm.error("SyntaxError", &format!("Invalid regular expression: /{pattern}/: {e}"))),
+    let key = format!("{engine_flags}/{pattern}");
+    let re = match vm.regexes.get(&key) {
+        Some(re) => re.clone(),
+        None => {
+            let re = match regress::Regex::with_flags(pattern, engine_flags.as_str()) {
+                Ok(r) => Rc::new(r),
+                Err(e) => return Err(vm.error("SyntaxError", &format!("Invalid regular expression: /{pattern}/: {e}"))),
+            };
+            // Pages that build patterns from data must not grow this for ever.
+            if vm.regexes.len() >= 4000 {
+                vm.regexes.clear();
+            }
+            vm.regexes.insert(key, re.clone());
+            re
+        }
     };
     let proto = Some(vm.regexp_proto);
-    let id = vm.alloc(Object::new(proto, Kind::RegExp(Rc::new(re))));
+    let id = vm.alloc(Object::new(proto, Kind::RegExp(re)));
     let (p, f) = (vm.new_string(pattern.to_string()), vm.new_string(flags.to_string()));
     for (name, v) in [("source", p), ("flags", f)] {
         vm.define(id, name, v);

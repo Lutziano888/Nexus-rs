@@ -394,7 +394,8 @@ impl Vm {
         // Free the objects the freed environments held, then compact the pool of spare environments.
         self.env_pool.clear();
         let live = self.objs.len() - self.free_objs.len();
-        self.gc_threshold = (live * 2).max(150_000);
+        let floor = if self.born.elapsed() < LOADING { self.loading_gc_floor } else { GC_FLOOR };
+        self.gc_threshold = (live * 2).max(floor);
         (fo, fs)
     }
 }
@@ -414,6 +415,11 @@ pub struct Vm {
     free_strs: Vec<u32>,
     /// Live objects above which the host should collect at its next safe point.
     gc_threshold: usize,
+    /// When the realm was made: until `LOADING` has passed, garbage collection waits longer.
+    born: std::time::Instant,
+    loading_gc_floor: usize,
+    /// Compiled regexes by flags and pattern: a literal in a loop or a function is compiled once.
+    pub(crate) regexes: HashMap<String, Rc<regress::Regex>>,
     empty_str: Rc<str>,
     /// Interned one-character ASCII strings, filled on demand.
     char_strs: Vec<Option<StrId>>,
@@ -534,6 +540,13 @@ pub(crate) fn index_of(s: &str) -> Option<usize> {
     s.parse().ok()
 }
 
+/// Objects that may pile up before a collection: at least this many, or as many again as survived the last one.
+const GC_FLOOR: usize = 150_000;
+/// While a page loads nearly everything survives, so every collection is time on the way to the content. A higher
+/// floor for that time (`NEXUS_GC_FLOOR`, e.g. 1200000) trades memory for speed: on YouTube about 0.2 s sooner for
+/// about 220 MB more at the peak.
+const LOADING: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl Vm {
     pub fn new() -> Vm {
         if std::env::var_os("NEXUS_VM_PROF").is_some() {
@@ -547,7 +560,10 @@ impl Vm {
             env_pool: Vec::new(),
             free_objs: Vec::new(),
             free_strs: Vec::new(),
-            gc_threshold: 150_000,
+            gc_threshold: GC_FLOOR,
+            loading_gc_floor: GC_FLOOR,
+            born: std::time::Instant::now(),
+            regexes: HashMap::default(),
             empty_str: Rc::from(""),
             char_strs: vec![None; 128],
             interned: HashMap::default(),
@@ -589,7 +605,16 @@ impl Vm {
         vm.regexp_proto = vm.alloc(Object::new(op, Kind::Plain));
         vm.global = vm.alloc(Object::new(op, Kind::Plain));
         crate::builtins::install(&mut vm);
+        if let Some(floor) = std::env::var("NEXUS_GC_FLOOR").ok().and_then(|v| v.parse().ok()) {
+            vm.set_loading_gc_floor(floor);
+        }
         vm
+    }
+
+    /// Objects that may pile up before the first collections, while the page is young.
+    pub fn set_loading_gc_floor(&mut self, floor: usize) {
+        self.loading_gc_floor = floor.max(GC_FLOOR);
+        self.gc_threshold = self.loading_gc_floor;
     }
 
     // ---- arenas ----

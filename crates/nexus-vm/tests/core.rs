@@ -332,3 +332,26 @@ fn instanceof_asks_symbol_has_instance() {
     // A constructor without its own answer keeps the prototype walk.
     assert_eq!(run("function B() {} function C() {} C.prototype = Object.create(B.prototype); [new C() instanceof B, ({}) instanceof B].join()"), "true,false");
 }
+
+/// A regex that runs again is not compiled again, but every evaluation is still its own object.
+#[test]
+fn a_reused_regex_keeps_objects_and_flags_apart() {
+    let src = "function make(f) { return new RegExp('a', f); }
+        var x = make('g'), y = make('g'), z = make('gi');
+        x.exec('aa');
+        [x === y, x.lastIndex, y.lastIndex, z.test('A'), x.test('A'), make('gi').flags].join()";
+    assert_eq!(run(src), "false,1,0,true,false,gi");
+}
+
+/// Collecting can be put off while a page loads: each run marks everything the page has built so far.
+#[test]
+fn a_higher_loading_floor_puts_collecting_off() {
+    let fill = "var keep = []; for (var i = 0; i < 400000; i++) keep.push({});";
+    let mut usual = Vm::new();
+    usual.eval(fill).expect("runs");
+    assert!(usual.gc_wanted());
+    let mut patient = Vm::new();
+    patient.set_loading_gc_floor(1_200_000);
+    patient.eval(fill).expect("runs");
+    assert!(!patient.gc_wanted());
+}
