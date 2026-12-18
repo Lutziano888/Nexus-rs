@@ -344,3 +344,6 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - Layout-on-demand für Skripte: `vmhost::install_layouter` / `Js::with_layouter` (max. 8 Neuberechnungen pro Aufruf). `getBoundingClientRect`/`offsetWidth` nach einer DOM-Änderung lösen Restyle+Layout aus (iron-fit misst sonst Breite 0 und zentriert falsch). Test `measuring_after_a_change_asks_the_layouter`.
 - `apps/nexus`: Helfer `with_js` (Timer, Klick, Tasten). Noch ohne Layouter: focus_change, input/change, run/eval.
 - `nexus_engine` re-exportiert `Document`.
+
+## Nachtrag 43: echtere Klick-Ereignisse
+- Klick sendet jetzt pointerdown/mousedown/pointerup/mouseup/click mit `detail=1`, `which=1`, `buttons`, `screenX/Y` (Polymer-`tap` hält Klicks ohne `detail` für synthetisch). Hintergrund: im EU-Cookie-Dialog trafen Klicks die Buttons (js=true), lösten aber nichts aus. Ob das die Ursache war, ist ungeprüft (kein EU-Dialog unter Linux). `NEXUS_JS_CONSOLE` loggt zusätzlich `default prevented by script`.

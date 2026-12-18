@@ -1741,14 +1741,25 @@ impl App {
                         }
                     }
                 }
-                let props = [("clientX", cx as f64), ("clientY", cy as f64), ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0)];
+                // A real click carries `detail` 1 (the click count) and `which`; gesture libraries such as Polymer's
+                // `tap` ignore a click without them as synthetic.
+                let props = [
+                    ("clientX", cx as f64), ("clientY", cy as f64), ("screenX", cx as f64), ("screenY", cy as f64),
+                    ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0), ("which", 1.0), ("detail", 1.0),
+                ];
+                let down = [props.as_slice(), &[("buttons", 1.0)]].concat();
+                let up = [props.as_slice(), &[("buttons", 0.0)]].concat();
                 if let Some(not_prevented) = self.with_js(|js, doc| {
-                    for ty in ["mousedown", "mouseup"] {
-                        js.dispatch(doc, Some(node), ty, true, "MouseEvent", &props);
-                    }
-                    js.dispatch(doc, Some(node), "click", true, "MouseEvent", &props)
+                    js.dispatch(doc, Some(node), "pointerdown", true, "MouseEvent", &down);
+                    js.dispatch(doc, Some(node), "mousedown", true, "MouseEvent", &down);
+                    js.dispatch(doc, Some(node), "pointerup", true, "MouseEvent", &up);
+                    js.dispatch(doc, Some(node), "mouseup", true, "MouseEvent", &up);
+                    js.dispatch(doc, Some(node), "click", true, "MouseEvent", &up)
                 }) {
                     prevented = !not_prevented;
+                    if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+                        eprintln!("  default prevented by script: {prevented}");
+                    }
                 }
                 self.after_script();
                 // The link or control clicked takes the focus (`:focus`), plain content takes it away; a field then
