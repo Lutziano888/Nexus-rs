@@ -1690,6 +1690,31 @@ impl App {
                             cur = d.node(n).parent;
                         }
                         eprintln!("  chain: {}", chain.join(" < "));
+                        // Every positioned box at the point, in tree order: how dialog, backdrop and bars are stacked.
+                        if let Some(tree) = s.page.boxes.as_ref() {
+                            for b in &tree.boxes {
+                                use nexus_layout::Source;
+                                let Source::Element(n) = b.source else { continue };
+                                if b.style.reset.position == nexus_css::Position::Static {
+                                    continue;
+                                }
+                                let r = b.geo.border_box();
+                                if x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height {
+                                    continue;
+                                }
+                                let d = &s.page.doc;
+                                eprintln!(
+                                    "  positioned: {}#{}.{} {:?} z={:?} anchor={} rect={:.0},{:.0} {:.0}x{:.0}",
+                                    d.local_name(n).unwrap_or("?"),
+                                    d.attr(n, "id").unwrap_or(""),
+                                    d.attr(n, "class").unwrap_or("").chars().take(30).collect::<String>(),
+                                    b.style.reset.position,
+                                    b.style.reset.z_index,
+                                    b.anchor.is_some(),
+                                    r.x, r.y, r.width, r.height
+                                );
+                            }
+                        }
                     }
                 }
                 let props = [("clientX", cx as f64), ("clientY", cy as f64), ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0)];

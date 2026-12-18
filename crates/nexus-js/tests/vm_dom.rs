@@ -165,3 +165,10 @@ fn window_events_carry_props_and_listeners_are_found() {
     js.run(&mut doc, "console.log(seen.join())").unwrap();
     assert_eq!(js.take_console(), vec!["click:12:true"]);
 }
+
+#[test]
+fn numeric_z_index_is_written_to_the_style_attribute() {
+    let out = run("<div id=a></div>", "var a = document.getElementById('a'); a.style.zIndex = 103; a.style.maxHeight = '80px'; console.log(a.getAttribute('style'));");
+    assert_eq!(out.len(), 1);
+    assert!(out[0].contains("z-index: 103") && out[0].contains("max-height: 80px"), "{}", out[0]);
+}

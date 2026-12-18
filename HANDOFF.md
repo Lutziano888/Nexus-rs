@@ -328,3 +328,7 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 ## Nachtrag 39: Treffertest folgt der Malreihenfolge (auch mit fixed-Boxen)
 - Nachtrag 38 reichte nicht (Klick traf weiter `tp-yt-iron-overlay-backdrop`). `hit_test_scrolled` läuft jetzt in einem Durchgang in Malreihenfolge; eine verankerte (`fixed`/`sticky`) Box wird mit um ihren Anker verschobenem Punkt (`Task::SetY`) durchlaufen. Damit liegt eine positionierte Box mit höherem `z-index` auch über einem späteren `fixed`-Hintergrund. Test `a_positioned_box_above_a_fixed_backdrop_is_hit`.
 - `NEXUS_JS_CONSOLE=1`: Klick-Log zeigt zusätzlich `chain:` (Elternkette mit id/class). Falls es weiter den Backdrop trifft: Kette und `NEXUS_DUMP_STYLES` auswerten (Positionen/z-index von Dialog und Backdrop).
+
+## Nachtrag 40: Diagnose Cookie-Dialog (Stapelreihenfolge)
+- Befund aus dem Nutzer-Log: Klick trifft `tp-yt-iron-overlay-backdrop` (Kind von `body`, Klasse `opened`); im Screenshot ist der Dialog grau, also vom Backdrop überdeckt → Mal- und Treffer-Reihenfolge stimmen überein, die z-Werte nicht (Verdacht: Dialog bekommt `z-index` nicht, iron-overlay-manager setzt ihn inline).
+- `NEXUS_JS_CONSOLE=1`: Klick-Log druckt zusätzlich `positioned:`-Zeilen (alle positionierten Boxen am Punkt mit position, z-index, anchor, Rechteck). Test `numeric_z_index_is_written_to_the_style_attribute`.
