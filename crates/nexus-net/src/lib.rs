@@ -361,6 +361,12 @@ impl Client {
         }
     }
 
+    /// The source of a script a page loads while it runs, through the disk cache; `None` unless the status is 2xx.
+    pub fn module_text(&self, url: &Url) -> Option<String> {
+        let res = self.fetch(url, Kind::Script).ok().filter(|r| (200..300).contains(&r.status))?;
+        Some(String::from_utf8_lossy(&res.body).into_owned())
+    }
+
     /// Fetches `url` (without its fragment) with GET, following redirects.
     pub fn fetch(&self, url: &Url, kind: Kind) -> Result<Response, NetError> {
         if !matches!(url.scheme(), "http" | "https") {

@@ -261,3 +261,29 @@ fn cookies_on_a_redirect_hop_are_kept_and_scripts_see_them() {
     let again = seen.iter().find(|r| r.path == "/again").unwrap();
     assert!(header(again, "cookie").unwrap_or("").contains("js=3"));
 }
+
+/// Pages fetch their big code on demand (YouTube: 10 MB); a second visit must take it from disk.
+#[test]
+fn a_module_that_may_be_cached_is_fetched_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let server = nexus_net::TestServer::start(move |r| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let status = if r.path.starts_with("/missing") { 404 } else { 200 };
+        let headers = vec![("cache-control".to_string(), "public, max-age=31536000".to_string())];
+        nexus_net::Reply::Normal { status, headers, body: b"var a = 1;".to_vec() }
+    });
+    let dir = std::env::temp_dir().join(format!("nexus-module-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let client = nexus_net::Client::new();
+    client.set_cache_dir(dir.clone());
+    let url = server.url("/m.js");
+    assert_eq!(client.module_text(&url).as_deref(), Some("var a = 1;"));
+    assert_eq!(client.module_text(&url).as_deref(), Some("var a = 1;"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(client.module_text(&server.url("/missing.js")), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

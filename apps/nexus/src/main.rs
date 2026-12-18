@@ -2071,11 +2071,7 @@ fn browser_client() -> Client {
     );
     // A module the page imports at run time (computed `import()`, lazy routes) is fetched when it is asked for.
     let f = client.clone();
-    nexus_js::set_module_fetch(Box::new(move |url| {
-        let req = nexus_net::ScriptRequest { method: "GET".into(), url: Url::parse(url).ok()?, headers: Vec::new(), body: Vec::new() };
-        let reply = f.send(&req).ok().filter(|r| (200..300).contains(&r.status))?;
-        Some(String::from_utf8_lossy(&reply.body).into_owned())
-    }));
+    nexus_js::set_module_fetch(Box::new(move |url| f.module_text(&Url::parse(url).ok()?)));
     // `fetch` and `XMLHttpRequest` of the Nexus engine (`NEXUS_ENGINE=vm`) go out from the engine's own threads.
     let http = client.clone();
     nexus_js::set_http_fetch(Box::new(move |method, url, headers, body| {

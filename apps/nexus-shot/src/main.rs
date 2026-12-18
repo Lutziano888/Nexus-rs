@@ -442,12 +442,11 @@ fn run(start: Instant) -> Result<(), String> {
     let modules = client.clone();
     // A computed `import()` (lazy routes) fetches its module like in the window.
     nexus_js::set_module_fetch(Box::new(move |url| {
-        let req = ScriptRequest { method: "GET".into(), url: Url::parse(url).ok()?, headers: Vec::new(), body: Vec::new() };
-        let reply = modules.send(&req).ok().filter(|r| (200..300).contains(&r.status));
+        let text = modules.module_text(&Url::parse(url).ok()?);
         if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
-            eprintln!("load: module on demand {url} ok={}", reply.is_some());
+            eprintln!("load: module on demand {url} ok={}", text.is_some());
         }
-        Some(String::from_utf8_lossy(&reply?.body).into_owned())
+        text
     }));
     let http = client.clone();
     nexus_js::set_http_fetch(Box::new(move |method, url, headers, body| {
