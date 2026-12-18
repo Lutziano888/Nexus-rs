@@ -361,3 +361,9 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 ## Nachtrag 46: Diagnose Promise-Fehler und Cookies
 - Listener-Bericht (Nutzer-Log): Button hat `click`, `ytd-button-renderer` `click`, `ytd-app` `yt-action`; der Handler läuft also an, es folgt aber kein `POST /upgrade_visitor_cookie`. Vermutung: eine Ausnahme im async `XJN`, von `handleSaveConsent(...).catch` still geschluckt.
 - Neu (nur sichtbar mit `NEXUS_JS_CONSOLE`): `promise caught: <Fehler>` für jedes `.catch` mit Fehler, `cookie set: <Name>` für jeden `document.cookie`-Schreibzugriff.
+
+## Nachtrag 47: Stand Cookie-Dialog (Übergabe an lokale Sitzung)
+- Test auf dem PC mit `NEXUS_JS_CONSOLE=1`: Nach einem Klick auf "Alle akzeptieren" erscheint weder `cookie set: SOCS` noch ein `promise caught` noch ein Netzwerkaufruf. `handleSaveConsent`/`XJN` (siehe Nachtrag 45) läuft also gar nicht an. Der Bruch liegt zwischen dem Klick und `handleSaveConsent`.
+- Kette laut `m=late,app` (8,8 MB, nicht im HTML; Linux liefert ohne EU-Dialog dieselbe Datei: `https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.dzSTHEWgQDo.2021.O/am=AAAAAACAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFNG-JAYM3xX2Kku50tsBfFZYc4fA/m=late,app`): Button `click` -> `UlV` ruft `onTap` -> `at(command,{form:{element,event}})` -> `yt-action` -> `actionMap {"yt-save-consent-action":"handleSaveConsent"}` des Elements `ytd-consent-bump-v2-lightbox` (`registerActionMap`).
+- Nächster Schritt: in dieser Kette prüfen, wo es abbricht (Listener am Button/`ytd-button-renderer` sind vorhanden, `ytd-app` hört auf `yt-action`). Mit `NEXUS_JS_EVAL` + F9 kann beliebiges JS in der Seite laufen.
+- Die Cookie-Entscheidung im Dialog trifft der Nutzer selbst; keine Einwilligung automatisch setzen.
