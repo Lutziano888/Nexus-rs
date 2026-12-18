@@ -1,3 +1,44 @@
+# Zuerst lesen (Stand 18.12.2026): häufige Fehler
+
+## Für dich am Morgen (PowerShell, im Ordner `D:\ZMC\Nexus-rs`)
+Nexus vorher schließen, sonst kann die `nexus.exe` nicht überschrieben werden. Die Arbeit aus der Cloud ist erst nach dem Holen und Bauen in deiner `nexus.exe`.
+
+```powershell
+git fetch origin
+```
+```powershell
+git checkout main-m5rm6p-wmbmvh-ym60l2
+```
+```powershell
+git pull
+```
+```powershell
+cargo build --release -p nexus
+```
+```powershell
+$env:NEXUS_ENGINE="vm"
+```
+```powershell
+.\target\release\nexus.exe https://www.youtube.com
+```
+
+- Die Titelzeile muss `Skript: Nexus-VM` zeigen. Steht dort `Boa`, fehlt `NEXUS_ENGINE` (viel langsamer). Die Variable gilt nur in diesem PowerShell-Fenster.
+- Hat die Cloud-Sitzung einen anderen Zweig benutzt, steht sein Name hier oben oder in ihrer Abschlussmeldung.
+- Cookies neu importieren nur bei geschlossenem Nexus.
+
+## Für jede Sitzung
+- **Zweig:** Die Arbeit liegt auf `main-m5rm6p-wmbmvh-ym60l2`. `main` (Standardzweig auf GitHub) ist über 140 Commits zurück, nicht davon ausgehen.
+- **Zwei Programme:** Was `nexus-shot` registriert, braucht auch das Fenster (`apps/nexus`). Genau das fehlte beim schwarzen Logo (Nachtrag 34).
+- **Cloud ist nicht Windows:** Unter Linux gesehen heißt nicht beim Nutzer geprüft. Der Cookie-Dialog brauchte viele Cloud-Runden mit Vermutungen (38–46) und war lokal in einer Sitzung gelöst (48). Erst Ursache belegen, dann ändern; Ungeprüftes so nennen.
+- **Messen:** `js_ms` von `nexus-shot` ist nur das Zeitbudget (8 s), kein Tempomaß. Netz und YouTube schwanken: vorher/nachher im Wechsel, Median aus mehreren Läufen. Ohne Cookies gibt YouTube bei jedem Laden andere Paket-Adressen aus.
+- **Nexus-VM kann kein** Spread, Destructuring, Rest-Parameter; `for-of` nur über Array-artige. Gilt auch für unsere eigenen Dateien `vmdom.js`, `prelude.js` usw.
+- **GC-Wurzeln:** Wer in Rust JS-Werte über Aufrufe hinweg hält, muss sie als Wurzel melden (Nachtrag 27).
+- **DOM-Prototypen:** kein Accessor `data` auf dem gemeinsamen Node-Prototyp (Nachtrag 2). `instanceof` pro Schnittstelle nach Knotenart (Nachtrag 48).
+- **Bekannter Fehlschlag unter Linux:** `existing_relative_path_on_the_command_line_opens_the_file`.
+- **Echtes Profil:** Unter `%APPDATA%\Nexus` liegt die echte Google-Sitzung. Tests nur mit Wegwerf-`APPDATA`; echte Cookies nie lesen oder ausgeben, `NEXUS_COOKIES` nie darauf zeigen lassen.
+- **Grenzen:** Cookie-Einwilligung und Anmeldung macht der Nutzer selbst. Googles Browser-Prüfung (BotGuard) und Stream-Schutz werden nicht nachgebaut oder umgangen.
+- **Wunsch des Nutzers:** eigene Engine, kein V8. Antworten auf Deutsch, kurz und einfach.
+
 
 ## M16.3 – ES-Module + M17-Rest
 - `<script type=module>` läuft jetzt (nach den klassischen Skripten, in Dokumentreihenfolge, vor DOMContentLoaded). `script.rs::collect_modules` holt den Modulgraphen vorab (grober Scan `nexus_js::import_specifiers` nach `from "x"`/`import "x"`/`import("x")`), Importmap (`imports`, `scopes`) über `nexus_js::ImportMap`. `crates/nexus-js/src/modules.rs`: Boa-`ModuleLoader` aus den vorgeholten Quellen, `import.meta.url`, JSON-Module. Tests `nexus-engine/tests/modules.rs`.
