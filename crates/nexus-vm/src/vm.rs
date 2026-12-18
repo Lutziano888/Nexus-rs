@@ -1343,7 +1343,16 @@ impl Vm {
         Frame { func, pc: 0, env, base, construct, handlers: Vec::new() }
     }
 
-    fn exec(&mut self, mut frames: Vec<Frame>, mut stack: Vec<Value>) -> Res<Value> {
+    fn exec(&mut self, frames: Vec<Frame>, stack: Vec<Value>) -> Res<Value> {
+        // The profiler samples whatever was run last: hand that back to the caller, or to nobody, so that time spent
+        // outside the interpreter (waiting, layout) is not counted for the last function.
+        let before = PROF_FN.load(std::sync::atomic::Ordering::Relaxed);
+        let r = self.exec_frames(frames, stack);
+        PROF_FN.store(before, std::sync::atomic::Ordering::Relaxed);
+        r
+    }
+
+    fn exec_frames(&mut self, mut frames: Vec<Frame>, mut stack: Vec<Value>) -> Res<Value> {
         macro_rules! pop {
             () => {
                 stack.pop().expect("compiler invariant: a value on the stack")

@@ -385,3 +385,9 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - Warmer Cache: Platzhalter nach ~0,6 s (gemessen). Inhalt nach ~3 s ist nur geschätzt (ab da schreibt das Log nichts mehr, keine Screenshots je Sekunde), und in diesem Profil war die Cookie-Entscheidung schon gespeichert (kein Dialog).
 - Vermutung: Die größte Lücke im Log (~0,8 s) ist das Übersetzen und Ausführen des großen nachgeladenen Moduls auf dem UI-Thread. Vor dem Optimieren mit `NEXUS_VM_PROF` belegen.
 - Nachgeladene Skripte gehen jetzt durch den Plattencache (`Client::module_text`). Spart ~3 MB Übertragung je Besuch; schneller wurde es auf schneller Leitung nicht messbar. Der Cache wird nie aufgeräumt, er wächst mit jeder neuen YouTube-Version.
+
+## Nachtrag 51: Anmeldeseite, Watch-Seite, Profiler
+- Anmeldung: Google liefert die schlanke Seite (`WebLiteSignIn`, Formular per POST). Sie war weiß (`body{opacity:0}` in `<noscript>`), der Feldrahmen 12 px hoch (Prozenthöhe im absoluten Kasten). Beides behoben; Klick und Tippen ins Feld gehen. Das Abschicken ist ungeprüft (macht der Nutzer selbst mit seinem Konto); Google kann unbekannte Browser ablehnen.
+- Watch-Seite: `matchMedia` war in der VM immer `false` (einspaltig, riesiger Player), `resize` ging ans Dokument. Jetzt zweispaltig mit Empfehlungen (`media.js`, nur headless geprüft). Videowiedergabe gibt es nicht, im Player steht YouTubes Fehlermeldung (282054944; auch ohne `base.js`).
+- Startseite headless (`nexus-shot`) leer und ohne Cookie-Dialog, mit und ohne matchMedia-Fix gleich. Im Fenster nicht nachgeprüft.
+- Der VM-Profiler zählte Leerlauf der zuletzt gelaufenen Funktion zu (`__nextTimer` schien teuer). Jetzt behoben. Verbleibend: Übersetzen der großen Module (~0,5 s: 9,6 MB 321 ms, 3,3 MB 168 ms) und das Ausführen selbst. Ideen: Funktionsrümpfe erst beim ersten Aufruf übersetzen; übersetzte RegExps zwischenspeichern (~70 ms). An V8 (Brave) kommt ein Interpreter ohne JIT nicht heran.
