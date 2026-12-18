@@ -226,3 +226,13 @@ fn a_loaded_page_can_navigate_but_a_loading_one_cannot() {
     js.run(&mut doc, "document.cookie = 'a=1'; console.log(typeof document.cookie);").unwrap();
     assert_eq!(js.take_console().last().map(String::as_str), Some("string"));
 }
+
+#[test]
+fn listener_report_lists_listeners_up_the_chain() {
+    let mut doc = parse_html("<div id=a><button id=b>x</button></div>");
+    let b = doc.descendants(doc.root()).find(|&n| doc.local_name(n) == Some("button")).unwrap().index();
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "document.getElementById('a').addEventListener('click', function () {}); document.getElementById('b').addEventListener('click', function () {}, true); window.addEventListener('keydown', function () {});").unwrap();
+    js.finish_loading(&mut doc);
+    assert_eq!(js.listener_report(&mut doc, b), "button#b: click×1 | div#a: click×1 | window: keydown×1");
+}

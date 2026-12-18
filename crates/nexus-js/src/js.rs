@@ -127,10 +127,10 @@ impl Js {
     }
 
     /// Diagnostics: the listeners on `node` and its ancestors (the VM only).
-    pub fn listener_report(&mut self, node: usize) -> String {
+    pub fn listener_report(&mut self, doc: &mut Document, node: usize) -> String {
         match self {
             Js::Boa(_) => String::new(),
-            Js::Vm(j) => j.listener_report(node),
+            Js::Vm(j) => j.listener_report(doc, node),
         }
     }
 

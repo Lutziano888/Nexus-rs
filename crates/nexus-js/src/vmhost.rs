@@ -1121,7 +1121,8 @@ impl VmScripting {
     }
 
     /// Diagnostics: the listeners on `node` and its ancestors.
-    pub fn listener_report(&mut self, node: usize) -> String {
+    pub fn listener_report(&mut self, doc: &mut Document, node: usize) -> String {
+        let _lend = Self::enter(doc);
         let Some(w) = ST.with(|s| s.borrow().wrappers.get(&(node as u32)).copied()) else { return String::new() };
         let f = self.vm.get_global("__listenerReport");
         match self.vm.call(f, Value::Undefined, &[w]) {
