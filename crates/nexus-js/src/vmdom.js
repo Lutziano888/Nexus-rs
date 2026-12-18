@@ -243,7 +243,31 @@
   g.screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary' } };
   g.history = { length: 1, state: null, pushState: function (s) { this.state = s; }, replaceState: function (s) { this.state = s; }, back: function () {}, forward: function () {}, go: function () {}, scrollRestoration: 'auto' };
   ['innerWidth', 'outerWidth'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[0]); }, set: function () {}, configurable: true, enumerable: true }); }); ['innerHeight', 'outerHeight'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[1]); }, set: function () {}, configurable: true, enumerable: true }); }); g.devicePixelRatio = 1; g.scrollX = g.scrollY = g.pageXOffset = g.pageYOffset = 0;
-  g.matchMedia = function (q) { return { matches: false, media: q, addListener: function () {}, removeListener: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; };
+  // __matchesMedia is in media.js. Lists report a change when the window is resized.
+  var mediaLists = null;
+  g.matchMedia = function (q) {
+    // Only from the first use on, so pages that never ask have no listener of ours on the window.
+    if (!mediaLists) { mediaLists = []; g.addEventListener('resize', function () { mediaLists.slice().forEach(function (check) { check(); }); }); }
+    var ls = [], last = g.__matchesMedia(q);
+    var mql = {
+      media: String(q), onchange: null,
+      get matches() { return g.__matchesMedia(q); },
+      addListener: function (f) { if (f) ls.push(f); },
+      removeListener: function (f) { ls = ls.filter(function (x) { return x !== f; }); },
+      addEventListener: function (t, f) { if (t === 'change' && f) ls.push(f); },
+      removeEventListener: function (t, f) { if (t === 'change') ls = ls.filter(function (x) { return x !== f; }); }
+    };
+    mediaLists.push(function () {
+      var now = g.__matchesMedia(q);
+      if (now === last) return;
+      last = now;
+      var e = { type: 'change', matches: now, media: String(q), target: mql, currentTarget: mql };
+      if (typeof mql.onchange === 'function') ls.concat(mql.onchange).forEach(call); else ls.slice().forEach(call);
+      function call(f) { try { typeof f === 'function' ? f.call(mql, e) : f.handleEvent(e); } catch (x) { console.error(x); } }
+    });
+    if (mediaLists.length > 200) mediaLists.shift();
+    return mql;
+  };
   // CSS initial values, so scripts that test `top !== 'auto'` or `maxWidth !== 'none'` (iron-fit, which centres
   // YouTube's dialogs) see an element that is not positioned; values set inline win.
   var CSS_INITIAL = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', top: 'auto', right: 'auto', bottom: 'auto', left: 'auto', zIndex: 'auto', width: 'auto', height: 'auto', maxWidth: 'none', maxHeight: 'none', minWidth: '0px', minHeight: '0px', marginTop: '0px', marginRight: '0px', marginBottom: '0px', marginLeft: '0px', paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px', opacity: '1', overflow: 'visible', overflowX: 'visible', overflowY: 'visible', boxSizing: 'content-box', float: 'none', cursor: 'auto', transform: 'none', pointerEvents: 'auto', fontWeight: '400', lineHeight: 'normal', textAlign: 'start', color: 'rgb(0, 0, 0)', backgroundColor: 'rgba(0, 0, 0, 0)' };

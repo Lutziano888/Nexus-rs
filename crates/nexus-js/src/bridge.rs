@@ -905,6 +905,9 @@ impl Scripting {
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("prelude_dom.js"))) {
             log(&cx, format!("prelude_dom: {e}"));
         }
+        if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("media.js"))) {
+            log(&cx, format!("media: {e}"));
+        }
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("observers.js"))) {
             log(&cx, format!("observers: {e}"));
         }

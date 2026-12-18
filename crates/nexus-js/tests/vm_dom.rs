@@ -262,3 +262,22 @@ fn a_custom_element_is_told_apart_from_its_base() {
     // A prototype object is no node: only the chain counts for it (all interfaces share one prototype here).
     assert_eq!(out, vec!["true,false,true,false", "true,true,true"]);
 }
+
+/// Sites choose their layout with `matchMedia` (YouTube: one column or two).
+#[test]
+fn match_media_answers_for_the_viewport_and_reports_changes() {
+    let mut doc = parse_html("<p>x</p>");
+    let mut js = VmScripting::new();
+    js.set_layout(vec![], (1280.0, 800.0));
+    js.run(
+        &mut doc,
+        "var m = matchMedia('(min-width: 1014px)'); m.addListener(function (e) { console.log('change', e.matches, m.matches); });
+         console.log(m.matches, matchMedia('screen and (max-width: 600px)').matches, matchMedia('(orientation: landscape)').matches,
+                     matchMedia('print').matches, matchMedia('not print').matches, matchMedia('(max-width: 10px), (min-height: 40em)').matches);",
+    )
+    .unwrap();
+    assert_eq!(js.take_console(), ["true false true false true true"]);
+    js.set_layout(vec![], (800.0, 600.0));
+    js.dispatch_ex(&mut doc, None, "resize", false, "Event", &[], &[]);
+    assert_eq!(js.take_console(), ["change false false"]);
+}

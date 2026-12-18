@@ -931,6 +931,7 @@ impl VmScripting {
         vm.set_global("__location", Value::Obj(loc));
         let mut s = VmScripting { vm, due: None };
         s.vm.eval(include_str!("vmdom.js")).unwrap_or_else(|e| panic!("DOM prelude failed: {e}"));
+        s.vm.eval(include_str!("media.js")).unwrap_or_else(|e| panic!("media.js failed: {e}"));
         s
     }
 
@@ -1097,7 +1098,8 @@ impl VmScripting {
         let _lend = Self::enter(doc);
         let t = match target {
             Some(n) => wrap(&mut self.vm, n),
-            None => self.vm.get_global("document"),
+            // `resize` is the window's event; everything else without a node goes to the document.
+            None => self.vm.get_global(if ty == "resize" { "window" } else { "document" }),
         };
         let f = self.vm.get_global("__dispatchEx");
         let tyv = self.vm.str_value(ty);
