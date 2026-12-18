@@ -31,6 +31,13 @@ impl Js {
         }
     }
 
+    /// Runs `body` with a layouter at the scripts' disposal (Nexus VM): a measurement after a change lays the page
+    /// out again. The other engine ignores it.
+    pub fn with_layouter<R>(&mut self, layouter: &mut (dyn FnMut(&mut Document) -> crate::LayoutOut + '_), body: impl FnOnce(&mut Js) -> R) -> R {
+        let _guard = matches!(self, Js::Vm(_)).then(|| crate::install_layouter(layouter));
+        body(self)
+    }
+
     pub fn take_console(&mut self) -> Vec<String> {
         match self {
             Js::Boa(j) => j.take_console(),

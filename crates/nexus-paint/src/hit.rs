@@ -9,7 +9,7 @@ use nexus_dom::NodeId;
 use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
 
 use crate::clip::{clip_contains, clip_of, containing_clips, parents};
-use crate::build::{box_alpha, children, deferred, has_matrix, inline_alpha, own_context, screen_reader_only, sort_by_z};
+use crate::build::{box_alpha, children, deferred, has_matrix, inline_alpha, own_context, screen_reader_only, sort_by_z, z_of};
 use crate::text::{block_inlines, ifc_item_boxes};
 
 /// The nearest element at or above a box.
@@ -206,8 +206,21 @@ impl Hit<'_> {
             return;
         }
         let found = self.positioned(next, elem);
+        let tree = self.tree;
         if let Some(context) = self.contexts.last_mut() {
-            context.waiting.extend(found.into_iter().rev().map(|(b, e)| Waiting::Box(b, e)));
+            // As when painting: a positive `z-index` belongs to the stacking context around and goes to its place
+            // among the boxes the context already waits for; the others come right after this box.
+            let mut near = Vec::new();
+            for (b, e) in found {
+                let z = z_of(tree.get(b));
+                if z > 0 {
+                    let at = context.waiting.iter().take_while(|w| matches!(w, Waiting::Box(x, _) if z_of(tree.get(*x)) > z)).count();
+                    context.waiting.insert(at, Waiting::Box(b, e));
+                } else {
+                    near.push((b, e));
+                }
+            }
+            context.waiting.extend(near.into_iter().rev().map(|(b, e)| Waiting::Box(b, e)));
         }
         self.work.extend([Task::Content(next, elem), Task::Backgrounds(next, elem)]);
         if let Some(y) = moved {

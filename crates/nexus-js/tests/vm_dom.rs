@@ -181,3 +181,25 @@ fn computed_style_reports_css_initial_values_and_inline_overrides() {
     );
     assert_eq!(out, vec!["auto|auto|none|auto|none|0px|4px|fixed|fixed"]);
 }
+
+#[test]
+fn measuring_after_a_change_asks_the_layouter() {
+    let mut doc = parse_html("<div id=a></div>");
+    let a = doc.descendants(doc.root()).find(|&n| doc.local_name(n) == Some("div")).unwrap().index();
+    let mut js = VmScripting::new();
+    // Without a layouter the scripts see no box.
+    js.run(&mut doc, "var a = document.getElementById('a'); a.style.width = '1px'; console.log(a.getBoundingClientRect().width);").unwrap();
+    assert_eq!(js.take_console(), vec!["0"]);
+    let mut calls = 0;
+    {
+        let mut layouter = |_d: &mut nexus_dom::Document| {
+            calls += 1;
+            (vec![(a, [3.0, 4.0, 123.0, 45.0])], (800.0f32, 600.0f32))
+        };
+        let _guard = nexus_js::install_layouter(&mut layouter);
+        // A change, then a measurement: one layout; a second measurement without a change: none.
+        js.run(&mut doc, "a.style.height = '2px'; var r = a.getBoundingClientRect(); console.log(r.width, r.height, r.left, a.offsetWidth);").unwrap();
+    }
+    assert_eq!(js.take_console(), vec!["123 45 3 123"]);
+    assert_eq!(calls, 1);
+}

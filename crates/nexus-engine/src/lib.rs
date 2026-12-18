@@ -10,7 +10,8 @@ use nexus_css::{
     compute_styles_in, parse_media_query_list, recompute_styles, state_changed_nodes, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
     Rgba, StyleMap, Stylesheet,
 };
-use nexus_dom::{parse_html_bytes, Document};
+pub use nexus_dom::Document;
+use nexus_dom::parse_html_bytes;
 use nexus_layout::{build_box_tree_with, layout, BoxKind, BoxTree, Rect};
 use nexus_paint::{build_display_list_with, element_top, hit_test, hit_test_scrolled, DisplayList, ImageLookup, Item, Radii};
 use nexus_text::Fonts;

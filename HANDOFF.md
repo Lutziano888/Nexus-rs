@@ -337,3 +337,10 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - Befund (Nutzer-Log, `positioned:`-Zeilen): Der `tp-yt-paper-dialog` war nicht positioniert (nicht in der Liste), Backdrop `fixed` z=2201, Drawer z=2030 → Dialog liegt im Fluss links oben unter dem Backdrop. Ursache: iron-fit prüft `getComputedStyle(el).top !== 'auto'`; unser Stub lieferte `undefined` → „schon positioniert" → `center()` lief nie (kein `position:fixed`, kein `style`-Attribut, kein z-index).
 - `vmdom.js`: `getComputedStyle` liefert CSS-Anfangswerte (`top/left/right/bottom: auto`, `max-*: none`, `min-*: 0px`, Margins/Paddings `0px`, `z-index: auto` …), inline gesetzte Werte überschreiben; `getPropertyValue('max-width')` mit Bindestrich. Test `computed_style_reports_css_initial_values_and_inline_overrides`.
 - Weiterhin Stub: Werte aus Stylesheets (Position/Größe echt) kommen nicht an; dafür müsste `style_snapshot` in die VM (Punkt 6 der Liste).
+
+## Nachtrag 42: Klicks im Cookie-Dialog, Dialog-Zentrierung
+
+- `nexus-paint/src/hit.rs`: `deferred()` sortiert verschachtelte positionierte Nachkommen (z>0) wie `build.rs` per `z_of` ein. Vorher traf der Klick den späteren Backdrop statt den Dialog, der unter `ytd-app` (absolute, z auto) hängt. Test `a_fixed_dialog_inside_a_positioned_parent_is_above_a_later_backdrop`.
+- Layout-on-demand für Skripte: `vmhost::install_layouter` / `Js::with_layouter` (max. 8 Neuberechnungen pro Aufruf). `getBoundingClientRect`/`offsetWidth` nach einer DOM-Änderung lösen Restyle+Layout aus (iron-fit misst sonst Breite 0 und zentriert falsch). Test `measuring_after_a_change_asks_the_layouter`.
+- `apps/nexus`: Helfer `with_js` (Timer, Klick, Tasten). Noch ohne Layouter: focus_change, input/change, run/eval.
+- `nexus_engine` re-exportiert `Document`.

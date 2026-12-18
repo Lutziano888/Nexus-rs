@@ -19,11 +19,40 @@ struct St {
     location: String,
     rects: HashMap<u32, [f32; 4]>,
     viewport: (f32, f32),
+    /// The document changed since the last layout the scripts were given.
+    stale: bool,
+    /// Layouts the scripts may still ask for in this call (see [`VmScripting::with_layouter`]).
+    on_demand: u32,
 }
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0) });
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, on_demand: 0 });
+    static LAYOUTER: Cell<Option<*mut (dyn FnMut(&mut Document) -> LayoutOut + 'static)>> = const { Cell::new(None) };
+}
+
+/// The layout of the page for the scripts: the boxes (`(node index, [x, y, width, height])`) and the viewport.
+pub type LayoutOut = (Vec<(usize, [f32; 4])>, (f32, f32));
+
+/// While it lives, scripts of the Nexus VM can ask for a fresh layout: a measurement (`getBoundingClientRect`,
+/// `offsetWidth`) after the document changed calls the layouter (at most 8 times), as browsers do. The layouter lays
+/// the page out for the document it is given (the one the scripts work on) and hands it back.
+pub struct LayouterGuard<'a>(std::marker::PhantomData<&'a mut ()>);
+
+pub fn install_layouter<'a>(layouter: &'a mut (dyn FnMut(&mut Document) -> LayoutOut + 'a)) -> LayouterGuard<'a> {
+    // The pointer is only used while the guard lives (it borrows the layouter), and the guard clears it.
+    let ptr: *mut (dyn FnMut(&mut Document) -> LayoutOut + 'a) = layouter;
+    let ptr: *mut (dyn FnMut(&mut Document) -> LayoutOut + 'static) = unsafe { std::mem::transmute(ptr) };
+    LAYOUTER.with(|l| l.set(Some(ptr)));
+    ST.with(|s| s.borrow_mut().on_demand = 8);
+    LayouterGuard(std::marker::PhantomData)
+}
+
+impl Drop for LayouterGuard<'_> {
+    fn drop(&mut self) {
+        LAYOUTER.with(|l| l.set(None));
+        ST.with(|s| s.borrow_mut().on_demand = 0);
+    }
 }
 
 fn with_doc<R>(vm: &mut Vm, f: impl FnOnce(&mut Document) -> R) -> Res<R> {
@@ -36,7 +65,11 @@ fn with_doc<R>(vm: &mut Vm, f: impl FnOnce(&mut Document) -> R) -> Res<R> {
 }
 
 fn dirty() {
-    ST.with(|s| s.borrow_mut().dirty = true);
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.dirty = true;
+        s.stale = true;
+    });
 }
 
 fn arg(args: &[Value], i: usize) -> Value {
@@ -665,9 +698,37 @@ fn global_eval(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     }
 }
 
+/// When the scripts changed the document since the last layout and the host gave them a layouter, lays the page out
+/// again, so a measurement right after a change (a dialog that was just shown) sees the real boxes.
+fn relayout_if_stale() {
+    let go = ST.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.stale && s.on_demand > 0 {
+            s.on_demand -= 1;
+            true
+        } else {
+            false
+        }
+    });
+    let (Some(f), doc) = (LAYOUTER.with(Cell::get), DOC.with(Cell::get)) else { return };
+    if !go || doc.is_null() {
+        return;
+    }
+    // Both pointers are set for the duration of one call into the realm (see `with_layouter`); the layouter
+    // works on the document the scripts work on and hands it back.
+    let (rects, viewport) = unsafe { (*f)(&mut *doc) };
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
+        s.viewport = viewport;
+        s.stale = false;
+    });
+}
+
 /// `__rect(node)`: `[x, y, width, height]` of the last layout, or `null` for a node without a box.
 fn node_rect(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let Some(n) = node_of(vm, arg(a, 0)) else { return Ok(Value::Null) };
+    relayout_if_stale();
     let r = ST.with(|s| s.borrow().rects.get(&(n.index() as u32)).copied());
     Ok(match r {
         Some(r) => {
@@ -748,7 +809,7 @@ impl Drop for Lend {
 impl VmScripting {
     pub fn new() -> VmScripting {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0) });
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, on_demand: 0 });
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
@@ -1032,6 +1093,7 @@ impl VmScripting {
             let mut s = s.borrow_mut();
             s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
             s.viewport = viewport;
+            s.stale = false;
         });
     }
 

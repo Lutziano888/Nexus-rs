@@ -193,6 +193,20 @@ fn a_positioned_box_above_a_fixed_backdrop_is_hit() {
 }
 
 #[test]
+fn a_fixed_dialog_inside_a_positioned_parent_is_above_a_later_backdrop() {
+    // Like YouTube's consent dialog: the dialog (z 2202) is inside `ytd-app` (absolute, z auto), the backdrop
+    // (z 2201) comes later under the body.
+    let html = "<div id=app style=\"position:absolute;top:0;left:0;width:800px;height:600px\">\
+                <div id=dlg style=\"position:fixed;top:100px;left:100px;width:300px;height:200px;z-index:2202\"><button id=b style=\"width:100px;height:30px\">x</button></div></div>\
+                <div id=bd style=\"position:fixed;top:0;left:0;width:800px;height:600px;z-index:2201\"></div>";
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    let id = |n: Option<nexus_dom::NodeId>| n.map(|n| doc.attr(n, "id").unwrap_or("<no id>").to_owned());
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 110.0, 110.0, 0.0, 600.0)).as_deref(), Some("b"));
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 350.0, 250.0, 0.0, 600.0)).as_deref(), Some("dlg"));
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 600.0, 500.0, 0.0, 600.0)).as_deref(), Some("bd"));
+}
+
+#[test]
 fn hit_sticky_while_stuck() {
     let html = "<div style=\"height:50px\"></div><div id=p style=\"height:500px\">\
                 <div id=s style=\"position:sticky;top:0;height:10px;width:100px\"></div></div>";

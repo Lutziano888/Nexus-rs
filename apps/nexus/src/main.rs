@@ -1117,15 +1117,35 @@ impl App {
         self.update_cursor();
     }
 
+    /// Runs `f` on the script realm of the shown page with its document. While `f` runs, a measurement the scripts
+    /// make after changing the document (`getBoundingClientRect`, `offsetWidth`) lays the page out again, so a
+    /// dialog that was just shown can centre itself. `None` without a page or scripts.
+    fn with_js<R>(&mut self, f: impl FnOnce(&mut Js, &mut nexus_engine::Document) -> R) -> Option<R> {
+        let s = self.shown.as_mut()?;
+        let js = s.js.as_mut()?;
+        let viewport = (self.device.width as f32, self.device.height as f32);
+        let fonts = &mut self.fonts;
+        // The layout needs the whole page: it takes the document back for a moment (the scripts get it in `doc`).
+        let mut doc = std::mem::take(&mut s.page.doc);
+        let page = &mut s.page;
+        let mut layouter = |d: &mut nexus_engine::Document| {
+            std::mem::swap(&mut page.doc, d);
+            page.restyle();
+            page.layout(fonts);
+            let out = (page.node_rects(), viewport);
+            std::mem::swap(&mut page.doc, d);
+            out
+        };
+        let r = js.with_layouter(&mut layouter, |js| f(js, &mut doc));
+        s.page.doc = doc;
+        Some(r)
+    }
+
     /// Runs the timers of the shown page that are due.
     fn run_timers(&mut self) {
         let now = Instant::now();
-        if let Some(s) = &mut self.shown {
-            if let Some(js) = &mut s.js {
-                // Long batches freeze the window: a page like YouTube has callbacks of 100 ms and more.
-                js.run_due_timers_within(&mut s.page.doc, now, Some(Duration::from_millis(12)));
-            }
-        }
+        // Long batches freeze the window: a page like YouTube has callbacks of 100 ms and more.
+        self.with_js(|js, doc| js.run_due_timers_within(doc, now, Some(Duration::from_millis(12))));
         self.after_script();
     }
 
@@ -1560,10 +1580,14 @@ impl App {
         let key = if key == "Space" { " ".to_string() } else { key };
         let (ctrl, alt, shift) = (self.modifiers.control_key(), self.modifiers.alt_key(), self.modifiers.shift_key());
         let Some(s) = &mut self.shown else { return true };
-        let Some(js) = &mut s.js else { return true };
+        if s.js.is_none() {
+            return true;
+        }
         let target = s.page.focus.or_else(|| s.page.doc.find_first("body"));
         let props = [("ctrlKey", f64::from(u8::from(ctrl))), ("altKey", f64::from(u8::from(alt))), ("shiftKey", f64::from(u8::from(shift)))];
-        let ok = js.dispatch_ex(&mut s.page.doc, target, ty, true, "KeyboardEvent", &props, &[("key", &key), ("code", &key)]);
+        let ok = self
+            .with_js(|js, doc| js.dispatch_ex(doc, target, ty, true, "KeyboardEvent", &props, &[("key", &key), ("code", &key)]))
+            .unwrap_or(true);
         self.after_script();
         ok
     }
@@ -1699,7 +1723,7 @@ impl App {
                                     continue;
                                 }
                                 let r = b.geo.border_box();
-                                if x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height {
+                                if px < r.x || px > r.x + r.width || py < r.y || py > r.y + r.height {
                                     continue;
                                 }
                                 let d = &s.page.doc;
@@ -1718,13 +1742,13 @@ impl App {
                     }
                 }
                 let props = [("clientX", cx as f64), ("clientY", cy as f64), ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0)];
-                if let Some(s) = &mut self.shown {
-                    if let Some(js) = &mut s.js {
-                        for ty in ["mousedown", "mouseup"] {
-                            js.dispatch(&mut s.page.doc, Some(node), ty, true, "MouseEvent", &props);
-                        }
-                        prevented = !js.dispatch(&mut s.page.doc, Some(node), "click", true, "MouseEvent", &props);
+                if let Some(not_prevented) = self.with_js(|js, doc| {
+                    for ty in ["mousedown", "mouseup"] {
+                        js.dispatch(doc, Some(node), ty, true, "MouseEvent", &props);
                     }
+                    js.dispatch(doc, Some(node), "click", true, "MouseEvent", &props)
+                }) {
+                    prevented = !not_prevented;
                 }
                 self.after_script();
                 // The link or control clicked takes the focus (`:focus`), plain content takes it away; a field then
