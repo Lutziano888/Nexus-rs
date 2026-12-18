@@ -155,6 +155,26 @@ fn hit_fixed_after_scroll() {
 }
 
 #[test]
+fn fixed_boxes_are_hit_by_z_index_not_by_tree_order() {
+    // A dialog that comes first in the tree but has the higher `z-index` is above the backdrop after it.
+    let html = "<div id=a style=\"height:2000px\"></div>\
+                <div id=dlg style=\"position:fixed;top:100px;left:100px;width:200px;height:100px;z-index:103\"><button id=b style=\"width:100px;height:30px\">x</button></div>\
+                <div id=bd style=\"position:fixed;top:0;left:0;width:800px;height:600px;z-index:102\"></div>";
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    let id = |n: Option<nexus_dom::NodeId>| n.map(|n| doc.attr(n, "id").unwrap_or("<no id>").to_owned());
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 110.0, 110.0, 0.0, 600.0)).as_deref(), Some("b"));
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 250.0, 150.0, 0.0, 600.0)).as_deref(), Some("dlg"));
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 500.0, 400.0, 0.0, 600.0)).as_deref(), Some("bd"));
+    // The same with the roles of tree order and z-index swapped: the later one with the higher z-index wins.
+    let html = "<div id=a style=\"height:2000px\"></div>\
+                <div id=bd style=\"position:fixed;top:0;left:0;width:800px;height:600px;z-index:1\"></div>\
+                <div id=dlg style=\"position:fixed;top:100px;left:100px;width:200px;height:100px;z-index:5\"></div>";
+    let (doc, tree, _) = lay(html, 800.0, 600.0);
+    let id = |n: Option<nexus_dom::NodeId>| n.map(|n| doc.attr(n, "id").unwrap_or("<no id>").to_owned());
+    assert_eq!(id(nexus_paint::hit_test_scrolled(&tree, 150.0, 150.0, 0.0, 600.0)).as_deref(), Some("dlg"));
+}
+
+#[test]
 fn hit_sticky_while_stuck() {
     let html = "<div style=\"height:50px\"></div><div id=p style=\"height:500px\">\
                 <div id=s style=\"position:sticky;top:0;height:10px;width:100px\"></div></div>";

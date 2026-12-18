@@ -320,3 +320,7 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 
 ## Nachtrag 37: Titelzeile zeigt die Skript-Engine
 - Titel endet immer mit `Skript: Nexus-VM | Boa | aus` (vorher nur mit `NEXUS_MEM=1`). `NEXUS_JS_CONSOLE=1` loggt `click: node N (tag) js=…`. Unter Xvfb verifiziert: Klick auf einen Video-Titel löst die SPA-Navigation (`/browse`) aus.
+
+## Nachtrag 38: Klicks auf fixed-Overlays (Cookie-Dialog)
+- Ursache für „Klick auf Dialog-Button trifft den Backdrop": `hit_test_scrolled` prüfte `fixed`/`sticky`-Boxen strikt in umgekehrter Baumreihenfolge, ohne `z-index`. Jetzt nach `z-index` absteigend, bei Gleichstand spätere zuerst (`crates/nexus-paint/src/hit.rs`). Test `fixed_boxes_are_hit_by_z_index_not_by_tree_order`.
+- Nicht auf dem echten EU-Dialog verifizierbar (keine EU-IP); Prüfung durch den Nutzer: Klick-Log `click: node … (tag)` sollte nicht mehr `tp-yt-iron-overlay-backdrop` zeigen, wenn auf den Dialog geklickt wird.

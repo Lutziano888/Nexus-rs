@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use nexus_css::{transform_matrix, PointerEvents, Visibility};
+use nexus_css::{transform_matrix, PointerEvents, Visibility, ZIndex};
 use nexus_dom::NodeId;
 use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
 
@@ -37,8 +37,17 @@ pub fn hit_test_scrolled(tree: &BoxTree, x: f32, y: f32, scroll: f32, view_h: f3
     if !x.is_finite() || !y.is_finite() {
         return None;
     }
-    for (i, b) in tree.boxes.iter().enumerate().rev() {
-        let Some(anchor) = b.anchor else { continue };
+    // Front to back: the higher `z-index` first, and of equal ones the later in the tree (as painted).
+    let mut anchored: Vec<(i32, usize)> = tree
+        .boxes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.anchor.is_some())
+        .map(|(i, b)| (if let ZIndex::Value(z) = b.style.reset.z_index { z } else { 0 }, i))
+        .collect();
+    anchored.sort_by(|a, b| b.cmp(a));
+    for (_, i) in anchored {
+        let Some(anchor) = tree.boxes[i].anchor else { continue };
         if let Some(n) = hit_from(tree, BoxId(i as u32), x, y - anchor.offset(scroll, view_h), false) {
             return Some(n);
         }
