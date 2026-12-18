@@ -1759,6 +1759,11 @@ impl App {
                         }
                     }
                 }
+                if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+                    if let Some(js) = self.shown.as_mut().and_then(|s| s.js.as_mut()) {
+                        eprintln!("  listeners: {}", js.listener_report(node.index()));
+                    }
+                }
                 // A real click carries `detail` 1 (the click count) and `which`; gesture libraries such as Polymer's
                 // `tap` ignore a click without them as synthetic.
                 let props = [

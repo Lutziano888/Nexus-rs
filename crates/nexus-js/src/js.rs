@@ -126,6 +126,14 @@ impl Js {
         }
     }
 
+    /// Diagnostics: the listeners on `node` and its ancestors (the VM only).
+    pub fn listener_report(&mut self, node: usize) -> String {
+        match self {
+            Js::Boa(_) => String::new(),
+            Js::Vm(j) => j.listener_report(node),
+        }
+    }
+
     pub fn set_selection(&mut self, node: Option<NodeId>, anchor: usize, head: usize) {
         if let Js::Boa(j) = self {
             j.set_selection(node, anchor, head);

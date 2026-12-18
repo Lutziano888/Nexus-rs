@@ -1120,6 +1120,16 @@ impl VmScripting {
         matches!(self.vm.call(f, Value::Undefined, &[w, tyv]), Ok(Value::Bool(true)))
     }
 
+    /// Diagnostics: the listeners on `node` and its ancestors.
+    pub fn listener_report(&mut self, node: usize) -> String {
+        let Some(w) = ST.with(|s| s.borrow().wrappers.get(&(node as u32)).copied()) else { return String::new() };
+        let f = self.vm.get_global("__listenerReport");
+        match self.vm.call(f, Value::Undefined, &[w]) {
+            Ok(v) => self.vm.display(v),
+            Err(_) => String::new(),
+        }
+    }
+
     /// The page's vertical scroll offset, for `scrollY`.
     pub fn set_scroll(&mut self, y: f32) {
         for k in ["scrollY", "pageYOffset"] {

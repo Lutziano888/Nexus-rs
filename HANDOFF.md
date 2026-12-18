@@ -353,3 +353,7 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - `document.cookie` liest/schreibt jetzt den echten Cookie-Speicher (`bridge::cookie_read/cookie_write` über die vorhandenen Hooks, `__cookieGet/__cookieSet`).
 - `location.href = …`, `assign`, `replace`, `reload` -> `__navigate`; nur nach `finish_loading` (Anfragen beim Laden werden verworfen). `Js::take_navigation` -> App `after_script` ruft `follow`; höchstens eine Skript-Navigation je 3 s (Schutz vor Reload-Schleifen); Log `script navigates to …` bei `NEXUS_JS_CONSOLE`.
 - Weiterhin ungeklärt: der Aufruf `GET https://youtube.com/` nach dem Klick (Quelle unbekannt). Der Handler-Code für `saveConsentAction` steht weder im HTML noch im base.js, das ohne EU-Dialog geladen wird. Test `a_loaded_page_can_navigate_but_a_loading_one_cannot`.
+
+## Nachtrag 45: Diagnose für Klicks ohne Wirkung
+- Der Handler für den Cookie-Dialog liegt im nachgeladenen Modul `m=late,app` (nicht in base.js, nicht im HTML): `handleSaveConsent` -> `XJN`: setzt SOCS per `document.cookie`, `POST /upgrade_visitor_cookie?eom=1`, `POST savePreferenceUrl`, dann `location.reload()`. Im Nutzer-Log fehlt schon das erste POST: der Handler läuft nicht an (Klick -> yt-button-shape `onTap` -> `at(command)` -> `yt-action`).
+- Neu: `NEXUS_JS_CONSOLE` druckt beim Klick `listeners:` (Listener entlang der Elternkette, `Js::listener_report`).

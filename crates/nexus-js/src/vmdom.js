@@ -73,6 +73,17 @@
   NP.dispatchEvent = function (ev) { return dispatch(this, ev); };
   g.dispatchEvent = function (ev) { return dispatch(g, ev); };
   g.__dispatchEx = function (t, type, bubbles, cls, props) { var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };
+  // Diagnostics: the listeners on a node and its ancestors, e.g. `button#a: click×1 | ytd-app: yt-action×2`.
+  g.__listenerReport = function (t) {
+    var out = [], n = t;
+    while (n) {
+      var l = n.__l, ks = [];
+      if (l) for (var k in l) if (l[k] && l[k].length) ks.push(k + '\u00d7' + l[k].length);
+      if (ks.length) out.push((n === g ? 'window' : n === document ? 'document' : (n.localName || '?') + (n.id ? '#' + n.id : '')) + ': ' + ks.join(','));
+      n = n.parentNode || (n === document ? g : null);
+    }
+    return out.join(' | ');
+  };
   g.__hasListener = function (t, type) { var l = t.__l && t.__l[type]; return !!(l && l.length); };
   g.__dispatch = function (t, type, bubbles) { var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; return dispatch(t, ev); };
 
