@@ -1563,6 +1563,16 @@ impl App {
             self.relayout_now();
             return true;
         }
+        // The page's scripts have their say first: they may fill in fields or send the form their own way.
+        if let Some(s) = &mut self.shown
+            && let Some(js) = &mut s.js
+        {
+            let go = nexus_engine::announce_submit(&mut s.page, js, control);
+            self.after_script();
+            if !go {
+                return true;
+            }
+        }
         let Some(s) = &self.shown else { return false };
         let Some(target) = nexus_engine::submission(&s.page, control, pressed) else { return false };
         let actions = self.session.open(target, None, scroll);

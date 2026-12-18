@@ -393,3 +393,8 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - Ferngesteuerte Fenster (`NEXUS_DRIVE`) nehmen keinen Fokus und ignorieren echte Maus und Tastatur, damit Eingaben des Nutzers nicht im Test landen.
 - Verdacht für die Anmeldung: nach einem Klick ins Feld ist `document.activeElement` für die Skripte noch leer.
 - Der VM-Profiler zählte Leerlauf der zuletzt gelaufenen Funktion zu (`__nextTimer` schien teuer). Jetzt behoben. Verbleibend: Übersetzen der großen Module (~0,5 s: 9,6 MB 321 ms, 3,3 MB 168 ms) und das Ausführen selbst. Ideen: Funktionsrümpfe erst beim ersten Aufruf übersetzen; übersetzte RegExps zwischenspeichern (~70 ms). An V8 (Brave) kommt ein Interpreter ohne JIT nicht heran.
+
+## Nachtrag 52: Anmeldung von Google abgewiesen
+- Nutzertest: nach „Weiter“ kommt `signin/rejected` („Browser unterstützt JavaScript nicht“).
+- Ein echter Fehler davon ist behoben: Nexus löste vor dem Abschicken nie `submit` aus, `bgresponse` ging als `js_disabled` raus (`announce_submit`).
+- Auch mit Ereignis liefert Googles Browser-Prüfung (BotGuard) in der VM nur einen Fehlerbericht (`FNL…NaN…[object Object]`). Diese Prüfung ist Googles Missbrauchsschutz; sie wird nicht nachgebaut oder ausgetrickst. OAuth meldet nicht auf youtube.com an (nur API-Zugriff). Möglicher Weg: Cookies der eigenen Brave-Sitzung importieren (Entscheidung des Nutzers offen).

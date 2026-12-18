@@ -6,6 +6,18 @@ use nexus_dom::{Document, NodeId};
 use crate::load::Target;
 use crate::{control_value, Page};
 
+/// The form `control` is in.
+fn form_of(doc: &Document, control: NodeId) -> Option<NodeId> {
+    std::iter::successors(Some(control), |&n| doc.parent_element(n)).find(|&n| doc.local_name(n) == Some("form"))
+}
+
+/// The `submit` event of the form of `control`, to send before the form is: the page's listeners may fill in fields
+/// or keep the form with `preventDefault` (`false` then).
+pub fn announce_submit(page: &mut Page, js: &mut nexus_js::Js, control: NodeId) -> bool {
+    let Some(form) = form_of(&page.doc, control) else { return true };
+    js.dispatch(&mut page.doc, Some(form), "submit", true, "Event", &[])
+}
+
 /// The value of `option`: its `value` attribute, else its text with white space collapsed.
 fn option_value(doc: &Document, option: NodeId) -> String {
     match doc.attr(option, "value") {
@@ -118,8 +130,7 @@ fn missing_required(doc: &Document, form: NodeId, node: NodeId) -> bool {
 /// it has a value. `None` when the form is complete or `control` lies outside a form.
 pub fn invalid_control(page: &Page, control: NodeId) -> Option<NodeId> {
     let doc = &page.doc;
-    let form = std::iter::successors(Some(control), |&n| doc.parent_element(n))
-        .find(|&n| doc.local_name(n) == Some("form"))?;
+    let form = form_of(doc, control)?;
     doc.descendants(form).filter(|&n| n != form).find(|&n| missing_required(doc, form, n))
 }
 
@@ -128,8 +139,7 @@ pub fn invalid_control(page: &Page, control: NodeId) -> Option<NodeId> {
 /// action against. The action's own query is replaced, as HTML says.
 pub fn submission(page: &Page, control: NodeId, pressed: Option<NodeId>) -> Option<Target> {
     let doc = &page.doc;
-    let form = std::iter::successors(Some(control), |&n| doc.parent_element(n))
-        .find(|&n| doc.local_name(n) == Some("form"))?;
+    let form = form_of(doc, control)?;
     let action = doc.attr(form, "action").unwrap_or("").trim();
     let base = page.base.as_ref()?;
     let mut url = if action.is_empty() { base.clone() } else { base.join(action).ok()? };

@@ -1,6 +1,6 @@
 use nexus_css::Device;
 use nexus_dom::parse_html;
-use nexus_engine::{invalid_control, submission, submitter, NoLoader, Page, Target, Url};
+use nexus_engine::{announce_submit, invalid_control, submission, submitter, NoLoader, Page, Target, Url};
 
 fn load(html: &str) -> Page {
     let base = Url::parse("https://ex.test/dir/page.html").expect("base");
@@ -106,4 +106,23 @@ fn a_click_on_text_inside_a_button_finds_the_button() {
     assert_eq!(submitter(&doc, b), Some(b));
     assert_eq!(submitter(&doc, d), None);
     assert_eq!(submitter(&doc, off), None);
+}
+
+/// Google's sign-in fills a hidden field (`bgresponse`) in a `submit` listener; without the event it goes out empty.
+#[test]
+fn submit_listeners_run_first_and_may_fill_a_field_or_stop_the_submission() {
+    let mut p = load("<form action=/login method=post><input id=u name=user value=anna>\
+                      <input type=hidden name=token id=t></form>");
+    let mut js = nexus_js::Js::from(nexus_js::VmScripting::new());
+    let fill = "document.addEventListener('submit', function () { document.getElementById('t').value = 'filled'; });";
+    js.run(&mut p.doc, fill).expect("script");
+    let u = by_id(&p.doc, "u");
+    assert!(announce_submit(&mut p, &mut js, u));
+    match submission(&p, u, None).expect("submission") {
+        Target::Post { body, .. } => assert_eq!(body, b"user=anna&token=filled"),
+        other => panic!("{other:?}"),
+    }
+    let stop = "document.querySelector('form').addEventListener('submit', function (e) { e.preventDefault(); });";
+    js.run(&mut p.doc, stop).expect("script");
+    assert!(!announce_submit(&mut p, &mut js, u));
 }
