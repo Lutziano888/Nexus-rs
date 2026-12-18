@@ -1577,6 +1577,35 @@ impl Vm {
                         frame.pc = t as usize;
                     }
                 }
+                Op::JumpIfNotLt(t) | Op::JumpIfNotGt(t) | Op::JumpIfNotLe(t) | Op::JumpIfNotGe(t) => {
+                    let (b, a) = (pop!(), pop!());
+                    let r = if let (Value::Num(x), Value::Num(y)) = (a, b) {
+                        match op {
+                            Op::JumpIfNotLt(_) => x < y,
+                            Op::JumpIfNotGt(_) => x > y,
+                            Op::JumpIfNotLe(_) => x <= y,
+                            _ => x >= y,
+                        }
+                    } else {
+                        match op {
+                            Op::JumpIfNotLt(_) => self.less(a, b).unwrap_or(false),
+                            Op::JumpIfNotGt(_) => self.less(b, a).unwrap_or(false),
+                            Op::JumpIfNotLe(_) => self.less(b, a).map_or(false, |x| !x),
+                            _ => self.less(a, b).map_or(false, |x| !x),
+                        }
+                    };
+                    if !r {
+                        frame.pc = t as usize;
+                    }
+                }
+                Op::JumpIfNotStrictEq(t) | Op::JumpIfNotStrictNe(t) => {
+                    let (b, a) = (pop!(), pop!());
+                    let eq = self.strict_eq(a, b);
+                    let r = if matches!(op, Op::JumpIfNotStrictEq(_)) { eq } else { !eq };
+                    if !r {
+                        frame.pc = t as usize;
+                    }
+                }
                 Op::JumpIfTrue(t) => {
                     let v = pop!();
                     if self.truthy(v) {

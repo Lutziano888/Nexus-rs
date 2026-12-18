@@ -310,3 +310,10 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - `FxHasher`/`FxMap`/`FxSet` (nexus-vm, exportiert) ersetzen SipHash in GC-Sets und in `vmhost` (`ST.wrappers`, `rects`). `examples/bench.rs` hat jetzt 8 Programme (fib 30 ≈ 300 ms, Schleife 10M ≈ 1,3 s, Closures 1M ≈ 200 ms).
 - Versuch: Eigener-Property-Schnellpfad für `GetGlobal`/`SetGlobal` – kein messbarer Gewinn, verworfen. Der Index (`Object::find`) ist schon ein Fx-HashMap.
 - Befund Code-Cache: Kompilieren des 9,5-MB-Bundles dauert nur ~0,4 s → Cache lohnt kaum. Die Zeit steckt im Interpretieren (~14 M Ops/s); echter Gewinn bräuchte Inline-Caches/kleineres Objektlayout (größerer Umbau).
+
+## Nachtrag 36: Kürzerer Bytecode (Interpreter ~25 % schneller bei Schleifen)
+- Befund: eine einfache Schleife brauchte 19 Ops/Durchlauf bei ~5 ns/Op. Die Op-Zahl war das Problem, nicht Property-Zugriffe (Inline-Caches würden hier kaum helfen).
+- `compile.rs::expr_discard`: Ausdrucksanweisungen, For-Init und For-Update mit `x = …`, `x += …`, `x++`/`x--` auf einer Variable emittieren kein `Dup`/`Pop`/`ToNum` mehr.
+- `FnCtx::emit` verschmilzt Vergleich + `JumpIfFalse` zu `JumpIfNotLt/Gt/Le/Ge/StrictEq/StrictNe`; `here()` setzt eine Barriere (`barrier`), damit kein Sprungziel zwischen den beiden Ops verloren geht (Test `fused_compare_jumps_keep_semantics`).
+- `NEXUS_VM_DISASM=1` gibt den Bytecode jeder Funktion aus. Bench: loop-in-fn 10M 990 → ~725 ms, loop 10M 1240 → ~970 ms.
+- Nicht gebracht (verworfen): Zahlen-Schnellpfade in `Add/Lt/…`, Global-Schnellpfad. Nächste Kandidaten: Frame-Zugriff aus der Dispatch-Schleife heben, Register-Bytecode.

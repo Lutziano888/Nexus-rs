@@ -306,3 +306,21 @@ fn collector_frees_garbage_and_keeps_what_is_reachable() {
     let v = vm.eval("all[2999].t + counter()").unwrap();
     assert_eq!(vm.display(v), "n2999xy3");
 }
+
+#[test]
+fn fused_compare_jumps_keep_semantics() {
+    // A jump from `&&` lands right before the branch; the compare must not swallow it.
+    assert_eq!(run("var r = ''; function t(a,b,c,d){ if (a < b && c < d) return 'y'; return 'n'; } r = t(1,2,3,4) + t(2,1,3,4) + t(1,2,4,3); r"), "ynn");
+    assert_eq!(run("var n = 0; for (var i = 0; i <= 5; i++) { if (i >= 2 && i !== 4) n++; } n"), "3");
+    assert_eq!(run("var a = NaN, r = 0; if (a < 1) r += 1; if (a >= 1) r += 2; if (!(a < 1)) r += 4; r"), "4");
+    assert_eq!(run("var s = 0; while ('2' > '10') { s = 9; break; } s"), "9");
+    assert_eq!(run("var x = 3, r = ''; if (x === 3) r += 'a'; if (x !== 3) r += 'b'; r"), "a");
+}
+
+#[test]
+fn discarded_assignments_and_updates() {
+    assert_eq!(run("var i = 5; i++; ++i; i--; i += 10; i *= 2; i"), "32");
+    assert_eq!(run("var s = '1'; s++; s"), "2");
+    assert_eq!(run("function f(){ var a = 1, b; for (var k = 0; k < 3; k++, a += 2) b = a; return a * 10 + b } f()"), "75");
+    assert_eq!(run("let q = 1; { q += 4; } q"), "5");
+}

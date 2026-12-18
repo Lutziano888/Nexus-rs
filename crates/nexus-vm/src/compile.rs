@@ -61,6 +61,13 @@ pub enum Op {
     ToNum,
     Jump(u32),
     JumpIfFalse(u32),
+    /// Fused compare + `JumpIfFalse`: `[a, b]` -> jump unless the comparison holds.
+    JumpIfNotLt(u32),
+    JumpIfNotGt(u32),
+    JumpIfNotLe(u32),
+    JumpIfNotGe(u32),
+    JumpIfNotStrictEq(u32),
+    JumpIfNotStrictNe(u32),
     /// If the top is falsy: jump and keep it; otherwise pop it.
     JumpIfFalseOrPop(u32),
     JumpIfTrueOrPop(u32),
@@ -157,11 +164,13 @@ struct FnCtx {
     tries: Vec<TryCtx>,
     pending: Vec<String>,
     arguments_slot: Option<u32>,
+    /// The last code position somebody took as a jump target.
+    barrier: usize,
 }
 
 impl FnCtx {
     fn new(name: String, is_arrow: bool) -> FnCtx {
-        let mut f = FnCtx { code: Vec::new(), scopes: vec![HashMap::new()], nslots: 0, nparams: 0, is_arrow, name, loops: Vec::new(), tries: Vec::new(), pending: Vec::new(), arguments_slot: None };
+        let mut f = FnCtx { code: Vec::new(), scopes: vec![HashMap::new()], nslots: 0, nparams: 0, is_arrow, name, loops: Vec::new(), tries: Vec::new(), pending: Vec::new(), arguments_slot: None, barrier: usize::MAX };
         if !is_arrow {
             f.declare("this");
         }
@@ -199,6 +208,26 @@ impl FnCtx {
     }
 
     fn emit(&mut self, op: Op) -> usize {
+        // A compare right before its `JumpIfFalse` becomes one op, unless a jump may land
+        // between the two (`here()` marks every position that can be a jump target).
+        if let Op::JumpIfFalse(t) = op {
+            if self.barrier != self.code.len() {
+                let fused = match self.code.last() {
+                    Some(Op::Lt) => Some(Op::JumpIfNotLt(t)),
+                    Some(Op::Gt) => Some(Op::JumpIfNotGt(t)),
+                    Some(Op::Le) => Some(Op::JumpIfNotLe(t)),
+                    Some(Op::Ge) => Some(Op::JumpIfNotGe(t)),
+                    Some(Op::StrictEq) => Some(Op::JumpIfNotStrictEq(t)),
+                    Some(Op::StrictNe) => Some(Op::JumpIfNotStrictNe(t)),
+                    _ => None,
+                };
+                if let Some(f) = fused {
+                    let last = self.code.len() - 1;
+                    self.code[last] = f;
+                    return last;
+                }
+            }
+        }
         self.code.push(op);
         self.code.len() - 1
     }
@@ -285,6 +314,12 @@ fn compile_with(vm: &mut Vm, source: &str, cov: bool) -> Result<(usize, Option<C
 
 impl Compiler<'_> {
     fn finish(&mut self, f: FnCtx) -> usize {
+        if std::env::var_os("NEXUS_VM_DISASM").is_some() {
+            eprintln!("fn {:?}:", f.name);
+            for (i, o) in f.code.iter().enumerate() {
+                eprintln!("  {i:4} {o:?}");
+            }
+        }
         self.vm.add_func(FuncProto { name: f.name, code: f.code, nslots: f.nslots as usize, nparams: f.nparams, is_arrow: f.is_arrow, arguments_slot: f.arguments_slot, slot_names: if std::env::var_os("NEXUS_VM_TRACE").is_some() { f.scopes.iter().flat_map(|m| m.iter().map(|(k, &v)| (v, k.clone()))).collect() } else { Vec::new() } })
     }
 
@@ -297,7 +332,9 @@ impl Compiler<'_> {
     }
 
     fn here(&mut self) -> u32 {
-        self.cur().code.len() as u32
+        let f = self.cur();
+        f.barrier = f.code.len();
+        f.code.len() as u32
     }
 
     fn patch(&mut self, at: usize) {
@@ -309,6 +346,12 @@ impl Compiler<'_> {
         match &mut self.cur().code[at] {
             Op::Jump(t)
             | Op::JumpIfFalse(t)
+            | Op::JumpIfNotLt(t)
+            | Op::JumpIfNotGt(t)
+            | Op::JumpIfNotLe(t)
+            | Op::JumpIfNotGe(t)
+            | Op::JumpIfNotStrictEq(t)
+            | Op::JumpIfNotStrictNe(t)
             | Op::JumpIfTrue(t)
             | Op::JumpIfFalseOrPop(t)
             | Op::JumpIfTrueOrPop(t)
@@ -689,10 +732,7 @@ impl Compiler<'_> {
 
     fn stmt_inner(&mut self, s: &Statement) -> R {
         match s {
-            Statement::ExpressionStatement(e) => {
-                self.expr(&e.expression)?;
-                self.emit(Op::Pop);
-            }
+            Statement::ExpressionStatement(e) => self.expr_discard(&e.expression)?,
             Statement::VariableDeclaration(d) => self.var_decl(d)?,
             // Hoisted at the start of their statement list.
             Statement::FunctionDeclaration(_) => {}
@@ -1039,8 +1079,7 @@ impl Compiler<'_> {
             Some(ForStatementInit::VariableDeclaration(d)) => self.var_decl(d)?,
             Some(init) => {
                 if let Some(e) = init.as_expression() {
-                    self.expr(e)?;
-                    self.emit(Op::Pop);
+                    self.expr_discard(e)?;
                 }
             }
             None => {}
@@ -1061,8 +1100,7 @@ impl Compiler<'_> {
             self.patch_to(c, cont);
         }
         if let Some(u) = &f.update {
-            self.expr(u)?;
-            self.emit(Op::Pop);
+            self.expr_discard(u)?;
         }
         self.emit(Op::Jump(top));
         if let Some(e) = exit {
@@ -1380,6 +1418,47 @@ impl Compiler<'_> {
             let k = self.intern(&name);
             self.emit(Op::InitProp(k));
         }
+        Ok(())
+    }
+
+    /// An expression whose value nobody reads: assignments and `i++` to a plain variable skip the
+    /// copy of the result (`Dup`/`Pop`), everything else is compiled as usual and popped.
+    fn expr_discard(&mut self, e: &Expression) -> R {
+        match e {
+            Expression::AssignmentExpression(a) => {
+                if let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left {
+                    let compound = match a.operator {
+                        AssignmentOperator::Assign => Some(None),
+                        op => op.to_binary_operator().and_then(|b| binary_op(b).ok()).map(Some),
+                    };
+                    if let Some(compound) = compound {
+                        let name = id.name.as_str();
+                        if let Some(op) = compound {
+                            self.get_var(name);
+                            self.expr(&a.right)?;
+                            self.emit(op);
+                        } else {
+                            self.hint_for(&a.right, name);
+                            self.expr(&a.right)?;
+                        }
+                        self.set_var(name);
+                        return Ok(());
+                    }
+                }
+            }
+            Expression::UpdateExpression(u) => {
+                if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &u.argument {
+                    let name = id.name.as_str();
+                    self.get_var(name);
+                    self.emit(if u.operator == UpdateOperator::Increment { Op::Inc } else { Op::Dec });
+                    self.set_var(name);
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        self.expr(e)?;
+        self.emit(Op::Pop);
         Ok(())
     }
 
