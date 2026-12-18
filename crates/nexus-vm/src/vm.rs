@@ -435,6 +435,8 @@ pub struct Vm {
     pub(crate) error_protos: Vec<(&'static str, ObjId)>,
     pub(crate) k_length: StrId,
     pub(crate) k_prototype: StrId,
+    /// The string `Symbol.hasInstance` stands for (see `prelude.js`).
+    pub(crate) k_has_instance: StrId,
     pub(crate) k_constructor: StrId,
     pub(crate) k_message: StrId,
     pub(crate) k_name: StrId,
@@ -564,6 +566,7 @@ impl Vm {
             error_protos: Vec::new(),
             k_length: StrId(0),
             k_prototype: StrId(0),
+            k_has_instance: StrId(0),
             k_constructor: StrId(0),
             k_message: StrId(0),
             k_name: StrId(0),
@@ -572,6 +575,7 @@ impl Vm {
         };
         vm.k_length = vm.intern("length");
         vm.k_prototype = vm.intern("prototype");
+        vm.k_has_instance = vm.intern("@@sym.hasInstance");
         vm.k_constructor = vm.intern("constructor");
         vm.k_message = vm.intern("message");
         vm.k_name = vm.intern("name");
@@ -1169,6 +1173,11 @@ impl Vm {
     pub(crate) fn instance_of(&mut self, v: Value, ctor: Value) -> Res<bool> {
         if !self.is_callable(ctor) {
             return Err(self.type_error("Right-hand side of 'instanceof' is not callable"));
+        }
+        let own_answer = self.get_prop(ctor, self.k_has_instance)?;
+        if self.is_callable(own_answer) {
+            let answer = self.call(own_answer, ctor, &[v])?;
+            return Ok(self.truthy(answer));
         }
         let pk = self.k_prototype;
         let proto = self.get_prop(ctor, pk)?;

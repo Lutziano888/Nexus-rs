@@ -236,3 +236,29 @@ fn listener_report_lists_listeners_up_the_chain() {
     js.finish_loading(&mut doc);
     assert_eq!(js.listener_report(&mut doc, b), "button#b: click×1 | div#a: click×1 | window: keydown×1");
 }
+
+/// Pages sort what they are given with `instanceof`; an element taken for a `DocumentFragment` breaks moves.
+#[test]
+fn instanceof_tells_the_node_kinds_apart() {
+    let out = run(
+        "<div id=a>t</div><input id=i>",
+        "var a = document.getElementById('a'), t = a.firstChild, f = document.createDocumentFragment(), i = document.getElementById('i');
+         console.log([a instanceof DocumentFragment, f instanceof DocumentFragment, t instanceof Element, a instanceof Element, f instanceof Element].join());
+         console.log([t instanceof Node, f instanceof Node, a instanceof HTMLElement, a instanceof EventTarget, ({}) instanceof Node].join());
+         console.log([t instanceof Text, a instanceof Text, t instanceof CharacterData, document instanceof Document, a instanceof Document].join());
+         console.log([i instanceof HTMLInputElement, a instanceof HTMLInputElement, a instanceof HTMLDivElement, a instanceof ShadowRoot].join());",
+    );
+    assert_eq!(out, vec!["false,true,false,true,false", "true,true,true,true,false", "true,false,true,true,false", "true,false,true,false"]);
+}
+
+#[test]
+fn a_custom_element_is_told_apart_from_its_base() {
+    let out = run(
+        "<my-a id=e></my-a><div id=d></div>",
+        "function A() { return HTMLElement.call(this); } A.prototype = Object.create(HTMLElement.prototype); Object.setPrototypeOf(A, HTMLElement); customElements.define('my-a', A); var e = document.getElementById('e'), d = document.getElementById('d');
+         console.log([e instanceof A, d instanceof A, e instanceof HTMLElement, e instanceof DocumentFragment].join());
+         console.log([A.prototype instanceof HTMLElement, A.prototype instanceof Node, A.prototype instanceof DocumentFragment].join());",
+    );
+    // A prototype object is no node: only the chain counts for it (all interfaces share one prototype here).
+    assert_eq!(out, vec!["true,false,true,false", "true,true,true"]);
+}

@@ -1019,7 +1019,11 @@ impl VmScripting {
         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
         let mut wait = self.due.map(|at| (at - now_ms).max(0.0));
         if http_open() > 0 {
-            wait = Some(wait.map_or(2.0, |w| w.min(2.0)));
+            // An answer that has arrived is due at once. "In 2 ms" counts from this call, so a caller that waits
+            // for the moment to pass would never see it pass and the answer would sit until a timer fired.
+            let arrived = HTTP_DONE.lock().is_ok_and(|d| !d.is_empty());
+            let poll = if arrived { 0.0 } else { 2.0 };
+            wait = Some(wait.map_or(poll, |w| w.min(poll)));
         }
         wait.map(|ms| std::time::Instant::now() + std::time::Duration::from_secs_f64(ms / 1000.0))
     }

@@ -614,6 +614,35 @@
   [['ELEMENT_NODE', 1], ['ATTRIBUTE_NODE', 2], ['TEXT_NODE', 3], ['CDATA_SECTION_NODE', 4], ['PROCESSING_INSTRUCTION_NODE', 7], ['COMMENT_NODE', 8], ['DOCUMENT_NODE', 9], ['DOCUMENT_TYPE_NODE', 10], ['DOCUMENT_FRAGMENT_NODE', 11]].forEach(function (p) { g.Node[p[0]] = p[1]; NP[p[0]] = p[1]; }); g.Node.prototype = NP; g.Element = g.HTMLElement = g.EventTarget = g.Node;
   ['Document', 'DocumentFragment', 'ShadowRoot', 'Text', 'Comment', 'CharacterData', 'HTMLSlotElement', 'HTMLTemplateElement', 'HTMLDivElement', 'HTMLInputElement', 'HTMLImageElement', 'HTMLVideoElement', 'HTMLFormElement', 'HTMLTextAreaElement', 'HTMLAnchorElement', 'HTMLCanvasElement', 'HTMLIFrameElement', 'SVGElement', 'HTMLStyleElement', 'HTMLLinkElement', 'HTMLScriptElement', 'HTMLButtonElement', 'HTMLSelectElement', 'HTMLSpanElement', 'HTMLBodyElement', 'HTMLHeadElement', 'HTMLHtmlElement', 'HTMLMetaElement', 'HTMLOptionElement', 'HTMLLabelElement', 'HTMLAudioElement', 'HTMLMediaElement'].forEach(function (n) { var C = function () { throw new TypeError('Illegal constructor'); }; C.prototype = NP; g[n] = C; });
   g.Window = function () {}; g.Window.prototype = g;
+  // Every node has the same prototype here, so `instanceof` must look at the node: pages sort what they are handed
+  // (YouTube's patched `appendChild` took each element for a `DocumentFragment` and lost its lifecycle on a move).
+  // `Element` and `HTMLElement` answer for elements only; `Node` and `EventTarget` for every node.
+  (function () {
+    var N = g.Node;
+    g.Element = g.HTMLElement = function () { if (g.__pending) return g.__pending; };
+    g.Element.prototype = NP;
+    function has(C, test) {
+      if (!C) return;
+      Object.defineProperty(C, Symbol.hasInstance, { configurable: true, value: function (v) {
+        if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return false;
+        var proto = this.prototype;
+        for (var p = Object.getPrototypeOf(v); p; p = Object.getPrototypeOf(p)) if (p === proto) return this !== C || !isNode(v) || test(v);
+        return false;
+      } });
+    }
+    // A prototype object inherits the getters but is no node: `nodeType` throws on it.
+    function isNode(v) { try { return typeof v.nodeType === 'number'; } catch (e) { return false; } }
+    function type(t) { return function (v) { return v.nodeType === t; }; }
+    function tag() { var names = arguments; return function (v) { return v.nodeType === 1 && [].indexOf.call(names, v.localName) >= 0; }; }
+    has(N, function () { return true; });
+    has(g.Element, type(1));
+    has(g.Document, type(9)); has(g.DocumentFragment, type(11)); has(g.Text, type(3)); has(g.Comment, type(8));
+    has(g.CharacterData, function (v) { return v.nodeType === 3 || v.nodeType === 8; });
+    has(g.ShadowRoot, function (v) { return v.nodeType === 11 && !!v.host; });
+    has(g.SVGElement, function (v) { return v.nodeType === 1 && (v.localName === 'svg' || !!(v.closest && v.closest('svg'))); });
+    var tags = { HTMLSlotElement: ['slot'], HTMLTemplateElement: ['template'], HTMLDivElement: ['div'], HTMLInputElement: ['input'], HTMLImageElement: ['img'], HTMLVideoElement: ['video'], HTMLFormElement: ['form'], HTMLTextAreaElement: ['textarea'], HTMLAnchorElement: ['a'], HTMLCanvasElement: ['canvas'], HTMLIFrameElement: ['iframe'], HTMLStyleElement: ['style'], HTMLLinkElement: ['link'], HTMLScriptElement: ['script'], HTMLButtonElement: ['button'], HTMLSelectElement: ['select'], HTMLSpanElement: ['span'], HTMLBodyElement: ['body'], HTMLHeadElement: ['head'], HTMLHtmlElement: ['html'], HTMLMetaElement: ['meta'], HTMLOptionElement: ['option'], HTMLLabelElement: ['label'], HTMLAudioElement: ['audio'], HTMLMediaElement: ['audio', 'video'] };
+    Object.keys(tags).forEach(function (n) { has(g[n], tag.apply(null, tags[n])); });
+  })();
   ['Document', 'DocumentFragment', 'ShadowRoot', 'HTMLTemplateElement', 'HTMLDivElement', 'HTMLInputElement', 'HTMLImageElement', 'HTMLVideoElement', 'HTMLFormElement', 'HTMLTextAreaElement', 'HTMLAnchorElement', 'HTMLCanvasElement', 'HTMLIFrameElement', 'SVGElement', 'Text', 'Comment', 'CharacterData', 'CDATASection', 'ProcessingInstruction', 'Attr', 'DocumentType', 'Option', 'HTMLOptGroupElement', 'HTMLTableRowElement', 'HTMLTableCellElement', 'HTMLHeadingElement', 'HTMLPictureElement', 'HTMLDialogElement', 'HTMLSlotElement2', 'SVGGraphicsElement', 'SVGPathElement', 'XMLSerializer', 'Path2D', 'CanvasRenderingContext2D', 'AudioContext', 'MediaSource', 'MediaQueryList', 'EventTarget', 'Storage', 'Plugin', 'BroadcastChannel', 'ServiceWorker', 'ResizeObserverEntry', 'DOMRect', 'DOMRectReadOnly', 'DOMMatrix', 'DOMPoint', 'DOMStringList', 'FontFace', 'Intl_', 'HTMLSlotElement', 'HTMLStyleElement', 'HTMLLinkElement', 'HTMLScriptElement', 'HTMLButtonElement', 'HTMLSelectElement', 'HTMLSpanElement', 'HTMLBodyElement', 'HTMLHeadElement', 'HTMLHtmlElement', 'HTMLMetaElement', 'HTMLOptionElement', 'HTMLLabelElement', 'HTMLUListElement', 'HTMLLIElement', 'HTMLTableElement', 'HTMLSourceElement', 'HTMLParagraphElement', 'HTMLAudioElement', 'HTMLMediaElement', 'SVGSVGElement', 'NodeList', 'HTMLCollection', 'DOMTokenList', 'NamedNodeMap', 'CSSStyleSheet', 'CSSStyleDeclaration', 'AbortController_', 'File', 'Blob', 'FormData', 'FileReader', 'WebSocket', 'Worker', 'IDBKeyRange', 'Notification', 'Range', 'Selection', 'DOMParser', 'URLSearchParams_'].forEach(function (n) { g[n] = g[n] || function () {}; });
   g.performance = g.performance || {}; g.performance.mark = g.performance.measure = g.performance.clearMarks = g.performance.clearMeasures = function () {}; g.performance.getEntriesByType = g.performance.getEntriesByName = g.performance.getEntries = function () { return []; };
   g.performance.timing = { navigationStart: Date.now() }; g.performance.timeOrigin = Date.now();

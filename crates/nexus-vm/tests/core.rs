@@ -324,3 +324,11 @@ fn discarded_assignments_and_updates() {
     assert_eq!(run("function f(){ var a = 1, b; for (var k = 0; k < 3; k++, a += 2) b = a; return a * 10 + b } f()"), "75");
     assert_eq!(run("let q = 1; { q += 4; } q"), "5");
 }
+
+#[test]
+fn instanceof_asks_symbol_has_instance() {
+    let define = "function A() {} Object.defineProperty(A, Symbol.hasInstance, { value: function (v) { return this === A && v === 7; } });";
+    assert_eq!(run(&format!("{define} [7 instanceof A, 8 instanceof A].join()")), "true,false");
+    // A constructor without its own answer keeps the prototype walk.
+    assert_eq!(run("function B() {} function C() {} C.prototype = Object.create(B.prototype); [new C() instanceof B, ({}) instanceof B].join()"), "true,false");
+}

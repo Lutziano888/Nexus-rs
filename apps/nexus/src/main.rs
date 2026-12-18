@@ -28,6 +28,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 mod bar;
+mod drive;
 mod field;
 mod input;
 
@@ -127,6 +128,8 @@ struct App {
     last_redraw: Option<(Instant, Duration)>,
     /// A redraw that waits for its turn after script changes.
     redraw_due: Option<Instant>,
+    /// Diagnostics: `NEXUS_DRIVE`.
+    drive: drive::Drive,
 }
 
 /// A tab: its session while it is in the background, and the title shown in the strip.
@@ -379,6 +382,7 @@ impl App {
             last_script_nav: None,
             last_redraw: None,
             redraw_due: None,
+            drive: drive::Drive::from_env(start),
         }
     }
 
@@ -1686,6 +1690,42 @@ impl App {
         }
     }
 
+    /// One step of `NEXUS_DRIVE`: a click goes the way of a real one, from the mouse position on.
+    fn run_drive(&mut self, event_loop: &ActiveEventLoop, command: drive::Command) {
+        match command {
+            drive::Command::Click(x, y) => {
+                let Some(gfx) = &self.gfx else { return };
+                let scale = sane_scale(gfx.window.scale_factor());
+                eprintln!("drive: click {x} {y}");
+                self.cursor = (f64::from(x * scale), f64::from(y * scale) + f64::from(bar_px(scale)));
+                self.pressed = true;
+                self.click();
+                self.track_active(true);
+                self.pressed = false;
+                self.track_active(false);
+            }
+            drive::Command::Shot(path) => {
+                let saved = self.shown.as_ref().and_then(|s| s.frame.as_ref()).map(|f| f.save_png(&path));
+                eprintln!("drive: shot {} {saved:?}", path.display());
+            }
+            drive::Command::Eval(path) => {
+                let Ok(code) = std::fs::read_to_string(&path) else { return eprintln!("drive: cannot read {}", path.display()) };
+                if let Some(Err(e)) = self.with_js(|js, doc| js.run(doc, &code)) {
+                    eprintln!("drive: eval: {e}");
+                }
+                for line in self.with_js(|js, _| js.take_console()).unwrap_or_default() {
+                    eprintln!("eval: {line}");
+                }
+                self.after_script();
+            }
+            // Like closing the window.
+            drive::Command::Quit => {
+                self.save_cookies();
+                event_loop.exit()
+            }
+        }
+    }
+
     /// A left click (on press) at the mouse position: into the field focuses it and places the caret; on an active
     /// button steps through the history; into the page takes the focus away and follows a link under the mouse.
     fn click(&mut self) {
@@ -1911,6 +1951,12 @@ impl ApplicationHandler<UserEvent> for App {
             wake = wake.min(t);
         }
         if let Some(t) = self.redraw_due {
+            wake = wake.min(t);
+        }
+        while let Some(command) = self.drive.due(Instant::now()) {
+            self.run_drive(event_loop, command);
+        }
+        if let Some(t) = self.drive.next() {
             wake = wake.min(t);
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake));

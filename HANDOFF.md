@@ -367,3 +367,16 @@ Ursache fuer schwarzes Logo, fehlende Icons und fehlende Seitenleiste im Fenster
 - Kette laut `m=late,app` (8,8 MB, nicht im HTML; Linux liefert ohne EU-Dialog dieselbe Datei: `https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.dzSTHEWgQDo.2021.O/am=AAAAAACAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFNG-JAYM3xX2Kku50tsBfFZYc4fA/m=late,app`): Button `click` -> `UlV` ruft `onTap` -> `at(command,{form:{element,event}})` -> `yt-action` -> `actionMap {"yt-save-consent-action":"handleSaveConsent"}` des Elements `ytd-consent-bump-v2-lightbox` (`registerActionMap`).
 - Nächster Schritt: in dieser Kette prüfen, wo es abbricht (Listener am Button/`ytd-button-renderer` sind vorhanden, `ytd-app` hört auf `yt-action`). Mit `NEXUS_JS_EVAL` + F9 kann beliebiges JS in der Seite laufen.
 - Die Cookie-Entscheidung im Dialog trifft der Nutzer selbst; keine Einwilligung automatisch setzen.
+
+## Nachtrag 48: Cookie-Dialog gelöst (lokal auf echtem YouTube geprüft)
+- Ursache: Alle Knoten teilen sich `__NodeProto`, deshalb war `div instanceof DocumentFragment` wahr. YouTube ruft die Lebenszyklen seiner Elemente selbst auf (gepatchtes `appendChild`/`removeChild`); beim Verschieben des Dialogs unter `ytd-app` wurde das Element für ein Fragment gehalten, nur seine Kinder wieder angemeldet, und `yt-save-consent-action`/`yt-disable-personalization-action` hatten keinen Handler mehr (`app.actionRouter_.actionRoutingMap`, size 0).
+- Fix: `Symbol.hasInstance` in `nexus-vm` (`instance_of`), je DOM-Schnittstelle eine Prüfung nach Knotenart in `vmdom.js`; `Element`/`HTMLElement` sind jetzt eine eigene Funktion (Prototyp weiter `__NodeProto`).
+- Geprüft: „Alle ablehnen“ setzt SOCS, beide POSTs gehen durch, Dialog weg, bleibt nach Neustart weg; „Weitere Optionen“ öffnet consent.youtube.com. „Alle akzeptieren“ nicht angeklickt (nur Handler registriert).
+- Neu: `NEXUS_DRIVE=<datei>` steuert das Fenster ohne Maus (`<sek> click x y` / `shot a.png` / `eval a.js` / `quit`, CSS-px im Seitenbereich), siehe `apps/nexus/src/drive.rs`. Für Versuche `APPDATA` auf einen Wegwerfordner setzen, damit das echte Profil unberührt bleibt.
+- Die Seite ohne Fenster (`nexus-shot`) zeigt den Dialog nicht (`hidden`), Cookie-Fehler nur im Fenster prüfbar.
+
+## Nachtrag 49: Fenster wartete ~5 s auf fertige Netzantworten
+- Ursache: `VmScripting::next_timer_due` gab bei offenen Abrufen immer „jetzt + 2 ms" zurück. Die App führt Aufgaben nur aus, wenn der Zeitpunkt vorbei ist, also nie; fertige Antworten (u. a. das Modul `m=late,app`) lagen, bis ein YouTube-Timer (5000 ms) fällig war. Die Schleife wachte dabei alle 2 ms sinnlos auf.
+- Fix (`vmhost.rs`): liegt eine Antwort in `HTTP_DONE`, ist sie sofort fällig. Test `crates/nexus-js/tests/vm_http_due.rs`.
+- Messung (Windows, Startseite, `NEXUS_DRIVE`-Screenshots je Sekunde): Inhalt/Dialog nach ~4 s statt 8–9 s.
+- Nächster Brocken: bis zum ersten Bild (~2–3 s) wird nichts gemalt, weil die Seite erst nach allen Lade-Skripten gezeigt wird (`App::loaded` -> `run_scripts_live` auf dem UI-Thread).
