@@ -216,6 +216,66 @@ fn tls_config() -> ureq::tls::TlsConfig {
     b.build()
 }
 
+/// How long (seconds) a response may be kept on disk: `Cache-Control: max-age` unless the server forbids it
+/// (`no-store`, `no-cache`, `private`) or the answer depends on request headers other than the encoding.
+fn cache_max_age(headers: &http::HeaderMap) -> u64 {
+    let vary_ok = headers.get_all("vary").iter().all(|v| {
+        v.to_str().is_ok_and(|v| v.split(',').map(str::trim).all(|n| n.is_empty() || n.eq_ignore_ascii_case("accept-encoding") || n.eq_ignore_ascii_case("origin")))
+    });
+    if !vary_ok || headers.contains_key("set-cookie") {
+        return 0;
+    }
+    headers
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .filter(|c| !c.contains("no-store") && !c.contains("no-cache") && !c.contains("private"))
+        .and_then(|c| c.split(',').find_map(|d| d.trim().strip_prefix("max-age=")?.parse::<u64>().ok()))
+        .unwrap_or(0)
+}
+
+/// `NEXUS_WEB_CACHE`: `0` = no on-disk cache, `basic` = only scripts and stylesheets (how it was before), anything
+/// else / unset = scripts, stylesheets, small pictures and script GETs.
+fn cache_level() -> u8 {
+    match std::env::var("NEXUS_WEB_CACHE").as_deref() {
+        Ok("0") => 0,
+        Ok("basic") => 1,
+        _ => 2,
+    }
+}
+
+/// Total size of the disk cache that is allowed before the oldest entries go; checked once per process.
+const CACHE_LIMIT: u64 = 600 * 1024 * 1024;
+const CACHE_KEEP: u64 = 450 * 1024 * 1024;
+
+/// Deletes the oldest `.bin` entries of the web cache when the directory is over [`CACHE_LIMIT`].
+fn trim_cache(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = rd
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let path = e.path();
+            if path.extension()? != "bin" {
+                return None;
+            }
+            let m = e.metadata().ok()?;
+            Some((m.modified().ok()?, m.len(), path))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    if total <= CACHE_LIMIT {
+        return;
+    }
+    files.sort();
+    for (_, len, path) in files {
+        if total <= CACHE_KEEP {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
 impl Client {
     pub fn new() -> Client {
         Client::with_limits(Limits::default())
@@ -373,6 +433,10 @@ impl Client {
 
     fn cache_write(&self, url: &Url, res: &Response, max_age: u64) {
         let Some(path) = self.cache_file(url) else { return };
+        static TRIMMED: std::sync::Once = std::sync::Once::new();
+        if let Some(dir) = path.parent() {
+            TRIMMED.call_once(|| trim_cache(dir));
+        }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut data = format!("{}\n{}\n{}\n", now + max_age, res.url, res.content_type.as_deref().unwrap_or("")).into_bytes();
         data.extend_from_slice(&res.body);
@@ -408,7 +472,11 @@ impl Client {
         }
         let mut target = url.clone();
         target.set_fragment(None);
-        let cacheable = matches!(kind, Kind::Script | Kind::Stylesheet);
+        let cacheable = match cache_level() {
+            0 => false,
+            1 => matches!(kind, Kind::Script | Kind::Stylesheet),
+            _ => matches!(kind, Kind::Script | Kind::Stylesheet | Kind::Image),
+        };
         if cacheable && let Some(hit) = self.cache_read(&target) {
             return Ok(hit);
         }
@@ -416,13 +484,7 @@ impl Client {
         let (mut res, final_url) = self.call("GET", &target, &headers, &[])?;
         let status = res.status;
         let content_type = res.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
-        let max_age = res
-            .headers
-            .get("cache-control")
-            .and_then(|v| v.to_str().ok())
-            .filter(|c| !c.contains("no-store") && !c.contains("no-cache") && !c.contains("private"))
-            .and_then(|c| c.split(',').find_map(|d| d.trim().strip_prefix("max-age=")?.parse::<u64>().ok()))
-            .unwrap_or(0);
+        let max_age = cache_max_age(&res.headers);
         let (body, truncated) = match kind {
             Kind::Document => {
                 let limit = self.limits.html_bytes;
@@ -463,7 +525,9 @@ impl Client {
             }
         };
         let response = Response { url: final_url, status, content_type, body, truncated };
-        if cacheable && status == 200 && max_age >= 3600 {
+        // Pictures: only small ones (a page's thumbnails would fill the disk).
+        let fits = kind != Kind::Image || response.body.len() <= 512 * 1024;
+        if cacheable && status == 200 && max_age >= 3600 && fits {
             self.cache_write(&target, &response, max_age);
         }
         Ok(response)
@@ -482,8 +546,22 @@ impl Client {
             headers.push(("accept".to_owned(), "*/*".to_owned()));
         }
         headers.push(("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned()));
+        // A plain GET (no body, no cache/auth/range headers from the script) may come from, and go to, the disk cache.
+        let plain = cache_level() >= 2
+            && req.method == "GET"
+            && req.body.is_empty()
+            && !req.headers.iter().any(|(n, _)| ["cache-control", "pragma", "authorization", "range", "if-none-match", "if-modified-since"].iter().any(|h| n.eq_ignore_ascii_case(h)));
+        if plain && let Some(hit) = self.cache_read(&target) {
+            let mut headers = vec![("x-nexus-cache".to_owned(), "hit".to_owned())];
+            if let Some(ct) = hit.content_type {
+                headers.push(("content-type".to_owned(), ct));
+            }
+            return Ok(ScriptReply { url: hit.url, status: 200, headers, body: hit.body });
+        }
         let (mut res, url) = self.call(&req.method, &target, &headers, &req.body)?;
         let status = res.status;
+        let max_age = cache_max_age(&res.headers);
+        let content_type = res.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
         let headers = res
             .headers
             .iter()
@@ -495,6 +573,11 @@ impl Client {
             .take(limit)
             .read_to_end(&mut body)
             .map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
+        if plain && status == 200 && max_age >= 3600 && (body.len() as u64) < limit && body.len() <= 2 * 1024 * 1024 {
+            let stored = Response { url: url.clone(), status, content_type, body, truncated: false };
+            self.cache_write(&target, &stored, max_age);
+            return Ok(ScriptReply { url, status, headers, body: stored.body });
+        }
         Ok(ScriptReply { url, status, headers, body })
     }
 

@@ -287,3 +287,59 @@ fn a_module_that_may_be_cached_is_fetched_once() {
     assert_eq!(client.module_text(&server.url("/missing.js")), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Pictures and a script's plain GETs (YouTube's icon files) are cached too, but only when the server allows it
+/// and the answer does not depend on cookies or other request headers.
+#[test]
+fn pictures_and_script_gets_are_cached_when_allowed() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let server = nexus_net::TestServer::start(move |r| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let cc = |v: &str| vec![("cache-control".to_string(), v.to_string())];
+        let (headers, body): (Vec<(String, String)>, &[u8]) = match r.path.as_str() {
+            "/icon.svg" => (cc("public, max-age=86400"), b"<svg/>"),
+            "/private.svg" => (cc("private, max-age=86400"), b"<svg id=p/>"),
+            "/short.svg" => (cc("public, max-age=60"), b"<svg id=s/>"),
+            "/vary.svg" => (vec![("cache-control".into(), "public, max-age=86400".into()), ("vary".into(), "Cookie".into())], b"<svg id=v/>"),
+            _ => (cc("no-store"), b"x"),
+        };
+        nexus_net::Reply::Normal { status: 200, headers, body: body.to_vec() }
+    });
+    let dir = std::env::temp_dir().join(format!("nexus-web-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let client = nexus_net::Client::new();
+    client.set_cache_dir(dir.clone());
+    let get = |path: &str| nexus_net::ScriptRequest { method: "GET".into(), url: server.url(path), headers: vec![], body: vec![] };
+
+    // script GET: second one from disk
+    assert_eq!(client.send(&get("/icon.svg")).unwrap().body, b"<svg/>");
+    let again = client.send(&get("/icon.svg")).unwrap();
+    assert_eq!(again.body, b"<svg/>");
+    assert!(again.headers.iter().any(|(n, v)| n == "x-nexus-cache" && v == "hit"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    // a picture fetched with the same URL comes from the same entry
+    assert_eq!(client.fetch(&server.url("/icon.svg"), Kind::Image).unwrap().body, b"<svg/>");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // not allowed to keep: private, short, depends on cookies, no-store, a request that asks for fresh data
+    for p in ["/private.svg", "/short.svg", "/vary.svg", "/other"] {
+        client.send(&get(p)).unwrap();
+        client.send(&get(p)).unwrap();
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1 + 8);
+    let mut fresh = get("/icon.svg");
+    fresh.headers.push(("Cache-Control".into(), "no-cache".into()));
+    client.send(&fresh).unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 1 + 8 + 1);
+    // POST is never cached
+    let mut post = get("/icon.svg");
+    post.method = "POST".into();
+    post.body = b"a=1".to_vec();
+    client.send(&post).unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 1 + 8 + 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
