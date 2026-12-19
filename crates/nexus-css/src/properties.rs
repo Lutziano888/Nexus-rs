@@ -617,15 +617,33 @@ macro_rules! longhands {
                 let name = if name.eq_ignore_ascii_case("word-wrap") { "overflow-wrap" } else { name };
                 // Prefixed forms that are still common: `-webkit-backdrop-filter`, `-webkit-filter`, `-webkit-clip-path`,
                 // `-webkit-transform`, `-webkit-transform-origin`.
-                let name = match name.to_ascii_lowercase().as_str() {
-                    "-webkit-backdrop-filter" => "backdrop-filter",
-                    "-webkit-filter" => "filter",
-                    "-webkit-clip-path" => "clip-path",
-                    "-webkit-transform" => "transform",
-                    "-webkit-transform-origin" => "transform-origin",
-                    _ => name,
+                let name = if name.as_bytes().first() == Some(&b'-') {
+                    match name.to_ascii_lowercase().as_str() {
+                        "-webkit-backdrop-filter" => "backdrop-filter",
+                        "-webkit-filter" => "filter",
+                        "-webkit-clip-path" => "clip-path",
+                        "-webkit-transform" => "transform",
+                        "-webkit-transform-origin" => "transform-origin",
+                        _ => name,
+                    }
+                } else {
+                    name
                 };
-                Self::ALL.iter().copied().find(|id| id.name().eq_ignore_ascii_case(name))
+                // One hash lookup instead of comparing against every property name (every declaration of every
+                // stylesheet comes through here).
+                static MAP: std::sync::OnceLock<std::collections::HashMap<&'static str, LonghandId>> = std::sync::OnceLock::new();
+                let map = MAP.get_or_init(|| {
+                    let mut m = std::collections::HashMap::new();
+                    for id in Self::ALL.iter().copied() {
+                        m.entry(id.name()).or_insert(id);
+                    }
+                    m
+                });
+                if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                    map.get(name.to_ascii_lowercase().as_str()).copied()
+                } else {
+                    map.get(name).copied()
+                }
             }
 
             fn parse_value<'i>(self, input: &mut Parser<'i>) -> Result<PropertyDeclaration, PErr> {
@@ -917,7 +935,19 @@ impl ShorthandId {
 
     pub fn from_name(name: &str) -> Option<Self> {
         let name = if name.eq_ignore_ascii_case("-webkit-mask") { "mask" } else { name };
-        Self::ALL.iter().copied().find(|s| s.name().eq_ignore_ascii_case(name))
+        static MAP: std::sync::OnceLock<std::collections::HashMap<&'static str, ShorthandId>> = std::sync::OnceLock::new();
+        let map = MAP.get_or_init(|| {
+            let mut m = std::collections::HashMap::new();
+            for s in Self::ALL.iter().copied() {
+                m.entry(s.name()).or_insert(s);
+            }
+            m
+        });
+        if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            map.get(name.to_ascii_lowercase().as_str()).copied()
+        } else {
+            map.get(name).copied()
+        }
     }
 
     pub fn longhands(self) -> &'static [LonghandId] {
@@ -3389,3 +3419,25 @@ fn parse_box_shadow<'i>(input: &mut Parser<'i>) -> Result<Arc<[ShadowSpec]>, PEr
 
 /// Starts the text of a gradient inside an image layer list (a URL never starts with it).
 pub const GRADIENT_MARK: char = '\u{0}';
+
+#[cfg(test)]
+mod name_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn every_property_name_finds_itself_in_any_case_and_aliases_work() {
+        for id in LonghandId::ALL.iter().copied() {
+            assert_eq!(LonghandId::from_name(id.name()), Some(id), "{}", id.name());
+            assert_eq!(LonghandId::from_name(&id.name().to_ascii_uppercase()), Some(id));
+        }
+        for s in ShorthandId::ALL.iter().copied() {
+            assert_eq!(ShorthandId::from_name(s.name()), Some(s), "{}", s.name());
+        }
+        assert_eq!(LonghandId::from_name("-webkit-transform"), LonghandId::from_name("transform"));
+        assert_eq!(LonghandId::from_name("word-wrap"), LonghandId::from_name("overflow-wrap"));
+        assert_eq!(LonghandId::from_name("-WebKit-Filter"), LonghandId::from_name("filter"));
+        assert!(LonghandId::from_name("transform").is_some());
+        assert_eq!(LonghandId::from_name("not-a-property"), None);
+        assert_eq!(ShorthandId::from_name("-webkit-mask"), ShorthandId::from_name("mask"));
+    }
+}

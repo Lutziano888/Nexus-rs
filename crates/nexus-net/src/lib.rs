@@ -179,6 +179,23 @@ fn kind_of(err: &ureq::Error) -> NetErrorKind {
 
 mod h2;
 mod import;
+
+/// Text of a byte buffer, invalid UTF-8 replaced by U+FFFD. Valid text (nearly always) is checked once and taken over
+/// without copying; `String::from_utf8_lossy` is several times slower on the 10 MB scripts a page loads.
+pub fn text_of(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    }
+}
+
+/// Like [`text_of`] for a borrowed buffer.
+pub fn text_of_slice(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_owned(),
+        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
 pub use import::Imported;
 
 /// An HTTP(S) client. Clones share connections and cookies.
@@ -460,7 +477,7 @@ impl Client {
     /// The source of a script a page loads while it runs, through the disk cache; `None` unless the status is 2xx.
     pub fn module_text(&self, url: &Url) -> Option<String> {
         let res = self.fetch(url, Kind::Script).ok().filter(|r| (200..300).contains(&r.status))?;
-        Some(String::from_utf8_lossy(&res.body).into_owned())
+        Some(text_of(res.body))
     }
 
     /// Fetches `url` (without its fragment) with GET, following redirects.

@@ -591,3 +591,19 @@ Zusatz (nur wenn der Nutzer es ausdrücklich will): Werbe-/Tracker-Filter wie Br
 - `NetLoader` hat jetzt Slots mit Wartemöglichkeit (`Slot` + `Condvar`): ein früh gestarteter Abruf (`start_early`, höchstens 8 gleichzeitig, eigener Thread) wird später vom normalen Weg abgewartet statt neu geholt. Ein Thread, der abstürzt, füllt den Slot mit „fehlgeschlagen“ (`FillOnDrop`), niemand bleibt hängen.
 - Gilt für `nexus-shot` und das Fenster (beide laufen über `load_target` → `load_url`). `POST`-Seiten und `file:` nehmen den alten Weg.
 
+
+## Nachtrag 58: Engine-Optimierung nach Profil (Wunsch des Nutzers, 19.12.2026)
+Auslöser: Nutzer fragte nach QuickJS/V8; Messung vorab (gleiche YouTube-Skripte, ohne DOM, `yt_shim.js`): `base.js` Nexus-VM 66–81 ms / V8 (node 22) 59–92 ms; `late,app` 433–540 ms / 354–401 ms; `fib(30)` 305 ms / 10 ms. Beim Seitenstart (Code läuft einmal, kalt) ist V8 nur ~20–30 % schneller, bei Dauerläufern ~30×. Entscheidung des Nutzers: erst die eigene Engine weiter optimieren (V8 als zweiten Motor evtl. später).
+
+**Profil mit Symbolen (Rezept):** `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=false cargo build --release -p nexus-shot --target-dir /tmp/tprof`, dann `NEXUS_ENGINE=vm NEXUS_CACHE_DIR=<warmer Netzcache> NEXUS_MARK=ytd-video-renderer NEXUS_CODE_CACHE=0 valgrind --tool=callgrind --callgrind-out-file=cg.out /tmp/tprof/release/nexus-shot <url> --settle 8` und `callgrind_annotate [--inclusive=yes|--tree=caller] cg.out`. Unter valgrind läuft die Seite nur bis zum Anfang (Zeitgrenzen), das Profil gilt also für den Start. (Sampling-Profiler der VM: `NEXUS_VM_PROF=1`, ohne `NEXUS_MARK`, druckt alle 3 s.)
+
+**Was das Profil zeigt (Start der YouTube-Suche, Anteile an allen Befehlen):** JS-Parser (oxc) ~35 %, Compiler (`Compiler::expr`) ~29 % einschließlich Parser-Aufrufe, `String::from_utf8_lossy` ~5 %, SipHash ~5 %, CSS-Namenssuche (`LonghandId::from_name`, linear) ~5 %, `getenv` 0,6 %. Der Interpreter selbst (`exec_frames`) taucht im Start-Profil kaum auf; im Sampling-Profil der laufenden Seite ist die Verteilung flach (`go` 6–12 %, `hc_` 4–5 %, danach unter 3 %), 37–42 % der Samples liegen auf `Call`.
+
+**Gebaut (alles klein, Tests grün):**
+- `nexus-css`: `LonghandId::from_name` / `ShorthandId::from_name` per Hash-Tabelle statt linearer Suche (7,4 Mio. Namensvergleiche im Start); Test `name_lookup_tests`.
+- `nexus-css/cascade.rs`: Regelindex mit schnellem Hash (`NameHasher`) statt SipHash, kein Allokieren je Eintrag.
+- `nexus-net`: `text_of` / `text_of_slice` (gültiges UTF-8 wird nur geprüft und übernommen, statt `from_utf8_lossy`), benutzt für Skripte, Module, CSS; Test.
+- `getenv` aus heißen Wegen (Compiler `disasm_on`/`trace_on`, GC-Schalter) zwischengespeichert.
+- **Wirkung: nicht messbar** (abwechselnd 8 Läufe, alt gegen neu: gesamt 2896 → 2863 ms, JS-Marke 1672 → 1708 ms, innerhalb des Rauschens von ±150 ms). Die Befehlszahl sinkt, aber diese Arbeit läuft auf Nebenthreads oder wird vom Warten auf das Netz verdeckt.
+
+**Befund für spätere Arbeit:** Der Text der großen YouTube-Bündel (`m=late,app`) wechselt zwischen Ladungen nur an einer Stelle (Farbtabelle mit anderer Reihenfolge, 200 B–4 KB; bei anderem `am=` ein 4-MB-Mittelstück), der Rest (≥ 8,4 MB) ist gleich. Ein Code-Cache je Funktion (Schlüssel = Hash des Funktionstextes + Prüfung der aufgelösten freien Namen) würde dort treffen; er spart nur das Übersetzen (~50–120 ms), das Parsen (~145 ms, schon auf Nebenthread) bleibt. Ein echter Hebel wäre nur ein schnellerer Interpreterkern (Aufrufe, Eigenschaftszugriff); Inline-Caches und Cranelift brachten dort nichts (Nachtrag 55).

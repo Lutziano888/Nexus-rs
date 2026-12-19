@@ -343,3 +343,11 @@ fn pictures_and_script_gets_are_cached_when_allowed() {
     assert_eq!(hits.load(Ordering::SeqCst), 1 + 8 + 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn text_of_keeps_valid_text_and_replaces_bad_bytes() {
+    assert_eq!(nexus_net::text_of("grüße €".as_bytes().to_vec()), "grüße €");
+    assert_eq!(nexus_net::text_of_slice(b"ab\xFFcd\xC3"), "ab\u{FFFD}cd\u{FFFD}");
+    assert_eq!(nexus_net::text_of(b"x\xE2\x82".to_vec()), "x\u{FFFD}");
+    assert_eq!(nexus_net::text_of_slice(b""), "");
+}

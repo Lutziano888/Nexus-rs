@@ -77,7 +77,7 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
                 }
                 continue;
             };
-            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let text = nexus_net::text_of_slice(&bytes);
             if report {
                 eprintln!("load: module {url} ({} bytes)", bytes.len());
             }
@@ -189,7 +189,7 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
                     if report {
                         eprintln!("load: script {url} ({} bytes)", bytes.len());
                     }
-                    out.push(String::from_utf8_lossy(&bytes).into_owned());
+                    out.push(nexus_net::text_of_slice(&bytes));
                 } else if report {
                     eprintln!("load: script NOT loaded {url}");
                 }

@@ -170,11 +170,22 @@ const LAZY_MIN_BYTES: usize = 160;
 /// Scripts shorter than this are always compiled eagerly. `NEXUS_LAZY=0` / `=1` forces off / on.
 const LAZY_MIN_SOURCE: usize = 48 * 1024;
 
+/// `NEXUS_VM_DISASM` set? Read once: the compiler asks for every function.
+fn disasm_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("NEXUS_VM_DISASM").is_some())
+}
+
+fn trace_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("NEXUS_VM_TRACE").is_some())
+}
+
 pub(crate) fn lazy_wanted(source_len: usize) -> bool {
     use std::sync::OnceLock;
     static MODE: OnceLock<Option<String>> = OnceLock::new();
     let mode = MODE.get_or_init(|| std::env::var("NEXUS_LAZY").ok());
-    if std::env::var_os("NEXUS_VM_DISASM").is_some() || std::env::var_os("NEXUS_VM_TRACE").is_some() {
+    if disasm_on() || trace_on() {
         return false;
     }
     match mode.as_deref() {
@@ -483,7 +494,7 @@ fn compile_with(vm: &mut Vm, source: &str, cov: bool, lazy: bool) -> Result<(usi
 
 impl Compiler<'_> {
     fn finish(&mut self, f: FnCtx) -> usize {
-        if std::env::var_os("NEXUS_VM_DISASM").is_some() {
+        if disasm_on() {
             eprintln!("fn {:?}:", f.name);
             for (i, o) in f.code.iter().enumerate() {
                 eprintln!("  {i:4} {o:?}");

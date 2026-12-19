@@ -437,14 +437,47 @@ struct IndexedRule<'a> {
     ancestors: [u32; 4],
 }
 
+/// A fast hash for the short names of the rule index (SipHash was 3 % of a YouTube page load; the keys are the page's
+/// own class names, so there is nothing to defend against).
+#[derive(Default, Clone, Copy)]
+struct NameHasher(u64);
+
+impl std::hash::Hasher for NameHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for w in &mut chunks {
+            h = (h.rotate_left(5) ^ u64::from_le_bytes(w.try_into().expect("8 bytes"))).wrapping_mul(K);
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut b = [0u8; 8];
+            b[..rest.len()].copy_from_slice(rest);
+            h = (h.rotate_left(5) ^ u64::from_le_bytes(b)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+type NameMap<V> = HashMap<Box<str>, V, std::hash::BuildHasherDefault<NameHasher>>;
+
 /// Style rules bucketed by the rightmost compound's id, class, tag or none.
 #[derive(Default)]
 struct RuleIndex<'a> {
     /// The selectors that name `:hover`, `:active` or a focus state.
     stateful: Vec<&'a Selector>,
-    ids: HashMap<Box<str>, Vec<IndexedRule<'a>>>,
-    classes: HashMap<Box<str>, Vec<IndexedRule<'a>>>,
-    tags: HashMap<Box<str>, Vec<IndexedRule<'a>>>,
+    ids: NameMap<Vec<IndexedRule<'a>>>,
+    classes: NameMap<Vec<IndexedRule<'a>>>,
+    tags: NameMap<Vec<IndexedRule<'a>>>,
     universal: Vec<IndexedRule<'a>>,
 }
 
@@ -477,10 +510,19 @@ impl<'a> RuleIndex<'a> {
                             order: *order,
                             ancestors: selector.ancestor_hashes(),
                         };
+                        // `get_mut` first: most keys exist already, and `entry` would allocate a new key each time.
+                        fn push<'r>(map: &mut NameMap<Vec<IndexedRule<'r>>>, k: &str, rule: IndexedRule<'r>) {
+                            match map.get_mut(k) {
+                                Some(v) => v.push(rule),
+                                None => {
+                                    map.insert(Box::from(k), vec![rule]);
+                                }
+                            }
+                        }
                         match selector.key() {
-                            RuleKey::Id(k) => self.ids.entry(Box::from(&*k)).or_default().push(rule),
-                            RuleKey::Class(k) => self.classes.entry(Box::from(&*k)).or_default().push(rule),
-                            RuleKey::Tag(k) => self.tags.entry(Box::from(&*k)).or_default().push(rule),
+                            RuleKey::Id(k) => push(&mut self.ids, &k, rule),
+                            RuleKey::Class(k) => push(&mut self.classes, &k, rule),
+                            RuleKey::Tag(k) => push(&mut self.tags, &k, rule),
                             RuleKey::Universal => self.universal.push(rule),
                         }
                     }

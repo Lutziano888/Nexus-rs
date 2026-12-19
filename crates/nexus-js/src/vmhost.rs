@@ -1051,7 +1051,8 @@ impl VmScripting {
     /// Frees the objects nothing reaches any more. Runs between tasks, when no script holds values; the host's own
     /// references (node wrappers, prototypes) are roots. `NEXUS_VM_GC=0` turns it off.
     fn collect_garbage(&mut self) {
-        if !self.vm.gc_wanted() || std::env::var_os("NEXUS_VM_GC").is_some_and(|v| v == "0") {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !self.vm.gc_wanted() || *OFF.get_or_init(|| std::env::var_os("NEXUS_VM_GC").is_some_and(|v| v == "0")) {
             return;
         }
         let roots: Vec<Value> = ST.with(|s| {

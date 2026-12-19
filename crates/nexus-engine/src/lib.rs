@@ -1005,7 +1005,7 @@ fn percent_decode(s: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    nexus_net::text_of(out)
 }
 
 /// Computed styles of `doc` with the UA sheet followed by the author sheets.
@@ -1139,7 +1139,7 @@ fn media_matches(doc: &Document, el: NodeId, device: &Device) -> bool {
 /// CSS bytes as text: UTF-8 with replacement characters, without a byte-order mark.
 fn decode_css(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    String::from_utf8_lossy(bytes).into_owned()
+    nexus_net::text_of_slice(bytes)
 }
 
 /// The next [`Page::id`].
