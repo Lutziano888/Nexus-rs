@@ -664,3 +664,20 @@ Profil (Callgrind, JIT an) zeigte: nicht die Property-Zugriffe im JIT, sondern (
 - Tests: nexus-vm 64 grün, auch mit `NEXUS_IC=1` und `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1 NEXUS_JIT_BG=0`.
 
 **Nächste Schritte:** Cache-Treffer direkt im Maschinencode statt über Helfer (Layout von `Object` fest definieren), Aufrufe ohne `make_frame`/`Rc`-Klone, Locals in Registern. Der große Rest der YouTube-Zeit ist nicht JS-Rechnen, sondern viel kleiner Code, der einmal läuft (Parsen/Kompilieren, DOM-Aufrufe): dafür kommen die Hintergrund-Threads (Punkt 2 der Reihenfolge).
+
+## Nachtrag 64 – Fahrplan des Nutzers (nach Windows-Test: „geht so von der Ladegeschwindigkeit“)
+
+Windows-Build (rustc 1.100) mit allen neuen Teilen ging durch; Ladegeschwindigkeit „geht so“ (JIT-/IC-Schalter auf Windows noch nicht gemeldet).
+
+Reihenfolge laut Nutzer:
+1. **Die 7 offenen JIT-Punkte** (Liste aus der Antwort zu Nachtrag 63):
+   1. Cache-Treffer direkt im Maschinencode (statt Rust-Helfer)
+   2. schnelle Aufrufe (ohne `make_frame`/Rc-Klone/Heap-Env)
+   3. Locals und Operanden-Stack in Registern (Cranelift-Variablen)
+   4. Zahlen ohne Umweg (Typ-Spezialisierung)
+   5. `InitAccessor`, `DeclareGlobal` im JIT
+   6. Top-Level-Schleifen (On-Stack-Replacement)
+   7. zweite, optimierende Stufe
+   Jeder Punkt: eigener Commit, Test (auch `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1 NEXUS_JIT_BG=0`), Messung (Callgrind + abwechselnde Wandzeit), ehrlich melden, wenn er nichts bringt.
+2. **Dann V8** für den Rest (zweite Engine als Schalter, eigene Engine bleibt als Backup), danach **Schritt für Schritt Teile von V8 durch die eigene Engine ersetzen**.
+3. **Danach:** Nutzer testet mehr Webseiten; dann **Installer + Update-Prüfung über GitHub** (Freunde sollen die App benutzen können).
