@@ -890,6 +890,9 @@ pub(crate) fn num_to_string(n: f64) -> String {
         if n > 0.0 { "Infinity".into() } else { "-Infinity".into() }
     } else if n == 0.0 {
         "0".into()
+    } else if n.fract() == 0.0 && n.abs() < 9007199254740992.0 {
+        // Integers are by far the most common numbers to print; this skips the exact float formatting.
+        (n as i64).to_string()
     } else if n.fract() == 0.0 && n.abs() < 1e21 {
         format!("{n:.0}")
     } else {
