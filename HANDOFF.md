@@ -654,3 +654,13 @@ Profil (Callgrind, JIT an) zeigte: nicht die Property-Zugriffe im JIT, sondern (
 - Tests: nexus-vm + nexus-js 160 grün.
 
 **Erkenntnis für den JIT:** Ohne Shapes (Hidden Classes) gibt es keinen billigen Inline-Cache für Property-Zugriffe; Objekte sind `Vec<Prop>` mit Schlüssel pro Eintrag. Der große strukturelle Schritt Richtung V8 ist daher: `Object` auf Shapes + Wertevektor umstellen (Übergänge, Shape-ID-Vergleich im Maschinencode). Das berührt `vm.rs`/`builtins.rs` überall und ist der nächste große JIT-Baustein, danach native Aufrufe und Register-Variablen.
+
+## Nachtrag 63 – Shapes (Hidden Classes) und Caches im JIT
+
+- **Shapes:** `Object.shape` (u32) = Nummer der geordneten Schlüsselliste. Globaler Übergangsbaum (`shape_add`, thread-local, vorgeschalteter 128er-Direktcache). `Object::push` wechselt die Shape, `Object::remove` und mehr als 32 Eigenschaften setzen `SHAPE_DICT` (nicht verfolgt, trifft nie einen Cache). Werte und `enumerable` sind nicht Teil der Shape.
+- **Inline-Caches (`Ic`)** vergleichen jetzt die Shape (Eigenschaft eigen: ein Vergleich; geerbt: Shape des Empfängers + Shape des Prototyps) statt zu scannen. `IC_EMPTY` darf nie `SHAPE_DICT` sein (Fehler im ersten Wurf, vom Test `shapes_follow_the_order_and_set_of_names` gefangen). Aus bleibt: `length`, `prototype`, Indexschlüssel, Accessoren.
+- **JIT:** `JitFn` bekommt als 5. Parameter die Cache-Zellen der Funktion (`Vm::ic_cells`); `GetProp`/`GetMethod`/`SetProp` rufen `h_getprop_ic`/`h_setprop_ic`.
+- **Messung:** Interpreter-Instruktionen (Mikro-Test) 343 M → 323 M mit `NEXUS_IC=1`; JIT + IC 293 M. Mikro-Zeiten: `method` 134 → ~112 ms. Objekterzeugung durch `shape_add` +~0 ms nach Direktcache. YouTube (abwechselnd, Median aus 8): JIT+IC+Schwelle 200 = 2924 ms gegen 3055 ms aus (−4 %). Shapes allein (IC aus) kosten +1,6 % (Rauschniveau). Beides bleibt standardmäßig **aus** (`NEXUS_IC=1`, `NEXUS_JIT=1`), weil der Gewinn klein ist.
+- Tests: nexus-vm 64 grün, auch mit `NEXUS_IC=1` und `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1 NEXUS_JIT_BG=0`.
+
+**Nächste Schritte:** Cache-Treffer direkt im Maschinencode statt über Helfer (Layout von `Object` fest definieren), Aufrufe ohne `make_frame`/`Rc`-Klone, Locals in Registern. Der große Rest der YouTube-Zeit ist nicht JS-Rechnen, sondern viel kleiner Code, der einmal läuft (Parsen/Kompilieren, DOM-Aufrufe): dafür kommen die Hintergrund-Threads (Punkt 2 der Reihenfolge).
