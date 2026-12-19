@@ -624,3 +624,13 @@ Gesamt auf der YouTube-Suche (nexus-shot, abwechselnd, Median aus 4): Wandzeit 3
 Tests: `cargo test --release -p nexus-vm -p nexus-js` grün (158), `nexus-vm` auch mit `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1` und `NEXUS_LAZY=2 NEXUS_LAZY_MIN=0 NEXUS_IC=1` (je 61).
 
 Offen (nächste Hebel, nach Callgrind): `make_frame` (~143 Instr./Aufruf), `GetGlobal`-Lookup (~68/Aufruf), unchecked Slot-/Stack-Zugriff (RefCell + Bounds), `objects`-Benchmark (Objekterzeugung) ist mit ~240 ms der größte Mikro-Posten.
+
+## Nachtrag 60 – Reihenfolge der nächsten Engine-Arbeit (Wunsch des Nutzers)
+
+Der Nutzer will Nexus-VM so nah an V8 bringen wie möglich: Maschinencode und Threads, in Rust (Cranelift). Festgelegte Reihenfolge:
+
+1. **JIT ausbauen (zuerst, das Größte):** `crates/nexus-vm/src/jit*` kann bisher nur einfache Zahlenfunktionen. Ziel: Objekte, Properties, Aufrufe, Strings, Arrays, damit echter Seitencode (nicht nur `fib`) als Maschinencode läuft. Standardmäßig aus lassen, bis Messung (Instruktionen + abwechselnde Wandzeit auf YouTube) und alle Tests (auch `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1`) einen Gewinn zeigen. Fallback in den Interpreter muss immer möglich bleiben.
+2. **Hintergrund-Threads:** Skripte schon beim Download parsen und zu Bytecode kompilieren (andere Threads), Bilder in anderen Threads dekodieren, später paralleler Müllsammler. JS selbst bleibt single-threaded (wie bei V8).
+3. **Lokale Variablen aus dem Heap holen, billigere Aufrufe** (`make_frame` ~143 Instr., `GetGlobal`-Cache, unchecked Slot-Zugriff; Runde 2 des Interpreterkerns).
+
+Eigene Engine bleibt erhalten; V8 höchstens später als zusätzlicher Schalter.
