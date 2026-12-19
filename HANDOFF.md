@@ -643,3 +643,14 @@ Eigene Engine bleibt erhalten; V8 höchstens später als zusätzlicher Schalter.
 - **Messung (YouTube-Suche, abwechselnd, Median aus 4):** JIT aus 3011 ms → JIT an (Schwelle 500) 2900 ms (−4 %); Schwelle 50 ≈ Schwelle 500. Reicht nicht, um ihn Standard zu machen: bleibt **aus**.
 - **Warum so wenig:** Der Baseline-JIT ruft für Properties, Aufrufe, Globals weiter Helfer auf, Operanden-Stack und Locals liegen im Speicher (Heap-`Env`). Aufrufe (~40 % der Ops) laufen über `h_call` → Interpreter-`exec` und zurück.
 - **Nächste JIT-Schritte (Reihenfolge):** (1) Inline-Cache für `GetProp`/`SetProp`/`GetMethod` im Maschinencode (Form/Index prüfen, direkt laden), (2) native→native Aufrufe ohne `exec`, (3) Locals/Operanden in Cranelift-Variablen (Register) statt Speicher, (4) `GetGlobal`-Cache.
+
+## Nachtrag 62 – Global-Cache und Zahl→Text
+
+Profil (Callgrind, JIT an) zeigte: nicht die Property-Zugriffe im JIT, sondern (1) `lookup` für globale Variablen im Top-Level-Code (68 Instr./Zugriff, kein Shape-System, keine Hidden Classes) und (2) `num_to_string` über `format!("{n:.0}")` (exakte Float-Bignum-Formatierung für jede Ganzzahl, z. B. `'n'+i`, Array-Indizes als Schlüssel).
+
+- `Vm::global_slot`/`global_lookup`: direkt abgebildeter Cache (512 Einträge) Name → Position im globalen Objekt, bei jedem Zugriff gegen `props[i].key` geprüft. Gilt für `GetGlobal`, `SetGlobal`, `jit_get_global`. Interpreter-Instruktionen im Mikro-Test 393 M → 370 M.
+- `num_to_string`: Ganzzahlen < 2^53 über `i64::to_string`. Objekt-Benchmark 226 → 150 ms, Instruktionen 214 M → 150 M.
+- Messung YouTube (nexus-shot, abwechselnd, Median aus 4): 2953 → 2796 ms Wandzeit (−5 %), bis erstes Video-Kärtchen 1923 → 1639 ms (−15 %). Seit Beginn der Interpreterkern-Arbeit (Nachtrag 59): 3141 → 2796 ms (−11 %), Kärtchen 2012 → 1639 ms (−19 %).
+- Tests: nexus-vm + nexus-js 160 grün.
+
+**Erkenntnis für den JIT:** Ohne Shapes (Hidden Classes) gibt es keinen billigen Inline-Cache für Property-Zugriffe; Objekte sind `Vec<Prop>` mit Schlüssel pro Eintrag. Der große strukturelle Schritt Richtung V8 ist daher: `Object` auf Shapes + Wertevektor umstellen (Übergänge, Shape-ID-Vergleich im Maschinencode). Das berührt `vm.rs`/`builtins.rs` überall und ist der nächste große JIT-Baustein, danach native Aufrufe und Register-Variablen.
