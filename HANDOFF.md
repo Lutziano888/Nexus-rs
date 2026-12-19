@@ -607,3 +607,20 @@ Auslöser: Nutzer fragte nach QuickJS/V8; Messung vorab (gleiche YouTube-Skripte
 - **Wirkung: nicht messbar** (abwechselnd 8 Läufe, alt gegen neu: gesamt 2896 → 2863 ms, JS-Marke 1672 → 1708 ms, innerhalb des Rauschens von ±150 ms). Die Befehlszahl sinkt, aber diese Arbeit läuft auf Nebenthreads oder wird vom Warten auf das Netz verdeckt.
 
 **Befund für spätere Arbeit:** Der Text der großen YouTube-Bündel (`m=late,app`) wechselt zwischen Ladungen nur an einer Stelle (Farbtabelle mit anderer Reihenfolge, 200 B–4 KB; bei anderem `am=` ein 4-MB-Mittelstück), der Rest (≥ 8,4 MB) ist gleich. Ein Code-Cache je Funktion (Schlüssel = Hash des Funktionstextes + Prüfung der aufgelösten freien Namen) würde dort treffen; er spart nur das Übersetzen (~50–120 ms), das Parsen (~145 ms, schon auf Nebenthread) bleibt. Ein echter Hebel wäre nur ein schnellerer Interpreterkern (Aufrufe, Eigenschaftszugriff); Inline-Caches und Cranelift brachten dort nichts (Nachtrag 55).
+
+## Nachtrag 59 – Interpreterkern (Nexus-VM), erste Runde
+
+Auftrag des Nutzers: eigene Engine schneller machen (Interpreterkern), V8 nur später als Schalter.
+
+| Schritt | Messung |
+|---|---|
+| `exec`-Puffer (Frame-/Wertestapel) aus Pool statt neu pro Aufruf (`exec1`/`exec_frames`) | Callgrind 440,7 M → 416,7 M Instruktionen (−5,4 %) |
+| Zahlen-Schnellpfade (`Add/Sub/Mul/Div/Mod`, `Lt/Gt/Le/Ge`, `Inc/Dec`, `JumpIfFalse` mit Bool) | 416,7 M → 392,9 M (gesamt −10,8 %) |
+| `for…in`: `enumerable_keys` prüfte Duplikate mit `Vec::contains` (quadratisch) → `HashSet` | Mikro-Test 50 000 Schlüssel: 492 → 42 ms |
+| Map/Set: Schlüssel per native `__key` statt interpretiertem `keyOf` | Map-Schleife (100 k Durchläufe) Median 746 → 523 ms (−30 %) |
+
+Gesamt auf der YouTube-Suche (nexus-shot, abwechselnd, Median aus 4): Wandzeit 3141 → 2989 ms (−5 %), bis `ytd-video-renderer` 2012 → 1840 ms (−8,5 %). Wirkung auf echten Seiten ist klein, weil das Profil flach ist; die Mikro-Tests (fib, Methoden, Objekte) bewegen sich im Rauschen (Zeit), nur die Instruktionszahl sinkt.
+
+Tests: `cargo test --release -p nexus-vm -p nexus-js` grün (158), `nexus-vm` auch mit `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1` und `NEXUS_LAZY=2 NEXUS_LAZY_MIN=0 NEXUS_IC=1` (je 61).
+
+Offen (nächste Hebel, nach Callgrind): `make_frame` (~143 Instr./Aufruf), `GetGlobal`-Lookup (~68/Aufruf), unchecked Slot-/Stack-Zugriff (RefCell + Bounds), `objects`-Benchmark (Objekterzeugung) ist mit ~240 ms der größte Mikro-Posten.
