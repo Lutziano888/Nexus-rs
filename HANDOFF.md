@@ -557,3 +557,19 @@ Gebaut (alle mit Test, kleiner Gewinn):
 3. Icons (SVG) bündeln/vorladen/cachen, mehr parallele Verbindungen, HTTP-Cache mit Validierung (zweiter Besuch).
 4. Start der Skript-Umgebung (`VmScripting::new`) als vorbereiteter Zustand statt jedes Mal zu übersetzen.
 
+## Nachtrag 57: Bauliste „wie Brave/Chrome“ (Wunsch des Nutzers, 19.12.2026) – Stand je Punkt
+Der Nutzer will diese acht Punkte der Reihe nach eingebaut haben. Jeder Punkt: eigener Commit, Schalter zum Abschalten, Test, Messung (abwechselnd, Median), ehrlich melden wenn es nichts bringt. **Diese Liste nicht verlieren; Stand hier eintragen.**
+
+| # | Punkt | Stand |
+|---|---|---|
+| 1 | HTML streamen + Preload-Scanner (Skripte/CSS/Fonts/Bilder starten, sobald der `<head>` da ist; früh zeichnen) | offen |
+| 2 | HTTP/2 (und /3), Verbindungen wiederverwenden, mehr parallele Anfragen, TLS-Wiederaufnahme (`ureq` 3.5.2 kann nach meinem Wissen nur HTTP/1.1: prüfen) | offen |
+| 3 | Skripte schon beim Herunterladen auf Hintergrund-Threads parsen/übersetzen; `import()` nicht blockierend | offen (Vorab-Parsen aus Nachtrag 56 ist der Anfang) |
+| 4 | Code-Cache nach Ressource (URL + ETag/Version) statt nur nach Text-Hash | offen |
+| 5 | Warmer Zustand: Disk-Cache mit Validierung (ETag/Last-Modified), Cache-Control, Service-Worker/IndexedDB prüfen | offen |
+| 6 | Vorausschauen: DNS/TLS vorab (`preconnect`), bekannte Seiten vorladen | offen |
+| 7 | Arbeit auf mehrere Kerne verteilen (Bilddekodierung, Netz, Raster, Layout-Teile) | offen |
+| 8 | JS-Engine: vorbereiteter Start-Zustand (Snapshot der Prelude), weitere Stufen | offen |
+
+Zusatz (nur wenn der Nutzer es ausdrücklich will): Werbe-/Tracker-Filter wie Brave Shields. BotGuard/Stream-Schutz weiter nicht nachbauen oder umgehen.
+
