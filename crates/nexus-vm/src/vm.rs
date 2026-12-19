@@ -2115,7 +2115,76 @@ impl Vm {
     }
 
     /// `Op::Call` / `Op::New` for native code: `hint` names the callee for the error message.
+    /// A call from native code to a function that has native code too: no `Frame`, no generic call path. `None`
+    /// when anything unusual is involved (then the general path runs): not a plain closure, no native code yet,
+    /// `arguments`, deep recursion, profiling.
+    #[inline]
+    fn jit_fast_call(&mut self, cid: ObjId, this: Value, args: &[Value]) -> Option<Res<Value>> {
+        if self.jit_depth >= JIT_MAX_DEPTH || PROF_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let (fidx, penv) = match &self.objs[cid.0 as usize].kind {
+            Kind::Func(c) => (c.func, &c.env),
+            _ => return None,
+        };
+        let f = &self.funcs[fidx];
+        let crate::jit::JitSlot::Code(code) = f.jit.get() else { return None };
+        if f.arguments_slot.is_some() {
+            return None;
+        }
+        let (nslots, nparams, is_arrow) = (f.nslots, f.nparams, f.is_arrow);
+        let ic = Vm::ic_cells(f);
+        let penv = penv.clone();
+        let mut env = match self.env_pool.pop() {
+            Some(mut e) => {
+                if let Some(m) = Rc::get_mut(&mut e) {
+                    let sl = m.slots.get_mut();
+                    sl.clear();
+                    sl.resize(nslots, Value::Undefined);
+                    m.parent = Some(penv);
+                    m.old.set(false);
+                    m.dirty.set(false);
+                }
+                e
+            }
+            None => Rc::new(Env::new(vec![Value::Undefined; nslots], Some(penv))),
+        };
+        let slots = {
+            // SAFETY: nothing else touches the slots of an environment that was just made.
+            let sl = unsafe { &mut *env.slots.as_ptr() };
+            if !is_arrow {
+                sl[0] = this;
+            }
+            let first = if is_arrow { 0 } else { 1 };
+            for i in 0..args.len().min(nparams) {
+                sl[first + i] = args[i];
+            }
+            sl.as_mut_ptr()
+        };
+        let env_ptr = Rc::as_ptr(&env);
+        let mut out = Value::Undefined;
+        let vm: *mut Vm = self;
+        self.jit_depth += 1;
+        // SAFETY: `code` was made for exactly this signature and function; `slots`/`env` live until after the call.
+        let st = unsafe { code(vm, slots, env_ptr, ic, &mut out) };
+        self.jit_depth -= 1;
+        if self.env_pool.len() < 512 {
+            if let Some(m) = Rc::get_mut(&mut env) {
+                m.parent = None;
+                self.env_pool.push(env);
+            }
+        }
+        Some(if st == 0 { Ok(out) } else { Err(Throw(std::mem::replace(&mut self.jit_exc, Value::Undefined))) })
+    }
+
     pub(crate) fn jit_call(&mut self, callee: Value, this: Value, args: &[Value], construct: bool, hint: Option<StrId>) -> Res<Value> {
+        if !construct {
+            if let Value::Obj(cid) = callee {
+                if let Some(r) = self.jit_fast_call(cid, this, args) {
+                    return r;
+                }
+            }
+        }
         let Value::Obj(cid) = callee else {
             let name = match hint {
                 Some(k) => self.str(k).to_string(),
