@@ -702,3 +702,24 @@ Reihenfolge laut Nutzer:
 - Messung: fib(24) 80 M → 71 M Instruktionen; fib(27) 62 → 22 ms (2,8× schneller als der Interpreter); YouTube-Suche (abwechselnd, Median aus 8) JIT+IC Schwelle 100: 2499 ms gegen 2655 ms aus (**−6 %**).
 - Nicht gebaut (bringt auf Seiten nichts, V8 hat es): 4 Typ-Spezialisierung, 6 OSR, 7 optimierende Stufe. 1 (Inline-Treffer) siehe Nachtrag 65.
 - Tests: nexus-vm 65 grün, auch mit `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1 NEXUS_JIT_BG=0 --test-threads=1`. Standard bleibt aus (`NEXUS_IC=1 NEXUS_JIT=1`), bis der Nutzer unter Windows bestätigt, dass der JIT dort läuft.
+
+## Nachtrag 67 – V8 als zweite JS-Engine (Schalter `NEXUS_ENGINE=v8`)
+
+Nutzer-Plan (Nachtrag 64): V8 für den Rest, eigene Engine bleibt als Backup und wird Schritt für Schritt wieder an die Stelle von V8-Teilen gesetzt.
+
+**Aufbau**
+- Neues Crate `crates/nexus-v8`: dünner Wrapper (`v8 = 158.1`, vorgebautes `librusty_v8`, kein eigener V8-Build nötig), `init()` + `pub use v8`.
+- `crates/nexus-js/src/v8host.rs` (Feature `v8` von `nexus-js`, **standardmäßig aus**): die DOM-Natives von `vmhost.rs` (Knoten-Getter/-Methoden, Cookies, Navigation, HTTP-Thread, Layout-Rechtecke, URL-Helfer) gegen die V8-API. Knoten-Wrapper = V8-Objekt mit zwei Internal Fields (Arena-Index + Marker). `vmdom.js` und `media.js` laufen **unverändert** darauf; `v8boot.js` hängt die Natives an den Knoten-Prototyp und liefert, was V8 pur nicht hat (Timer, `queueMicrotask`, `performance`).
+- `VmScripting` (öffentliche API unverändert) ist jetzt ein Enum: `Inner::Nexus(VmRealm)` (der alte Code, nur umbenannt) oder `Inner::V8`. `NEXUS_ENGINE=v8` wählt V8; ohne Feature fällt es mit einer Warnung auf die eigene Engine zurück. `uses_vm()` gilt für `vm` und `v8`, also laufen Fenster-App, `nexus-shot`, Layout-Rückfragen, Timer, Events, Cookies, Navigation unverändert.
+- V8: Mikrotask-Policy `Explicit` (Host ruft nach jeder Aufgabe `perform_microtask_checkpoint`), `__runJobs` ruft ihn auch zwischen Timern.
+- Diagnose-Schalter: `NEXUS_V8_PRELUDE=<datei>` (eigenes Skript vor den Seiten-Skripten), `NEXUS_VMDOM_JS=<datei>` (vmdom.js ohne Neubau ersetzen), unbehandelte Promise-Fehler erscheinen in der Konsole (`NEXUS_JS_CONSOLE=1`).
+
+**Bauen/Starten** (Windows und Linux): `cargo build --release -p nexus --features v8`, dann `NEXUS_ENGINE=v8` setzen (PowerShell: `$env:NEXUS_ENGINE="v8"`). Ohne `--features v8` bleibt alles wie bisher.
+
+**Tests:** `NEXUS_ENGINE=v8 cargo test -p nexus-js --features v8` – die 20 DOM-Tests (`vm_dom.rs`) laufen mit V8 grün, dazu `tests/v8_engine.rs` (Klassen, Spread, Destructuring, echte Typed Arrays, `WebAssembly` – was die eigene Engine nicht kann).
+
+**Befund beim ersten YouTube-Lauf:** V8 ist strenger als die eigene Engine. `Array.from(document.scripts)` wirft bei `undefined` (die eigene Engine lieferte still `[]`); `document.scripts/images/forms/links/anchors/embeds` fehlten im DOM und stehen jetzt in `vmdom.js` (gilt für beide Engines).
+
+**Messung (Linux, YouTube-Suche, nexus-shot, abwechselnd, Median aus 5):** V8 2390 ms gegen eigene Engine 2577 ms Wandzeit (−7 %); erstes Videokarten-Element nach 1122 ms statt 1582 ms. Das Bild ist mit V8 vollständiger (Seitenleisten-Symbole und „Anmelden“-Knopf werden gezeichnet; mit der eigenen Engine fehlen sie noch, weil dort ein Teil der Polymer-Seite nicht durchläuft).
+
+**Offen / nächste Schritte:** Nutzer testet unter Windows (Download des vorgebauten V8 beim ersten Bauen, Link-Zeit länger); danach Teile von V8 Schritt für Schritt durch die eigene Engine ersetzen (z. B. Timer/Promise-Warteschlange, `fetch`, Strukturen die V8 gegenüber der VM schneller macht prüfen); BotGuard/Stream-Schutz von Google wird weiterhin nicht nachgebaut; echte Cookies/Profil nur vom Nutzer.

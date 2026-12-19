@@ -218,6 +218,10 @@
     d.implementation = { createHTMLDocument: function () { return d; } };
     d.fonts = { ready: Promise.resolve(), load: function () { return Promise.resolve([]); }, check: function () { return true; }, addEventListener: function () {} };
     d.adoptedStyleSheets = [];
+    // The collections of the document (page code runs `Array.from(document.scripts)`; a real engine throws on undefined).
+    [['scripts', 'script'], ['images', 'img'], ['forms', 'form'], ['links', 'a[href],area[href]'], ['anchors', 'a[name]'], ['embeds', 'embed']].forEach(function (p) {
+      if (!(p[0] in d)) Object.defineProperty(d, p[0], { configurable: true, enumerable: true, get: function () { return d.querySelectorAll(p[1]); } });
+    });
   };
   g.__setLocation = function (parts) {
     var loc = g.location = g.location || {};

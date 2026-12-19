@@ -761,6 +761,25 @@ fn run_jobs(scope: &mut v8::PinScope, _a: Args, _rv: Ret) {
     scope.perform_microtask_checkpoint();
 }
 
+/// `NEXUS_JS_CONSOLE=1`: a promise nobody handled is reported (pages swallow errors this way).
+extern "C" fn promise_rejected(msg: v8::PromiseRejectMessage) {
+    if msg.get_event() != v8::PromiseRejectEvent::PromiseRejectWithNoHandler {
+        return;
+    }
+    v8::callback_scope!(unsafe scope, &msg);
+    let text = msg.get_value().map(|v| {
+        let s = v.to_rust_string_lossy(scope);
+        match v8::Local::<v8::Object>::try_from(v).ok().and_then(|o| {
+            let k = v8::String::new(scope, "stack")?;
+            o.get(scope, k.into())
+        }) {
+            Some(st) if st.is_string() => st.to_rust_string_lossy(scope),
+            _ => s,
+        }
+    });
+    V.with(|v| v.borrow_mut().output.push(format!("unhandled rejection: {}", text.unwrap_or_default())));
+}
+
 // ---- the realm -----------------------------------------------------------------------------------------------
 
 /// A scripting realm backed by V8.
@@ -783,6 +802,7 @@ impl V8Realm {
         nexus_v8::init();
         let mut isolate = v8::Isolate::new(v8::CreateParams::default());
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+        isolate.set_promise_reject_callback(promise_rejected);
         let context = {
             v8::scope!(let hs, &mut isolate);
             let c = v8::Context::new(hs, Default::default());
@@ -913,7 +933,14 @@ impl V8Realm {
             def(scope, g, "__urlParts", url_parts);
 
             let mut errors = Vec::new();
-            for (name, src) in [("v8boot.js", include_str!("v8boot.js")), ("vmdom.js", include_str!("vmdom.js")), ("media.js", include_str!("media.js"))] {
+            // Diagnostics: `NEXUS_V8_PRELUDE=<file>` runs a script of yours before the page's (to wrap and log things).
+            let extra = std::env::var_os("NEXUS_V8_PRELUDE").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+            // `NEXUS_VMDOM_JS=<file>` replaces vmdom.js (trying changes to the DOM script without building).
+            let dom = std::env::var_os("NEXUS_VMDOM_JS").and_then(|f| std::fs::read_to_string(f).ok());
+            for (name, src) in [("v8boot.js", include_str!("v8boot.js")), ("vmdom.js", dom.as_deref().unwrap_or(include_str!("vmdom.js"))), ("media.js", include_str!("media.js")), ("NEXUS_V8_PRELUDE", extra.as_str())] {
+                if src.is_empty() {
+                    continue;
+                }
                 if let Err(e) = run_checked!(scope, src) {
                     errors.push(format!("{name}: {e}"));
                 }
