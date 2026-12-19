@@ -126,6 +126,20 @@ fn h2_multiplexes_decodes_and_keeps_cookies() {
     let r = client.fetch(&Url::parse(&format!("{base}/cookie")).unwrap(), Kind::Document).unwrap();
     assert_eq!(String::from_utf8_lossy(&r.body), "a=b");
 
+    // preconnect opens the connection before the first request
+    let early = Client::new();
+    let before = srv.connections.load(Ordering::SeqCst);
+    early.preconnect(&Url::parse(&base).unwrap());
+    for _ in 0..100 {
+        if srv.connections.load(Ordering::SeqCst) > before {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(srv.connections.load(Ordering::SeqCst), before + 1, "connection opened by preconnect");
+    early.fetch(&Url::parse(&format!("{base}/a")).unwrap(), Kind::Script).unwrap();
+    assert_eq!(srv.connections.load(Ordering::SeqCst), before + 1, "the request used it");
+
     // NEXUS_H2=0 -> ureq, which offers no h2 -> the server's handshake never completes, the request fails
     unsafe { std::env::set_var("NEXUS_H2", "0") };
     let old = Client::new();

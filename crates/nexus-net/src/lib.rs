@@ -384,6 +384,14 @@ impl Client {
         Err(NetError::from_ureq(ureq::Error::TooManyRedirects))
     }
 
+    /// Opens the connection to `url`'s host ahead of time (`<link rel=preconnect>`); only does something for
+    /// `https` with HTTP/2. Returns at once.
+    pub fn preconnect(&self, url: &Url) {
+        if let (Some(pool), "https", Some(host)) = (&self.h2, url.scheme(), url.host_str()) {
+            pool.preconnect(host, url.port_or_known_default().unwrap_or(443));
+        }
+    }
+
     /// One request without redirects: over HTTP/2 when the origin offers it, otherwise (or when that fails before
     /// anything was sent that cannot be repeated) over HTTP/1.1 with `ureq`.
     fn run_once(&self, method: &str, url: &Url, headers: &[(String, String)], cookie: &str, req: ureq::http::Request<Vec<u8>>, body: &[u8]) -> Result<h2::Raw, NetError> {

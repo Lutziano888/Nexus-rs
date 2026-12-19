@@ -149,6 +149,9 @@ fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadE
             for (u, k) in found.drain(..) {
                 loader.start_early(u, k);
             }
+            for u in scanner.take_preconnect() {
+                client.preconnect(&u);
+            }
         })
     }
     .map_err(|e| LoadError::new(url.as_str(), e.message()))?;
@@ -364,6 +367,8 @@ impl NetLoader<'_> {
 /// resource is reported once. Text inside inline `<script>`, `<style>` and `<noscript>` is not looked at.
 #[derive(Default)]
 pub(crate) struct PreloadScanner {
+    /// Hosts named by `<link rel=preconnect|dns-prefetch>` that nobody has taken yet (see [`PreloadScanner::take_preconnect`]).
+    preconnect: Vec<Url>,
     pos: usize,
     /// Inside an inline element until its end tag (the name).
     skip_to: Option<&'static str>,
@@ -432,6 +437,11 @@ fn tag_attrs(b: &[u8], mut i: usize) -> Option<(Vec<(String, String)>, usize)> {
 }
 
 impl PreloadScanner {
+    /// The `https` URLs of `preconnect` / `dns-prefetch` hints found since the last call (each origin once).
+    pub(crate) fn take_preconnect(&mut self) -> Vec<Url> {
+        std::mem::take(&mut self.preconnect)
+    }
+
     /// The new `(url, kind)` pairs found in `html` (the whole body so far, resolved against `base`).
     pub(crate) fn scan(&mut self, html: &[u8], base: &Url, out: &mut Vec<(Url, Kind)>) {
         let mut i = self.pos;
@@ -517,6 +527,11 @@ impl PreloadScanner {
                         let m = m.trim().to_ascii_lowercase();
                         m.is_empty() || m == "all" || m == "screen"
                     });
+                    if (tokens.contains(&"preconnect") || tokens.contains(&"dns-prefetch")) && let Some(href) = attr("href") && let Ok(u) = base.join(&href.replace("&amp;", "&")) {
+                        if u.scheme() == "https" && u.host_str().is_some() && self.seen.insert(format!("preconnect {}", u.origin().ascii_serialization())) && self.seen.len() < 64 {
+                            self.preconnect.push(u);
+                        }
+                    }
                     if tokens.contains(&"stylesheet") && !tokens.contains(&"alternate") && media_ok && attr("disabled").is_none() {
                         if let Some(href) = attr("href") {
                             if let Ok(url) = base.join(href.trim().replace("&amp;", "&").as_str()) {
@@ -627,5 +642,30 @@ mod scanner_tests {
         let found = scan_all(r#"<script src="/s/player/abc/player_ias.vflset/de_DE/base.js"></script><script src="/ok.js"></script>"#, 10);
         assert_eq!(found.len(), 1);
         assert!(found[0].0.ends_with("/ok.js"));
+    }
+
+    #[test]
+    fn finds_preconnect_hints_once_per_origin_and_only_https() {
+        let base = Url::parse("https://example.test/a/page.html").unwrap();
+        let html = r#"<head><link rel="preconnect" href="https://img.example.test">
+            <link rel="dns-prefetch" href="https://img.example.test/other">
+            <link rel="preconnect" href="//cdn.example.test/">
+            <link rel="preconnect" href="http://plain.example.test">
+            <!-- <link rel="preconnect" href="https://hidden.example.test"> -->"#;
+        for chunk in [1, 7, html.len()] {
+            let mut sc = PreloadScanner::default();
+            let mut out = Vec::new();
+            let mut got = Vec::new();
+            let mut end = chunk.min(html.len());
+            loop {
+                sc.scan(&html.as_bytes()[..end], &base, &mut out);
+                got.extend(sc.take_preconnect().into_iter().map(|u| u.host_str().unwrap().to_owned()));
+                if end == html.len() {
+                    break;
+                }
+                end = (end + chunk).min(html.len());
+            }
+            assert_eq!(got, ["img.example.test", "cdn.example.test"], "chunk {chunk}");
+        }
     }
 }

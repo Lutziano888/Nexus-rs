@@ -188,6 +188,33 @@ impl H2Pool {
         None
     }
 
+    /// Starts opening the connection to `host:port` in the background (`<link rel=preconnect>`): the first real
+    /// request then finds it ready. Does nothing when there already is one, or HTTP/2 is not usable.
+    pub(crate) fn preconnect(self: &Arc<Self>, host: &str, port: u16) {
+        if self.disabled {
+            return;
+        }
+        let key = format!("{host}:{port}");
+        let cell = {
+            let mut map = self.origins.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(key).or_default().clone()
+        };
+        if cell.initialized() {
+            return;
+        }
+        let (me, host) = (self.clone(), host.to_owned());
+        self.rt.spawn(async move {
+            let _ = cell
+                .get_or_try_init(|| async {
+                    match tokio::time::timeout(me.connect, me.connect_h2(&host, port)).await {
+                        Ok(r) => r,
+                        Err(_) => Err(()),
+                    }
+                })
+                .await;
+        });
+    }
+
     fn forget(&self, key: &str, cell: &Origin) {
         let mut map = self.origins.lock().unwrap_or_else(|e| e.into_inner());
         if map.get(key).is_some_and(|c| Arc::ptr_eq(c, cell)) {
