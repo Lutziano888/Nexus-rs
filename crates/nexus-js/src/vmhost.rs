@@ -1235,6 +1235,15 @@ impl VmScripting {
         VmScripting { inner: Inner::Nexus(Box::new(VmRealm::new())) }
     }
 
+    /// Which engine runs the page's scripts.
+    pub fn engine_name(&self) -> &'static str {
+        match &self.inner {
+            Inner::Nexus(_) => "Nexus-VM",
+            #[cfg(feature = "v8")]
+            Inner::V8(_) => "V8",
+        }
+    }
+
     pub fn set_location(&mut self, href: &str) {
         each!(self, r => r.set_location(href))
     }

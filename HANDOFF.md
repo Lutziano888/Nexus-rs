@@ -723,3 +723,10 @@ Nutzer-Plan (Nachtrag 64): V8 für den Rest, eigene Engine bleibt als Backup und
 **Messung (Linux, YouTube-Suche, nexus-shot, abwechselnd, Median aus 5):** V8 2390 ms gegen eigene Engine 2577 ms Wandzeit (−7 %); erstes Videokarten-Element nach 1122 ms statt 1582 ms. Das Bild ist mit V8 vollständiger (Seitenleisten-Symbole und „Anmelden“-Knopf werden gezeichnet; mit der eigenen Engine fehlen sie noch, weil dort ein Teil der Polymer-Seite nicht durchläuft).
 
 **Offen / nächste Schritte:** Nutzer testet unter Windows (Download des vorgebauten V8 beim ersten Bauen, Link-Zeit länger); danach Teile von V8 Schritt für Schritt durch die eigene Engine ersetzen (z. B. Timer/Promise-Warteschlange, `fetch`, Strukturen die V8 gegenüber der VM schneller macht prüfen); BotGuard/Stream-Schutz von Google wird weiterhin nicht nachgebaut; echte Cookies/Profil nur vom Nutzer.
+
+## Nachtrag 68 – V8: Absturz beim Seitenwechsel (Windows-Test)
+
+- Windows-Test: `OwnedIsolate instances must be dropped in the reverse order of creation`. Ursache: eine neue Seite baut ihr Realm, bevor das alte fallengelassen wird; V8 betritt ein Isolate beim Anlegen und verlangt umgekehrte Freigabe-Reihenfolge.
+- Fix (`v8host.rs`): **ein Isolate pro Thread** (einmal angelegt, nie freigegeben), jedes Realm ist nur ein eigener Context darin. Der Host-Zustand (`V`) gehört dem jüngsten Realm (`owner`); ein altes Realm räumt ihn beim Drop nicht mehr ab. Test `realms_may_be_dropped_in_any_order`.
+- Der Fenstertitel zeigt jetzt „Skript: V8“ oder „Skript: Nexus-VM“ (vorher stand immer Nexus-VM, auch mit V8).
+- Offen (nur im Fenster beobachtet, hier nicht nachstellbar): Bilder laden beim Weiterscrollen nicht mehr, Watch-Seite sieht falsch aus. Zu klären: passiert es mit `NEXUS_ENGINE=vm` genauso (dann liegt es am DOM/Layout, nicht an V8)?

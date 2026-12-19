@@ -730,7 +730,7 @@ impl App {
             )
         } else {
             let engine = match &s.js {
-                Some(Js::Vm(_)) => "Skript: Nexus-VM",
+                Some(Js::Vm(j)) => if j.engine_name() == "V8" { "Skript: V8" } else { "Skript: Nexus-VM" },
                 Some(Js::Boa(_)) => "Skript: Boa",
                 None => "Skript: aus",
             };

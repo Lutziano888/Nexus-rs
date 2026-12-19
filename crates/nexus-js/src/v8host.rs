@@ -26,6 +26,7 @@ struct V8St {
     proto: Option<v8::Global<v8::Object>>,
     cdata: Option<v8::Global<v8::Object>>,
     output: Vec<String>,
+    owner: u64,
 }
 
 thread_local! {
@@ -784,31 +785,60 @@ extern "C" fn promise_rejected(msg: v8::PromiseRejectMessage) {
 
 /// A scripting realm backed by V8.
 pub(crate) struct V8Realm {
-    // Dropped first: handles must not outlive their isolate.
+    // Dropped first: handles must not outlive their isolate (which is never dropped, see `thread_isolate`).
     context: v8::Global<v8::Context>,
-    isolate: v8::OwnedIsolate,
+    isolate: *mut v8::OwnedIsolate,
+    /// Which realm the thread's host state (`V`) belongs to; a newer realm may have taken it over.
+    id: u64,
     /// When the next one-shot timer is due (epoch ms); refreshed after every task.
     due: Option<f64>,
 }
 
+static REALM_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Drop for V8Realm {
     fn drop(&mut self) {
-        V.with(|v| *v.borrow_mut() = V8St::default());
+        // A page that replaces another creates its realm first and drops the old one after: only the owner clears.
+        V.with(|v| {
+            let mut v = v.borrow_mut();
+            if v.owner == self.id {
+                *v = V8St::default();
+            }
+        });
     }
+}
+
+thread_local! {
+    static ISOLATE: std::cell::Cell<*mut v8::OwnedIsolate> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// One isolate per thread, shared by all realms (contexts) of the thread. V8 enters an isolate when it is created and
+/// wants isolates dropped in reverse order of creation; realms come and go in any order (a new page is built before
+/// the old one is dropped), so the isolate is created once and lives as long as the process.
+fn thread_isolate() -> *mut v8::OwnedIsolate {
+    ISOLATE.with(|c| {
+        if c.get().is_null() {
+            nexus_v8::init();
+            let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+            isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+            isolate.set_promise_reject_callback(promise_rejected);
+            c.set(Box::into_raw(Box::new(isolate)));
+        }
+        c.get()
+    })
 }
 
 impl V8Realm {
     pub(crate) fn new() -> V8Realm {
-        nexus_v8::init();
-        let mut isolate = v8::Isolate::new(v8::CreateParams::default());
-        isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
-        isolate.set_promise_reject_callback(promise_rejected);
+        let isolate = thread_isolate();
         let context = {
-            v8::scope!(let hs, &mut isolate);
+            // The pointer is valid for the life of the process; only this thread uses it, one call at a time.
+            v8::scope!(let hs, unsafe { &mut *isolate });
             let c = v8::Context::new(hs, Default::default());
             v8::Global::new(hs, c)
         };
-        V.with(|v| *v.borrow_mut() = V8St::default());
+        let id = REALM_IDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        V.with(|v| *v.borrow_mut() = V8St { owner: id, ..V8St::default() });
         ST.with(|s| {
             *s.borrow_mut() = super::St {
                 wrappers: Default::default(),
@@ -824,14 +854,14 @@ impl V8Realm {
                 on_demand: 0,
             }
         });
-        let mut r = V8Realm { context, isolate, due: None };
+        let mut r = V8Realm { context, isolate, id, due: None };
         r.boot();
         r
     }
 
     /// Runs `f` with a scope inside the realm's context.
     fn scoped<R>(&mut self, f: impl FnOnce(&mut v8::PinScope) -> R) -> R {
-        v8::scope!(let hs, &mut self.isolate);
+        v8::scope!(let hs, unsafe { &mut *self.isolate });
         let ctx = v8::Local::new(hs, &self.context);
         let scope = &mut v8::ContextScope::new(hs, ctx);
         f(scope)
