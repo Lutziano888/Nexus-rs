@@ -563,7 +563,7 @@ Der Nutzer will diese acht Punkte der Reihe nach eingebaut haben. Jeder Punkt: e
 | # | Punkt | Stand |
 |---|---|---|
 | 1 | HTML streamen + Preload-Scanner (Skripte/CSS/Fonts/Bilder starten, sobald der `<head>` da ist; früh zeichnen) | **Teil gebaut:** Scanner für Skripte + CSS, schaltbar mit `NEXUS_PRELOAD=0`; gemessen Gesamtzeit der YouTube-Suche 3058 → 2749 ms (−10 %, Median aus 8, Linux). Fonts/Bilder vorab und frühes Zeichnen (Seite schon vor dem Ende des HTML bauen) sind noch offen |
-| 2 | HTTP/2 (und /3), Verbindungen wiederverwenden, mehr parallele Anfragen, TLS-Wiederaufnahme (`ureq` 3.5.2 kann nach meinem Wissen nur HTTP/1.1: prüfen) | offen |
+| 2 | HTTP/2 (und /3), Verbindungen wiederverwenden, mehr parallele Anfragen, TLS-Wiederaufnahme | **HTTP/2 gebaut** (`NEXUS_H2=0` schaltet ab): Gesamtzeit YouTube-Suche 2896 → 2588 ms (−11 %, Median aus 8 abwechselnden Läufen, Linux, über den Sandbox-Proxy). HTTP/3 und TLS-Wiederaufnahme-Messung offen (rustls nimmt Sitzungen von sich aus wieder auf, nicht einzeln belegt) |
 | 3 | Skripte schon beim Herunterladen auf Hintergrund-Threads parsen/übersetzen; `import()` nicht blockierend | offen (Vorab-Parsen aus Nachtrag 56 ist der Anfang) |
 | 4 | Code-Cache nach Ressource (URL + ETag/Version) statt nur nach Text-Hash | offen |
 | 5 | Warmer Zustand: Disk-Cache mit Validierung (ETag/Last-Modified), Cache-Control, Service-Worker/IndexedDB prüfen | offen |
@@ -572,6 +572,14 @@ Der Nutzer will diese acht Punkte der Reihe nach eingebaut haben. Jeder Punkt: e
 | 8 | JS-Engine: vorbereiteter Start-Zustand (Snapshot der Prelude), weitere Stufen | offen |
 
 Zusatz (nur wenn der Nutzer es ausdrücklich will): Werbe-/Tracker-Filter wie Brave Shields. BotGuard/Stream-Schutz weiter nicht nachbauen oder umgehen.
+
+### Punkt 2 im Detail (HTTP/2)
+- `ureq` 3.5.2 kann nur HTTP/1.1 (jede parallele Anfrage = eigene TLS-Verbindung). Vorversuch mit `curl` (8 kleine SVG-Icons von fonts.gstatic.com): HTTP/1.1 ~180 ms, HTTP/2 ~46 ms.
+- Neu `crates/nexus-net/src/h2.rs`: `H2Pool` (eigene kleine tokio-Runtime mit 2 Threads, `h2` + `tokio-rustls` mit ring, gleiche Wurzelzertifikate wie `ureq` inkl. `NEXUS_CA_BUNDLE`/`SSL_CERT_FILE`). Pro Herkunft (`host:port`) EINE TLS-Verbindung mit ALPN `h2`; Fenster 2 MB je Strom, 16 MB gesamt. Antworten gzip/br werden entpackt.
+- Nur `https`. `Client::call` (Cookies, Redirects, Cache bleiben unverändert in `lib.rs`) fragt erst den Pool (`run_once`); bei `None` → altes `ureq`: Server ohne `h2` (wird je Herkunft gemerkt), Verbindung nicht herstellbar (wird nicht gemerkt), Verbindung bricht vor der Antwort ab (nur GET/HEAD wird wiederholt), Proxy mit Passwort/anderem Schema.
+- Proxy: `HTTPS_PROXY`/`ALL_PROXY` als einfacher `http://host:port` wird per `CONNECT` benutzt (so lief die Messung hier). `NO_PROXY` wird im h2-Weg nicht ausgewertet.
+- Test `crates/nexus-net/tests/h2.rs`: lokaler TLS-Server (rcgen, nur h2): Körper, gzip, 3 MB, 12 parallele Anfragen = 1 Verbindung, Cookies; mit `NEXUS_H2=0` kommt keine h2-Sitzung zustande.
+- **Windows nicht getestet** (Windows-Zertifikatsspeicher wird wie bei `ureq` nicht benutzt: eingebaute webpki-Wurzeln). Wenn eine Firmen-/Antivirus-Software TLS aufbricht und ein eigenes Zertifikat vorschaltet, `NEXUS_CA_BUNDLE` setzen oder `NEXUS_H2=0`.
 
 ### Punkt 1 im Detail (Preload-Scanner)
 - `nexus-net`: `Client::fetch_streaming(url, Kind::Document, &mut |final_url, body_so_far| …)` liest das Dokument in 32-KB-Stücken und meldet den bisherigen Körper.

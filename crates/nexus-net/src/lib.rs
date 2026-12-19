@@ -177,6 +177,7 @@ fn kind_of(err: &ureq::Error) -> NetErrorKind {
     }
 }
 
+mod h2;
 mod import;
 pub use import::Imported;
 
@@ -184,6 +185,8 @@ pub use import::Imported;
 #[derive(Clone)]
 pub struct Client {
     agent: ureq::Agent,
+    /// HTTP/2 connections (`https` only); `None` with `NEXUS_H2=0`. See `h2.rs`.
+    h2: Option<std::sync::Arc<h2::H2Pool>>,
     limits: Limits,
     jar: std::sync::Arc<std::sync::Mutex<cookie_store::CookieStore>>,
     /// Directory of the on-disk cache for scripts and stylesheets (see [`Client::set_cache_dir`]).
@@ -228,7 +231,8 @@ impl Client {
             .user_agent(USER_AGENT)
             .tls_config(tls_config())
             .build();
-        Client { agent: ureq::Agent::new_with_config(config), limits, jar: Default::default(), cache: std::sync::Arc::new(std::sync::Mutex::new(std::env::var_os("NEXUS_CACHE_DIR").map(Into::into))) }
+        let h2 = h2::H2Pool::new(limits.connect, limits.total, USER_AGENT).map(std::sync::Arc::new);
+        Client { agent: ureq::Agent::new_with_config(config), h2, limits, jar: Default::default(), cache: std::sync::Arc::new(std::sync::Mutex::new(std::env::var_os("NEXUS_CACHE_DIR").map(Into::into))) }
     }
 
     /// The `name=value; ...` string a script on `url` may read (no `HttpOnly` cookies).
@@ -272,7 +276,7 @@ impl Client {
 
     /// Runs one request with the jar's cookies, following redirects itself so that every `Set-Cookie` on the way is
     /// kept. Returns the final response and its URL.
-    fn call(&self, method: &str, url: &Url, headers: &[(String, String)], body: &[u8]) -> Result<(ureq::http::Response<ureq::Body>, Url), NetError> {
+    fn call(&self, method: &str, url: &Url, headers: &[(String, String)], body: &[u8]) -> Result<(h2::Raw, Url), NetError> {
         let mut method = method.to_owned();
         let mut body = body.to_vec();
         let mut url = url.clone();
@@ -288,20 +292,20 @@ impl Client {
                 jar.get_request_values(&url).map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
             };
             if !cookie.is_empty() {
-                b = b.header("cookie", cookie);
+                b = b.header("cookie", &cookie);
             }
             let req = b.body(body.clone()).map_err(|e| bad(e.to_string()))?;
-            let res = self.agent.run(req).map_err(NetError::from_ureq)?;
+            let res = self.run_once(&method, &url, headers, &cookie, req, &body)?;
             {
                 let mut jar = self.jar.lock().unwrap_or_else(|e| e.into_inner());
-                for v in res.headers().get_all("set-cookie") {
+                for v in res.headers.get_all("set-cookie") {
                     if let Ok(text) = v.to_str() {
                         let _ = jar.parse(text, &url);
                     }
                 }
             }
-            let status = res.status().as_u16();
-            let location = res.headers().get("location").and_then(|v| v.to_str().ok()).and_then(|l| url.join(l).ok());
+            let status = res.status;
+            let location = res.headers.get("location").and_then(|v| v.to_str().ok()).and_then(|l| url.join(l).ok());
             match (status, location) {
                 (301 | 302 | 303 | 307 | 308, Some(next)) => {
                     if status == 303 || (matches!(status, 301 | 302) && method == "POST") {
@@ -318,6 +322,25 @@ impl Client {
             }
         }
         Err(NetError::from_ureq(ureq::Error::TooManyRedirects))
+    }
+
+    /// One request without redirects: over HTTP/2 when the origin offers it, otherwise (or when that fails before
+    /// anything was sent that cannot be repeated) over HTTP/1.1 with `ureq`.
+    fn run_once(&self, method: &str, url: &Url, headers: &[(String, String)], cookie: &str, req: ureq::http::Request<Vec<u8>>, body: &[u8]) -> Result<h2::Raw, NetError> {
+        if let Some(pool) = &self.h2 {
+            let mut hs: Vec<(String, String)> = headers.to_vec();
+            if !cookie.is_empty() {
+                hs.push(("cookie".to_owned(), cookie.to_owned()));
+            }
+            match pool.request(method, url, &hs, body) {
+                Some(Ok(raw)) => return Ok(raw),
+                Some(Err(e)) => return Err(NetError::from_ureq(ureq::Error::from(e))),
+                None => {}
+            }
+        }
+        let res = self.agent.run(req).map_err(NetError::from_ureq)?;
+        let (parts, body) = res.into_parts();
+        Ok(h2::Raw { status: parts.status.as_u16(), headers: parts.headers, body: Box::new(body.into_reader()) })
     }
 
     /// Keeps scripts and stylesheets that the server allows to cache (`Cache-Control: max-age` of an hour or more)
@@ -391,10 +414,10 @@ impl Client {
         }
         let headers = vec![("accept".to_owned(), kind.accept().to_owned()), ("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned())];
         let (mut res, final_url) = self.call("GET", &target, &headers, &[])?;
-        let status = res.status().as_u16();
-        let content_type = res.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let status = res.status;
+        let content_type = res.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
         let max_age = res
-            .headers()
+            .headers
             .get("cache-control")
             .and_then(|v| v.to_str().ok())
             .filter(|c| !c.contains("no-store") && !c.contains("no-cache") && !c.contains("private"))
@@ -404,7 +427,7 @@ impl Client {
             Kind::Document => {
                 let limit = self.limits.html_bytes;
                 let mut body = Vec::new();
-                let mut reader = res.body_mut().as_reader().take(limit.saturating_add(1));
+                let mut reader = (&mut res.body).take(limit.saturating_add(1));
                 let mut buf = vec![0u8; 32 * 1024];
                 loop {
                     let n = reader.read(&mut buf).map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
@@ -428,7 +451,14 @@ impl Client {
                     Kind::Script => self.limits.script_bytes,
                     _ => self.limits.css_bytes,
                 };
-                let body = res.body_mut().with_config().limit(limit).read_to_vec().map_err(NetError::from_ureq)?;
+                let mut body = Vec::new();
+                (&mut res.body)
+                    .take(limit.saturating_add(1))
+                    .read_to_end(&mut body)
+                    .map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
+                if body.len() as u64 > limit {
+                    return Err(NetError::from_ureq(ureq::Error::BodyExceedsLimit(limit)));
+                }
                 (body, false)
             }
         };
@@ -453,16 +483,15 @@ impl Client {
         }
         headers.push(("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned()));
         let (mut res, url) = self.call(&req.method, &target, &headers, &req.body)?;
-        let status = res.status().as_u16();
+        let status = res.status;
         let headers = res
-            .headers()
+            .headers
             .iter()
             .filter_map(|(n, v)| Some((n.as_str().to_string(), v.to_str().ok()?.to_string())))
             .collect();
         let limit = self.limits.html_bytes;
         let mut body = Vec::new();
-        res.body_mut()
-            .as_reader()
+        (&mut res.body)
             .take(limit)
             .read_to_end(&mut body)
             .map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
