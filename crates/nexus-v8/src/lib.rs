@@ -1,0 +1,33 @@
+//! The V8 engine as a second JavaScript engine (`NEXUS_ENGINE=v8`).
+use std::sync::Once;
+
+static INIT: Once = Once::new();
+
+pub fn init() {
+    INIT.call_once(|| {
+        let platform = v8::new_default_platform(0, false).make_shared();
+        v8::V8::initialize_platform(platform);
+        v8::V8::initialize();
+    });
+}
+
+/// Runs a script and returns the result as text (spike).
+pub fn eval(src: &str) -> Result<String, String> {
+    init();
+    let isolate = &mut v8::Isolate::new(Default::default());
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let code = v8::String::new(scope, src).ok_or("bad source")?;
+    let script = v8::Script::compile(scope, code, None).ok_or("compile error")?;
+    let r = script.run(scope).ok_or("run error")?;
+    Ok(r.to_rust_string_lossy(scope))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn evaluates() {
+        assert_eq!(super::eval("1 + 2 + 'x'").unwrap(), "3x");
+    }
+}
