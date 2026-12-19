@@ -72,7 +72,7 @@
   }
   NP.dispatchEvent = function (ev) { return dispatch(this, ev); };
   g.dispatchEvent = function (ev) { return dispatch(g, ev); };
-  g.__dispatchEx = function (t, type, bubbles, cls, props) { var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };
+  g.__dispatchEx = function (t, type, bubbles, cls, props) { if (type === 'resize') setTimeout(g.__ioAll, 0); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };
   // Diagnostics: the listeners on a node and its ancestors, e.g. `button#a: click×1 | ytd-app: yt-action×2`.
   g.__listenerReport = function (t) {
     var out = [], n = t;
@@ -85,7 +85,7 @@
     return out.join(' | ');
   };
   g.__hasListener = function (t, type) { var l = t.__l && t.__l[type]; return !!(l && l.length); };
-  g.__dispatch = function (t, type, bubbles) { var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; return dispatch(t, ev); };
+  g.__dispatch = function (t, type, bubbles) { if (type === 'scroll') setTimeout(g.__ioAll, 0); var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; return dispatch(t, ev); };
 
   // ---- classList, style, dataset ----
   function classList(el) {
@@ -173,7 +173,7 @@
     define(p[0], function () { return this.nodeType === 1 ? Math.round(boxOf(this)[p[1]]) : 0; }, function () {});
   });
   ['scrollTop', 'scrollLeft', 'clientTop', 'clientLeft'].forEach(function (k) { define(k, function () { return 0; }, function () {}); });
-  NP.getBoundingClientRect = function () { var b = boxOf(this); return { left: b.x, top: b.y, right: b.x + b.w, bottom: b.y + b.h, width: b.w, height: b.h, x: b.x, y: b.y, toJSON: function () { return this; } }; };
+  NP.getBoundingClientRect = function () { var b = boxOf(this), sy = g.scrollY || 0, sx = g.scrollX || 0; /* the layout is in page coordinates, the rectangle is relative to the viewport */ return { left: b.x - sx, top: b.y - sy, right: b.x - sx + b.w, bottom: b.y - sy + b.h, width: b.w, height: b.h, x: b.x - sx, y: b.y - sy, toJSON: function () { return this; } }; };
   NP.getClientRects = function () { return this.nodeType === 1 && __rect(this) ? [this.getBoundingClientRect()] : []; };
   NP.getClientRects = function () { return []; };
   NP.focus = NP.blur = NP.click = NP.scrollIntoView = NP.scrollTo = NP.scroll = NP.setAttributeNS = function () {};
@@ -483,22 +483,31 @@
     var C = function (cb) { this.cb = cb; }; ['observe', 'unobserve', 'disconnect', 'takeRecords'].forEach(function (m) { C.prototype[m] = function () { return []; }; }); g[n] = C;
   });
   function rectOf(el) { var r = el.getBoundingClientRect(); return r; }
+  // Every observed target is looked at again when the page scrolls or resizes (`__ioAll`, called by the host's events),
+  // and a few times after it was added (layout changes without a scroll); `isIntersecting` follows the real position.
+  var ioList = [];
   g.IntersectionObserver = function (cb, o) {
     this.cb = cb; this.root = (o && o.root) || null; this.rootMargin = (o && o.rootMargin) || '0px'; this.thresholds = [0];
     var m = parseFloat(String(this.rootMargin).split(' ')[0]); this._m = isNaN(m) ? 0 : m;
   };
-  // Reports the real position: a target below the viewport (a "load more" sentinel) is not intersecting until it is on screen.
-  g.IntersectionObserver.prototype.observe = function (el) {
-    var self = this, last = null, n = 0;
-    function check() {
-      var r = rectOf(el), vh = g.innerHeight || 800, vw = g.innerWidth || 1280, m = self._m;
-      var on = r.width > 0 && r.height > 0 && r.bottom > -m && r.top < vh + m && r.right > -m && r.left < vw + m;
-      if (on !== last) { last = on; self.cb([{ target: el, isIntersecting: on, intersectionRatio: on ? 1 : 0, boundingClientRect: r, intersectionRect: on ? r : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, rootBounds: null, time: Date.now() }], self); }
-      if (n++ < 3) setTimeout(check, n * 700);
-    }
-    setTimeout(check, 0);
+  function ioCheck(e) {
+    var self = e.obs, el = e.el, r = rectOf(el), vh = g.innerHeight || 800, vw = g.innerWidth || 1280, m = self._m;
+    var on = r.width > 0 && r.height > 0 && r.bottom > -m && r.top < vh + m && r.right > -m && r.left < vw + m;
+    if (on !== e.last) { e.last = on; self.cb([{ target: el, isIntersecting: on, intersectionRatio: on ? 1 : 0, boundingClientRect: r, intersectionRect: on ? r : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, rootBounds: null, time: Date.now() }], self); }
+  }
+  g.__ioAll = function () {
+    var l = ioList.slice();
+    for (var i = 0; i < l.length; i++) { if (ioList.indexOf(l[i]) >= 0) { try { ioCheck(l[i]); } catch (err) { g.__reportError(err); } } }
   };
-  g.IntersectionObserver.prototype.unobserve = g.IntersectionObserver.prototype.disconnect = function () {};
+  g.IntersectionObserver.prototype.observe = function (el) {
+    for (var i = 0; i < ioList.length; i++) if (ioList[i].obs === this && ioList[i].el === el) return;
+    var e = { obs: this, el: el, last: null, n: 0 };
+    ioList.push(e);
+    function again() { if (ioList.indexOf(e) < 0) return; ioCheck(e); if (e.n++ < 3) setTimeout(again, e.n * 700); }
+    setTimeout(again, 0);
+  };
+  g.IntersectionObserver.prototype.unobserve = function (el) { var self = this; ioList = ioList.filter(function (e) { return !(e.obs === self && e.el === el); }); };
+  g.IntersectionObserver.prototype.disconnect = function () { var self = this; ioList = ioList.filter(function (e) { return e.obs !== self; }); };
   g.IntersectionObserver.prototype.takeRecords = function () { return []; };
   // Pages feature-detect `intersectionRatio` on the entry prototype before installing their own polyfill.
   g.IntersectionObserverEntry = function () {};

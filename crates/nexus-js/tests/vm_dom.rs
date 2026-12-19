@@ -281,3 +281,21 @@ fn match_media_answers_for_the_viewport_and_reports_changes() {
     js.dispatch_ex(&mut doc, None, "resize", false, "Event", &[], &[]);
     assert_eq!(js.take_console(), ["change false false"]);
 }
+
+#[test]
+fn rects_follow_the_scroll_and_observers_see_the_target_arrive() {
+    let mut doc = parse_html("<div id=a></div>");
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "var a = document.getElementById('a'); new IntersectionObserver(function (es) { console.log('io', es[0].isIntersecting); }).observe(a);").unwrap();
+    let a = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("a")).unwrap();
+    // 3000 px down the page, a 800 px high window: not on screen.
+    js.set_layout(vec![(a.index(), [0.0, 3000.0, 300.0, 100.0])], (1280.0, 800.0));
+    js.run_due_timers(&mut doc);
+    assert_eq!(js.take_console(), vec!["io false".to_string()]);
+    // Scrolled down: the page tells the scripts (`scrollY`, a scroll event) and the target is on screen.
+    js.set_scroll(2600.0);
+    js.dispatch(&mut doc, None, "scroll", false);
+    js.run_due_timers(&mut doc);
+    js.run(&mut doc, "console.log(a.getBoundingClientRect().top);").unwrap();
+    assert_eq!(js.take_console(), vec!["io true".to_string(), "400".to_string()]);
+}
