@@ -444,6 +444,11 @@ impl Vm {
         (pl, ar, fu, pr, sl)
     }
 
+    /// Switches the inline caches for property reads and writes on or off (see `NEXUS_IC`).
+    pub fn set_inline_caches(&mut self, on: bool) {
+        self.ic_on = on;
+    }
+
     pub fn live_objects(&self) -> usize {
         self.objs.len() - self.free_objs.len()
     }
@@ -632,6 +637,82 @@ impl Vm {
     }
 }
 
+/// Hint of one property op site: bits 0-7 the position in `props` where the key was found, bit 8 set when that was
+/// the prototype (the receiver has no such property of its own), bits 12-15 how often the hint was refilled (a site
+/// that keeps changing is given up on).
+const IC_PROTO: u16 = 1 << 8;
+
+fn ic_table(n: usize) -> Box<[std::cell::Cell<u16>]> {
+    (0..n).map(|_| std::cell::Cell::new(0)).collect()
+}
+
+impl Vm {
+    /// A cached read: the property of `id` (or of its prototype) at the hinted position, if it still has this key.
+    /// Only data properties are cached, and never `length` / `prototype` (arrays and functions make those up), so a
+    /// hit is exactly what `lookup` would find.
+    #[inline]
+    fn ic_get(&self, ic: &std::cell::Cell<u16>, id: ObjId, k: StrId) -> Option<Value> {
+        let h = ic.get();
+        let idx = (h & 0xff) as usize;
+        let obj = &self.objs[id.0 as usize];
+        let holder = if h & IC_PROTO == 0 {
+            obj
+        } else {
+            if obj.find(k).is_some() {
+                return None;
+            }
+            &self.objs[obj.proto?.0 as usize]
+        };
+        match holder.props.get(idx) {
+            Some(Prop { key, val: PropVal::Data(v), .. }) if *key == k => Some(*v),
+            _ => None,
+        }
+    }
+
+    #[cold]
+    fn ic_fill_get(&self, ic: &std::cell::Cell<u16>, id: ObjId, k: StrId) {
+        let h = ic.get();
+        let misses = h >> 12;
+        if misses >= 15 || k == self.k_length || k == self.k_prototype {
+            return;
+        }
+        let data_at = |o: &Object| o.find(k).filter(|&i| i < 256 && matches!(o.props[i].val, PropVal::Data(_)));
+        let obj = &self.objs[id.0 as usize];
+        let pos = match obj.find(k) {
+            Some(i) => data_at(obj).map(|_| i as u16),
+            None => obj.proto.and_then(|p| data_at(&self.objs[p.0 as usize])).map(|i| i as u16 | IC_PROTO),
+        };
+        ic.set(((misses + 1).min(15) << 12) | pos.unwrap_or(h & 0x1ff));
+    }
+
+    /// A cached write to an existing own data property.
+    #[inline]
+    fn ic_set(&mut self, ic: &std::cell::Cell<u16>, id: ObjId, k: StrId, v: Value) -> bool {
+        let h = ic.get();
+        if h & IC_PROTO != 0 {
+            return false;
+        }
+        let idx = (h & 0xff) as usize;
+        let hit = matches!(self.objs[id.0 as usize].props.get(idx), Some(Prop { key, val: PropVal::Data(_), .. }) if *key == k);
+        if hit {
+            self.objs[id.0 as usize].props[idx].val = PropVal::Data(v);
+        }
+        hit
+    }
+
+    #[cold]
+    fn ic_fill_set(&self, ic: &std::cell::Cell<u16>, id: ObjId, k: StrId) {
+        let h = ic.get();
+        let misses = h >> 12;
+        if misses >= 15 || k == self.k_length || k == self.k_prototype {
+            return;
+        }
+        let obj = &self.objs[id.0 as usize];
+        let pos = obj.find(k).filter(|&i| i < 256 && matches!(obj.props[i].val, PropVal::Data(_)));
+        ic.set(((misses + 1).min(15) << 12) | pos.map_or(h & 0x1ff, |i| i as u16));
+    }
+}
+
 /// Collections so far and what they cost.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GcStats {
@@ -683,6 +764,8 @@ pub struct Vm {
     gen_gc: bool,
     verify_gc: bool,
     young_limit: usize,
+    /// Inline caches for property reads and writes (`NEXUS_IC=1` turns them on; they gained too little to be the default).
+    ic_on: bool,
     pub gc_stats: GcStats,
     funcs: Vec<Rc<FuncProto>>,
     pub(crate) global: ObjId,
@@ -832,6 +915,7 @@ impl Vm {
             dirty_envs: Vec::new(),
             gen_gc: std::env::var("NEXUS_VM_GEN").map_or(true, |v| v != "0"),
             verify_gc: std::env::var_os("NEXUS_VM_GCVERIFY").is_some(),
+            ic_on: std::env::var("NEXUS_IC").map_or(false, |v| v == "1"),
             young_limit: std::env::var("NEXUS_VM_YOUNG").ok().and_then(|v| v.parse().ok()).unwrap_or(YOUNG_OBJS),
             gc_stats: GcStats::default(),
             funcs: Vec::new(),
@@ -1037,7 +1121,7 @@ impl Vm {
             Err(e) => {
                 // The error surfaces where the function is called, as an exception.
                 let (ek, msg) = (self.intern("Error"), self.intern(&e));
-                FuncProto { name: old.name.clone(), code: vec![Op::GetGlobal(ek), Op::Undef, Op::Str(msg), Op::New(1), Op::Throw], nslots: 1, nparams: old.nparams, is_arrow: old.is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: None }
+                FuncProto { name: old.name.clone(), code: vec![Op::GetGlobal(ek), Op::Undef, Op::Str(msg), Op::New(1), Op::Throw], nslots: 1, nparams: old.nparams, is_arrow: old.is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: None, ic: Default::default() }
             }
         };
         LAZY_COMPILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2031,18 +2115,53 @@ impl Vm {
                 }
                 Op::GetProp(k) => {
                     let o = pop!();
-                    let v = tri!(self.get_prop(o, k));
+                    let v = match o {
+                        Value::Obj(id) if self.ic_on => {
+                            let ic = &frame.func.ic.get_or_init(|| ic_table(frame.func.code.len()))[frame.pc - 1];
+                            match self.ic_get(ic, id, k) {
+                                Some(v) => v,
+                                None => {
+                                    let v = tri!(self.get_prop(o, k));
+                                    self.ic_fill_get(ic, id, k);
+                                    v
+                                }
+                            }
+                        }
+                        _ => tri!(self.get_prop(o, k)),
+                    };
                     stack.push(v);
                 }
                 Op::GetMethod(k) => {
                     let o = pop!();
-                    let v = tri!(self.get_prop(o, k));
+                    let v = match o {
+                        Value::Obj(id) if self.ic_on => {
+                            let ic = &frame.func.ic.get_or_init(|| ic_table(frame.func.code.len()))[frame.pc - 1];
+                            match self.ic_get(ic, id, k) {
+                                Some(v) => v,
+                                None => {
+                                    let v = tri!(self.get_prop(o, k));
+                                    self.ic_fill_get(ic, id, k);
+                                    v
+                                }
+                            }
+                        }
+                        _ => tri!(self.get_prop(o, k)),
+                    };
                     stack.push(v);
                     stack.push(o);
                 }
                 Op::SetProp(k) => {
                     let (v, o) = (pop!(), pop!());
-                    tri!(self.set_prop(o, k, v));
+                    match o {
+                        Value::Obj(id) if self.ic_on => {
+                            let ic = &frame.func.ic.get_or_init(|| ic_table(frame.func.code.len()))[frame.pc - 1];
+                            if !self.ic_set(ic, id, k, v) {
+                                tri!(self.set_prop(o, k, v));
+                                self.ic_fill_set(ic, id, k);
+                            }
+                        }
+                        _ => tri!(self.set_prop(o, k, v)),
+                    }
                     stack.push(v);
                 }
                 Op::GetElem => {

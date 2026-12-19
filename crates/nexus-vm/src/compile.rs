@@ -131,6 +131,8 @@ pub struct FuncProto {
     pub slot_names: Vec<(u32, String)>,
     /// Set while the body is not compiled yet (`code`, `nslots` are empty): where its text is and what encloses it.
     pub(crate) lazy: Option<Box<Lazy>>,
+    /// Inline cache hints of the property ops, one per op; made when the function first runs one (see `Vm::ic_get`).
+    pub(crate) ic: std::cell::OnceCell<Box<[std::cell::Cell<u16>]>>,
 }
 
 /// The name table of one scope. Shared (`Rc`) with the stubs of lazily compiled functions, copied when changed.
@@ -423,7 +425,7 @@ impl Compiler<'_> {
     }
 
     fn proto_of(f: FnCtx) -> FuncProto {
-        FuncProto { name: f.name, code: f.code, nslots: f.nslots as usize, nparams: f.nparams, is_arrow: f.is_arrow, arguments_slot: f.arguments_slot, slot_names: if std::env::var_os("NEXUS_VM_TRACE").is_some() { f.scopes.iter().flat_map(|m| m.iter().map(|(k, &v)| (v, k.clone()))).collect() } else { Vec::new() }, lazy: None }
+        FuncProto { name: f.name, code: f.code, nslots: f.nslots as usize, nparams: f.nparams, is_arrow: f.is_arrow, arguments_slot: f.arguments_slot, slot_names: if std::env::var_os("NEXUS_VM_TRACE").is_some() { f.scopes.iter().flat_map(|m| m.iter().map(|(k, &v)| (v, k.clone()))).collect() } else { Vec::new() }, lazy: None, ic: Default::default() }
     }
 
     fn cur(&mut self) -> &mut FnCtx {
@@ -814,7 +816,7 @@ impl Compiler<'_> {
         let chain = self.chain();
         let lz = self.lazy.as_ref().expect("lazy mode");
         let info = Lazy { src: lz.src.clone(), args: lz.args.clone(), start: start as u32, end: end as u32, chain };
-        self.vm.add_func(FuncProto { name, code: Vec::new(), nslots: 0, nparams, is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: Some(Box::new(info)) })
+        self.vm.add_func(FuncProto { name, code: Vec::new(), nslots: 0, nparams, is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: Some(Box::new(info)), ic: Default::default() })
     }
 
     /// The enclosing functions as they are now, shared with the previous stub while nothing changed.
