@@ -562,7 +562,7 @@ Der Nutzer will diese acht Punkte der Reihe nach eingebaut haben. Jeder Punkt: e
 
 | # | Punkt | Stand |
 |---|---|---|
-| 1 | HTML streamen + Preload-Scanner (Skripte/CSS/Fonts/Bilder starten, sobald der `<head>` da ist; früh zeichnen) | offen |
+| 1 | HTML streamen + Preload-Scanner (Skripte/CSS/Fonts/Bilder starten, sobald der `<head>` da ist; früh zeichnen) | **Teil gebaut:** Scanner für Skripte + CSS, schaltbar mit `NEXUS_PRELOAD=0`; gemessen Gesamtzeit der YouTube-Suche 3058 → 2749 ms (−10 %, Median aus 8, Linux). Fonts/Bilder vorab und frühes Zeichnen (Seite schon vor dem Ende des HTML bauen) sind noch offen |
 | 2 | HTTP/2 (und /3), Verbindungen wiederverwenden, mehr parallele Anfragen, TLS-Wiederaufnahme (`ureq` 3.5.2 kann nach meinem Wissen nur HTTP/1.1: prüfen) | offen |
 | 3 | Skripte schon beim Herunterladen auf Hintergrund-Threads parsen/übersetzen; `import()` nicht blockierend | offen (Vorab-Parsen aus Nachtrag 56 ist der Anfang) |
 | 4 | Code-Cache nach Ressource (URL + ETag/Version) statt nur nach Text-Hash | offen |
@@ -572,4 +572,10 @@ Der Nutzer will diese acht Punkte der Reihe nach eingebaut haben. Jeder Punkt: e
 | 8 | JS-Engine: vorbereiteter Start-Zustand (Snapshot der Prelude), weitere Stufen | offen |
 
 Zusatz (nur wenn der Nutzer es ausdrücklich will): Werbe-/Tracker-Filter wie Brave Shields. BotGuard/Stream-Schutz weiter nicht nachbauen oder umgehen.
+
+### Punkt 1 im Detail (Preload-Scanner)
+- `nexus-net`: `Client::fetch_streaming(url, Kind::Document, &mut |final_url, body_so_far| …)` liest das Dokument in 32-KB-Stücken und meldet den bisherigen Körper.
+- `nexus-engine/src/load.rs`: `PreloadScanner` (wie Chromiums Preload-Scanner) sucht in dem bisher Angekommenen `<script src>` (klassisch, ohne `nomodule`; Player- und Animations-Polyfill-Skripte wie im Lader ausgelassen) und `<link rel=stylesheet>` (nicht `alternate`, nicht `media=print`), überspringt Text in Kommentaren, Inline-`<script>`, `<style>`, `<noscript>`, und meldet jede URL einmal; Tests: gleiches Ergebnis bei jeder Schnittgröße (1 Byte bis ganz).
+- `NetLoader` hat jetzt Slots mit Wartemöglichkeit (`Slot` + `Condvar`): ein früh gestarteter Abruf (`start_early`, höchstens 8 gleichzeitig, eigener Thread) wird später vom normalen Weg abgewartet statt neu geholt. Ein Thread, der abstürzt, füllt den Slot mit „fehlgeschlagen“ (`FillOnDrop`), niemand bleibt hängen.
+- Gilt für `nexus-shot` und das Fenster (beide laufen über `load_target` → `load_url`). `POST`-Seiten und `file:` nehmen den alten Weg.
 

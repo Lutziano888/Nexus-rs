@@ -370,6 +370,16 @@ impl Client {
 
     /// Fetches `url` (without its fragment) with GET, following redirects.
     pub fn fetch(&self, url: &Url, kind: Kind) -> Result<Response, NetError> {
+        self.fetch_with(url, kind, None)
+    }
+
+    /// Like [`Client::fetch`] for a document, but `progress(final url, body so far)` is called each time more of the
+    /// body has arrived, so that the caller can start on what it already sees (a browser's preload scanner).
+    pub fn fetch_streaming(&self, url: &Url, kind: Kind, progress: &mut dyn FnMut(&Url, &[u8])) -> Result<Response, NetError> {
+        self.fetch_with(url, kind, Some(progress))
+    }
+
+    fn fetch_with(&self, url: &Url, kind: Kind, mut progress: Option<&mut dyn FnMut(&Url, &[u8])>) -> Result<Response, NetError> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(NetError { kind: NetErrorKind::Scheme, detail: format!("scheme {}", url.scheme()) });
         }
@@ -394,11 +404,18 @@ impl Client {
             Kind::Document => {
                 let limit = self.limits.html_bytes;
                 let mut body = Vec::new();
-                res.body_mut()
-                    .as_reader()
-                    .take(limit.saturating_add(1))
-                    .read_to_end(&mut body)
-                    .map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
+                let mut reader = res.body_mut().as_reader().take(limit.saturating_add(1));
+                let mut buf = vec![0u8; 32 * 1024];
+                loop {
+                    let n = reader.read(&mut buf).map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&buf[..n]);
+                    if let Some(p) = progress.as_mut() {
+                        p(&final_url, &body);
+                    }
+                }
                 let truncated = body.len() as u64 > limit;
                 if truncated {
                     body.truncate(usize::try_from(limit).unwrap_or(usize::MAX));

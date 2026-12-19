@@ -10,6 +10,10 @@ use crate::ResourceLoader;
 const MAX_SCRIPTS: usize = 200;
 
 /// Whether a `type` attribute names classic JavaScript (modules, JSON and templates are not run).
+pub(crate) fn is_classic_type(t: Option<&str>) -> bool {
+    is_classic(t)
+}
+
 fn is_classic(t: Option<&str>) -> bool {
     let Some(t) = t else { return true };
     let t = t.trim().to_ascii_lowercase();
@@ -128,6 +132,13 @@ fn classic_scripts(doc: &Document) -> impl Iterator<Item = nexus_dom::NodeId> + 
 
 fn script_url(base: Option<&Url>, src: &str) -> Option<Url> {
     base.and_then(|b| b.join(src.trim()).ok()).or_else(|| Url::parse(src.trim()).ok())
+}
+
+/// The URL of the script `src` names, unless `collect_scripts` leaves it out (the player, the animation polyfill).
+pub(crate) fn early_script_url(base: &Url, src: &str) -> Option<Url> {
+    let url = script_url(Some(base), src)?;
+    let player = std::env::var_os("NEXUS_PLAYER").is_some();
+    (player || !(is_player_script(&url) || is_animation_polyfill(&url))).then_some(url)
 }
 
 /// The external classic scripts that `collect_scripts` is going to read, for fetching them ahead.
