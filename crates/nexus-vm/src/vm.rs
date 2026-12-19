@@ -131,9 +131,59 @@ pub(crate) struct Prop {
     pub enumerable: bool,
 }
 
+/// Shape of an object: the ordered list of its property names, as a number. Objects that got the same names in
+/// the same order share a shape, so "this site always sees shape 7" means "the key is at the same position".
+/// The tree of shapes is global (per thread); `SHAPE_DICT` marks objects that are not tracked (many properties,
+/// or a property was deleted): no cache ever matches it.
+pub(crate) const SHAPE_DICT: u32 = u32::MAX;
+/// Objects with more properties than this are not tracked.
+const SHAPE_MAX_PROPS: usize = 32;
+
+struct ShapeTable {
+    next: u32,
+    trans: HashMap<(u32, u32), u32>,
+}
+
+thread_local! {
+    static SHAPES: RefCell<ShapeTable> = RefCell::new(ShapeTable { next: 1, trans: HashMap::default() });
+    /// Direct-mapped front of `trans`: repeated creation of equal objects hits this.
+    static SHAPE_FRONT: [std::cell::Cell<(u32, u32, u32)>; 128] = [const { std::cell::Cell::new((u32::MAX, 0, 0)) }; 128];
+}
+
+/// The shape after adding the property `k` to an object of shape `s`.
+fn shape_add(s: u32, k: StrId) -> u32 {
+    if s == SHAPE_DICT {
+        return SHAPE_DICT;
+    }
+    let slot = (s.wrapping_mul(31).wrapping_add(k.0) & 127) as usize;
+    let hit = SHAPE_FRONT.with(|f| {
+        let e = f[slot].get();
+        if e.0 == s && e.1 == k.0 { Some(e.2) } else { None }
+    });
+    if let Some(n) = hit {
+        return n;
+    }
+    let n = SHAPES.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.trans.get(&(s, k.0)) {
+            Some(&n) => n,
+            None => {
+                let n = t.next;
+                t.next += 1;
+                t.trans.insert((s, k.0), n);
+                n
+            }
+        }
+    });
+    SHAPE_FRONT.with(|f| f[slot].set((s, k.0, n)));
+    n
+}
+
 pub(crate) struct Object {
     pub proto: Option<ObjId>,
     pub props: Vec<Prop>,
+    /// See [`SHAPE_DICT`]: the names in `props`, in order (values and flags are not part of it).
+    pub shape: u32,
     /// Key -> position in `props`, built once an object has many properties.
     index: Option<Box<HashMap<StrId, u32>>>,
     pub kind: Kind,
@@ -141,7 +191,7 @@ pub(crate) struct Object {
 
 impl Object {
     pub(crate) fn new(proto: Option<ObjId>, kind: Kind) -> Object {
-        Object { proto, props: Vec::new(), index: None, kind }
+        Object { proto, props: Vec::new(), shape: 0, index: None, kind }
     }
 
     pub(crate) fn find(&self, k: StrId) -> Option<usize> {
@@ -154,6 +204,7 @@ impl Object {
     pub(crate) fn push(&mut self, p: Prop) {
         self.props.push(p);
         let n = self.props.len();
+        self.shape = if n > SHAPE_MAX_PROPS { SHAPE_DICT } else { shape_add(self.shape, p.key) };
         match &mut self.index {
             Some(ix) => {
                 ix.insert(p.key, n as u32 - 1);
@@ -166,6 +217,7 @@ impl Object {
     }
 
     pub(crate) fn remove(&mut self, i: usize) {
+        self.shape = SHAPE_DICT;
         self.props.remove(i);
         self.index = None;
         if self.props.len() > 12 {
@@ -666,79 +718,119 @@ impl Vm {
     }
 }
 
-/// Hint of one property op site: bits 0-7 the position in `props` where the key was found, bit 8 set when that was
-/// the prototype (the receiver has no such property of its own), bits 12-15 how often the hint was refilled (a site
-/// that keeps changing is given up on).
-const IC_PROTO: u16 = 1 << 8;
+/// What one property op site has seen: objects of shape `shape` have the key at `idx` of their own properties, or
+/// (`proto`) have no such key and their prototype, of shape `hshape`, has it at `idx`. `misses` counts refills: a
+/// site that keeps changing is given up on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ic {
+    pub shape: u32,
+    pub hshape: u32,
+    pub idx: u16,
+    pub proto: bool,
+    pub misses: u8,
+}
 
-fn ic_table(n: usize) -> Box<[std::cell::Cell<u16>]> {
-    (0..n).map(|_| std::cell::Cell::new(0)).collect()
+/// An empty cache must match no object: not `SHAPE_DICT` (untracked objects have that), and no shape is ever numbered this high.
+pub(crate) const IC_EMPTY: Ic = Ic { shape: SHAPE_DICT - 1, hshape: 0, idx: 0, proto: false, misses: 0 };
+
+fn ic_table(n: usize) -> Box<[std::cell::Cell<Ic>]> {
+    (0..n).map(|_| std::cell::Cell::new(IC_EMPTY)).collect()
 }
 
 impl Vm {
-    /// A cached read: the property of `id` (or of its prototype) at the hinted position, if it still has this key.
-    /// Only data properties are cached, and never `length` / `prototype` (arrays and functions make those up), so a
-    /// hit is exactly what `lookup` would find.
+    /// A cached read: the data property of `id` (or of its prototype) as seen before, if the shapes still match.
+    /// Never `length` / `prototype` / indexes (arrays and functions make those up), so a hit is exactly what `lookup`
+    /// would find.
     #[inline]
-    fn ic_get(&self, ic: &std::cell::Cell<u16>, id: ObjId, k: StrId) -> Option<Value> {
+    fn ic_get(&self, ic: &std::cell::Cell<Ic>, id: ObjId) -> Option<Value> {
         let h = ic.get();
-        let idx = (h & 0xff) as usize;
         let obj = &self.objs[id.0 as usize];
-        let holder = if h & IC_PROTO == 0 {
-            obj
-        } else {
-            if obj.find(k).is_some() {
+        if obj.shape != h.shape {
+            return None;
+        }
+        let holder = if h.proto {
+            let hp = &self.objs[obj.proto?.0 as usize];
+            if hp.shape != h.hshape {
                 return None;
             }
-            &self.objs[obj.proto?.0 as usize]
+            hp
+        } else {
+            obj
         };
-        match holder.props.get(idx) {
-            Some(Prop { key, val: PropVal::Data(v), .. }) if *key == k => Some(*v),
+        match holder.props.get(h.idx as usize) {
+            Some(Prop { val: PropVal::Data(v), .. }) => Some(*v),
             _ => None,
         }
     }
 
+    fn ic_key_ok(&self, k: StrId) -> bool {
+        k != self.k_length && k != self.k_prototype && index_of(self.str(k)).is_none()
+    }
+
     #[cold]
-    fn ic_fill_get(&self, ic: &std::cell::Cell<u16>, id: ObjId, k: StrId) {
-        let h = ic.get();
-        let misses = h >> 12;
-        if misses >= 15 || k == self.k_length || k == self.k_prototype {
+    fn ic_fill_get(&self, ic: &std::cell::Cell<Ic>, id: ObjId, k: StrId) {
+        let mut h = ic.get();
+        if h.misses >= 8 || !self.ic_key_ok(k) {
             return;
         }
         let data_at = |o: &Object| o.find(k).filter(|&i| i < 256 && matches!(o.props[i].val, PropVal::Data(_)));
         let obj = &self.objs[id.0 as usize];
-        let pos = match obj.find(k) {
-            Some(i) => data_at(obj).map(|_| i as u16),
-            None => obj.proto.and_then(|p| data_at(&self.objs[p.0 as usize])).map(|i| i as u16 | IC_PROTO),
-        };
-        ic.set(((misses + 1).min(15) << 12) | pos.unwrap_or(h & 0x1ff));
+        if obj.shape == SHAPE_DICT {
+            return;
+        }
+        match obj.find(k) {
+            Some(_) => {
+                if let Some(i) = data_at(obj) {
+                    h = Ic { shape: obj.shape, hshape: 0, idx: i as u16, proto: false, misses: h.misses.saturating_add(1) };
+                }
+            }
+            None => {
+                if let Some(p) = obj.proto {
+                    let po = &self.objs[p.0 as usize];
+                    if po.shape != SHAPE_DICT {
+                        if let Some(i) = data_at(po) {
+                            h = Ic { shape: obj.shape, hshape: po.shape, idx: i as u16, proto: true, misses: h.misses.saturating_add(1) };
+                        }
+                    }
+                }
+            }
+        }
+        ic.set(h);
     }
 
     /// A cached write to an existing own data property.
     #[inline]
-    fn ic_set(&mut self, ic: &std::cell::Cell<u16>, id: ObjId, k: StrId, v: Value) -> bool {
+    fn ic_set(&mut self, ic: &std::cell::Cell<Ic>, id: ObjId, v: Value) -> bool {
         let h = ic.get();
-        if h & IC_PROTO != 0 {
+        if h.proto {
             return false;
         }
-        let idx = (h & 0xff) as usize;
-        let hit = matches!(self.objs[id.0 as usize].props.get(idx), Some(Prop { key, val: PropVal::Data(_), .. }) if *key == k);
-        if hit {
-            self.objs[id.0 as usize].props[idx].val = PropVal::Data(v);
+        let obj = &mut self.objs[id.0 as usize];
+        if obj.shape != h.shape {
+            return false;
         }
-        hit
+        match obj.props.get_mut(h.idx as usize) {
+            Some(p) if matches!(p.val, PropVal::Data(_)) => {
+                p.val = PropVal::Data(v);
+                true
+            }
+            _ => false,
+        }
     }
 
     #[cold]
-    fn ic_fill_set(&self, ic: &std::cell::Cell<u16>, id: ObjId, k: StrId) {
+    fn ic_fill_set(&self, ic: &std::cell::Cell<Ic>, id: ObjId, k: StrId) {
         let h = ic.get();
-        let misses = h >> 12;
-        if misses >= 15 || k == self.k_length || k == self.k_prototype {
+        if h.misses >= 8 || !self.ic_key_ok(k) {
             return;
         }
         let obj = &self.objs[id.0 as usize];
-        let pos = obj.find(k).filter(|&i| i < 256 && matches!(obj.props[i].val, PropVal::Data(_)));
-        ic.set(((misses + 1).min(15) << 12) | pos.map_or(h & 0x1ff, |i| i as u16));
+        if obj.shape == SHAPE_DICT {
+            return;
+        }
+        if let Some(i) = obj.find(k).filter(|&i| i < 256 && matches!(obj.props[i].val, PropVal::Data(_))) {
+            ic.set(Ic { shape: obj.shape, hshape: 0, idx: i as u16, proto: false, misses: h.misses.saturating_add(1) });
+        }
     }
 }
 
@@ -2422,7 +2514,7 @@ impl Vm {
                     let v = match o {
                         Value::Obj(id) if self.ic_on => {
                             let ic = &frame.func.ic.get_or_init(|| ic_table(frame.func.code.len()))[frame.pc - 1];
-                            match self.ic_get(ic, id, k) {
+                            match self.ic_get(ic, id) {
                                 Some(v) => v,
                                 None => {
                                     let v = tri!(self.get_prop(o, k));
@@ -2440,7 +2532,7 @@ impl Vm {
                     let v = match o {
                         Value::Obj(id) if self.ic_on => {
                             let ic = &frame.func.ic.get_or_init(|| ic_table(frame.func.code.len()))[frame.pc - 1];
-                            match self.ic_get(ic, id, k) {
+                            match self.ic_get(ic, id) {
                                 Some(v) => v,
                                 None => {
                                     let v = tri!(self.get_prop(o, k));
@@ -2459,7 +2551,7 @@ impl Vm {
                     match o {
                         Value::Obj(id) if self.ic_on => {
                             let ic = &frame.func.ic.get_or_init(|| ic_table(frame.func.code.len()))[frame.pc - 1];
-                            if !self.ic_set(ic, id, k, v) {
+                            if !self.ic_set(ic, id, v) {
                                 tri!(self.set_prop(o, k, v));
                                 self.ic_fill_set(ic, id, k);
                             }

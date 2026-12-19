@@ -51,3 +51,17 @@ fn arrays_strings_and_functions() {
     assert_eq!(same("function f(){} f.p = 1; function g(){ return f.p + (f.prototype.constructor === f ? 1 : 0); } g() + g()"), "4");
     assert_eq!(same("var s = 'abc'; function g(){ return s.length + s.charAt(1); } g() + g()"), "3b3b");
 }
+
+#[test]
+fn shapes_follow_the_order_and_set_of_names() {
+    // Same names, different order: different positions behind one site.
+    assert_eq!(same("function mk(f){ var o = {}; if (f) { o.a = 1; o.b = 2; } else { o.b = 20; o.a = 10; } return o; } var l = [mk(1), mk(0), mk(1), mk(0)]; var r = []; for (var i = 0; i < l.length; i++) r.push(l[i].a + '/' + l[i].b); r.join()"), "1/2,10/20,1/2,10/20");
+    // Deleting gives an object that is no longer tracked; later adds must not match an old shape.
+    assert_eq!(same("function g(o){ return o.c; } var a = {a: 1, b: 2, c: 3}, b = {a: 1, b: 2, c: 3}; var r = [g(a), g(b), g(a), g(b)]; delete b.a; r.push(g(b), g(a)); b.a = 5; r.push(g(b)); r.join()"), "3,3,3,3,3,3,3");
+    // Many properties: past the tracked size, results stay right.
+    assert_eq!(same("var o = {}; for (var i = 0; i < 40; i++) o['p' + i] = i; function g(x){ return x.p39 + x.p0; } var r = [g(o), g(o)]; o.p39 = 100; r.push(g(o)); r.join()"), "39,39,100");
+    // An accessor defined over a cached data property.
+    assert_eq!(same("var o = {a: 1, b: 2}; function g(){ return o.b; } var r = [g(), g()]; Object.defineProperty(o, 'b', {get: function(){ return 'acc'; }}); r.push(g(), g()); r.join()"), "2,2,acc,acc");
+    // Writes through a site that sees two shapes.
+    assert_eq!(same("function s(o){ o.x = 7; return o.x; } var a = {x: 1}, b = {y: 0, x: 2}, c = {}; var r = [s(a), s(b), s(a), s(b), s(c), s(c)]; r.join() + JSON.stringify([a, b, c])"), "7,7,7,7,7,7[{\"x\":7},{\"y\":0,\"x\":7},{\"x\":7}]");
+}

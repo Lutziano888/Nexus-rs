@@ -132,7 +132,7 @@ pub struct FuncProto {
     /// Set while the body is not compiled yet (`code`, `nslots` are empty): where its text is and what encloses it.
     pub(crate) lazy: Option<Box<Lazy>>,
     /// Inline cache hints of the property ops, one per op; made when the function first runs one (see `Vm::ic_get`).
-    pub(crate) ic: std::cell::OnceCell<Box<[std::cell::Cell<u16>]>>,
+    pub(crate) ic: std::cell::OnceCell<Box<[std::cell::Cell<crate::vm::Ic>]>>,
     /// Native code of the function (see `jit.rs`) or how close it is to getting some.
     pub(crate) jit: std::cell::Cell<crate::jit::JitSlot>,
 }
