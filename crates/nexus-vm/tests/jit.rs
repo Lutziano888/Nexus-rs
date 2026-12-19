@@ -161,16 +161,10 @@ fn threshold_and_loops() {
 }
 
 #[test]
-fn functions_with_unsupported_ops_stay_interpreted() {
-    let mut vm = Vm::new();
-    vm.set_jit(true, 1);
-    let base = vm.jit_stats();
-    let v = vm.eval("function f(x){ var o = { get g() { return x.a.b; } }; return o.g; } f({a: {b: 'c'}}) + f({a: {b: 'k'}}) + f({a: {b: 'k'}})").unwrap();
-    assert_eq!(vm.display(v), "ckk");
-    // `f` (with the accessor) stays interpreted; only the getter itself is compiled.
-    assert_eq!(vm.jit_stats().0 - base.0, 1);
-    assert!(vm.jit_stats().1 > base.1);
-    assert_eq!(same_with("function f(o, k){ return (k in o) + ',' + (o instanceof Object) + ',' + delete o.x + ',' + typeof undeclared; } f({x: 1}, 'x') + f({}, 'y')", false), same_with("function f(o, k){ return (k in o) + ',' + (o instanceof Object) + ',' + delete o.x + ',' + typeof undeclared; } f({x: 1}, 'x') + f({}, 'y')", false));
+fn getters_setters_and_global_declarations_are_compiled() {
+    assert_eq!(same("function f(x){ var o = { get g() { return x.a.b; }, set s(v) { this._s = v + 1; } }; o.s = 4; return o.g + ',' + o._s; } f({a: {b: 'c'}}) + f({a: {b: 'k'}})"), "c,5k,5");
+    // `var` at the top level of a function body that is run as a script, a global function declaration.
+    assert_eq!(same("function f(){ return typeof late; } var r = [f()]; var late = 1; r.push(f()); r.join()"), "undefined,number");
 }
 
 #[test]

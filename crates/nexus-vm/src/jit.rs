@@ -258,6 +258,9 @@ const M_INITELEM: u32 = 7;
 const M_REGEXP: u32 = 8;
 const M_THROW: u32 = 9;
 const M_TAKEEXC: u32 = 10;
+const M_INITGETTER: u32 = 11;
+const M_INITSETTER: u32 = 12;
+const M_DECLAREGLOBAL: u32 = 13;
 
 /// The ops that are rare in hot code and need no inline path: operands at `base`, result to `out`.
 unsafe extern "C" fn h_misc(vm: *mut Vm, kind: u32, aux: u32, aux2: u32, base: *mut Value, out: *mut Value) -> u32 {
@@ -304,6 +307,19 @@ unsafe extern "C" fn h_misc(vm: *mut Vm, kind: u32, aux: u32, aux2: u32, base: *
         M_REGEXP => {
             let (ps, fs) = (vm.str(StrId(aux)).to_string(), vm.str(StrId(aux2)).to_string());
             crate::builtins::make_regexp(vm, &ps, &fs)
+        }
+        M_INITGETTER | M_INITSETTER => {
+            if let Value::Obj(o) = a(0) {
+                vm.init_accessor(o, StrId(aux), a(1), kind == M_INITSETTER);
+            }
+            Ok(a(0))
+        }
+        M_DECLAREGLOBAL => {
+            let g = vm.global;
+            if vm.lookup(Some(g), StrId(aux)).is_none() {
+                vm.put(g, StrId(aux), Value::Undefined, true);
+            }
+            Ok(Value::Undefined)
         }
         M_TAKEEXC => Ok(std::mem::replace(&mut vm.jit_exc, Value::Undefined)),
         _ => Err(crate::vm::Throw(a(0))),
@@ -461,6 +477,8 @@ fn effect(op: Op) -> Option<(usize, usize)> {
         Op::InitElem => (3, 1),
         Op::Throw => (1, 0),
         Op::TryStart(_) | Op::TryEnd => (0, 0),
+        Op::InitAccessor(..) => (2, 1),
+        Op::DeclareGlobal(_) => (0, 0),
         _ => return None,
     })
 }
@@ -505,7 +523,7 @@ fn depths(code: &[Op]) -> Option<(Vec<Option<usize>>, Vec<Handlers>, usize)> {
             return None;
         }
         let after = d - pops + pushes;
-        max = max.max(d).max(after);
+        max = max.max(d).max(after).max(d + 1);
         match op {
             Op::Return | Op::Throw => {}
             Op::Jump(t) => work.push((t as usize, after, h)),
@@ -1229,6 +1247,14 @@ impl<'a, 'b> Gen<'a, 'b> {
             Op::InitElem => {
                 let o = self.slot(d - 3);
                 self.misc(M_INITELEM, 0, 0, o, o);
+            }
+            Op::InitAccessor(k, is_setter) => {
+                let o = self.slot(d - 2);
+                self.misc(if is_setter { M_INITSETTER } else { M_INITGETTER }, k.0, 0, o, o);
+            }
+            Op::DeclareGlobal(k) => {
+                let o = self.slot(d);
+                self.misc(M_DECLAREGLOBAL, k.0, 0, o, o);
             }
             Op::Throw => {
                 let o = self.slot(d - 1);

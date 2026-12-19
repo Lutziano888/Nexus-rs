@@ -2059,6 +2059,26 @@ impl Vm {
         proto.ic.get_or_init(|| ic_table(proto.code.len())).as_ptr()
     }
 
+    /// Defines a getter or setter in an object literal.
+    pub(crate) fn init_accessor(&mut self, o: ObjId, k: StrId, f: Value, is_setter: bool) {
+        self.mark_accessor(k);
+        let obj = &mut self.objs[o.0 as usize];
+        match obj.find(k) {
+            Some(i) => {
+                let (mut g, mut s) = match obj.props[i].val {
+                    PropVal::Accessor { get, set } => (acc_val(get), acc_val(set)),
+                    PropVal::Data(_) => (Value::Undefined, Value::Undefined),
+                };
+                if is_setter { s = f } else { g = f }
+                obj.props[i].val = PropVal::Accessor { get: acc_id(g), set: acc_id(s) };
+            }
+            None => {
+                let (g, s) = if is_setter { (Value::Undefined, f) } else { (f, Value::Undefined) };
+                obj.push(Prop { key: k, val: PropVal::Accessor { get: acc_id(g), set: acc_id(s) }, enumerable: true });
+            }
+        }
+    }
+
     pub(crate) fn jit_get_global(&mut self, k: StrId) -> Res<Value> {
         let g = self.global;
         match self.global_lookup(k) {
@@ -2616,22 +2636,7 @@ impl Vm {
                 Op::InitAccessor(k, is_setter) => {
                     let f = pop!();
                     let Value::Obj(o) = *stack.last().expect("an object") else { unreachable!() };
-                    self.mark_accessor(k);
-                    let obj = &mut self.objs[o.0 as usize];
-                    match obj.find(k) {
-                        Some(i) => {
-                            let (mut g, mut s) = match obj.props[i].val {
-                                PropVal::Accessor { get, set } => (acc_val(get), acc_val(set)),
-                                PropVal::Data(_) => (Value::Undefined, Value::Undefined),
-                            };
-                            if is_setter { s = f } else { g = f }
-                            obj.props[i].val = PropVal::Accessor { get: acc_id(g), set: acc_id(s) };
-                        }
-                        None => {
-                            let (g, s) = if is_setter { (Value::Undefined, f) } else { (f, Value::Undefined) };
-                            obj.push(Prop { key: k, val: PropVal::Accessor { get: acc_id(g), set: acc_id(s) }, enumerable: true });
-                        }
-                    }
+                    self.init_accessor(o, k, f, is_setter);
                 }
                 Op::DeleteProp(k) => {
                     let o = pop!();
