@@ -18,3 +18,7 @@ nexus-sys.workspace = true
 nexus-text.workspace = true
 winit.workspace = true
 softbuffer.workspace = true
+
+[features]
+# JavaScript on V8 as a second engine (`NEXUS_ENGINE=v8`); off by default.
+v8 = ["nexus-js/v8"]

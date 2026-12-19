@@ -1,0 +1,1147 @@
+//! The page's scripts on V8 (`NEXUS_ENGINE=v8`, feature `v8`): the same DOM as `vmhost.rs`, written against V8's API.
+//!
+//! The DOM itself is the JS of `vmdom.js` (unchanged); here live the natives it stands on. A node wrapper is a V8
+//! object with two internal fields (the arena index and a marker); everything a script reads or writes goes through
+//! the [`Document`] that is lent to the engine while it runs (see `vmhost.rs`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use nexus_css::{matches, parse_selector_list, SelectorList};
+use nexus_dom::{Document, NodeData, NodeId};
+use nexus_v8::v8;
+
+use super::{dirty, kind_of, query, relayout_if_stale, VmRealm, DOC, ST};
+
+type Args<'s> = v8::FunctionCallbackArguments<'s>;
+type Ret<'s> = v8::ReturnValue<'s, v8::Value>;
+
+/// Second internal field of every node wrapper: other host objects (array buffers) also have internal fields.
+const MARKER: u32 = 0x4e58_5632;
+
+#[derive(Default)]
+struct V8St {
+    wrappers: HashMap<u32, v8::Global<v8::Object>>,
+    template: Option<v8::Global<v8::ObjectTemplate>>,
+    proto: Option<v8::Global<v8::Object>>,
+    cdata: Option<v8::Global<v8::Object>>,
+    output: Vec<String>,
+}
+
+thread_local! {
+    static V: RefCell<V8St> = RefCell::new(V8St::default());
+    static CE_NAMES: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+}
+
+fn doc<R>(f: impl FnOnce(&mut Document) -> R) -> Option<R> {
+    let p = DOC.with(std::cell::Cell::get);
+    if p.is_null() {
+        return None;
+    }
+    // Set by `VmRealm::enter` for the duration of a call; the document outlives it.
+    Some(f(unsafe { &mut *p }))
+}
+
+fn throw(scope: &mut v8::PinScope, kind: &str, msg: &str) {
+    let m = v8::String::new(scope, msg).unwrap();
+    let e = match kind {
+        "TypeError" => v8::Exception::type_error(scope, m),
+        "SyntaxError" => v8::Exception::syntax_error(scope, m),
+        _ => v8::Exception::error(scope, m),
+    };
+    scope.throw_exception(e);
+}
+
+fn no_doc(scope: &mut v8::PinScope) {
+    throw(scope, "Error", "the document is not available outside a script run");
+}
+
+/// Runs `$e` with the document, or throws when none is lent.
+macro_rules! dd {
+    ($s:expr, |$d:ident| $e:expr) => {
+        match doc(|$d| $e) {
+            Some(v) => v,
+            None => return no_doc($s),
+        }
+    };
+}
+
+fn string<'s>(scope: &mut v8::PinScope<'s, '_>, s: &str) -> v8::Local<'s, v8::Value> {
+    match v8::String::new(scope, s) {
+        Some(s) => s.into(),
+        None => v8::undefined(scope).into(),
+    }
+}
+
+fn arg_str(scope: &mut v8::PinScope, a: &Args, i: i32) -> String {
+    a.get(i).to_rust_string_lossy(scope)
+}
+
+fn node_of(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<NodeId> {
+    let o = v8::Local::<v8::Object>::try_from(v).ok()?;
+    if o.internal_field_count() != 2 {
+        return None;
+    }
+    let m = v8::Local::<v8::Value>::try_from(o.get_internal_field(scope, 1)?).ok()?;
+    if m.uint32_value(scope)? != MARKER {
+        return None;
+    }
+    let i = v8::Local::<v8::Value>::try_from(o.get_internal_field(scope, 0)?).ok()?;
+    Some(NodeId::from_index(i.uint32_value(scope)? as usize))
+}
+
+fn this_node(scope: &mut v8::PinScope, a: &Args) -> Option<NodeId> {
+    let t: v8::Local<v8::Value> = a.this().into();
+    let n = node_of(scope, t);
+    if n.is_none() {
+        throw(scope, "TypeError", "Illegal invocation");
+    }
+    n
+}
+
+fn arg_node(scope: &mut v8::PinScope, a: &Args, i: i32) -> Option<NodeId> {
+    let n = node_of(scope, a.get(i));
+    if n.is_none() {
+        let what = a.get(i).to_rust_string_lossy(scope);
+        throw(scope, "TypeError", &format!("parameter {} is not of type 'Node' ({what})", i + 1));
+    }
+    n
+}
+
+fn wrap<'s>(scope: &mut v8::PinScope<'s, '_>, n: NodeId) -> v8::Local<'s, v8::Value> {
+    let idx = n.index() as u32;
+    if let Some(l) = V.with(|v| v.borrow().wrappers.get(&idx).map(|g| v8::Local::new(scope, g))) {
+        return l.into();
+    }
+    let char_data = matches!(doc(|d| kind_of(d, n)), Some(3 | 8));
+    let (tmpl, proto) = V.with(|v| {
+        let v = v.borrow();
+        let p = if char_data { v.cdata.as_ref() } else { v.proto.as_ref() };
+        (v8::Local::new(scope, v.template.as_ref().expect("template")), v8::Local::new(scope, p.expect("proto")))
+    });
+    let obj = tmpl.new_instance(scope).expect("node wrapper");
+    obj.set_prototype(scope, proto.into());
+    let i = v8::Integer::new_from_unsigned(scope, idx);
+    obj.set_internal_field(0, i.into());
+    let m = v8::Integer::new_from_unsigned(scope, MARKER);
+    obj.set_internal_field(1, m.into());
+    let g = v8::Global::new(scope, obj);
+    V.with(|v| v.borrow_mut().wrappers.insert(idx, g));
+    obj.into()
+}
+
+fn opt_wrap<'s>(scope: &mut v8::PinScope<'s, '_>, n: Option<NodeId>) -> v8::Local<'s, v8::Value> {
+    match n {
+        Some(n) => wrap(scope, n),
+        None => v8::null(scope).into(),
+    }
+}
+
+fn wrap_list<'s>(scope: &mut v8::PinScope<'s, '_>, nodes: Vec<NodeId>) -> v8::Local<'s, v8::Value> {
+    let items: Vec<v8::Local<v8::Value>> = nodes.into_iter().map(|n| wrap(scope, n)).collect();
+    v8::Array::new_with_elements(scope, &items).into()
+}
+
+fn selectors(scope: &mut v8::PinScope, text: &str) -> Option<SelectorList> {
+    let r = parse_selector_list(text).ok();
+    if r.is_none() {
+        throw(scope, "SyntaxError", &format!("'{text}' is not a valid selector"));
+    }
+    r
+}
+
+/// Defines a native: a plain `fn` becomes a property of `target`.
+fn def(scope: &mut v8::PinScope, target: v8::Local<v8::Object>, name: &str, f: impl v8::MapFnTo<v8::FunctionCallback>) {
+    let func = v8::Function::new(scope, f).expect("function");
+    let k = v8::String::new(scope, name).unwrap();
+    target.set(scope, k.into(), func.into());
+}
+
+// ---- node natives --------------------------------------------------------------------------------------------
+
+fn tag_name(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let name = dd!(scope, |d| match &d.node(n).data {
+        NodeData::Element(_) => d.local_name(n).unwrap_or("").to_uppercase(),
+        NodeData::Text(_) => "#text".into(),
+        NodeData::Comment(_) => "#comment".into(),
+        NodeData::Document => if n == d.root() { "#document".into() } else { "#document-fragment".into() },
+        NodeData::Doctype { name } => name.clone(),
+    });
+    rv.set(string(scope, &name));
+}
+
+fn node_type(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let k = dd!(scope, |d| kind_of(d, n));
+    rv.set_uint32(k);
+}
+
+macro_rules! link {
+    ($name:ident, |$d:ident, $n:ident| $e:expr) => {
+        fn $name(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+            let Some($n) = this_node(scope, &a) else { return };
+            let r = dd!(scope, |$d| $e);
+            rv.set(opt_wrap(scope, r));
+        }
+    };
+}
+link!(parent_node, |d, n| d.node(n).parent);
+link!(parent_element, |d, n| d.parent_element(n));
+link!(first_child, |d, n| d.node(n).first_child);
+link!(last_child, |d, n| d.node(n).last_child);
+link!(next_sibling, |d, n| d.node(n).next_sibling);
+link!(prev_sibling, |d, n| d.node(n).prev_sibling);
+link!(first_element_child, |d, n| d.element_children(n).next());
+
+fn child_nodes(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let kids = dd!(scope, |d| d.children(n).collect::<Vec<_>>());
+    rv.set(wrap_list(scope, kids));
+}
+
+fn children(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let kids = dd!(scope, |d| d.element_children(n).collect::<Vec<_>>());
+    rv.set(wrap_list(scope, kids));
+}
+
+fn get_text(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let t = dd!(scope, |d| match &d.node(n).data {
+        NodeData::Text(t) | NodeData::Comment(t) => t.clone(),
+        _ => d.text_content(n),
+    });
+    rv.set(string(scope, &t));
+}
+
+fn set_text(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let t = arg_str(scope, &a, 0);
+    dd!(scope, |d| match &mut d.node_mut(n).data {
+        NodeData::Text(x) | NodeData::Comment(x) => *x = t,
+        _ => d.set_text_content(n, &t),
+    });
+    dirty();
+}
+
+fn get_inner_html(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let t = dd!(scope, |d| d.inner_html(n));
+    rv.set(string(scope, &t));
+}
+
+fn get_outer_html(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let t = dd!(scope, |d| d.outer_html(n));
+    rv.set(string(scope, &t));
+}
+
+fn set_inner_html(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let html = arg_str(scope, &a, 0);
+    dd!(scope, |d| {
+        while let Some(c) = d.node(n).first_child {
+            d.detach(c);
+        }
+        let target = d.element(n).and_then(|e| e.template_contents).unwrap_or(n);
+        for k in crate::dom2::fragment_nodes(d, n, &html) {
+            d.append(target, k);
+        }
+    });
+    dirty();
+}
+
+fn get_id(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let v = dd!(scope, |d| d.attr(n, "id").unwrap_or("").to_string());
+    rv.set(string(scope, &v));
+}
+
+fn get_class(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let v = dd!(scope, |d| d.attr(n, "class").unwrap_or("").to_string());
+    rv.set(string(scope, &v));
+}
+
+fn set_attr_named(scope: &mut v8::PinScope, a: &Args, name: &str, value: String) {
+    let Some(n) = this_node(scope, a) else { return };
+    dd!(scope, |d| d.set_attr(n, name, &value));
+    dirty();
+}
+
+fn set_id(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let v = arg_str(scope, &a, 0);
+    set_attr_named(scope, &a, "id", v);
+}
+
+fn set_class(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let v = arg_str(scope, &a, 0);
+    set_attr_named(scope, &a, "class", v);
+}
+
+fn get_attribute(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let name = arg_str(scope, &a, 0).to_lowercase();
+    match dd!(scope, |d| d.attr(n, &name).map(str::to_string)) {
+        Some(s) => rv.set(string(scope, &s)),
+        None => rv.set_null(),
+    }
+}
+
+fn set_attribute(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let name = arg_str(scope, &a, 0).to_lowercase();
+    let v = arg_str(scope, &a, 1);
+    set_attr_named(scope, &a, &name, v);
+}
+
+fn remove_attribute(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let name = arg_str(scope, &a, 0).to_lowercase();
+    dd!(scope, |d| d.remove_attr(n, &name));
+    dirty();
+}
+
+fn has_attribute(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let name = arg_str(scope, &a, 0).to_lowercase();
+    rv.set_bool(dd!(scope, |d| d.attr(n, &name).is_some()));
+}
+
+fn attr_names(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let names = dd!(scope, |d| d.element(n).map(|e| e.attrs.iter().map(|a| a.name.local.to_string()).collect::<Vec<_>>()).unwrap_or_default());
+    let items: Vec<v8::Local<v8::Value>> = names.iter().map(|s| string(scope, s)).collect();
+    rv.set(v8::Array::new_with_elements(scope, &items).into());
+}
+
+fn append_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(p) = this_node(scope, &a) else { return };
+    let Some(c) = arg_node(scope, &a, 0) else { return };
+    dd!(scope, |d| {
+        if d.node(c).parent.is_some() {
+            d.detach(c);
+        }
+        // A fragment hands over its children.
+        if matches!(d.node(c).data, NodeData::Document) {
+            let kids: Vec<_> = d.children(c).collect();
+            for k in kids {
+                d.detach(k);
+                d.append(p, k);
+            }
+        } else {
+            d.append(p, c);
+        }
+    });
+    dirty();
+    rv.set(a.get(0));
+}
+
+fn insert_before(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(p) = this_node(scope, &a) else { return };
+    let Some(c) = arg_node(scope, &a, 0) else { return };
+    let reference = node_of(scope, a.get(1));
+    dd!(scope, |d| {
+        if d.node(c).parent.is_some() {
+            d.detach(c);
+        }
+        let nodes: Vec<_> = if matches!(d.node(c).data, NodeData::Document) { d.children(c).collect() } else { vec![c] };
+        for k in nodes {
+            if k != c {
+                d.detach(k);
+            }
+            match reference {
+                Some(r) => d.insert_before(r, k),
+                None => d.append(p, k),
+            }
+        }
+    });
+    dirty();
+    rv.set(a.get(0));
+}
+
+fn remove_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    if this_node(scope, &a).is_none() {
+        return;
+    }
+    let Some(c) = arg_node(scope, &a, 0) else { return };
+    dd!(scope, |d| d.detach(c));
+    dirty();
+    rv.set(a.get(0));
+}
+
+fn remove_self(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    dd!(scope, |d| d.detach(n));
+    dirty();
+}
+
+fn replace_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    if this_node(scope, &a).is_none() {
+        return;
+    }
+    let Some(new) = arg_node(scope, &a, 0) else { return };
+    let Some(old) = arg_node(scope, &a, 1) else { return };
+    dd!(scope, |d| {
+        if d.node(new).parent.is_some() {
+            d.detach(new);
+        }
+        let nodes: Vec<_> = if matches!(d.node(new).data, NodeData::Document) { d.children(new).collect() } else { vec![new] };
+        for k in nodes {
+            if k != new {
+                d.detach(k);
+            }
+            d.insert_before(old, k);
+        }
+        d.detach(old);
+    });
+    dirty();
+    rv.set(a.get(1));
+}
+
+fn clone_node(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let deep = a.get(0).boolean_value(scope);
+    let c = dd!(scope, |d| d.clone_node(n, deep));
+    rv.set(wrap(scope, c));
+}
+
+fn query_selector(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(root) = this_node(scope, &a) else { return };
+    let text = arg_str(scope, &a, 0);
+    let Some(list) = selectors(scope, &text) else { return };
+    let found = dd!(scope, |d| query(d, root, &list, true));
+    rv.set(opt_wrap(scope, found.first().copied()));
+}
+
+fn query_selector_all(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(root) = this_node(scope, &a) else { return };
+    let text = arg_str(scope, &a, 0);
+    let Some(list) = selectors(scope, &text) else { return };
+    let found = dd!(scope, |d| query(d, root, &list, false));
+    rv.set(wrap_list(scope, found));
+}
+
+fn ce_find(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(root) = this_node(scope, &a) else { return };
+    let found = dd!(scope, |d| CE_NAMES.with(|c| {
+        let names = c.borrow();
+        d.descendants(root).filter(|&n| n != root && d.local_name(n).is_some_and(|t| t.contains('-') && names.contains(t))).collect::<Vec<_>>()
+    }));
+    rv.set(wrap_list(scope, found));
+}
+
+fn by_tag(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(root) = this_node(scope, &a) else { return };
+    let want = arg_str(scope, &a, 0).to_lowercase();
+    let found = dd!(scope, |d| d.descendants(root).filter(|&n| n != root && d.local_name(n).is_some_and(|t| want == "*" || t == want)).collect::<Vec<_>>());
+    rv.set(wrap_list(scope, found));
+}
+
+fn by_class(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(root) = this_node(scope, &a) else { return };
+    let want = arg_str(scope, &a, 0);
+    let found = dd!(scope, |d| d
+        .descendants(root)
+        .filter(|&n| n != root && d.attr(n, "class").is_some_and(|c| want.split_whitespace().all(|w| c.split_whitespace().any(|x| x == w))))
+        .collect::<Vec<_>>());
+    rv.set(wrap_list(scope, found));
+}
+
+fn by_id(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(root) = this_node(scope, &a) else { return };
+    let id = arg_str(scope, &a, 0);
+    let found = dd!(scope, |d| d.descendants(root).find(|&n| d.attr(n, "id") == Some(id.as_str())));
+    rv.set(opt_wrap(scope, found));
+}
+
+fn matches_sel(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let text = arg_str(scope, &a, 0);
+    let Some(list) = selectors(scope, &text) else { return };
+    rv.set_bool(dd!(scope, |d| d.element(n).is_some() && list.0.iter().any(|s| matches(s, d, n))));
+}
+
+fn closest(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let text = arg_str(scope, &a, 0);
+    let Some(list) = selectors(scope, &text) else { return };
+    let found = dd!(scope, |d| {
+        let mut cur = Some(n);
+        while let Some(c) = cur {
+            if d.element(c).is_some() && list.0.iter().any(|s| matches(s, d, c)) {
+                return Some(c);
+            }
+            cur = d.node(c).parent;
+        }
+        None
+    });
+    rv.set(opt_wrap(scope, found));
+}
+
+fn contains(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let Some(other) = node_of(scope, a.get(0)) else { return rv.set_bool(false) };
+    rv.set_bool(dd!(scope, |d| d.descendants(n).any(|x| x == other)));
+}
+
+fn create_element(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let name = arg_str(scope, &a, 0).to_lowercase();
+    let n = dd!(scope, |d| {
+        let n = d.create_element(&name);
+        if name == "template" {
+            // A template keeps its content in a separate fragment.
+            let frag = d.create(NodeData::Document);
+            if let NodeData::Element(e) = &mut d.node_mut(n).data {
+                e.template_contents = Some(frag);
+            }
+        }
+        n
+    });
+    rv.set(wrap(scope, n));
+}
+
+fn create_text(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let t = arg_str(scope, &a, 0);
+    let n = dd!(scope, |d| d.create(NodeData::Text(t)));
+    rv.set(wrap(scope, n));
+}
+
+fn create_comment(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let t = arg_str(scope, &a, 0);
+    let n = dd!(scope, |d| d.create(NodeData::Comment(t)));
+    rv.set(wrap(scope, n));
+}
+
+fn create_fragment(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
+    let n = dd!(scope, |d| d.create(NodeData::Document));
+    rv.set(wrap(scope, n));
+}
+
+fn doc_part(scope: &mut v8::PinScope, mut rv: Ret, which: u8) {
+    let n = dd!(scope, |d| match which {
+        0 => d.find_first("body"),
+        1 => d.find_first("head"),
+        _ => d.find_first("html"),
+    });
+    rv.set(opt_wrap(scope, n));
+}
+fn get_body(scope: &mut v8::PinScope, _a: Args, rv: Ret) {
+    doc_part(scope, rv, 0)
+}
+fn get_head(scope: &mut v8::PinScope, _a: Args, rv: Ret) {
+    doc_part(scope, rv, 1)
+}
+fn get_html(scope: &mut v8::PinScope, _a: Args, rv: Ret) {
+    doc_part(scope, rv, 2)
+}
+
+fn template_content(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    match dd!(scope, |d| d.element(n).and_then(|e| e.template_contents)) {
+        Some(c) => rv.set(wrap(scope, c)),
+        None => {}
+    }
+}
+
+// ---- globals -------------------------------------------------------------------------------------------------
+
+fn location() -> String {
+    ST.with(|s| s.borrow().location.clone())
+}
+
+fn location_href(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
+    rv.set(string(scope, &location()));
+}
+
+fn ce_name(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let n = arg_str(scope, &a, 0).to_lowercase();
+    CE_NAMES.with(|c| c.borrow_mut().insert(n));
+}
+
+fn cookie_get(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
+    rv.set(string(scope, &crate::bridge::cookie_read(&location())));
+}
+
+fn cookie_set(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let text = arg_str(scope, &a, 0);
+    crate::bridge::cookie_write(&location(), &text);
+}
+
+fn navigate(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let url = arg_str(scope, &a, 0);
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.live {
+            s.nav = Some(url);
+        }
+    });
+}
+
+fn fetch_text(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let url = arg_str(scope, &a, 0);
+    match crate::modules::fetch_text(&url) {
+        Some(t) => rv.set(string(scope, &t)),
+        None => rv.set_null(),
+    }
+}
+
+fn http_args(scope: &mut v8::PinScope, a: &Args) -> (String, String, Vec<(String, String)>, Vec<u8>) {
+    let method = arg_str(scope, a, 0);
+    let url = arg_str(scope, a, 1);
+    let headers = super::parse_headers(&arg_str(scope, a, 2));
+    let body = super::body_bytes(arg_str(scope, a, 3));
+    (method, url, headers, body)
+}
+
+fn http(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let (method, url, headers, body) = http_args(scope, &a);
+    match super::encode_http(crate::modules::http_fetch(&method, &url, &headers, &body)) {
+        Some(t) => rv.set(string(scope, &t)),
+        None => rv.set_null(),
+    }
+}
+
+fn http_start(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (method, url, headers, body) = http_args(scope, &a);
+    let id = super::HTTP_NEXT.fetch_add(1, SeqCst);
+    super::HTTP_OPEN.fetch_add(1, SeqCst);
+    let spawned = std::thread::Builder::new().spawn(move || {
+        let r = if method == "@script" {
+            crate::modules::fetch_text(&url).map(|t| ("200\n".to_string(), t))
+        } else {
+            super::encode_http_parts(crate::modules::http_fetch(&method, &url, &headers, &body))
+        };
+        if let Ok(mut d) = super::HTTP_DONE.lock() {
+            d.push((id, r));
+        }
+    });
+    if spawned.is_err() {
+        if let Ok(mut d) = super::HTTP_DONE.lock() {
+            d.push((id, None));
+        }
+    }
+    rv.set_double(f64::from(id));
+}
+
+fn http_take(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
+    let item = super::HTTP_DONE.lock().ok().and_then(|mut d| if d.is_empty() { None } else { Some(d.remove(0)) });
+    match item {
+        Some((id, r)) => {
+            super::HTTP_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            let (head, body) = r.unwrap_or_default();
+            let items = [v8::Number::new(scope, f64::from(id)).into(), string(scope, &head), string(scope, &body)];
+            rv.set(v8::Array::new_with_elements(scope, &items).into());
+        }
+        None => rv.set_null(),
+    }
+}
+
+/// Compiles and runs `$src` in the global scope; `Err` carries the error text.
+macro_rules! run_checked {
+    ($scope:expr, $src:expr) => {{
+        v8::tc_scope!(let tc, $scope);
+        let code = v8::String::new(tc, $src);
+        let script = code.and_then(|c| v8::Script::compile(tc, c, None));
+        let result = script.and_then(|s| s.run(tc));
+        match result {
+            Some(v) => Ok(v),
+            None => {
+                let ex = tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_else(|| "script error".into());
+                let line = tc.message().and_then(|m| m.get_line_number(tc));
+                Err(match line {
+                    Some(l) => format!("{ex} (line {l})"),
+                    None => ex,
+                })
+            }
+        }
+    }};
+}
+
+fn run_script(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let text = arg_str(scope, &a, 0);
+    let msg = match run_checked!(scope, &text) {
+        Ok(_) => String::new(),
+        Err(e) => e,
+    };
+    dirty();
+    rv.set(string(scope, &msg));
+}
+
+fn node_rect(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = node_of(scope, a.get(0)) else { return rv.set_null() };
+    relayout_if_stale();
+    let r = ST.with(|s| s.borrow().rects.get(&(n.index() as u32)).copied());
+    match r {
+        Some(r) => {
+            let items: Vec<v8::Local<v8::Value>> = r.iter().map(|&v| v8::Number::new(scope, f64::from(v)).into()).collect();
+            rv.set(v8::Array::new_with_elements(scope, &items).into());
+        }
+        None => rv.set_null(),
+    }
+}
+
+fn viewport(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
+    let (w, h) = ST.with(|s| s.borrow().viewport);
+    let items = [v8::Number::new(scope, f64::from(w)).into(), v8::Number::new(scope, f64::from(h)).into()];
+    rv.set(v8::Array::new_with_elements(scope, &items).into());
+}
+
+fn resolve_url(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let (rel, base) = (arg_str(scope, &a, 0), arg_str(scope, &a, 1));
+    let joined = match url::Url::parse(&base) {
+        Ok(b) => b.join(&rel).ok(),
+        Err(_) => url::Url::parse(&rel).ok(),
+    };
+    rv.set(string(scope, &joined.map(|u| u.to_string()).unwrap_or_default()));
+}
+
+fn url_parts_of(href: &str) -> Option<Vec<(&'static str, String)>> {
+    let u = url::Url::parse(href).ok()?;
+    let host = u.host_str().map(|h| u.port().map_or(h.to_string(), |p| format!("{h}:{p}"))).unwrap_or_default();
+    Some(vec![
+        ("href", u.to_string()),
+        ("protocol", format!("{}:", u.scheme())),
+        ("host", host),
+        ("hostname", u.host_str().unwrap_or("").to_string()),
+        ("port", u.port().map(|p| p.to_string()).unwrap_or_default()),
+        ("pathname", u.path().to_string()),
+        ("search", u.query().map(|q| format!("?{q}")).unwrap_or_default()),
+        ("hash", u.fragment().map(|q| format!("#{q}")).unwrap_or_default()),
+        ("origin", u.origin().ascii_serialization()),
+    ])
+}
+
+fn object_of<'s>(scope: &mut v8::PinScope<'s, '_>, parts: &[(&str, String)]) -> v8::Local<'s, v8::Object> {
+    let o = v8::Object::new(scope);
+    for (k, v) in parts {
+        let k = v8::String::new(scope, k).unwrap();
+        let v = string(scope, v);
+        o.set(scope, k.into(), v);
+    }
+    o
+}
+
+fn url_parts(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let href = arg_str(scope, &a, 0);
+    match url_parts_of(&href) {
+        Some(p) => rv.set(object_of(scope, &p).into()),
+        None => rv.set_null(),
+    }
+}
+
+fn log_line(scope: &mut v8::PinScope, a: &Args) {
+    let mut parts = Vec::new();
+    for i in 0..a.length() {
+        let v = a.get(i);
+        let s = if v.is_object() && !v.is_function() {
+            match v8::json::stringify(scope, v) {
+                Some(j) => j.to_rust_string_lossy(scope),
+                None => v.to_rust_string_lossy(scope),
+            }
+        } else {
+            v.to_rust_string_lossy(scope)
+        };
+        parts.push(s);
+    }
+    V.with(|v| v.borrow_mut().output.push(parts.join(" ")));
+}
+
+fn console_log(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    log_line(scope, &a);
+}
+
+fn report(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let line = format!("uncaught: {}", a.get(0).to_rust_string_lossy(scope));
+    V.with(|v| v.borrow_mut().output.push(line));
+}
+
+fn run_jobs(scope: &mut v8::PinScope, _a: Args, _rv: Ret) {
+    scope.perform_microtask_checkpoint();
+}
+
+// ---- the realm -----------------------------------------------------------------------------------------------
+
+/// A scripting realm backed by V8.
+pub(crate) struct V8Realm {
+    // Dropped first: handles must not outlive their isolate.
+    context: v8::Global<v8::Context>,
+    isolate: v8::OwnedIsolate,
+    /// When the next one-shot timer is due (epoch ms); refreshed after every task.
+    due: Option<f64>,
+}
+
+impl Drop for V8Realm {
+    fn drop(&mut self) {
+        V.with(|v| *v.borrow_mut() = V8St::default());
+    }
+}
+
+impl V8Realm {
+    pub(crate) fn new() -> V8Realm {
+        nexus_v8::init();
+        let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+        isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+        let context = {
+            v8::scope!(let hs, &mut isolate);
+            let c = v8::Context::new(hs, Default::default());
+            v8::Global::new(hs, c)
+        };
+        V.with(|v| *v.borrow_mut() = V8St::default());
+        ST.with(|s| {
+            *s.borrow_mut() = super::St {
+                wrappers: Default::default(),
+                proto: None,
+                cdata_proto: None,
+                dirty: false,
+                location: "about:blank".into(),
+                rects: Default::default(),
+                viewport: (1280.0, 800.0),
+                stale: false,
+                live: false,
+                nav: None,
+                on_demand: 0,
+            }
+        });
+        let mut r = V8Realm { context, isolate, due: None };
+        r.boot();
+        r
+    }
+
+    /// Runs `f` with a scope inside the realm's context.
+    fn scoped<R>(&mut self, f: impl FnOnce(&mut v8::PinScope) -> R) -> R {
+        v8::scope!(let hs, &mut self.isolate);
+        let ctx = v8::Local::new(hs, &self.context);
+        let scope = &mut v8::ContextScope::new(hs, ctx);
+        f(scope)
+    }
+
+    fn boot(&mut self) {
+        let errors = self.scoped(|scope| {
+            let tmpl = v8::ObjectTemplate::new(scope);
+            tmpl.set_internal_field_count(2);
+            let proto = v8::Object::new(scope);
+            let cdata = v8::Object::new(scope);
+            cdata.set_prototype(scope, proto.into());
+            let g = scope.get_current_context().global(scope);
+            for (name, o) in [("__NodeProto", proto), ("__CDataProto", cdata)] {
+                let k = v8::String::new(scope, name).unwrap();
+                g.set(scope, k.into(), o.into());
+            }
+            let st = (v8::Global::new(scope, tmpl), v8::Global::new(scope, proto), v8::Global::new(scope, cdata));
+            V.with(|v| {
+                let mut v = v.borrow_mut();
+                v.template = Some(st.0);
+                v.proto = Some(st.1);
+                v.cdata = Some(st.2);
+            });
+
+            let n = v8::Object::new(scope);
+            def(scope, n, "tagName", tag_name);
+            def(scope, n, "nodeType", node_type);
+            def(scope, n, "parentNode", parent_node);
+            def(scope, n, "parentElement", parent_element);
+            def(scope, n, "firstChild", first_child);
+            def(scope, n, "lastChild", last_child);
+            def(scope, n, "nextSibling", next_sibling);
+            def(scope, n, "previousSibling", prev_sibling);
+            def(scope, n, "firstElementChild", first_element_child);
+            def(scope, n, "childNodes", child_nodes);
+            def(scope, n, "children", children);
+            def(scope, n, "text", get_text);
+            def(scope, n, "set_text", set_text);
+            def(scope, n, "innerHTML", get_inner_html);
+            def(scope, n, "set_innerHTML", set_inner_html);
+            def(scope, n, "outerHTML", get_outer_html);
+            def(scope, n, "id", get_id);
+            def(scope, n, "set_id", set_id);
+            def(scope, n, "className", get_class);
+            def(scope, n, "set_className", set_class);
+            def(scope, n, "content", template_content);
+            def(scope, n, "body", get_body);
+            def(scope, n, "head", get_head);
+            def(scope, n, "documentElement", get_html);
+            def(scope, n, "getAttribute", get_attribute);
+            def(scope, n, "setAttribute", set_attribute);
+            def(scope, n, "removeAttribute", remove_attribute);
+            def(scope, n, "hasAttribute", has_attribute);
+            def(scope, n, "getAttributeNames", attr_names);
+            def(scope, n, "appendChild", append_child);
+            def(scope, n, "insertBefore", insert_before);
+            def(scope, n, "removeChild", remove_child);
+            def(scope, n, "remove", remove_self);
+            def(scope, n, "replaceChild", replace_child);
+            def(scope, n, "cloneNode", clone_node);
+            def(scope, n, "querySelector", query_selector);
+            def(scope, n, "querySelectorAll", query_selector_all);
+            def(scope, n, "getElementsByTagName", by_tag);
+            def(scope, n, "__ceFind", ce_find);
+            def(scope, n, "getElementsByClassName", by_class);
+            def(scope, n, "getElementById", by_id);
+            def(scope, n, "matches", matches_sel);
+            def(scope, n, "closest", closest);
+            def(scope, n, "contains", contains);
+            def(scope, n, "createElement", create_element);
+            def(scope, n, "createTextNode", create_text);
+            def(scope, n, "createComment", create_comment);
+            def(scope, n, "createDocumentFragment", create_fragment);
+            def(scope, n, "locationHref", location_href);
+            def(scope, n, "runJobs", run_jobs);
+            def(scope, n, "report", report);
+            let k = v8::String::new(scope, "__natives").unwrap();
+            g.set(scope, k.into(), n.into());
+
+            let console = v8::Object::new(scope);
+            for name in ["log", "warn", "error", "info", "debug"] {
+                def(scope, console, name, console_log);
+            }
+            let k = v8::String::new(scope, "console").unwrap();
+            g.set(scope, k.into(), console.into());
+            def(scope, g, "__fetchText", fetch_text);
+            def(scope, g, "__http", http);
+            def(scope, g, "__ceName", ce_name);
+            def(scope, g, "__httpStart", http_start);
+            def(scope, g, "__httpTake", http_take);
+            def(scope, g, "__runScript", run_script);
+            def(scope, g, "__rect", node_rect);
+            def(scope, g, "__cookieGet", cookie_get);
+            def(scope, g, "__cookieSet", cookie_set);
+            def(scope, g, "__navigate", navigate);
+            def(scope, g, "__viewport", viewport);
+            def(scope, g, "__resolveUrl", resolve_url);
+            def(scope, g, "__urlParts", url_parts);
+
+            let mut errors = Vec::new();
+            for (name, src) in [("v8boot.js", include_str!("v8boot.js")), ("vmdom.js", include_str!("vmdom.js")), ("media.js", include_str!("media.js"))] {
+                if let Err(e) = run_checked!(scope, src) {
+                    errors.push(format!("{name}: {e}"));
+                }
+            }
+            errors
+        });
+        if !errors.is_empty() {
+            panic!("DOM prelude failed: {}", errors.join("; "));
+        }
+    }
+
+    /// Calls the global function `name`; `None` when it does not exist or threw (the error goes to the console).
+    fn call<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str, args: &[v8::Local<v8::Value>]) -> Option<v8::Local<'s, v8::Value>> {
+        v8::tc_scope!(let tc, scope);
+        let g = tc.get_current_context().global(tc);
+        let k = v8::String::new(tc, name)?;
+        let f = v8::Local::<v8::Function>::try_from(g.get(tc, k.into())?).ok()?;
+        let recv: v8::Local<v8::Value> = v8::undefined(tc).into();
+        let r = f.call(tc, recv, args);
+        if r.is_none() {
+            let ex = tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_default();
+            V.with(|v| v.borrow_mut().output.push(format!("uncaught: {ex}")));
+        }
+        r
+    }
+
+    fn checkpoint(scope: &mut v8::PinScope) {
+        scope.perform_microtask_checkpoint();
+    }
+
+    fn refresh_due(&mut self) {
+        self.due = self.scoped(|scope| {
+            let r = Self::call(scope, "__nextTimer", &[]);
+            r.and_then(|v| v.number_value(scope)).filter(|&n| n >= 0.0)
+        });
+    }
+
+    fn install_document(&mut self, d: &mut Document) {
+        let _lend = VmRealm::enter(d);
+        let root = d.root();
+        self.scoped(|scope| {
+            let w = wrap(scope, root);
+            let g = scope.get_current_context().global(scope);
+            let k = v8::String::new(scope, "document").unwrap();
+            g.set(scope, k.into(), w);
+            Self::call(scope, "__bootDocument", &[w]);
+            Self::checkpoint(scope);
+        });
+    }
+
+    pub(crate) fn set_location(&mut self, href: &str) {
+        ST.with(|s| s.borrow_mut().location = href.to_string());
+        let mut parts = vec![("href", href.to_string())];
+        if let Some(p) = url_parts_of(href) {
+            parts.extend(p.into_iter().filter(|(k, _)| *k != "href" && *k != "port"));
+        }
+        self.scoped(|scope| {
+            let o = object_of(scope, &parts);
+            Self::call(scope, "__setLocation", &[o.into()]);
+        });
+    }
+
+    pub(crate) fn run(&mut self, d: &mut Document, source: &str) -> Result<(), String> {
+        let has_doc = self.scoped(|scope| {
+            let g = scope.get_current_context().global(scope);
+            let k = v8::String::new(scope, "document").unwrap();
+            g.get(scope, k.into()).is_some_and(|v| !v.is_undefined())
+        });
+        if !has_doc {
+            self.install_document(d);
+        }
+        let _lend = VmRealm::enter(d);
+        let r = self.scoped(|scope| {
+            let r = run_checked!(scope, source).map(|_| ());
+            Self::checkpoint(scope);
+            r
+        });
+        self.refresh_due();
+        r
+    }
+
+    pub(crate) fn run_due_timers_within(&mut self, d: &mut Document, budget: Option<std::time::Duration>) -> usize {
+        let _lend = VmRealm::enter(d);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        let limit = budget.map(|b| now + b.as_secs_f64() * 1000.0);
+        let n = self.scoped(|scope| {
+            let mut n = 0;
+            if super::http_open() > 0 {
+                if let Some(k) = Self::call(scope, "__pumpHttp", &[]).and_then(|v| v.number_value(scope)) {
+                    n += k as usize;
+                }
+                Self::checkpoint(scope);
+            }
+            let now_v: v8::Local<v8::Value> = v8::Number::new(scope, now).into();
+            let limit_v: v8::Local<v8::Value> = match limit {
+                Some(l) => v8::Number::new(scope, l).into(),
+                None => v8::undefined(scope).into(),
+            };
+            if let Some(k) = Self::call(scope, "__runTimers", &[now_v, limit_v]).and_then(|v| v.number_value(scope)) {
+                n += k as usize;
+            }
+            Self::checkpoint(scope);
+            n
+        });
+        self.refresh_due();
+        n
+    }
+
+    pub(crate) fn next_timer_due(&self) -> Option<std::time::Instant> {
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        let mut wait = self.due.map(|at| (at - now_ms).max(0.0));
+        if super::http_open() > 0 {
+            let arrived = super::HTTP_DONE.lock().is_ok_and(|d| !d.is_empty());
+            let poll = if arrived { 0.0 } else { 2.0 };
+            wait = Some(wait.map_or(poll, |w| w.min(poll)));
+        }
+        wait.map(|ms| std::time::Instant::now() + std::time::Duration::from_secs_f64(ms / 1000.0))
+    }
+
+    pub(crate) fn next_timer_in(&mut self) -> Option<f64> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        self.refresh_due();
+        let timer = self.due.map(|at| (at - now).max(0.0));
+        if super::http_open() > 0 {
+            return Some(timer.map_or(1.0, |t| t.min(1.0)));
+        }
+        timer
+    }
+
+    pub(crate) fn finish_loading(&mut self, d: &mut Document) {
+        let _lend = VmRealm::enter(d);
+        self.scoped(|scope| {
+            Self::call(scope, "__finishLoading", &[]);
+            Self::checkpoint(scope);
+        });
+        self.refresh_due();
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.live = true;
+            s.nav = None;
+        });
+    }
+
+    pub(crate) fn dispatch(&mut self, d: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool) -> bool {
+        let _lend = VmRealm::enter(d);
+        let r = self.scoped(|scope| {
+            let t = Self::target(scope, target, "document");
+            let tyv = string(scope, ty);
+            let b: v8::Local<v8::Value> = v8::Boolean::new(scope, bubbles).into();
+            let r = Self::call(scope, "__dispatch", &[t, tyv, b]);
+            Self::checkpoint(scope);
+            !r.is_some_and(|v| v.is_false())
+        });
+        self.refresh_due();
+        r
+    }
+
+    fn target<'s>(scope: &mut v8::PinScope<'s, '_>, target: Option<NodeId>, fallback: &str) -> v8::Local<'s, v8::Value> {
+        match target {
+            Some(n) => wrap(scope, n),
+            None => {
+                let g = scope.get_current_context().global(scope);
+                let k = v8::String::new(scope, fallback).unwrap();
+                g.get(scope, k.into()).unwrap_or_else(|| v8::undefined(scope).into())
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_ex(&mut self, d: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)], texts: &[(&str, &str)]) -> bool {
+        let _lend = VmRealm::enter(d);
+        let r = self.scoped(|scope| {
+            // `resize` is the window's event; everything else without a node goes to the document.
+            let t = Self::target(scope, target, if ty == "resize" { "window" } else { "document" });
+            let tyv = string(scope, ty);
+            let b: v8::Local<v8::Value> = v8::Boolean::new(scope, bubbles).into();
+            let cls = string(scope, class);
+            let obj = v8::Object::new(scope);
+            for (k, v) in props {
+                let k = v8::String::new(scope, k).unwrap();
+                let v = v8::Number::new(scope, *v);
+                obj.set(scope, k.into(), v.into());
+            }
+            for (k, v) in texts {
+                let k = v8::String::new(scope, k).unwrap();
+                let v = string(scope, v);
+                obj.set(scope, k.into(), v);
+            }
+            let r = Self::call(scope, "__dispatchEx", &[t, tyv, b, cls, obj.into()]);
+            Self::checkpoint(scope);
+            !r.is_some_and(|v| v.is_false())
+        });
+        self.refresh_due();
+        r
+    }
+
+    fn wrapper_of<'s>(scope: &mut v8::PinScope<'s, '_>, node: usize) -> Option<v8::Local<'s, v8::Value>> {
+        V.with(|v| v.borrow().wrappers.get(&(node as u32)).map(|g| v8::Local::new(scope, g).into()))
+    }
+
+    pub(crate) fn has_listener(&mut self, node: usize, ty: &str) -> bool {
+        self.scoped(|scope| {
+            let Some(w) = Self::wrapper_of(scope, node) else { return false };
+            let tyv = string(scope, ty);
+            Self::call(scope, "__hasListener", &[w, tyv]).is_some_and(|v| v.is_true())
+        })
+    }
+
+    pub(crate) fn listener_report(&mut self, d: &mut Document, node: usize) -> String {
+        let _lend = VmRealm::enter(d);
+        self.scoped(|scope| {
+            let Some(w) = Self::wrapper_of(scope, node) else { return String::new() };
+            Self::call(scope, "__listenerReport", &[w]).map(|v| v.to_rust_string_lossy(scope)).unwrap_or_default()
+        })
+    }
+
+    pub(crate) fn set_scroll(&mut self, y: f32) {
+        self.scoped(|scope| {
+            let g = scope.get_current_context().global(scope);
+            for k in ["scrollY", "pageYOffset"] {
+                let k = v8::String::new(scope, k).unwrap();
+                let v = v8::Number::new(scope, f64::from(y));
+                g.set(scope, k.into(), v.into());
+            }
+        });
+    }
+
+    pub(crate) fn take_console(&mut self) -> Vec<String> {
+        V.with(|v| std::mem::take(&mut v.borrow_mut().output))
+    }
+}

@@ -837,27 +837,23 @@ fn log(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
 }
 
 /// A scripting realm backed by the Nexus engine. Mirrors the parts of [`crate::Scripting`] the page code uses.
-pub struct VmScripting {
+pub(crate) struct VmRealm {
     vm: Vm,
     /// When the next one-shot timer is due (epoch ms); refreshed after every task so [`Self::next_timer_due`] needs no VM.
     due: Option<f64>,
 }
 
-impl Default for VmScripting {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
-struct Lend;
+pub(crate) struct Lend;
 impl Drop for Lend {
     fn drop(&mut self) {
         DOC.with(|p| p.set(std::ptr::null_mut()));
     }
 }
 
-impl VmScripting {
-    pub fn new() -> VmScripting {
+#[allow(dead_code)]
+impl VmRealm {
+    pub fn new() -> VmRealm {
         let mut vm = Vm::new();
         ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, live: false, nav: None, on_demand: 0 });
         let proto = vm.plain_object();
@@ -948,13 +944,13 @@ impl VmScripting {
         let loc = vm.plain_object();
         vm.def_accessor(loc, "href", Some(get_href), None);
         vm.set_global("__location", Value::Obj(loc));
-        let mut s = VmScripting { vm, due: None };
+        let mut s = VmRealm { vm, due: None };
         s.vm.eval(include_str!("vmdom.js")).unwrap_or_else(|e| panic!("DOM prelude failed: {e}"));
         s.vm.eval(include_str!("media.js")).unwrap_or_else(|e| panic!("media.js failed: {e}"));
         s
     }
 
-    fn enter(doc: &mut Document) -> Lend {
+    pub(crate) fn enter(doc: &mut Document) -> Lend {
         DOC.with(|p| p.set(doc as *mut Document));
         Lend
     }
@@ -1192,3 +1188,137 @@ impl VmScripting {
 }
 
 fn _unused(_: Throw) {}
+
+#[cfg(feature = "v8")]
+#[path = "v8host.rs"]
+mod v8host;
+
+enum Inner {
+    Nexus(Box<VmRealm>),
+    #[cfg(feature = "v8")]
+    V8(Box<v8host::V8Realm>),
+}
+
+/// A scripting realm of the page: the Nexus engine, or V8 (`NEXUS_ENGINE=v8`, built with the `v8` feature).
+/// Mirrors the parts of [`crate::Scripting`] the page code uses.
+pub struct VmScripting {
+    inner: Inner,
+}
+
+impl Default for VmScripting {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+macro_rules! each {
+    ($self:ident, $r:ident => $e:expr) => {
+        match &mut $self.inner {
+            Inner::Nexus($r) => $e,
+            #[cfg(feature = "v8")]
+            Inner::V8($r) => $e,
+        }
+    };
+}
+
+impl VmScripting {
+    pub fn new() -> VmScripting {
+        if std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "v8") {
+            #[cfg(feature = "v8")]
+            return VmScripting { inner: Inner::V8(Box::new(v8host::V8Realm::new())) };
+            #[cfg(not(feature = "v8"))]
+            {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| eprintln!("NEXUS_ENGINE=v8: this build has no V8 (build with --features v8); using the Nexus engine"));
+            }
+        }
+        VmScripting { inner: Inner::Nexus(Box::new(VmRealm::new())) }
+    }
+
+    pub fn set_location(&mut self, href: &str) {
+        each!(self, r => r.set_location(href))
+    }
+
+    /// Runs one classic script. Errors are returned; what it logged is in [`Self::take_console`].
+    pub fn run(&mut self, doc: &mut Document, source: &str) -> Result<(), String> {
+        each!(self, r => r.run(doc, source))
+    }
+
+    /// Timers whose time has come; how many ran.
+    pub fn run_due_timers(&mut self, doc: &mut Document) -> usize {
+        self.run_due_timers_within(doc, None)
+    }
+
+    /// Like [`Self::run_due_timers`]; once `budget` has passed no further timer starts (the rest is due next time).
+    pub fn run_due_timers_within(&mut self, doc: &mut Document, budget: Option<std::time::Duration>) -> usize {
+        each!(self, r => r.run_due_timers_within(doc, budget))
+    }
+
+    /// When the next timer (or a running exchange's delivery) is due; no script runs for the answer.
+    pub fn next_timer_due(&self) -> Option<std::time::Instant> {
+        match &self.inner {
+            Inner::Nexus(r) => r.next_timer_due(),
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.next_timer_due(),
+        }
+    }
+
+    /// Milliseconds until the next one-shot timer is due (0 when overdue); `None` without pending timers.
+    pub fn next_timer_in(&mut self) -> Option<f64> {
+        each!(self, r => r.next_timer_in())
+    }
+
+    /// Sends `DOMContentLoaded` and `load`.
+    pub fn finish_loading(&mut self, doc: &mut Document) {
+        each!(self, r => r.finish_loading(doc))
+    }
+
+    /// Dispatches an event at `target` (or the document); true unless a listener called `preventDefault`.
+    pub fn dispatch(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool) -> bool {
+        each!(self, r => r.dispatch(doc, target, ty, bubbles))
+    }
+
+    /// Like [`Self::dispatch`] with an event of `class` carrying numbers and strings (`clientX`, `key`, ...).
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_ex(&mut self, doc: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)], texts: &[(&str, &str)]) -> bool {
+        each!(self, r => r.dispatch_ex(doc, target, ty, bubbles, class, props, texts))
+    }
+
+    /// Whether a script listens for `ty` on the node itself.
+    pub fn has_listener(&mut self, node: usize, ty: &str) -> bool {
+        each!(self, r => r.has_listener(node, ty))
+    }
+
+    /// Diagnostics: the listeners on `node` and its ancestors.
+    pub fn listener_report(&mut self, doc: &mut Document, node: usize) -> String {
+        each!(self, r => r.listener_report(doc, node))
+    }
+
+    /// The page's vertical scroll offset, for `scrollY`.
+    pub fn set_scroll(&mut self, y: f32) {
+        each!(self, r => r.set_scroll(y))
+    }
+
+    /// Hands the script realm the boxes of the last layout (`(node index, [x, y, width, height])`) and the viewport.
+    pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
+            s.viewport = viewport;
+            s.stale = false;
+        });
+    }
+
+    pub fn take_dirty(&mut self) -> bool {
+        ST.with(|s| std::mem::take(&mut s.borrow_mut().dirty))
+    }
+
+    /// The address a script asked to navigate to since the last call.
+    pub fn take_navigation(&mut self) -> Option<String> {
+        ST.with(|s| s.borrow_mut().nav.take())
+    }
+
+    pub fn take_console(&mut self) -> Vec<String> {
+        each!(self, r => r.take_console())
+    }
+}

@@ -1,4 +1,5 @@
 //! The V8 engine as a second JavaScript engine (`NEXUS_ENGINE=v8`).
+pub use v8;
 use std::sync::Once;
 
 static INIT: Once = Once::new();

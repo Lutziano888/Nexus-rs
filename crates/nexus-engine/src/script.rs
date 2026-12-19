@@ -209,7 +209,7 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
 /// and `load`. Errors only reach the console. The realm belongs to the calling thread.
 /// Whether the pages' scripts run on the Nexus engine (`NEXUS_ENGINE=vm`); that path has no realm to ask for changes.
 pub(crate) fn uses_vm() -> bool {
-    std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "vm")
+    std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "vm" || v == "v8")
 }
 
 pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], modules: ModuleSet, location: Option<&Url>) -> Option<Scripting> {

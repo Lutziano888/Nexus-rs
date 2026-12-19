@@ -2212,6 +2212,7 @@ dependencies = [
  "boa_engine",
  "nexus-css",
  "nexus-dom",
+ "nexus-v8",
  "nexus-vm",
  "serde_json",
  "url",

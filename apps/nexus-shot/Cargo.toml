@@ -17,6 +17,10 @@ nexus-net.workspace = true
 nexus-image.workspace = true
 nexus-js.workspace = true
 
+[features]
+# JavaScript on V8 as a second engine (`NEXUS_ENGINE=v8`); off by default.
+v8 = ["nexus-js/v8"]
+
 [dev-dependencies]
 nexus-net = { workspace = true, features = ["test-server"] }
 image.workspace = true
