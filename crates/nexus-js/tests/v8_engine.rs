@@ -30,3 +30,15 @@ fn realms_may_be_dropped_in_any_order() {
     let p = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("a")).unwrap();
     assert_eq!(doc.attr(p, "data-k"), Some("undefined"));
 }
+
+#[test]
+fn es2015_class_custom_elements_run_their_constructor_on_the_element() {
+    if std::env::var("NEXUS_ENGINE").map_or(true, |v| v != "v8") {
+        return;
+    }
+    // `class` cannot be called without `new`: the upgrade constructs it, and `super()` hands back the element.
+    let mut doc = nexus_dom::parse_html("<x-a id=a></x-a>");
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "class Base extends HTMLElement { constructor(x) { super(); this.base = 1; } } class A extends Base { constructor() { super(); this.logger = 'L'; } connectedCallback() { console.log(this.logger, this.base, this === document.getElementById('a')); } } customElements.define('x-a', A);").unwrap();
+    assert_eq!(js.take_console(), vec!["L 1 true".to_string()]);
+}

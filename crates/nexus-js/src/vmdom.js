@@ -2,6 +2,8 @@
   'use strict';
   var NP = __NodeProto;
   g.window = g; g.self = g; g.top = g; g.parent = g; g.frames = g;
+  // The rest of the console: pages call them and expect them to exist (a missing one throws in the middle of a script).
+  ['dir', 'dirxml', 'table', 'group', 'groupCollapsed', 'groupEnd', 'time', 'timeEnd', 'timeLog', 'timeStamp', 'trace', 'count', 'countReset', 'clear', 'profile', 'profileEnd', 'assert'].forEach(function (k) { if (typeof console[k] !== 'function') console[k] = function () {}; });
 
   // ---- events (listeners live on the wrapper objects; dispatch walks the parent chain) ----
   function listenersOf(t, create) {
@@ -527,7 +529,12 @@
     flag(el, '__ce', true);
     Object.setPrototypeOf(el, def.ctor.prototype);
     g.__pending = el;
-    try { def.ctor.call(el); } catch (e) { console.error('custom element ' + el.localName + ' constructor: ' + e); }
+    try { def.ctor.call(el); } catch (e) {
+      // An ES2015 class cannot be called without `new`: construct it; its `super()` is `HTMLElement`, which hands back `el`.
+      if (e instanceof TypeError && /\bnew\b/.test(String(e.message)) && g.Reflect && Reflect.construct) {
+        try { Reflect.construct(def.ctor, [], def.ctor); } catch (e2) { console.error('custom element ' + el.localName + ' constructor: ' + e2); }
+      } else console.error('custom element ' + el.localName + ' constructor: ' + e);
+    }
     g.__pending = null;
     for (var i = 0; i < def.observed.length; i++) { var n = def.observed[i]; if (el.hasAttribute(n)) ceCall(el, 'attributeChangedCallback', n, null, el.getAttribute(n)); }
   }
