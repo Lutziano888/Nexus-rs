@@ -681,3 +681,17 @@ Reihenfolge laut Nutzer:
    Jeder Punkt: eigener Commit, Test (auch `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1 NEXUS_JIT_BG=0`), Messung (Callgrind + abwechselnde Wandzeit), ehrlich melden, wenn er nichts bringt.
 2. **Dann V8** für den Rest (zweite Engine als Schalter, eigene Engine bleibt als Backup), danach **Schritt für Schritt Teile von V8 durch die eigene Engine ersetzen**.
 3. **Danach:** Nutzer testet mehr Webseiten; dann **Installer + Update-Prüfung über GitHub** (Freunde sollen die App benutzen können).
+
+## Nachtrag 65 – Die 7 JIT-Punkte, Stand
+
+| # | Punkt | Stand |
+|---|---|---|
+| 5 | `InitAccessor`, `DeclareGlobal` im JIT | **gebaut** (jetzt übersetzt der JIT jeden Opcode); Test `getters_setters_and_global_declarations_are_compiled` |
+| 2 | schnelle Aufrufe | **gebaut:** `Vm::jit_fast_call` (kein `Frame`, kein generischer Aufrufweg, Env aus dem Pool): fib(24) 101 M → 80 M Instruktionen (−21 %), fib(27) mit JIT 35 ms gegen 61–73 ms im Interpreter |
+| 1 | Cache-Treffer im Maschinencode | **nicht gebaut, Begründung:** `Object`/`Vec<Prop>` haben kein festes Speicherlayout (Rust-`repr`), ein Inline-Zugriff bräuchte `repr(C)`-Umbau oder Spiegeltabellen für ~2–3 % Gewinn; der Helfer-Treffer kostet ~40–60 Instruktionen |
+| 3 | Locals/Stack in Registern | offen: braucht Escape-Analyse (welche Locals fangen innere Funktionen ein; innere Funktionen sind lazy und beim Übersetzen evtl. noch nicht vorhanden) |
+| 4 | Zahlen-Spezialisierung | offen: braucht Typ-Feedback + Entoptimierung |
+| 6 | Top-Level-Schleifen (OSR) | offen: Wechsel Interpreter → Maschinencode mitten in einer Schleife |
+| 7 | optimierende zweite Stufe | offen: SSA-Compiler mit Typ-Feedback, Inlining |
+
+**Messung auf der YouTube-Suche** (nexus-shot, abwechselnd, Median aus 8): JIT+IC (Schwelle 100) 2481 ms gegen 2536 ms aus (−2 %). Die Seite rechnet kaum; Punkte 3, 4, 6, 7 helfen Rechenlast (Benchmarks, Spiele, WebAssembly-nahe Schleifen), nicht dem YouTube-Start. Empfehlung: V8 als zweite Engine jetzt, weil V8 diese Stufen fertig hat; eigene Engine bleibt als Rückfall.
