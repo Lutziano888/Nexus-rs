@@ -20,8 +20,8 @@ use crate::compile::Op;
 use crate::value::{StrId, Value};
 use crate::vm::{Env, Vm};
 
-/// Native code of one function: `(vm, slots of the env, env, result) -> 0 ok / 1 exception (in `vm.jit_exc`)`.
-pub(crate) type JitFn = unsafe extern "C" fn(*mut Vm, *mut Value, *const Env, *mut Value) -> u32;
+/// Native code of one function: `(vm, slots of the env, env, inline caches of the function, result) -> 0 ok / 1 exception (in `vm.jit_exc`)`.
+pub(crate) type JitFn = unsafe extern "C" fn(*mut Vm, *mut Value, *const Env, *const std::cell::Cell<crate::vm::Ic>, *mut Value) -> u32;
 
 /// Where a function is on its way to native code.
 #[derive(Clone, Copy, Debug)]
@@ -183,6 +183,18 @@ unsafe extern "C" fn h_setprop(vm: *mut Vm, k: u32, o: *const Value, v: *const V
     finish(vm, r, std::ptr::null_mut())
 }
 
+unsafe extern "C" fn h_getprop_ic(vm: *mut Vm, k: u32, ic: *const std::cell::Cell<crate::vm::Ic>, o: *const Value, out: *mut Value) -> u32 {
+    let (vm, o, ic) = unsafe { (&mut *vm, *o, &*ic) };
+    let r = vm.jit_get_prop_ic(ic, o, StrId(k));
+    finish(vm, r, out)
+}
+
+unsafe extern "C" fn h_setprop_ic(vm: *mut Vm, k: u32, ic: *const std::cell::Cell<crate::vm::Ic>, o: *const Value, v: *const Value) -> u32 {
+    let (vm, o, v, ic) = unsafe { (&mut *vm, *o, *v, &*ic) };
+    let r = vm.jit_set_prop_ic(ic, o, StrId(k), v).map(|_| Value::Undefined);
+    finish(vm, r, std::ptr::null_mut())
+}
+
 unsafe extern "C" fn h_getelem(vm: *mut Vm, o: *const Value, k: *const Value, out: *mut Value) -> u32 {
     let (vm, o, k) = unsafe { (&mut *vm, *o, *k) };
     let r = vm.get_elem(o, k);
@@ -330,6 +342,8 @@ struct Helpers {
     setup: FuncId,
     up: FuncId,
     misc: FuncId,
+    getprop_ic: FuncId,
+    setprop_ic: FuncId,
 }
 
 /// The Cranelift side: lives on one thread (the caller's, or the background worker's).
@@ -379,6 +393,8 @@ impl Compiler {
             ("h_setup", h_setup as *const u8),
             ("h_up", h_up as *const u8),
             ("h_misc", h_misc as *const u8),
+            ("h_getprop_ic", h_getprop_ic as *const u8),
+            ("h_setprop_ic", h_setprop_ic as *const u8),
         ];
         for (n, p) in syms {
             jb.symbol(*n, *p);
@@ -402,6 +418,8 @@ impl Compiler {
             call: decl(&mut module, "h_call", &[types::I64, types::I64, types::I32, types::I32, types::I32, types::I64], Some(types::I32))?,
             setup: decl(&mut module, "h_setup", &[types::I64, types::I64, types::I32, types::I32, types::I64], None)?,
             up: decl(&mut module, "h_up", &[types::I64, types::I32], Some(types::I64))?,
+            getprop_ic: decl(&mut module, "h_getprop_ic", &[types::I64, types::I32, types::I64, types::I64, types::I64], Some(types::I32))?,
+            setprop_ic: decl(&mut module, "h_setprop_ic", &[types::I64, types::I32, types::I64, types::I64, types::I64], Some(types::I32))?,
             misc: decl(&mut module, "h_misc", &[types::I64, types::I32, types::I32, types::I32, types::I64, types::I64], Some(types::I32))?,
         };
         Some(Compiler { module, h, counter: 0, compiled: 0, rejected: 0 })
@@ -540,7 +558,7 @@ impl Compiler {
         let mut fctx = FunctionBuilderContext::new();
         self.counter += 1;
         let name = format!("js{}", self.counter);
-        let fsig = sig(&self.module, &[types::I64, types::I64, types::I64, types::I64], Some(types::I32));
+        let fsig = sig(&self.module, &[types::I64, types::I64, types::I64, types::I64, types::I64], Some(types::I32));
         let fid = self.module.declare_function(&name, Linkage::Local, &fsig).ok()?;
         ctx.func.signature = fsig;
         ctx.func.name = ir::UserFuncName::user(0, fid.as_u32());
@@ -579,6 +597,8 @@ struct Gen<'a, 'b> {
     vm: ir::Value,
     slots: ir::Value,
     env: ir::Value,
+    /// The function's inline caches (`Vm::ic_cells`).
+    ic: ir::Value,
     out: ir::Value,
     stack: ir::StackSlot,
     ups: Vec<(u32, ir::Value)>,
@@ -608,21 +628,23 @@ const R_CALL: usize = 14;
 const R_SETUP: usize = 15;
 const R_UP: usize = 16;
 const R_MISC: usize = 17;
+const R_GETPROP_IC: usize = 18;
+const R_SETPROP_IC: usize = 19;
 
 impl<'a, 'b> Gen<'a, 'b> {
     fn new(b: &'a mut FunctionBuilder<'b>, module: &mut JITModule, h: &Helpers, maxdepth: usize, code: &[Op]) -> Gen<'a, 'b> {
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
-        let (vm, slots, env, out) = {
+        let (vm, slots, env, ic, out) = {
             let p = b.block_params(entry);
-            (p[0], p[1], p[2], p[3])
+            (p[0], p[1], p[2], p[3], p[4])
         };
-        let ids = [h.binop, h.unop, h.cmp, h.truthy, h.getglobal, h.setglobal, h.getprop, h.setprop, h.getelem, h.setelem, h.initprop, h.newobject, h.newarray, h.closure, h.call, h.setup, h.up, h.misc];
+        let ids = [h.binop, h.unop, h.cmp, h.truthy, h.getglobal, h.setglobal, h.getprop, h.setprop, h.getelem, h.setelem, h.initprop, h.newobject, h.newarray, h.closure, h.call, h.setup, h.up, h.misc, h.getprop_ic, h.setprop_ic];
         let refs = ids.iter().map(|&id| module.declare_func_in_func(id, b.func)).collect();
         let stack = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, (16 * maxdepth.max(1)) as u32, 4));
         let throw_block = b.create_block();
-        let mut g = Gen { b, refs, vm, slots, env, out, stack, ups: Vec::new(), throw_block, cur: Vec::new(), catches: Vec::new() };
+        let mut g = Gen { b, refs, vm, slots, env, ic, out, stack, ups: Vec::new(), throw_block, cur: Vec::new(), catches: Vec::new() };
         // Environments `depth` levels up: their slot vectors are found once, here.
         let mut wanted: Vec<u32> = code.iter().filter_map(|o| match o { Op::GetUp(d, _) => Some(*d), _ => None }).collect();
         wanted.sort_unstable();
@@ -638,6 +660,12 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     fn slot(&mut self, i: usize) -> ir::Value {
         self.b.ins().stack_addr(types::I64, self.stack, (16 * i) as i32)
+    }
+
+    /// The cache cell of the op at `pc`.
+    fn ic_at(&mut self, pc: usize) -> ir::Value {
+        let off = pc * std::mem::size_of::<std::cell::Cell<crate::vm::Ic>>();
+        self.b.ins().iadd_imm(self.ic, off as i64)
     }
 
     fn iconst32(&mut self, v: i64) -> ir::Value {
@@ -1141,21 +1169,21 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             Op::GetProp(k) => {
                 let p = self.slot(d - 1);
-                let (vm, kv) = (self.vm, self.iconst32(k.0 as i64));
-                let st = self.call(R_GETPROP, &[vm, kv, p, p]);
+                let (vm, kv, icp) = (self.vm, self.iconst32(k.0 as i64), self.ic_at(pc));
+                let st = self.call(R_GETPROP_IC, &[vm, kv, icp, p, p]);
                 self.check(st);
             }
             Op::GetMethod(k) => {
                 let (f, o) = (self.slot(d - 1), self.slot(d));
                 self.copy(o, f);
-                let (vm, kv) = (self.vm, self.iconst32(k.0 as i64));
-                let st = self.call(R_GETPROP, &[vm, kv, o, f]);
+                let (vm, kv, icp) = (self.vm, self.iconst32(k.0 as i64), self.ic_at(pc));
+                let st = self.call(R_GETPROP_IC, &[vm, kv, icp, o, f]);
                 self.check(st);
             }
             Op::SetProp(k) => {
                 let (o, v) = (self.slot(d - 2), self.slot(d - 1));
-                let (vm, kv) = (self.vm, self.iconst32(k.0 as i64));
-                let st = self.call(R_SETPROP, &[vm, kv, o, v]);
+                let (vm, kv, icp) = (self.vm, self.iconst32(k.0 as i64), self.ic_at(pc));
+                let st = self.call(R_SETPROP_IC, &[vm, kv, icp, o, v]);
                 self.check(st);
                 self.copy(o, v);
             }

@@ -2003,7 +2003,8 @@ impl Vm {
         let vm: *mut Vm = self;
         self.jit_depth += 1;
         // SAFETY: `code` was made for exactly this signature and `proto`.
-        let st = unsafe { code(vm, slots, env_ptr, &mut out) };
+        let ic = Vm::ic_cells(&frame.func);
+        let st = unsafe { code(vm, slots, env_ptr, ic, &mut out) };
         self.jit_depth -= 1;
         Some(if st == 0 { Ok(out) } else { Err(Throw(std::mem::replace(&mut self.jit_exc, Value::Undefined))) })
     }
@@ -2026,6 +2027,37 @@ impl Vm {
     }
 
     // ---- what native code calls (see `jit.rs`) ----
+
+    /// `get_prop` for native code, with the site's cache.
+    pub(crate) fn jit_get_prop_ic(&mut self, ic: &std::cell::Cell<Ic>, o: Value, k: StrId) -> Res<Value> {
+        if let Value::Obj(id) = o {
+            if let Some(v) = self.ic_get(ic, id) {
+                return Ok(v);
+            }
+            let v = self.get_prop(o, k)?;
+            self.ic_fill_get(ic, id, k);
+            return Ok(v);
+        }
+        self.get_prop(o, k)
+    }
+
+    /// `set_prop` for native code, with the site's cache.
+    pub(crate) fn jit_set_prop_ic(&mut self, ic: &std::cell::Cell<Ic>, o: Value, k: StrId, v: Value) -> Res<()> {
+        if let Value::Obj(id) = o {
+            if self.ic_set(ic, id, v) {
+                return Ok(());
+            }
+            self.set_prop(o, k, v)?;
+            self.ic_fill_set(ic, id, k);
+            return Ok(());
+        }
+        self.set_prop(o, k, v)
+    }
+
+    /// The cache cells of `proto`, one per op (made on first use).
+    pub(crate) fn ic_cells(proto: &FuncProto) -> *const std::cell::Cell<Ic> {
+        proto.ic.get_or_init(|| ic_table(proto.code.len())).as_ptr()
+    }
 
     pub(crate) fn jit_get_global(&mut self, k: StrId) -> Res<Value> {
         let g = self.global;
