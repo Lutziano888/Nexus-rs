@@ -186,3 +186,25 @@ fn grid_area_with_numbers() {
     let l = lay(&grid("grid-template-columns:100px 100px 100px;grid-template-rows:10px 10px", &cell("a", "grid-area:1 / 2 / 3 / 4")));
     assert_eq!(rect(&l, "a"), (100.0, 0.0, 200.0, 20.0));
 }
+
+#[test]
+fn place_items_centers_and_a_percent_height_resolves_against_the_single_row() {
+    // BBC's logo: `display:grid; place-items:center; height:26px` around an svg with `height:100%`.
+    let l = lay(&grid(
+        "place-items:center;height:26px",
+        "<div id=a style=\"width:auto;height:100%\"><div style=\"width:40px;height:10px\"></div></div>",
+    ));
+    assert_eq!(rect(&l, "a"), (130.0, 0.0, 40.0, 26.0));
+    let l = lay(&grid("grid-template-columns:100px;grid-template-rows:50px;place-items:end center", &cell("a", "width:20px;height:10px")));
+    assert_eq!(rect(&l, "a"), (40.0, 40.0, 20.0, 10.0));
+    let l = lay(&grid("grid-template-columns:100px;grid-template-rows:50px", &cell("a", "place-self:center end;width:20px;height:10px")));
+    assert_eq!(rect(&l, "a"), (80.0, 20.0, 20.0, 10.0));
+}
+
+#[test]
+fn auto_margins_center_an_item_in_its_area() {
+    let l = lay(&grid("", "<div id=a style=\"width:100px;height:10px;margin:0 auto\"></div>"));
+    assert_eq!(rect(&l, "a"), (100.0, 0.0, 100.0, 10.0));
+    let l = lay(&grid("", "<div id=a style=\"width:100px;height:10px;margin-left:auto\"></div>"));
+    assert_eq!(rect(&l, "a"), (200.0, 0.0, 100.0, 10.0));
+}

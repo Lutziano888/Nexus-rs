@@ -167,6 +167,11 @@ impl Js {
         }
     }
 
+    /// Runs every timer that is due, without a limit.
+    pub fn run_due_timers(&mut self, doc: &mut Document, now: Instant) -> usize {
+        self.run_due_timers_within(doc, now, None)
+    }
+
     pub fn next_timer_due(&self) -> Option<Instant> {
         match self {
             Js::Boa(j) => j.next_timer_due(),

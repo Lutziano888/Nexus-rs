@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use nexus_css::{ua_stylesheet, Device};
 use nexus_engine::{
     load_target, open_file, Client, CorpusLoader, ImageEvent, ImageService, ImageSource, Page, Probe, Target, Update,
-    NetReply, Scripting, Url,
+    Js, NetReply, Url,
 };
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::ScriptRequest;
@@ -205,7 +205,7 @@ fn is_url(arg: &str) -> bool {
 
 /// Runs what the scripts left to do, like the window does between frames: their requests (one after another) and
 /// the timers that come due within `limit`. Changes to the document are styled and laid out again.
-fn settle(page: &mut Page, js: &mut Scripting, fonts: &mut Fonts, client: &Client, limit: Duration) {
+fn settle(page: &mut Page, js: &mut Js, fonts: &mut Fonts, client: &Client, limit: Duration) {
     let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
     let view = (desktop().width, desktop().height);
     let end = Instant::now() + limit;
@@ -464,9 +464,11 @@ fn run(start: Instant) -> Result<(), String> {
     let t = Instant::now();
     fonts.ready();
     let fonts_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let mut realm = page.run_scripts_with_layout(&mut fonts);
-    if let (Some(js), true) = (&realm, std::env::var_os("NEXUS_JS_CONSOLE").is_some()) {
-        for line in js.console() {
+    // With `--settle` the realm stays alive (as in the window: timers and image `load` events go on afterwards);
+    // otherwise the timers run to the end here.
+    let mut realm = if args.settle > 0.0 { page.run_scripts_live(&mut fonts) } else { page.run_scripts_with_layout(&mut fonts).map(Js::from) };
+    if let (Some(js), true) = (&mut realm, std::env::var_os("NEXUS_JS_CONSOLE").is_some()) {
+        for line in js.take_console() {
             eprintln!("js: {line}");
         }
     }
@@ -544,6 +546,9 @@ fn run(start: Instant) -> Result<(), String> {
             .descendants(page.doc.root())
             .filter(|&n| page.doc.local_name(n) == Some("img") && page.doc.attr(n, "src").is_some_and(|s| !s.is_empty()))
             .collect();
+        if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+            eprintln!("load events for {} images", imgs.len());
+        }
         if !imgs.is_empty() {
             for n in imgs {
                 js.dispatch(&mut page.doc, Some(n), "load", false, "Event", &[]);

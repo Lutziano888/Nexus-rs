@@ -74,7 +74,9 @@
   }
   NP.dispatchEvent = function (ev) { return dispatch(this, ev); };
   g.dispatchEvent = function (ev) { return dispatch(g, ev); };
-  g.__dispatchEx = function (t, type, bubbles, cls, props) { if (type === 'resize') setTimeout(g.__ioAll, 0); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };
+  // The host reports an arrived (failed) picture by `load` (`error`) on the <img>; `complete` and the natural size follow.
+  function imgEvent(t, type) { if ((type === 'load' || type === 'error') && t && t.localName === 'img') { t.__imgSrc = t.getAttribute('src'); t.__imgOk = type === 'load'; } }
+  g.__dispatchEx = function (t, type, bubbles, cls, props) { if (type === 'resize') setTimeout(g.__ioAll, 0); imgEvent(t, type); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };
   // Diagnostics: the listeners on a node and its ancestors, e.g. `button#a: click×1 | ytd-app: yt-action×2`.
   g.__listenerReport = function (t) {
     var out = [], n = t;
@@ -87,7 +89,7 @@
     return out.join(' | ');
   };
   g.__hasListener = function (t, type) { var l = t.__l && t.__l[type]; return !!(l && l.length); };
-  g.__dispatch = function (t, type, bubbles) { if (type === 'scroll') setTimeout(g.__ioAll, 0); var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; return dispatch(t, ev); };
+  g.__dispatch = function (t, type, bubbles) { if (type === 'scroll') setTimeout(g.__ioAll, 0); imgEvent(t, type); var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; return dispatch(t, ev); };
 
   // ---- classList, style, dataset ----
   function classList(el) {
@@ -220,6 +222,7 @@
     d.implementation = { createHTMLDocument: function () { return d; } };
     d.fonts = { ready: Promise.resolve(), load: function () { return Promise.resolve([]); }, check: function () { return true; }, addEventListener: function () {} };
     d.adoptedStyleSheets = [];
+    Object.defineProperty(d, 'styleSheets', { configurable: true, enumerable: true, get: function () { return g.__styleSheets(); } });
     // The collections of the document (page code runs `Array.from(document.scripts)`; a real engine throws on undefined).
     [['scripts', 'script'], ['images', 'img'], ['forms', 'form'], ['links', 'a[href],area[href]'], ['anchors', 'a[name]'], ['embeds', 'embed']].forEach(function (p) {
       if (!(p[0] in d)) Object.defineProperty(d, p[0], { configurable: true, enumerable: true, get: function () { return d.querySelectorAll(p[1]); } });
@@ -578,6 +581,36 @@
       }
     }, configurable: true
   });
+  // `<style>.sheet`: the rules are parsed from the element's text; `insertRule`/`deleteRule` write the text back, which is what
+  // styles the page (CSS-in-JS libraries such as styled-components insert their rules this way).
+  function elementSheet(el) {
+    var sh = el.__sheet;
+    if (sh) return sh;
+    var rules = [], last = null;
+    function parse() {
+      var t = el.textContent || '';
+      if (t === last) return;
+      last = t; rules.length = 0;
+      t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/[^{}]+\{[^{}]*\}/g, function (m) { rules.push({ cssText: m.trim(), selectorText: m.split('{')[0].trim(), style: {} }); return m; });
+    }
+    function write() { var t = rules.map(function (r) { return r.cssText; }).join('\n'); last = t; el.textContent = t; }
+    sh = { ownerNode: el, type: 'text/css', href: el.localName === 'link' ? el.getAttribute('href') : null, parentStyleSheet: null, disabled: false, media: { mediaText: '' },
+      insertRule: function (r, i) { parse(); var n = { cssText: String(r), selectorText: String(r).split('{')[0].trim(), style: {} }; i = i === undefined ? 0 : i; rules.splice(i, 0, n); write(); return i; },
+      deleteRule: function (i) { parse(); rules.splice(i, 1); write(); },
+      addRule: function (sel, body, i) { return this.insertRule(sel + '{' + body + '}', i); } };
+    Object.defineProperty(sh, 'cssRules', { enumerable: true, get: function () { parse(); return rules; } });
+    Object.defineProperty(sh, 'rules', { get: function () { parse(); return rules; } });
+    Object.defineProperty(el, '__sheet', { value: sh, configurable: true, writable: true });
+    return sh;
+  }
+  Object.defineProperty(NP, 'sheet', { configurable: true, enumerable: false, get: function () {
+    return (this.localName === 'style' || (this.localName === 'link' && /stylesheet/i.test(this.getAttribute('rel') || ''))) ? elementSheet(this) : undefined;
+  } });
+  g.__styleSheets = function () {
+    var out = [], l = document.querySelectorAll('style, link');
+    for (var i = 0; i < l.length; i++) { var sh = l[i].sheet; if (sh) out.push(sh); }
+    return out;
+  };
   // Component code probes for native shadow DOM; the ShadyDOM polyfill still does the real work.
   (function () {
     var val;
@@ -650,6 +683,18 @@
   var origClone = NP.cloneNode; NP.cloneNode = function () { var r = origClone.apply(this, arguments); if (CEN) ceTree(r, upgrade); return r; };
   // The host loads pictures after the scripts; pages only need to hear that an <img> finished loading.
   function imgLoads(el) { setTimeout(function () { el.complete = true; el.naturalWidth = parseInt(el.getAttribute('width'), 10) || 1; el.naturalHeight = parseInt(el.getAttribute('height'), 10) || 1; try { dispatch(el, new Event('load')); } catch (e) {} }, 0); }
+  // `complete` and the natural size follow the host's `load` (`error`) event for the image: scripts look at an image before
+  // they listen to it (React's image components check `complete` and remove their placeholder once the picture is there).
+  function imgDone(el) { var s = el.getAttribute('src'); return !s || el.__imgSrc === s; }
+  function own(k) { return function (v) { Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); }; }
+  Object.defineProperty(NP, 'complete', { configurable: true, enumerable: false, set: own('complete'), get: function () { return this.localName === 'img' ? imgDone(this) : undefined; } });
+  ['naturalWidth', 'naturalHeight'].forEach(function (k, i) {
+    Object.defineProperty(NP, k, { configurable: true, enumerable: false, set: own(k), get: function () {
+      if (this.localName !== 'img') return undefined;
+      if (!imgDone(this) || this.__imgOk === false) return 0;
+      var b = this.getBoundingClientRect(); return Math.max(1, Math.round(i ? b.height : b.width));
+    } });
+  });
   var origSet = NP.setAttribute; NP.setAttribute = function (n, v) {
     if (n === 'src' && v && this.localName === 'img' && String(v).indexOf('data:image/gif;base64,R0lGOD') !== 0) imgLoads(this);
     if (!this.__ce) return origSet.apply(this, arguments);

@@ -858,6 +858,9 @@ pub enum ShorthandId {
     Flex,
     FlexFlow,
     Gap,
+    PlaceItems,
+    PlaceSelf,
+    PlaceContent,
     GridColumn,
     GridRow,
     GridArea,
@@ -891,6 +894,9 @@ impl ShorthandId {
         ShorthandId::Flex,
         ShorthandId::FlexFlow,
         ShorthandId::Gap,
+        ShorthandId::PlaceItems,
+        ShorthandId::PlaceSelf,
+        ShorthandId::PlaceContent,
         ShorthandId::GridColumn,
         ShorthandId::GridRow,
         ShorthandId::GridArea,
@@ -924,6 +930,9 @@ impl ShorthandId {
             ShorthandId::Flex => "flex",
             ShorthandId::FlexFlow => "flex-flow",
             ShorthandId::Gap => "gap",
+            ShorthandId::PlaceItems => "place-items",
+            ShorthandId::PlaceSelf => "place-self",
+            ShorthandId::PlaceContent => "place-content",
             ShorthandId::GridColumn => "grid-column",
             ShorthandId::GridRow => "grid-row",
             ShorthandId::GridArea => "grid-area",
@@ -1004,6 +1013,9 @@ impl ShorthandId {
             ShorthandId::Flex => &[L::FlexGrow, L::FlexShrink, L::FlexBasis],
             ShorthandId::FlexFlow => &[L::FlexDirection, L::FlexWrap],
             ShorthandId::Gap => &[L::RowGap, L::ColumnGap],
+            ShorthandId::PlaceItems => &[L::AlignItems, L::JustifyItems],
+            ShorthandId::PlaceSelf => &[L::AlignSelf, L::JustifySelf],
+            ShorthandId::PlaceContent => &[L::AlignContent, L::JustifyContent],
             ShorthandId::GridColumn => &[L::GridColumnStart, L::GridColumnEnd],
             ShorthandId::GridRow => &[L::GridRowStart, L::GridRowEnd],
             ShorthandId::GridArea => &[L::GridRowStart, L::GridColumnStart, L::GridRowEnd, L::GridColumnEnd, L::GridAreaName],
@@ -2910,6 +2922,33 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             let row = parse_lp_nonneg(input)?;
             let column = input.try_parse(parse_lp_nonneg).unwrap_or_else(|_| row.clone());
             out.extend([P::RowGap(row), P::ColumnGap(column)]);
+            Ok(())
+        }
+        ShorthandId::PlaceItems => {
+            let a = AlignItems::parse(input)?;
+            let j = input.try_parse(AlignItems::parse).unwrap_or(a);
+            out.extend([P::AlignItems(a), P::JustifyItems(j)]);
+            Ok(())
+        }
+        ShorthandId::PlaceSelf => {
+            let a = AlignSelf::parse(input)?;
+            let j = input.try_parse(AlignSelf::parse).unwrap_or(a);
+            out.extend([P::AlignSelf(a), P::JustifySelf(j)]);
+            Ok(())
+        }
+        ShorthandId::PlaceContent => {
+            let a = AlignContent::parse(input)?;
+            let j = input.try_parse(JustifyContent::parse).unwrap_or_else(|_| match a {
+                AlignContent::Stretch => JustifyContent::FlexStart,
+                AlignContent::FlexStart => JustifyContent::FlexStart,
+                AlignContent::FlexEnd => JustifyContent::FlexEnd,
+                AlignContent::Center => JustifyContent::Center,
+                AlignContent::SpaceBetween => JustifyContent::SpaceBetween,
+                AlignContent::SpaceAround => JustifyContent::SpaceAround,
+                #[allow(unreachable_patterns)]
+                _ => JustifyContent::FlexStart,
+            });
+            out.extend([P::AlignContent(a), P::JustifyContent(j)]);
             Ok(())
         }
         ShorthandId::Columns => {

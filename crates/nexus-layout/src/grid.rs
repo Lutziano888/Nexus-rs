@@ -469,12 +469,14 @@ impl Layouter<'_> {
             };
             let replaced = matches!(self.tree.get(it.id).kind, BoxKind::Replaced { .. });
             let stretch = justify == AlignItems::Stretch && size(st.reset.width, Some(w)).is_none() && !replaced;
+            // A single row in a container of definite height is exactly that high: `height: 100%` of an item resolves.
+            let item_h = ch.filter(|_| nrows == 1).map(|h| (h - it.margin[0] - it.margin[2]).max(0.0));
             if stretch {
                 self.forced_width = Some(avail);
-                self.layout_box(it.id, avail, None, Fit::Block);
+                self.layout_box(it.id, avail, item_h, Fit::Block);
                 self.forced_width = None;
             } else {
-                self.layout_box(it.id, avail, None, Fit::Shrink(avail));
+                self.layout_box(it.id, avail, item_h, Fit::Shrink(avail));
             }
             let g = &self.tree.get(it.id).geo;
             it.width = g.border_box().width;
@@ -520,15 +522,28 @@ impl Layouter<'_> {
                     self.tree.get_mut(it.id).geo.height = clamp_len((want - v_edges).max(0.0));
                 }
             }
-            let dx = match justify {
+            // Auto margins take the free space of the area (`margin: 0 auto` centers an item).
+            let free_x = (area_w - it.width - it.margin[1] - it.margin[3]).max(0.0);
+            let free_y = (area_h - height - it.margin[0] - it.margin[2]).max(0.0);
+            let dx = match (e.margin[3].is_none(), e.margin[1].is_none()) {
+                (true, true) => free_x / 2.0,
+                (true, false) => free_x,
+                (false, true) => 0.0,
+                _ => match justify {
                 AlignItems::FlexEnd => (area_w - it.width - it.margin[1] - it.margin[3]).max(0.0),
                 AlignItems::Center => ((area_w - it.width - it.margin[1] - it.margin[3]) / 2.0).max(0.0),
                 _ => 0.0,
+                },
             };
-            let dy = match align {
+            let dy = match (e.margin[0].is_none(), e.margin[2].is_none()) {
+                (true, true) => free_y / 2.0,
+                (true, false) => free_y,
+                (false, true) => 0.0,
+                _ => match align {
                 AlignItems::FlexEnd => (area_h - height - it.margin[0] - it.margin[2]).max(0.0),
                 AlignItems::Center => ((area_h - height - it.margin[0] - it.margin[2]) / 2.0).max(0.0),
                 _ => 0.0,
+                },
             };
             let g = &mut self.tree.get_mut(it.id).geo;
             g.margin = it.margin;

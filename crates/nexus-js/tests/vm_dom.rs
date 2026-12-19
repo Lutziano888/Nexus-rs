@@ -299,3 +299,26 @@ fn rects_follow_the_scroll_and_observers_see_the_target_arrive() {
     js.run(&mut doc, "console.log(a.getBoundingClientRect().top);").unwrap();
     assert_eq!(js.take_console(), vec!["io true".to_string(), "400".to_string()]);
 }
+
+#[test]
+fn style_elements_have_a_sheet_whose_rules_style_the_page() {
+    // styled-components (BBC) reads `element.sheet` / `document.styleSheets` and calls `insertRule`.
+    let out = run(
+        "<style id=s>p{color:red}</style><p id=p>x</p>",
+        "var st = document.getElementById('s'), sh = st.sheet; console.log(sh.cssRules.length, document.styleSheets.length, document.styleSheets[0].ownerNode === st); sh.insertRule('p{font-size:30px}', 0); console.log(sh.cssRules.length, st.textContent.indexOf('font-size') >= 0); var t = document.createElement('style'); document.head.appendChild(t); t.sheet.insertRule('#p{color:blue}', 0); console.log(t.sheet.cssRules.length, t.textContent, document.styleSheets.length);",
+    );
+    assert_eq!(out, vec!["1 1 true", "2 true", "1 #p{color:blue} 2"]);
+}
+
+#[test]
+fn an_image_is_complete_once_the_host_reported_it() {
+    let mut doc = parse_html("<img id=a src=\"https://example.com/a.png\">");
+    let a = doc.descendants(doc.root()).find(|&n| doc.local_name(n) == Some("img")).unwrap();
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "var i = document.getElementById('a'); var seen = []; i.addEventListener('load', function () { seen.push('load ' + i.complete); }); console.log(String(i.complete));").unwrap();
+    js.finish_loading(&mut doc);
+    assert_eq!(js.take_console().last().map(String::as_str), Some("false"));
+    js.dispatch(&mut doc, Some(a), "load", false);
+    js.run(&mut doc, "console.log(seen.join() + ' ' + i.complete);").unwrap();
+    assert_eq!(js.take_console().last().map(String::as_str), Some("load true true"));
+}
