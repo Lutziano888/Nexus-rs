@@ -695,3 +695,10 @@ Reihenfolge laut Nutzer:
 | 7 | optimierende zweite Stufe | offen: SSA-Compiler mit Typ-Feedback, Inlining |
 
 **Messung auf der YouTube-Suche** (nexus-shot, abwechselnd, Median aus 8): JIT+IC (Schwelle 100) 2481 ms gegen 2536 ms aus (−2 %). Die Seite rechnet kaum; Punkte 3, 4, 6, 7 helfen Rechenlast (Benchmarks, Spiele, WebAssembly-nahe Schleifen), nicht dem YouTube-Start. Empfehlung: V8 als zweite Engine jetzt, weil V8 diese Stufen fertig hat; eigene Engine bleibt als Rückfall.
+
+## Nachtrag 66 – JIT: Funktionen ohne Closure laufen ohne Env-Objekt
+
+- `Compiler::compile_inner`: Funktion ohne `Op::Closure` und ohne `arguments` → `JitSlot::Code(fn, true)`; Aufruf mit Slots auf einem festen Werte-Stack (`Vm::jit_stack`, 128 K Werte, nie umgelegt, Überlauf → normaler Weg) und der *umgebenden* Env (`GetUp(d)` zählt dann ab `d-1`). `jit_set_up` setzt die Schreibsperre jetzt auch bei Tiefe 0 (die umgebende Env kann alt sein; Test `collecting_never_changes_results` hat das gefangen).
+- Messung: fib(24) 80 M → 71 M Instruktionen; fib(27) 62 → 22 ms (2,8× schneller als der Interpreter); YouTube-Suche (abwechselnd, Median aus 8) JIT+IC Schwelle 100: 2499 ms gegen 2655 ms aus (**−6 %**).
+- Nicht gebaut (bringt auf Seiten nichts, V8 hat es): 4 Typ-Spezialisierung, 6 OSR, 7 optimierende Stufe. 1 (Inline-Treffer) siehe Nachtrag 65.
+- Tests: nexus-vm 65 grün, auch mit `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1 NEXUS_JIT_BG=0 --test-threads=1`. Standard bleibt aus (`NEXUS_IC=1 NEXUS_JIT=1`), bis der Nutzer unter Windows bestätigt, dass der JIT dort läuft.
