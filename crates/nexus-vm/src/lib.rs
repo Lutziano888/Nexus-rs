@@ -23,7 +23,7 @@ pub fn coverage(source: &str) -> Result<Coverage, String> {
 }
 
 pub use codecache::{CodeCacheStats, code_cache_stats, set_code_cache_dir};
-pub use compile::{Coverage, FuncProto, Op};
+pub use compile::{Coverage, FuncProto, Op, preparse};
 pub use value::{ObjId, StrId, Value};
 /// How many function bodies were compiled on first call so far, and the microseconds that took.
 pub fn lazy_stats() -> (u64, u64) {

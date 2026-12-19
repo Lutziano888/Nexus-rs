@@ -332,6 +332,13 @@
     for (var j = 1; j < head.length; j++) { var p = head[j].indexOf(':'); if (p > 0) h[head[j].slice(0, p).toLowerCase()] = head[j].slice(p + 1).trim(); }
     return { status: +head[0], headers: h, text: raw.slice(i + 1) };
   }
+  // The same, for an exchange whose head and body arrive apart (no 10 MB string to copy and slice).
+  function parseParts(head, text) {
+    if (head === '') return null;
+    var lines = head.split('\n'), h = {};
+    for (var j = 1; j < lines.length; j++) { var p = lines[j].indexOf(':'); if (p > 0) h[lines[j].slice(0, p).toLowerCase()] = lines[j].slice(p + 1).trim(); }
+    return { status: +lines[0], headers: h, text: text };
+  }
   function hlines(hdrs) { var lines = ''; for (var k in hdrs) lines += k + ': ' + hdrs[k] + '\n'; return lines; }
   function bstr(body) {
     if (body === undefined || body === null) return '';
@@ -355,8 +362,8 @@
   g.__pumpHttp = function () {
     var n = 0, r;
     while ((r = __httpTake()) !== null) {
-      var i = r.indexOf('\u0002'), id = r.slice(0, i), cb = pend[id]; delete pend[id]; n++;
-      if (cb) { try { cb(parseHttp(r.slice(i + 1))); } catch (e) { setTimeout(function () { throw e; }, 0); } }
+      var id = r[0], cb = pend[id]; delete pend[id]; n++;
+      if (cb) { try { cb(parseParts(r[1], r[2])); } catch (e) { setTimeout(function () { throw e; }, 0); } }
     }
     return n;
   };

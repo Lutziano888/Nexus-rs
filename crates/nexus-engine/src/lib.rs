@@ -462,7 +462,7 @@ impl Page {
             // Measuring: `NEXUS_MARK=<tag>` stops at the first element with that tag and says when that was.
             if let Some(tag) = &mark {
                 if self.doc.find_first(tag).is_some() {
-                    eprintln!("mark: {tag} after {:.0} ms (since the scripts started)", ms_since(started));
+                    eprintln!("mark: {tag} after {:.0} ms (since the scripts started), waiting for timers/network {:.0} ms", ms_since(started), idle.as_secs_f64() * 1000.0);
                     break;
                 }
             }

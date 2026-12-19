@@ -367,21 +367,88 @@ pub fn coverage(vm: &mut Vm, source: &str) -> Result<Coverage, String> {
     compile_with(vm, source, true, false).map(|(_, c)| c.unwrap_or_default())
 }
 
+/// A script parsed ahead of time on another thread (see [`preparse`]): the syntax tree with the arena and the text it
+/// points into.
+struct Parsed {
+    key: [u8; 16],
+    program: Program<'static>,
+    // Dropped after `program` (field order), which borrows both.
+    _alloc: Box<Allocator>,
+    _text: Box<str>,
+}
+
+// SAFETY: the tree only points into the two boxes next to it and nothing else is shared; the whole value moves as one.
+unsafe impl Send for Parsed {}
+
+static PREPARSED: std::sync::Mutex<Vec<Parsed>> = std::sync::Mutex::new(Vec::new());
+/// Scripts shorter than this are parsed where they are compiled (the hand-over would cost more than it saves).
+const PREPARSE_MIN: usize = 100_000;
+
+/// Parses `source` here and keeps the result for the next compile of the same text. A page's download threads call
+/// this, so the 9 MB bundle is parsed while the script thread still runs earlier scripts. Parse errors are not kept:
+/// the compile parses again and reports them.
+pub fn preparse(source: &str) {
+    if source.len() < PREPARSE_MIN || std::env::var_os("NEXUS_PREPARSE").map_or(false, |v| v == "0") {
+        return;
+    }
+    if crate::codecache::is_stored(source) {
+        return;
+    }
+    let text: Box<str> = source.into();
+    let alloc = Box::new(Allocator::default());
+    // SAFETY: both boxes live as long as the tree (they are stored with it and never moved out of their boxes).
+    let (text_ref, alloc_ref): (&'static str, &'static Allocator) = unsafe { (&*(text.as_ref() as *const str), &*(alloc.as_ref() as *const Allocator)) };
+    let ret = Parser::new(alloc_ref, text_ref, SourceType::cjs()).parse();
+    if ret.panicked || !ret.errors.is_empty() {
+        return;
+    }
+    let key = crate::codecache::key_of(source);
+    if let Ok(mut v) = PREPARSED.lock() {
+        // A few at most: a script that is never compiled must not pin its tree for ever.
+        if v.len() >= 4 {
+            v.remove(0);
+        }
+        v.push(Parsed { key, program: ret.program, _alloc: alloc, _text: text });
+    }
+}
+
+fn take_preparsed(source: &str) -> Option<Parsed> {
+    if source.len() < PREPARSE_MIN || PREPARSED.lock().map_or(true, |v| v.is_empty()) {
+        return None;
+    }
+    let key = crate::codecache::key_of(source);
+    let mut v = PREPARSED.lock().ok()?;
+    let i = v.iter().position(|p| p.key == key)?;
+    Some(v.remove(i))
+}
+
 fn compile_with(vm: &mut Vm, source: &str, cov: bool, lazy: bool) -> Result<(usize, Option<Coverage>), String> {
     let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, source, SourceType::cjs()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        let msg = ret.errors.first().map_or("parse failure".to_string(), |e| e.to_string());
-        return Err(format!("SyntaxError: {msg}"));
+    let pre = take_preparsed(source);
+    let t_parse = std::time::Instant::now();
+    let ret = if pre.is_none() { Some(Parser::new(&allocator, source, SourceType::cjs()).parse()) } else { None };
+    if source.len() > 100_000 && std::env::var_os("NEXUS_VM_PROF").is_some() {
+        eprintln!("prof: parsed {} KB in {:.0} ms{}", source.len() / 1024, t_parse.elapsed().as_secs_f64() * 1000.0, if pre.is_some() { " (ahead of time)" } else { "" });
     }
+    if let Some(ret) = &ret {
+        if ret.panicked || !ret.errors.is_empty() {
+            let msg = ret.errors.first().map_or("parse failure".to_string(), |e| e.to_string());
+            return Err(format!("SyntaxError: {msg}"));
+        }
+    }
+    let program: &Program = match (&pre, &ret) {
+        (Some(p), _) => &p.program,
+        (None, Some(r)) => &r.program,
+        _ => unreachable!(),
+    };
     let lazy = (lazy && !cov).then(|| LazyCtx { src: Rc::from(source), args: Rc::new(source.match_indices("arguments").map(|(i, _)| i as u32).collect()), delta: 0 });
     let mut c = Compiler { vm, fns: vec![FnCtx::new("main".into(), false)], cov: cov.then(Coverage::default), hint: None, lazy, chain_cache: None };
     let result = c.fns[0].temp();
     let mut body = || -> R {
-        c.hoist_vars(&ret.program.body)?;
-        c.hoist_lexical(&ret.program.body)?;
-        c.hoist_functions(&ret.program.body)?;
-        for stmt in ret.program.body.iter() {
+        c.hoist_vars(&program.body)?;
+        c.hoist_lexical(&program.body)?;
+        c.hoist_functions(&program.body)?;
+        for stmt in program.body.iter() {
             match stmt {
                 // The value of the last expression statement is the value of the script.
                 Statement::ExpressionStatement(e) => {

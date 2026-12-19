@@ -68,6 +68,17 @@ fn arr_mut(vm: &mut Vm, this: Value) -> Res<&mut Vec<Value>> {
     }
 }
 
+/// The elements of an array without copying (and without the write barrier a `&mut` access takes).
+fn arr_view(vm: &Vm, this: Value) -> Option<&Vec<Value>> {
+    match this {
+        Value::Obj(id) => match &vm.objs[id.0 as usize].kind {
+            Kind::Array(v) => Some(v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn arr_copy(vm: &mut Vm, this: Value) -> Res<Vec<Value>> {
     Ok(arr_mut(vm, this)?.clone())
 }
@@ -455,9 +466,14 @@ pub(crate) fn install(vm: &mut Vm) {
         Ok(Value::Num(v.len() as f64))
     });
     def(vm, ap, "slice", |vm, this, a| {
-        let items = arr_copy(vm, this)?;
-        let (s, e) = (rel(int_arg(vm, a, 0, 0.0), items.len()), rel(int_arg(vm, a, 1, items.len() as f64), items.len()));
-        Ok(Value::Obj(vm.new_array(if s < e { items[s..e].to_vec() } else { Vec::new() })))
+        let len = arr_view(vm, this).map(|v| v.len());
+        let Some(len) = len else { return arr_copy(vm, this).map(|_| Value::Undefined) };
+        let (s, e) = (rel(int_arg(vm, a, 0, 0.0), len), rel(int_arg(vm, a, 1, len as f64), len));
+        let part = match arr_view(vm, this) {
+            Some(items) if s < e => items[s..e].to_vec(),
+            _ => Vec::new(),
+        };
+        Ok(Value::Obj(vm.new_array(part)))
     });
     def(vm, ap, "splice", |vm, this, a| {
         let len = arr_mut(vm, this)?.len();
@@ -492,19 +508,20 @@ pub(crate) fn install(vm: &mut Vm) {
         Ok(this)
     });
     def(vm, ap, "indexOf", |vm, this, a| {
-        let items = arr_copy(vm, this)?;
-        let from = rel(int_arg(vm, a, 1, 0.0), items.len());
+        let Some(len) = arr_view(vm, this).map(|v| v.len()) else { return arr_copy(vm, this).map(|_| Value::Undefined) };
+        let from = rel(int_arg(vm, a, 1, 0.0), len);
         let t = arg(a, 0);
+        let items = arr_view(vm, this).expect("an array");
         Ok(Value::Num(items.iter().skip(from).position(|&x| vm.strict_eq(x, t)).map_or(-1.0, |i| (i + from) as f64)))
     });
     def(vm, ap, "lastIndexOf", |vm, this, a| {
-        let items = arr_copy(vm, this)?;
         let t = arg(a, 0);
+        let Some(items) = arr_view(vm, this) else { return arr_copy(vm, this).map(|_| Value::Undefined) };
         Ok(Value::Num(items.iter().rposition(|&x| vm.strict_eq(x, t)).map_or(-1.0, |i| i as f64)))
     });
     def(vm, ap, "includes", |vm, this, a| {
-        let items = arr_copy(vm, this)?;
         let t = arg(a, 0);
+        let Some(items) = arr_view(vm, this) else { return arr_copy(vm, this).map(|_| Value::Undefined) };
         Ok(Value::Bool(items.iter().any(|&x| vm.strict_eq(x, t) || matches!((x, t), (Value::Num(p), Value::Num(q)) if p.is_nan() && q.is_nan()))))
     });
     def(vm, ap, "forEach", |vm, this, a| {
@@ -1449,7 +1466,7 @@ fn u16_to_byte(s: &str, u: usize) -> usize {
 pub(crate) fn regex_of(vm: &Vm, v: Value) -> Option<Rc<regress::Regex>> {
     match v {
         Value::Obj(id) => match &vm.objs[id.0 as usize].kind {
-            Kind::RegExp(r) => Some(r.clone()),
+            Kind::RegExp(r) => r.get(),
             _ => None,
         },
         _ => None,
@@ -1467,10 +1484,18 @@ pub(crate) fn make_regexp(vm: &mut Vm, pattern: &str, flags: &str) -> Res<Value>
     let re = match vm.regexes.get(&key) {
         Some(re) => re.clone(),
         None => {
-            let re = match regress::Regex::with_flags(pattern, engine_flags.as_str()) {
-                Ok(r) => Rc::new(r),
-                Err(e) => return Err(vm.error("SyntaxError", &format!("Invalid regular expression: /{pattern}/: {e}"))),
-            };
+            let lazy = Rc::new(crate::vm::LazyRegex { pattern: pattern.to_string(), flags: engine_flags.clone(), cell: std::cell::OnceCell::new() });
+            if pattern.len() < 1000 || std::env::var_os("NEXUS_REGEX_LAZY").map_or(false, |v| v == "0") {
+                // Small: compile now, so that an invalid pattern throws where it is written.
+                if lazy.get().is_none() {
+                    let msg = match regress::Regex::with_flags(pattern, engine_flags.as_str()) {
+                        Err(e) => format!("Invalid regular expression: /{pattern}/: {e}"),
+                        Ok(_) => format!("Invalid regular expression: /{pattern}/"),
+                    };
+                    return Err(vm.error("SyntaxError", &msg));
+                }
+            }
+            let re = lazy;
             // Pages that build patterns from data must not grow this for ever.
             if vm.regexes.len() >= 4000 {
                 vm.regexes.clear();

@@ -142,7 +142,7 @@ fn hash64(data: &[u8], seed: u64) -> u64 {
     fold(h ^ data.len() as u64, K[1])
 }
 
-fn key_of(source: &str) -> [u8; 16] {
+pub(crate) fn key_of(source: &str) -> [u8; 16] {
     let b = source.as_bytes();
     let mut k = [0u8; 16];
     k[..8].copy_from_slice(&hash64(b, 0x1234_5678_9abc_def0).to_le_bytes());
@@ -586,6 +586,14 @@ fn seen_before(dir: &Path, key: &[u8; 16]) -> bool {
 }
 
 /// Compiles `source`, through the disk cache when there is one. Returns the index of the main function.
+/// Is there a stored result for exactly this text? (Then nothing needs parsing.)
+pub(crate) fn is_stored(source: &str) -> bool {
+    if !enabled() || source.len() < MIN_SOURCE {
+        return false;
+    }
+    cache_dir().map_or(false, |d| d.join(file_name(&key_of(source))).exists())
+}
+
 pub(crate) fn compile_cached(vm: &mut Vm, source: &str) -> Result<usize, String> {
     let dir = match cache_dir() {
         Some(d) if enabled() && source.len() >= MIN_SOURCE => d,
@@ -633,6 +641,7 @@ pub(crate) fn compile_cached(vm: &mut Vm, source: &str) -> Result<usize, String>
     // not may be compiled lazily (function bodies on their first call), which a file could not hold.
     let wrote = source.len() < LARGE || seen_before(&dir, &key);
     let t1 = Instant::now();
+    let pre_us = t1.duration_since(t0).as_micros();
     let main = crate::compile::compile_mode(vm, source, !wrote && crate::compile::lazy_wanted(source.len()))?;
     let compile_us = t1.elapsed().as_micros().min(u32::MAX as u128) as u32;
     let data = if wrote { encode(vm, source, base, compile_us) } else { Vec::new() };
@@ -652,7 +661,7 @@ pub(crate) fn compile_cached(vm: &mut Vm, source: &str) -> Result<usize, String>
     let us = t0.elapsed().as_micros() as u64;
     MISS_US.fetch_add(us, Relaxed);
     if report() {
-        eprintln!("code cache: miss {} {:5} KB script, compiled in {:.1} ms, {}, total {:.1} ms", &file_name(&key)[..8], source.len() / 1024, compile_us as f64 / 1000.0, if wrote { format!("{:5} KB file written", data.len() / 1024) } else { "not stored (first sight of a large script)".to_string() }, us as f64 / 1000.0);
+        eprintln!("code cache: miss {} {:5} KB script, compiled in {:.1} ms (before {:.1} ms), {}, total {:.1} ms", &file_name(&key)[..8], source.len() / 1024, compile_us as f64 / 1000.0, pre_us as f64 / 1000.0, if wrote { format!("{:5} KB file written", data.len() / 1024) } else { "not stored (first sight of a large script)".to_string() }, us as f64 / 1000.0);
     }
     Ok(main)
 }

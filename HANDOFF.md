@@ -529,3 +529,31 @@ Select-String -Path $env:TEMP\nx2.log -Pattern "code cache" | Select-Object -Exp
 | 5 JIT | `NEXUS_JIT=1` schaltet ein | aus | `fib` −49 %, Schleife in Funktion −81 %, Seite kein Gewinn |
 - Ungeprüft auf Windows und im Fenster: alles. Das Fenster nutzt denselben Code (`Vm::new` liest die Schalter, `browser_client` setzt den Cache-Ordner).
 
+## Nachtrag 56: Wohin die Ladezeit wirklich geht + kleine Gewinne (19.12.2026, Linux)
+Auftrag des Nutzers: „mit Brave mithalten“. Zuerst gemessen, wo die Zeit hingeht (YouTube-Suche, `nexus-shot`, Zeitstempel je Zeile, Linux, Cloud):
+
+| Phase | ungefähr | Anmerkung |
+|---|---|---|
+| HTML + CSS + Skripte holen | 0,9 s | das HTML kommt ~0,7 s lang über die Leitung (Server baut es beim Senden); Skripte/CSS werden erst geholt, wenn das HTML ganz da ist |
+| Skript-Umgebung starten, stylen, layouten | 0,1 s | `VmScripting::new` übersetzt vmdom.js/media.js (mit Code-Cache billiger) |
+| erste Skripte laufen | 0,1 s | |
+| **großes Modul (`m=late,app`, 9,5 MB) laden** | **0,55 s** | `import()` holt es **blockierend** (`set_module_fetch`); YouTubes Server braucht ~0,65 s bis zum ersten Byte (curl: ttfb 0,64 s, 2 MB über die Leitung). Die URL (`am=`/`rs=`) steht nicht im HTML, ein Vorabholen ist ohne Ausführung nicht möglich |
+| Übersetzen + Ausführen des Moduls | 0,3–0,4 s | Parsen 144 ms, Übersetzen ~90 ms |
+| Rest bis zur ersten Videokachel (Promises, Polymer, Icons per Netz) | 0,6 s | Icons (SVG) einzeln je ~200 ms Netz |
+
+Ergebnis: **über die Hälfte der Zeit ist Netz/Server, nicht Rechnen.** Ein schnellerer JS-Kern (JIT, Inline-Caches) kann daran wenig ändern; deshalb brachten Schritt 4 und 5 auf der Seite nichts.
+
+Gebaut (alle mit Test, kleiner Gewinn):
+- **Große Regexps erst bei Gebrauch übersetzen** (`LazyRegex`, ab 1000 Byte Muster; kleine weiter sofort, damit Syntaxfehler am Literal fliegen). Die HTML-Entity-Regexp (18 KB) brauchte 90 ms zum Übersetzen und wird auf der Seite nie benutzt. Aus: `NEXUS_REGEX_LAZY=0`. Test `tests/regexp_lazy.rs`.
+- **Große Skripte vorab parsen** (`nexus_vm::preparse`, aufgerufen im Download-Thread von `__httpStart`): der 9,5-MB-Baum wird neben dem Skript-Thread geparst und beim Übersetzen übernommen („parsed … (ahead of time)“ mit `NEXUS_VM_PROF=1`). Der Schlüssel ist der Hash des Textes (wie beim Code-Cache), ein Baum für anderen Text wird nie benutzt; Syntaxfehler meldet weiter der normale Weg. Aus: `NEXUS_PREPARSE=0`. Test `tests/preparse.rs`.
+- **HTTP-Ergebnis in zwei Teilen** (`__httpTake` liefert `[id, head, body]` statt eines zusammengeklebten Strings, den das Skript wieder zerschneiden musste): spart zwei Kopien/UTF-16-Umwandlungen je 10-MB-Skript.
+- **`Array.prototype.slice/indexOf/lastIndexOf/includes` kopieren nicht mehr das ganze Array** (nur den Bereich bzw. gar nicht).
+- Profiler (`NEXUS_VM_PROF=1`) zeigte nach Schritt 2 falsche Namen (Platzhalter wurden freigegeben); jetzt eigene Namenstabelle. Er listet 30 Natives. `NEXUS_MARK` druckt jetzt auch die Wartezeit. Fehler beseitigt: `is_stored` im Code-Cache suchte im falschen Ordner (nur Vorabparsen betroffen).
+- Messung (abwechselnd je 10 Läufe, Zeit bis zur ersten Videokachel, `NEXUS_PREPARSE=0 NEXUS_REGEX_LAZY=0` gegen Standard): Median **1634 → 1568 ms (−4 %)**. Die Maschine schwankt stark (derselbe Test gab an anderen Tagen 1200–1400 ms, die Streuung allein ist ±150 ms), also nur ein kleiner Gewinn.
+
+**Was als Nächstes wirklich etwas brächte (nicht gebaut, geschätzt):**
+1. HTML **streamen** und Skripte/CSS schon beim Eintreffen des `<head>` laden (~150–250 ms).
+2. `import()` **nicht blockierend** machen (Download im Hintergrund-Thread, Ereignisschleife läuft weiter); ob die Seite in den 0,55 s etwas Nützliches tun kann, ist ungeprüft.
+3. Icons (SVG) bündeln/vorladen/cachen, mehr parallele Verbindungen, HTTP-Cache mit Validierung (zweiter Besuch).
+4. Start der Skript-Umgebung (`VmScripting::new`) als vorbereiteter Zustand statt jedes Mal zu übersetzen.
+

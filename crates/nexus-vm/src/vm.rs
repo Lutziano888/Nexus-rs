@@ -80,13 +80,28 @@ pub(crate) struct Closure {
     env: Rc<Env>,
 }
 
+/// A regular expression that is compiled when first used if its pattern is big (the HTML-entity regexps of page
+/// libraries take ~90 ms to compile and are often never run); small ones are compiled when created, so a syntax error
+/// still surfaces at the literal.
+pub(crate) struct LazyRegex {
+    pub pattern: String,
+    pub flags: String,
+    pub cell: std::cell::OnceCell<Option<Rc<regress::Regex>>>,
+}
+
+impl LazyRegex {
+    pub(crate) fn get(&self) -> Option<Rc<regress::Regex>> {
+        self.cell.get_or_init(|| regress::Regex::with_flags(&self.pattern, self.flags.as_str()).ok().map(Rc::new)).clone()
+    }
+}
+
 pub(crate) enum Kind {
     Plain,
     Array(Vec<Value>),
     Func(Closure),
     Native(NativeFn),
     Bound { target: Value, this: Value, args: Vec<Value> },
-    RegExp(Rc<regress::Regex>),
+    RegExp(Rc<LazyRegex>),
     /// An object of the embedder (a DOM node): the payload is the embedder's own handle.
     Host(u32),
 }
@@ -182,6 +197,8 @@ static PROF_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 static NATIVE_NAMES: std::sync::Mutex<Option<HashMap<usize, String>>> = std::sync::Mutex::new(None);
 static NATIVE_STATS: std::sync::Mutex<Option<HashMap<usize, (u64, u64)>>> = std::sync::Mutex::new(None);
 static PROF_OPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Name and size of every function the profiler may have sampled (the records themselves can be freed: lazy stubs, dead VMs).
+static PROF_NAMES: std::sync::Mutex<Option<HashMap<usize, (String, usize)>>> = std::sync::Mutex::new(None);
 static PROF_OP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn start_profiler() {
@@ -200,8 +217,9 @@ fn start_profiler() {
             if f != 0 && PROF_ON.load(Relaxed) {
                 *by_fn.entry(f).or_default() += 1;
                 // The function and position are read apart; a mismatch only blurs one sample.
+                let known = PROF_NAMES.lock().ok().map_or(false, |m| m.as_ref().map_or(false, |m| m.contains_key(&f)));
                 let fp = unsafe { &*(f as *const FuncProto) };
-                if let Some(op) = fp.code.get(o) {
+                if let Some(op) = if known { fp.code.get(o) } else { None } {
                     let d = format!("{op:?}");
                     *by_op.entry(d.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_string()).or_default() += 1;
                 }
@@ -213,15 +231,14 @@ fn start_profiler() {
                 v.sort_by(|a, b| b.1.cmp(a.1));
                 eprintln!("prof: {total} samples, {} M ops; top functions:", PROF_OPS.load(Relaxed) / 1_000_000);
                 for (f, n) in v.iter().take(18) {
-                    // Functions are never freed (no GC), so the pointer stays valid.
-                    let fp = unsafe { &*(**f as *const FuncProto) };
-                    eprintln!("prof: {:5.1}%  {:?} ({} ops)", **n as f64 * 100.0 / total as f64, fp.name, fp.code.len());
+                    let (name, len) = PROF_NAMES.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(*f).cloned())).unwrap_or_default();
+                    eprintln!("prof: {:5.1}%  {:?} ({} ops)", **n as f64 * 100.0 / total as f64, name, len);
                 }
                 if let (Ok(st), Ok(nm)) = (NATIVE_STATS.lock(), NATIVE_NAMES.lock()) {
                     if let (Some(st), Some(nm)) = (st.as_ref(), nm.as_ref()) {
                         let mut v: Vec<_> = st.iter().collect();
                         v.sort_by(|a, b| b.1.1.cmp(&a.1.1));
-                        let line: Vec<String> = v.iter().take(14).map(|(f, (n, ns))| format!("{} {}x {:.0}ms", nm.get(f).map_or("?", |s| s.as_str()), n, *ns as f64 / 1e6)).collect();
+                        let line: Vec<String> = v.iter().take(30).map(|(f, (n, ns))| format!("{} {}x {:.0}ms", nm.get(f).map_or("?", |s| s.as_str()), n, *ns as f64 / 1e6)).collect();
                         eprintln!("prof: natives (inclusive): {}", line.join(", "));
                     }
                 }
@@ -760,7 +777,7 @@ pub struct Vm {
     born: std::time::Instant,
     loading_gc_floor: usize,
     /// Compiled regexes by flags and pattern: a literal in a loop or a function is compiled once.
-    pub(crate) regexes: HashMap<String, Rc<regress::Regex>>,
+    pub(crate) regexes: HashMap<String, Rc<LazyRegex>>,
     empty_str: Rc<str>,
     /// Interned one-character ASCII strings, filled on demand.
     char_strs: Vec<Option<StrId>>,
@@ -1935,6 +1952,11 @@ impl Vm {
             }
             None => Rc::new(Env::new(vec![Value::Undefined; func.nslots], Some(penv))),
         };
+        if PROF_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(mut m) = PROF_NAMES.lock() {
+                m.get_or_insert_with(HashMap::default).insert(Rc::as_ptr(&func) as usize, (func.name.clone(), func.code.len()));
+            }
+        }
         let first = if func.is_arrow { 0 } else { 1 };
         {
             let mut slots = env.slots.borrow_mut();

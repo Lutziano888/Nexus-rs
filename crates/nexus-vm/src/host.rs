@@ -22,6 +22,11 @@ impl Vm {
         self.new_string(s.to_string())
     }
 
+    /// A string value that takes the text over (no copy).
+    pub fn string_value(&mut self, s: String) -> Value {
+        self.new_string(s)
+    }
+
     pub fn plain_object(&mut self) -> ObjId {
         self.new_object()
     }

@@ -617,14 +617,26 @@ fn fetch_text(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
 
 /// Encodes an exchange as `"status\nName: value\n…\n\u{1}body"`.
 fn encode_http(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option<String> {
+    encode_http_parts(r).map(|(mut head, body)| {
+        head.push('\u{1}');
+        head.push_str(&body);
+        head
+    })
+}
+
+/// The same exchange as `(status and headers, body)`: the body is never copied into one string with the head
+/// (a 10 MB script would be copied and then sliced apart again by the page code).
+fn encode_http_parts(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option<(String, String)> {
     r.map(|(status, hs, b)| {
         let mut out = format!("{status}\n");
         for (k, v) in hs {
             out.push_str(&format!("{k}: {}\n", v.replace('\n', " ")));
         }
-        out.push('\u{1}');
-        out.push_str(&String::from_utf8_lossy(&b));
-        out
+        let body = match String::from_utf8(b) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
+        (out, body)
     })
 }
 
@@ -653,7 +665,7 @@ fn http(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
 }
 
 /// Exchanges that finished on a background thread: `(id, encoded result)`.
-static HTTP_DONE: std::sync::Mutex<Vec<(u32, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+static HTTP_DONE: std::sync::Mutex<Vec<(u32, Option<(String, String)>)>> = std::sync::Mutex::new(Vec::new());
 /// Started exchanges whose result `__httpTake` has not handed out yet.
 static HTTP_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static HTTP_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -675,9 +687,13 @@ fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let spawned = std::thread::Builder::new().spawn(move || {
         // "@script" fetches script text through the module loader (its cache and limits).
         let r = if method == "@script" {
-            crate::modules::fetch_text(&url).map(|t| format!("200\n\u{1}{t}"))
+            crate::modules::fetch_text(&url).map(|t| {
+                // Big scripts are parsed here, beside the script thread, which compiles them from the finished tree.
+                nexus_vm::preparse(&t);
+                ("200\n".to_string(), t)
+            })
         } else {
-            encode_http(crate::modules::http_fetch(&method, &url, &headers, &body))
+            encode_http_parts(crate::modules::http_fetch(&method, &url, &headers, &body))
         };
         if let Ok(mut d) = HTTP_DONE.lock() {
             d.push((id, r));
@@ -697,7 +713,10 @@ fn http_take(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
     Ok(match item {
         Some((id, r)) => {
             HTTP_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            vm.str_value(&format!("{id}\u{2}{}", r.unwrap_or_default()))
+            // `[id, head, body]` (head and body are '' for a failed exchange).
+            let (head, body) = r.unwrap_or_default();
+            let items = vec![Value::Num(id as f64), vm.string_value(head), vm.string_value(body)];
+            vm.array_value(items)
         }
         None => Value::Null,
     })
