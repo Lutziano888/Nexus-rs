@@ -634,3 +634,12 @@ Der Nutzer will Nexus-VM so nah an V8 bringen wie möglich: Maschinencode und Th
 3. **Lokale Variablen aus dem Heap holen, billigere Aufrufe** (`make_frame` ~143 Instr., `GetGlobal`-Cache, unchecked Slot-Zugriff; Runde 2 des Interpreterkerns).
 
 Eigene Engine bleibt erhalten; V8 höchstens später als zusätzlicher Schalter.
+
+## Nachtrag 61 – JIT, Runde 1 (Priorität 1 aus Nachtrag 60)
+
+- **Mehr Opcodes im JIT:** `try/catch/finally` (Handler als Cranelift-Blöcke, statisch aus `TryStart`/`TryEnd` abgeleitet, Ausnahme per `h_misc(M_TAKEEXC)` auf den Stack), `throw`, `in`, `instanceof`, `delete`, for-in-`Keys`, `typeof name`, `**`, RegExp-Literale, berechnete Objekt-Schlüssel. Noch nicht: `InitAccessor`, `DeclareGlobal`. Tests: `tests/jit.rs` (13), alle auch mit `NEXUS_JIT=1 NEXUS_JIT_THRESHOLD=1` grün (63 in nexus-vm).
+- **Befund:** Cranelift-Übersetzung kostet auf YouTube ~0,75 ms je Funktion (1873 Funktionen bei Schwelle 20 = 1,4 s; 911 bei Schwelle 500). Auf dem Hauptthread war der JIT deshalb **langsamer** (+480 ms).
+- **Lösung:** Übersetzen im Hintergrund-Thread (`nexus-jit`), `JitSlot::Pending`, Ergebnis wird beim nächsten Aufruf abgeholt (`Engine::poll`). Standard bei `NEXUS_JIT=1`; `NEXUS_JIT_BG=0` übersetzt sofort (Tests über `set_jit` tun das).
+- **Messung (YouTube-Suche, abwechselnd, Median aus 4):** JIT aus 3011 ms → JIT an (Schwelle 500) 2900 ms (−4 %); Schwelle 50 ≈ Schwelle 500. Reicht nicht, um ihn Standard zu machen: bleibt **aus**.
+- **Warum so wenig:** Der Baseline-JIT ruft für Properties, Aufrufe, Globals weiter Helfer auf, Operanden-Stack und Locals liegen im Speicher (Heap-`Env`). Aufrufe (~40 % der Ops) laufen über `h_call` → Interpreter-`exec` und zurück.
+- **Nächste JIT-Schritte (Reihenfolge):** (1) Inline-Cache für `GetProp`/`SetProp`/`GetMethod` im Maschinencode (Form/Index prüfen, direkt laden), (2) native→native Aufrufe ohne `exec`, (3) Locals/Operanden in Cranelift-Variablen (Register) statt Speicher, (4) `GetGlobal`-Cache.

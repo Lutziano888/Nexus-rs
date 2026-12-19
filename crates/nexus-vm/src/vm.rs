@@ -800,6 +800,8 @@ pub struct Vm {
     /// Native code for hot functions (`NEXUS_JIT=1`, see `jit.rs`).
     jit_on: bool,
     jit: Option<Box<crate::jit::Engine>>,
+    /// Compile on a background thread (`NEXUS_JIT_BG=0` compiles on the spot).
+    jit_bg: bool,
     /// Native code that runs right now (nested): the native stack is limited.
     jit_depth: u32,
     /// The exception a native function reports (status 1) is kept here.
@@ -961,6 +963,7 @@ impl Vm {
             ic_on: std::env::var("NEXUS_IC").map_or(false, |v| v == "1"),
             jit_on: std::env::var("NEXUS_JIT").map_or(false, |v| v == "1"),
             jit: None,
+            jit_bg: std::env::var("NEXUS_JIT_BG").map_or(true, |v| v != "0"),
             jit_depth: 0,
             jit_exc: Value::Undefined,
             jit_threshold: std::env::var("NEXUS_JIT_THRESHOLD").ok().and_then(|s| s.parse().ok()).unwrap_or(500),
@@ -1796,6 +1799,12 @@ impl Vm {
     /// Switches the JIT on or off (`NEXUS_JIT=1` does it at start) and sets after how many calls a function is compiled.
     pub fn set_jit(&mut self, on: bool, threshold: u32) {
         self.jit_on = on;
+        // Explicit switching is for tests: they want the code to be there after the call.
+        if self.jit_bg {
+            // An engine that was started by the environment switch works in the background: start a fresh one.
+            self.jit = None;
+        }
+        self.jit_bg = false;
         self.jit_threshold = threshold;
         self.jit_loop_calls = self.jit_loop_calls.min(threshold);
     }
@@ -1814,6 +1823,15 @@ impl Vm {
         let code = match frame.func.jit.get() {
             crate::jit::JitSlot::Never => return None,
             crate::jit::JitSlot::Code(c) => c,
+            crate::jit::JitSlot::Pending => {
+                if let Some(e) = self.jit.as_mut() {
+                    e.poll();
+                }
+                match frame.func.jit.get() {
+                    crate::jit::JitSlot::Code(c) => c,
+                    _ => return None,
+                }
+            }
             crate::jit::JitSlot::Count(n) => {
                 // A function with a loop is worth compiling after a few calls: there is no switch in the middle of a run.
                 let n = if n == 0 && frame.func.code.iter().enumerate().any(|(i, o)| crate::jit::jump_target(*o).map_or(false, |t| t as usize <= i)) {
@@ -1826,19 +1844,23 @@ impl Vm {
                     return None;
                 }
                 if self.jit.is_none() {
-                    self.jit = crate::jit::Engine::new().map(Box::new);
+                    self.jit = crate::jit::Engine::new(self.jit_bg).map(Box::new);
                 }
                 let compiled = match self.jit.as_mut() {
                     Some(e) => e.compile(&frame.func),
-                    None => None,
+                    None => crate::jit::Compiled::Ready(None),
                 };
                 match compiled {
-                    Some(c) => {
+                    crate::jit::Compiled::Ready(Some(c)) => {
                         frame.func.jit.set(crate::jit::JitSlot::Code(c));
                         c
                     }
-                    None => {
+                    crate::jit::Compiled::Ready(None) => {
                         frame.func.jit.set(crate::jit::JitSlot::Never);
+                        return None;
+                    }
+                    crate::jit::Compiled::Queued => {
+                        frame.func.jit.set(crate::jit::JitSlot::Pending);
                         return None;
                     }
                 }

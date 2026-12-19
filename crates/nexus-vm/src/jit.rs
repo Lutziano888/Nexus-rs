@@ -16,7 +16,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
-use crate::compile::{FuncProto, Op};
+use crate::compile::Op;
 use crate::value::{StrId, Value};
 use crate::vm::{Env, Vm};
 
@@ -29,6 +29,8 @@ pub(crate) enum JitSlot {
     /// Calls so far.
     Count(u32),
     Code(JitFn),
+    /// Being compiled by the background thread.
+    Pending,
     /// Cannot be compiled (an op without translation) or compiling failed.
     Never,
 }
@@ -330,7 +332,8 @@ struct Helpers {
     misc: FuncId,
 }
 
-pub(crate) struct Engine {
+/// The Cranelift side: lives on one thread (the caller's, or the background worker's).
+pub(crate) struct Compiler {
     module: JITModule,
     h: Helpers,
     counter: u32,
@@ -349,8 +352,8 @@ fn sig(module: &JITModule, params: &[ir::Type], ret: Option<ir::Type>) -> ir::Si
     s
 }
 
-impl Engine {
-    pub(crate) fn new() -> Option<Engine> {
+impl Compiler {
+    pub(crate) fn new() -> Option<Compiler> {
         let mut flags = settings::builder();
         flags.set("use_colocated_libcalls", "false").ok()?;
         flags.set("is_pic", "false").ok()?;
@@ -401,7 +404,7 @@ impl Engine {
             up: decl(&mut module, "h_up", &[types::I64, types::I32], Some(types::I64))?,
             misc: decl(&mut module, "h_misc", &[types::I64, types::I32, types::I32, types::I32, types::I64, types::I64], Some(types::I32))?,
         };
-        Some(Engine { module, h, counter: 0, compiled: 0, rejected: 0 })
+        Some(Compiler { module, h, counter: 0, compiled: 0, rejected: 0 })
     }
 }
 
@@ -516,19 +519,18 @@ fn depths(code: &[Op]) -> Option<(Vec<Option<usize>>, Vec<Handlers>, usize)> {
     Some((depth, hs, max))
 }
 
-impl Engine {
-    /// Compiles `proto`; `None` when it uses an op without translation.
-    pub(crate) fn compile(&mut self, proto: &FuncProto) -> Option<JitFn> {
+impl Compiler {
+    /// Compiles a function; `None` when it uses an op without translation.
+    pub(crate) fn compile(&mut self, name: &str, code: &[Op]) -> Option<JitFn> {
         use std::sync::atomic::Ordering::Relaxed;
         let t0 = std::time::Instant::now();
-        let r = self.compile_inner(proto);
+        let r = self.compile_inner(name, code);
         JIT_US.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
         if r.is_some() { JIT_COMPILED.fetch_add(1, Relaxed); } else { JIT_REJECTED.fetch_add(1, Relaxed); }
         r
     }
 
-    fn compile_inner(&mut self, proto: &FuncProto) -> Option<JitFn> {
-        let code = &proto.code;
+    fn compile_inner(&mut self, pname: &str, code: &[Op]) -> Option<JitFn> {
         let Some((depth, handlers, maxdepth)) = depths(code) else {
             self.rejected += 1;
             return None;
@@ -562,7 +564,7 @@ impl Engine {
             return None;
         }
         if std::env::var_os("NEXUS_JIT_LOG").is_some() {
-            eprintln!("jit {} ops={} build={:?} define={:?} finalize={:?}", proto.name, proto.code.len(), t_def.duration_since(t_start), d_def, t_fin.elapsed());
+            eprintln!("jit {} ops={} build={:?} define={:?} finalize={:?}", pname, code.len(), t_def.duration_since(t_start), d_def, t_fin.elapsed());
         }
         let p = self.module.get_finalized_function(fid);
         self.compiled += 1;
@@ -1208,6 +1210,96 @@ impl<'a, 'b> Gen<'a, 'b> {
                 self.b.ins().jump(exit, &[]);
             }
             _ => unreachable!("effect() rejects other ops"),
+        }
+    }
+}
+
+/// What the interpreter talks to: compiles on the spot (tests, `NEXUS_JIT_BG=0`) or hands the work to a thread, so
+/// that the interpreter keeps running while Cranelift works on another core.
+pub(crate) struct Engine {
+    mode: Mode,
+    pub compiled: u32,
+    pub rejected: u32,
+}
+
+enum Mode {
+    Sync(Compiler),
+    Background {
+        tx: std::sync::mpsc::Sender<(u64, String, Vec<Op>)>,
+        rx: std::sync::mpsc::Receiver<(u64, Option<usize>)>,
+        pending: std::collections::HashMap<u64, std::rc::Rc<crate::compile::FuncProto>>,
+        next: u64,
+    },
+}
+
+/// The outcome of asking for native code.
+pub(crate) enum Compiled {
+    Ready(Option<JitFn>),
+    Queued,
+}
+
+impl Engine {
+    pub(crate) fn new(background: bool) -> Option<Engine> {
+        let mode = if background {
+            let (tx, jobs) = std::sync::mpsc::channel::<(u64, String, Vec<Op>)>();
+            let (done, rx) = std::sync::mpsc::channel::<(u64, Option<usize>)>();
+            std::thread::Builder::new()
+                .name("nexus-jit".into())
+                .spawn(move || {
+                    let mut c = Compiler::new();
+                    while let Ok((id, name, code)) = jobs.recv() {
+                        let r = c.as_mut().and_then(|c| c.compile(&name, &code)).map(|f| f as usize);
+                        if done.send((id, r)).is_err() {
+                            break;
+                        }
+                    }
+                    // The code may still be called (the interpreter may outlive this loop by a moment): never free it.
+                    std::mem::forget(c);
+                })
+                .ok()?;
+            Mode::Background { tx, rx, pending: std::collections::HashMap::new(), next: 0 }
+        } else {
+            Mode::Sync(Compiler::new()?)
+        };
+        Some(Engine { mode, compiled: 0, rejected: 0 })
+    }
+
+    /// Asks for native code of `proto`. In the background mode the answer comes later through [`Engine::poll`].
+    pub(crate) fn compile(&mut self, proto: &std::rc::Rc<crate::compile::FuncProto>) -> Compiled {
+        match &mut self.mode {
+            Mode::Sync(c) => {
+                let r = c.compile(&proto.name, &proto.code);
+                if r.is_some() { self.compiled += 1 } else { self.rejected += 1 }
+                Compiled::Ready(r)
+            }
+            Mode::Background { tx, pending, next, .. } => {
+                *next += 1;
+                if tx.send((*next, proto.name.clone(), proto.code.clone())).is_err() {
+                    self.rejected += 1;
+                    return Compiled::Ready(None);
+                }
+                pending.insert(*next, proto.clone());
+                Compiled::Queued
+            }
+        }
+    }
+
+    /// Takes the finished work of the background thread and gives the functions their native code.
+    pub(crate) fn poll(&mut self) {
+        let Mode::Background { rx, pending, .. } = &mut self.mode else { return };
+        while let Ok((id, r)) = rx.try_recv() {
+            let Some(proto) = pending.remove(&id) else { continue };
+            match r {
+                Some(p) => {
+                    // SAFETY: the worker produced it with the signature of `JitFn`.
+                    proto.jit.set(JitSlot::Code(unsafe { std::mem::transmute::<usize, JitFn>(p) }));
+                    self.compiled += 1;
+                }
+                None => {
+                    proto.jit.set(JitSlot::Never);
+                    self.rejected += 1;
+                }
+            }
         }
     }
 }
