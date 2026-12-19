@@ -1057,6 +1057,18 @@ pub(crate) fn install(vm: &mut Vm) {
     });
     install_regexp(vm);
     def(vm, g, "__id", |_vm, _t, a| Ok(match arg(a, 0) { Value::Obj(id) => Value::Num(id.0 as f64), _ => Value::Num(-1.0) }));
+    // Map/Set key: the same string `keyOf` in the prelude used to build, without the interpreted detour.
+    def(vm, g, "__key", |vm, _t, a| {
+        let v = arg(a, 0);
+        let t = vm.type_of(v);
+        let s = match v {
+            Value::Null => "n".to_string(),
+            Value::Str(id) => format!("s{}", vm.str(id)),
+            Value::Obj(id) => format!("o{}", id.0),
+            other => format!("{}{}", &t[..1], vm.display(other)),
+        };
+        Ok(vm.new_string(s))
+    });
     def(vm, g, "__construct", |vm, _t, a| {
         let list = match arg(a, 1) { Value::Undefined | Value::Null => Vec::new(), v => arr_copy(vm, v)? };
         vm.construct_value(arg(a, 0), &list)

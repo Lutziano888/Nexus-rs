@@ -26,12 +26,7 @@
   String.prototype.at = function (i) { return this.charAt(i < 0 ? this.length + i : i); };
   Number.prototype.toPrecision = function (p) { return p === undefined ? String(this) : String(Number(this.toExponential ? this.toFixed(Math.max(0, p - 1 - Math.floor(Math.log10(Math.abs(this) || 1)))) : this)); };
 
-  function keyOf(k) {
-    var t = typeof k;
-    if (t === 'object' || t === 'function') return k === null ? 'n' : 'o' + __id(k);
-    if (t === 'string') return 's' + k;
-    return t.charAt(0) + String(k);
-  }
+  var keyOf = __key;
   function Map(it) {
     this._i = {}; this._k = []; this._v = []; this._d = 0; this.size = 0;
     if (it) for (var i = 0; i < it.length; i++) this.set(it[i][0], it[i][1]);
