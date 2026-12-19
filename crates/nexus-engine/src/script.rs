@@ -152,9 +152,11 @@ pub(crate) fn classic_script_urls(doc: &Document, base: Option<&Url>) -> Vec<Url
 
 /// The text of the page's classic scripts in document order (external ones fetched through `loader`; `async` and
 /// `defer` count as plain). Run later, on the thread that owns the realm.
-pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> Vec<String> {
+pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> (Vec<String>, Vec<usize>) {
     let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
     let mut out = Vec::new();
+    // The arena index of each script's element (for `document.currentScript` while it runs).
+    let mut nodes = Vec::new();
     if report {
         for n in doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("script")) {
             let t = doc.attr(n, "type");
@@ -190,6 +192,7 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
                         eprintln!("load: script {url} ({} bytes)", bytes.len());
                     }
                     out.push(nexus_net::text_of_slice(&bytes));
+                    nodes.push(n.index());
                 } else if report {
                     eprintln!("load: script NOT loaded {url}");
                 }
@@ -199,10 +202,11 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
                     eprintln!("load: inline script ({} bytes)", doc.text_content(n).len());
                 }
                 out.push(doc.text_content(n));
+                nodes.push(n.index());
             }
         }
     }
-    out
+    (out, nodes)
 }
 
 /// Runs `sources` in a new realm, hides `<noscript>` like a browser with scripting on and sends `DOMContentLoaded`
@@ -212,12 +216,12 @@ pub(crate) fn uses_vm() -> bool {
     std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "vm" || v == "v8")
 }
 
-pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], modules: ModuleSet, location: Option<&Url>) -> Option<Scripting> {
+pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], nodes: &[usize], modules: ModuleSet, location: Option<&Url>) -> Option<Scripting> {
     if sources.is_empty() && modules.is_empty() {
         return None;
     }
     if uses_vm() {
-        run_scripts_vm(doc, sources, location);
+        run_scripts_vm(doc, sources, nodes, location);
         return None;
     }
     let mut js = Scripting::new();
@@ -263,7 +267,7 @@ pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], modules: Modul
 
 /// The same page run on the Nexus engine (`NEXUS_ENGINE=vm`): scripts, then timers for a short while. This path has no
 /// interactivity yet: the realm is dropped when the page's scripts have settled.
-fn run_scripts_vm(doc: &mut Document, sources: &[String], location: Option<&Url>) {
+fn run_scripts_vm(doc: &mut Document, sources: &[String], nodes: &[usize], location: Option<&Url>) {
     let mut js = nexus_js::VmScripting::new();
     if let Some(l) = location {
         js.set_location(l.as_str());
@@ -272,7 +276,7 @@ fn run_scripts_vm(doc: &mut Document, sources: &[String], location: Option<&Url>
     let started = std::time::Instant::now();
     for (i, source) in sources.iter().enumerate() {
         let t = std::time::Instant::now();
-        let r = js.run(doc, source);
+        let r = js.run_script(doc, source, nodes.get(i).copied());
         if report {
             let head: String = source.chars().take(60).collect::<String>().replace('\n', " ");
             match r {

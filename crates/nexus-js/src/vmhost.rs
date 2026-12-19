@@ -988,6 +988,20 @@ impl VmRealm {
         }
     }
 
+    pub fn set_current_script(&mut self, doc: &mut Document, node: Option<usize>) {
+        if self.vm.get_global("document") == Value::Undefined {
+            self.install_document(doc);
+        }
+        let _lend = Self::enter(doc);
+        let el = match node {
+            Some(n) => wrap(&mut self.vm, NodeId::from_index(n)),
+            None => Value::Null,
+        };
+        if let Ok(f) = self.vm.eval("__setCurrentScript") {
+            let _ = self.vm.call(f, Value::Undefined, &[el]);
+        }
+    }
+
     /// Runs one classic script. Errors are returned; what it logged is in [`Self::take_console`].
     pub fn run(&mut self, doc: &mut Document, source: &str) -> Result<(), String> {
         if self.vm.get_global("document") == Value::Undefined {
@@ -1251,6 +1265,16 @@ impl VmScripting {
     /// Runs one classic script. Errors are returned; what it logged is in [`Self::take_console`].
     pub fn run(&mut self, doc: &mut Document, source: &str) -> Result<(), String> {
         each!(self, r => r.run(doc, source))
+    }
+
+    /// Like [`Self::run`] for the script of the element `node` (an arena index): while it runs,
+    /// `document.currentScript` is that element.
+    pub fn run_script(&mut self, doc: &mut Document, source: &str, node: Option<usize>) -> Result<(), String> {
+        let Some(n) = node else { return self.run(doc, source) };
+        each!(self, r => r.set_current_script(doc, Some(n)));
+        let res = self.run(doc, source);
+        each!(self, r => r.set_current_script(doc, None));
+        res
     }
 
     /// Timers whose time has come; how many ran.

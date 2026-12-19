@@ -204,6 +204,8 @@ pub struct Page {
     pub images: PageImages,
     /// The text of the page's classic scripts, fetched but not run yet: see [`Page::run_scripts`].
     pub scripts: Vec<String>,
+    /// The arena index of the element of each of `scripts`.
+    pub script_nodes: Vec<usize>,
     /// The page's module scripts and what they import.
     pub modules: nexus_js::ModuleSet,
     /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`); set by the window on a click.
@@ -252,7 +254,7 @@ impl Page {
             let base = document_base(&doc, base_url);
             loader.prefetch_page(&linked_sheets(&doc, base.as_ref(), device), &script::classic_script_urls(&doc, base.as_ref()));
         }
-        let scripts = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader);
+        let (scripts, script_nodes) = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader);
         let modules = script::collect_modules(&doc, document_base(&doc, base_url).as_ref(), loader);
         let js_ms = ms_since(t);
 
@@ -289,6 +291,7 @@ impl Page {
             base,
             images,
             scripts,
+            script_nodes,
             modules,
             focus: None,
             hover: None,
@@ -376,9 +379,10 @@ impl Page {
     /// restyles for what they changed. `None` when the page has no script. The scripts are dropped afterwards.
     pub fn run_scripts(&mut self) -> Option<nexus_js::Scripting> {
         let sources = std::mem::take(&mut self.scripts);
+        let nodes = std::mem::take(&mut self.script_nodes);
         let modules = std::mem::take(&mut self.modules);
         let t = Instant::now();
-        let js = script::run_scripts(&mut self.doc, &sources, modules, self.base.as_ref());
+        let js = script::run_scripts(&mut self.doc, &sources, &nodes, modules, self.base.as_ref());
         self.timings.js_ms += ms_since(t);
         // Styles are only computed again when a script changed the document.
         let mut js = js;
@@ -411,6 +415,7 @@ impl Page {
     /// does not wait for the page to settle; otherwise the timers run here until the page is quiet or the budget ends.
     fn run_vm(&mut self, fonts: &mut Fonts, live: bool) -> Option<nexus_js::VmScripting> {
         let sources = std::mem::take(&mut self.scripts);
+        let nodes = std::mem::take(&mut self.script_nodes);
         let _ = std::mem::take(&mut self.modules);
         if sources.is_empty() {
             return None;
@@ -426,7 +431,7 @@ impl Page {
         js.set_layout(self.node_rects(), self.viewport);
         for (i, source) in sources.iter().enumerate() {
             let t = Instant::now();
-            let r = js.run(&mut self.doc, source);
+            let r = js.run_script(&mut self.doc, source, nodes.get(i).copied());
             if report {
                 let head: String = source.chars().take(60).collect::<String>().replace('\n', " ");
                 match r {

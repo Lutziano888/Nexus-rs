@@ -225,6 +225,8 @@
       if (!(p[0] in d)) Object.defineProperty(d, p[0], { configurable: true, enumerable: true, get: function () { return d.querySelectorAll(p[1]); } });
     });
   };
+  // While a page script runs, `document.currentScript` is its element (module loaders read the script's own address).
+  g.__setCurrentScript = function (el) { Object.defineProperty(document, 'currentScript', { value: el || null, configurable: true, writable: true }); };
   g.__setLocation = function (parts) {
     var loc = g.location = g.location || {};
     if (!loc.__setHref) {

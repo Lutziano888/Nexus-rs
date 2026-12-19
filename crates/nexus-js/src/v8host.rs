@@ -736,7 +736,17 @@ fn log_line(scope: &mut v8::PinScope, a: &Args) {
     let mut parts = Vec::new();
     for i in 0..a.length() {
         let v = a.get(i);
-        let s = if v.is_object() && !v.is_function() {
+        let s = if v.is_native_error() {
+            // An error prints its stack (JSON would say `{}`).
+            let stack = v8::Local::<v8::Object>::try_from(v).ok().and_then(|o| {
+                let k = v8::String::new(scope, "stack")?;
+                o.get(scope, k.into())
+            });
+            match stack {
+                Some(st) if st.is_string() => st.to_rust_string_lossy(scope),
+                _ => v.to_rust_string_lossy(scope),
+            }
+        } else if v.is_object() && !v.is_function() {
             match v8::json::stringify(scope, v) {
                 Some(j) => j.to_rust_string_lossy(scope),
                 None => v.to_rust_string_lossy(scope),
@@ -1030,6 +1040,29 @@ impl V8Realm {
         self.scoped(|scope| {
             let o = object_of(scope, &parts);
             Self::call(scope, "__setLocation", &[o.into()]);
+        });
+    }
+
+    fn ensure_document(&mut self, d: &mut Document) {
+        let has_doc = self.scoped(|scope| {
+            let g = scope.get_current_context().global(scope);
+            let k = v8::String::new(scope, "document").unwrap();
+            g.get(scope, k.into()).is_some_and(|v| !v.is_undefined())
+        });
+        if !has_doc {
+            self.install_document(d);
+        }
+    }
+
+    pub(crate) fn set_current_script(&mut self, d: &mut Document, node: Option<usize>) {
+        self.ensure_document(d);
+        let _lend = VmRealm::enter(d);
+        self.scoped(|scope| {
+            let el: v8::Local<v8::Value> = match node {
+                Some(n) => wrap(scope, NodeId::from_index(n)),
+                None => v8::null(scope).into(),
+            };
+            Self::call(scope, "__setCurrentScript", &[el]);
         });
     }
 
