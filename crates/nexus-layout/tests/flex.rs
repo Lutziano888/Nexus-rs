@@ -231,3 +231,13 @@ fn items_of_an_absolute_flex_box_with_percent_height_stretch() {
     assert_eq!(rect(&l, "a").3, 56.0);
     assert_eq!(rect(&l, "b").3, 56.0);
 }
+
+#[test]
+fn a_flexible_column_item_does_not_get_smaller_than_its_content() {
+    // `body { min-height; display: flex; flex-direction: column } main { flex: 1; display: flex; flex-direction: column }`
+    // (rust-lang.org): the container's height is auto, `flex: 1` has a basis of 0, but `min-height: auto` keeps the item
+    // at its content's height, so the footer comes after it and not on top of it.
+    let l = lay("<div id=c style=\"display:flex;flex-direction:column;width:200px\"><div id=m style=\"flex:1;display:flex;flex-direction:column\"><div id=h style=\"height:40px;margin-bottom:10px\"></div><div id=s style=\"height:20px\"></div></div><div id=f style=\"height:5px\"></div></div>");
+    assert_eq!(rect(&l, "m").3, 70.0);
+    assert_eq!(rect(&l, "f").1, 70.0);
+}

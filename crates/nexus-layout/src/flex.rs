@@ -164,31 +164,38 @@ impl Layouter<'_> {
             } else {
                 (0.0, 0.0)
             };
+            // Along a column the height of the content: it is the base size of an `auto` basis, and the automatic
+            // minimum of a flexible item (`flex: 1` has a basis of 0, but the item does not get smaller than its content).
+            let overflow_visible = matches!(ir.overflow_y, Overflow::Visible);
+            let wants_min = !row && min_s.is_none() && overflow_visible && basis.is_some_and(|v| v <= 0.5 || avail_main.is_some());
+            let measured = if !row && (basis.is_none() || wants_min) {
+                // Measure the height at the width the item will get.
+                let cross_w = (w - item.margins(row, false).0 - item.margins(row, false).1).max(0.0);
+                // As it is laid out later: a stretched item gets the full width (percentages inside resolve
+                // against it), any other one its fit-content width.
+                let align = match ir.align_self {
+                    AlignSelf::Auto => r.align_items,
+                    AlignSelf::Stretch => AlignItems::Stretch,
+                    AlignSelf::FlexStart => AlignItems::FlexStart,
+                    AlignSelf::FlexEnd => AlignItems::FlexEnd,
+                    AlignSelf::Center => AlignItems::Center,
+                };
+                if align == AlignItems::Stretch && size(ir.width, Some(w)).is_none() {
+                    self.forced_width = Some(cross_w);
+                    self.layout_box(c, cross_w, None, Fit::Block);
+                } else {
+                    self.forced_width = None;
+                    self.layout_box(c, cross_w, None, Fit::Shrink(cross_w));
+                }
+                self.forced_width = None;
+                Some(border_box_height(&self.tree.get(c).geo))
+            } else {
+                None
+            };
             item.base = match basis {
                 Some(v) => to_border(v),
                 None if row => hi_c,
-                None => {
-                    // Measure the height at the width the item will get.
-                    let cross_w = (w - item.margins(row, false).0 - item.margins(row, false).1).max(0.0);
-                    // As it is laid out later: a stretched item gets the full width (percentages inside resolve
-                    // against it), any other one its fit-content width.
-                    let align = match ir.align_self {
-                        AlignSelf::Auto => r.align_items,
-                        AlignSelf::Stretch => AlignItems::Stretch,
-                        AlignSelf::FlexStart => AlignItems::FlexStart,
-                        AlignSelf::FlexEnd => AlignItems::FlexEnd,
-                        AlignSelf::Center => AlignItems::Center,
-                    };
-                    if align == AlignItems::Stretch && size(ir.width, Some(w)).is_none() {
-                        self.forced_width = Some(cross_w);
-                        self.layout_box(c, cross_w, None, Fit::Block);
-                    } else {
-                        self.forced_width = None;
-                        self.layout_box(c, cross_w, None, Fit::Shrink(cross_w));
-                    }
-                    self.forced_width = None;
-                    border_box_height(&self.tree.get(c).geo)
-                }
+                None => measured.unwrap_or(0.0),
             };
             let _ = margins;
             item.min = match min_s {
@@ -196,6 +203,8 @@ impl Layouter<'_> {
                 None if row && !matches!(ir.overflow_x, Overflow::Visible) => 0.0,
                 // The automatic minimum: the min-content width, but not more than a definite width.
                 None if row => main_basis.map_or(lo_c, |v| lo_c.min(to_border(v))),
+                // Column: the content height, but not more than a definite height.
+                None if overflow_visible => measured.map_or(0.0, |m| main_basis.map_or(m, |v| m.min(to_border(v)))),
                 None => 0.0,
             };
             item.max = max_s.map_or(f32::INFINITY, to_border);
