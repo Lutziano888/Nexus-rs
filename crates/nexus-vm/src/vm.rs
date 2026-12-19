@@ -802,6 +802,8 @@ pub struct Vm {
     jit: Option<Box<crate::jit::Engine>>,
     /// Compile on a background thread (`NEXUS_JIT_BG=0` compiles on the spot).
     jit_bg: bool,
+    /// Direct-mapped cache `name -> position in the global object's properties` (checked on every use).
+    gcache: Vec<(u32, u32)>,
     /// Native code that runs right now (nested): the native stack is limited.
     jit_depth: u32,
     /// The exception a native function reports (status 1) is kept here.
@@ -963,6 +965,7 @@ impl Vm {
             ic_on: std::env::var("NEXUS_IC").map_or(false, |v| v == "1"),
             jit_on: std::env::var("NEXUS_JIT").map_or(false, |v| v == "1"),
             jit: None,
+            gcache: vec![(u32::MAX, 0); 512],
             jit_bg: std::env::var("NEXUS_JIT_BG").map_or(true, |v| v != "0"),
             jit_depth: 0,
             jit_exc: Value::Undefined,
@@ -1379,6 +1382,37 @@ impl Vm {
     // ---- properties ----
 
     /// The first property `k` on the chain of `cur`.
+    /// Position of the global `k` in the global object, through a small cache that is checked against the property
+    /// itself (so removing or reordering properties cannot make it wrong).
+    #[inline]
+    fn global_slot(&mut self, k: StrId) -> Option<usize> {
+        let c = (k.0 as usize) & 511;
+        let (ck, ci) = self.gcache[c];
+        let g = &self.objs[self.global.0 as usize];
+        if ck == k.0 {
+            if let Some(p) = g.props.get(ci as usize) {
+                if p.key == k {
+                    return Some(ci as usize);
+                }
+            }
+        }
+        let i = g.find(k)?;
+        self.gcache[c] = (k.0, i as u32);
+        Some(i)
+    }
+
+    /// `lookup(Some(global), k)` for global variables.
+    #[inline]
+    pub(crate) fn global_lookup(&mut self, k: StrId) -> Option<PropVal> {
+        match self.global_slot(k) {
+            Some(i) => Some(self.objs[self.global.0 as usize].props[i].val),
+            None => {
+                let g = self.global;
+                self.lookup(Some(g), k)
+            }
+        }
+    }
+
     pub(crate) fn lookup(&self, mut cur: Option<ObjId>, k: StrId) -> Option<PropVal> {
         while let Some(id) = cur {
             let o = &self.objs[id.0 as usize];
@@ -1900,7 +1934,7 @@ impl Vm {
 
     pub(crate) fn jit_get_global(&mut self, k: StrId) -> Res<Value> {
         let g = self.global;
-        match self.lookup(Some(g), k) {
+        match self.global_lookup(k) {
             Some(PropVal::Data(v)) => Ok(v),
             Some(PropVal::Accessor { get, .. }) => self.call_value(acc_val(get), Value::Obj(g), &[]),
             None => {
@@ -2145,7 +2179,7 @@ impl Vm {
                 }
                 Op::GetGlobal(k) => {
                     let g = self.global;
-                    match self.lookup(Some(g), k) {
+                    match self.global_lookup(k) {
                         Some(PropVal::Data(v)) => stack.push(v),
                         Some(PropVal::Accessor { get, .. }) => {
                         let get = acc_val(get);
@@ -2171,8 +2205,15 @@ impl Vm {
                 }
                 Op::SetGlobal(k) => {
                     let v = pop!();
-                    let g = Value::Obj(self.global);
-                    tri!(self.set_prop(g, k, v));
+                    match self.global_slot(k) {
+                        Some(i) if matches!(self.objs[self.global.0 as usize].props[i].val, PropVal::Data(_)) => {
+                            self.objs[self.global.0 as usize].props[i].val = PropVal::Data(v);
+                        }
+                        _ => {
+                            let g = Value::Obj(self.global);
+                            tri!(self.set_prop(g, k, v));
+                        }
+                    }
                 }
                 Op::DeclareGlobal(k) => {
                     let g = self.global;
