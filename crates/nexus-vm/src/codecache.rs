@@ -496,7 +496,7 @@ fn decode(vm: &mut Vm, data: &[u8], source: &str) -> Option<(Vec<FuncProto>, u32
         if code.iter().any(|o| jump_target(o).is_some_and(|t| t as usize > code.len())) {
             return None;
         }
-        funcs.push(FuncProto { name, code, nslots, nparams, is_arrow, arguments_slot, slot_names: Vec::new(), lazy: None, ic: Default::default() });
+        funcs.push(FuncProto { name, code, nslots, nparams, is_arrow, arguments_slot, slot_names: Vec::new(), lazy: None, ic: Default::default(), jit: Default::default() });
     }
     if r.at != payload.len() {
         return None;

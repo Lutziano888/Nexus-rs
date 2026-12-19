@@ -60,6 +60,16 @@ pub(crate) struct Env {
 }
 
 impl Env {
+    /// Where the slots of the environment `depth` levels up start (0: this one). For native code; the vector is never
+    /// resized while the function runs.
+    pub(crate) fn slots_ptr_up(&self, depth: u32) -> *mut Value {
+        let mut e = self;
+        for _ in 0..depth {
+            e = e.parent.as_deref().expect("a parent environment");
+        }
+        unsafe { (*e.slots.as_ptr()).as_mut_ptr() }
+    }
+
     fn new(slots: Vec<Value>, parent: Option<Rc<Env>>) -> Env {
         Env { slots: RefCell::new(slots), parent, old: std::cell::Cell::new(false), dirty: std::cell::Cell::new(false) }
     }
@@ -162,6 +172,8 @@ struct Frame {
 }
 
 const MAX_FRAMES: usize = 9000;
+/// Native code calling native code this deep, then the interpreter takes over (the native stack is limited).
+const JIT_MAX_DEPTH: u32 = 48;
 
 // ---- sampling profiler (NEXUS_VM_PROF=1): a thread reads what the interpreter is running ----
 static PROF_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -766,6 +778,17 @@ pub struct Vm {
     young_limit: usize,
     /// Inline caches for property reads and writes (`NEXUS_IC=1` turns them on; they gained too little to be the default).
     ic_on: bool,
+    /// Native code for hot functions (`NEXUS_JIT=1`, see `jit.rs`).
+    jit_on: bool,
+    jit: Option<Box<crate::jit::Engine>>,
+    /// Native code that runs right now (nested): the native stack is limited.
+    jit_depth: u32,
+    /// The exception a native function reports (status 1) is kept here.
+    pub(crate) jit_exc: Value,
+    /// Calls before a function is compiled.
+    jit_threshold: u32,
+    /// Calls before a function with a loop is compiled (a loop is hot even in one call; there is no switch in a run).
+    jit_loop_calls: u32,
     pub gc_stats: GcStats,
     funcs: Vec<Rc<FuncProto>>,
     pub(crate) global: ObjId,
@@ -916,6 +939,12 @@ impl Vm {
             gen_gc: std::env::var("NEXUS_VM_GEN").map_or(true, |v| v != "0"),
             verify_gc: std::env::var_os("NEXUS_VM_GCVERIFY").is_some(),
             ic_on: std::env::var("NEXUS_IC").map_or(false, |v| v == "1"),
+            jit_on: std::env::var("NEXUS_JIT").map_or(false, |v| v == "1"),
+            jit: None,
+            jit_depth: 0,
+            jit_exc: Value::Undefined,
+            jit_threshold: std::env::var("NEXUS_JIT_THRESHOLD").ok().and_then(|s| s.parse().ok()).unwrap_or(500),
+            jit_loop_calls: std::env::var("NEXUS_JIT_LOOP_CALLS").ok().and_then(|s| s.parse().ok()).unwrap_or(10),
             young_limit: std::env::var("NEXUS_VM_YOUNG").ok().and_then(|v| v.parse().ok()).unwrap_or(YOUNG_OBJS),
             gc_stats: GcStats::default(),
             funcs: Vec::new(),
@@ -1121,7 +1150,7 @@ impl Vm {
             Err(e) => {
                 // The error surfaces where the function is called, as an exception.
                 let (ek, msg) = (self.intern("Error"), self.intern(&e));
-                FuncProto { name: old.name.clone(), code: vec![Op::GetGlobal(ek), Op::Undef, Op::Str(msg), Op::New(1), Op::Throw], nslots: 1, nparams: old.nparams, is_arrow: old.is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: None, ic: Default::default() }
+                FuncProto { name: old.name.clone(), code: vec![Op::GetGlobal(ek), Op::Undef, Op::Str(msg), Op::New(1), Op::Throw], nslots: 1, nparams: old.nparams, is_arrow: old.is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: None, ic: Default::default(), jit: Default::default() }
             }
         };
         LAZY_COMPILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1298,7 +1327,7 @@ impl Vm {
         }
     }
 
-    fn loose_eq(&self, a: Value, b: Value) -> bool {
+    pub(crate) fn loose_eq(&self, a: Value, b: Value) -> bool {
         let norm = |v: Value| if v == Value::Hole { Value::Undefined } else { v };
         let (a, b) = (norm(a), norm(b));
         match (a, b) {
@@ -1645,9 +1674,9 @@ impl Vm {
         }
     }
 
-    fn less(&self, a: Value, b: Value) -> Option<bool> {
+    pub(crate) fn less(&self, a: Value, b: Value) -> Option<bool> {
         match (a, b) {
-            (Value::Num(x), Value::Num(y)) => Some(x < y),
+            (Value::Num(x), Value::Num(y)) => if x.is_nan() || y.is_nan() { None } else { Some(x < y) },
             (Value::Str(x), Value::Str(y)) => Some(self.str(x) < self.str(y)),
             _ => {
                 let (x, y) = (self.to_number(a), self.to_number(b));
@@ -1690,6 +1719,12 @@ impl Vm {
                     return Err(self.error("RangeError", "Maximum call stack size exceeded"));
                 }
                 let frame = self.make_frame(fidx, penv, this, args, 0, None);
+                if self.jit_on {
+                    if let Some(r) = self.try_jit(&frame) {
+                        let v = r?;
+                        return Ok(self.finish_native(frame, v));
+                    }
+                }
                 self.depth += 1;
                 let r = self.exec(vec![frame], Vec::new());
                 self.depth -= 1;
@@ -1722,12 +1757,162 @@ impl Vm {
                 }
                 let this = Value::Obj(obj);
                 let frame = self.make_frame(fidx, penv, this, args, 0, Some(this));
+                if self.jit_on {
+                    if let Some(r) = self.try_jit(&frame) {
+                        let v = r?;
+                        return Ok(self.finish_native(frame, v));
+                    }
+                }
                 self.depth += 1;
                 let r = self.exec(vec![frame], Vec::new());
                 self.depth -= 1;
                 r
             }
             _ => self.call_value(f, Value::Undefined, args),
+        }
+    }
+
+    /// Switches the JIT on or off (`NEXUS_JIT=1` does it at start) and sets after how many calls a function is compiled.
+    pub fn set_jit(&mut self, on: bool, threshold: u32) {
+        self.jit_on = on;
+        self.jit_threshold = threshold;
+        self.jit_loop_calls = self.jit_loop_calls.min(threshold);
+    }
+
+    /// `(functions compiled, functions that could not be)`.
+    pub fn jit_stats(&self) -> (u32, u32) {
+        self.jit.as_ref().map_or((0, 0), |e| (e.compiled, e.rejected))
+    }
+
+    /// Runs the call of `frame` natively when its function has native code (or has been called often enough to get
+    /// some). `None`: the interpreter must run it.
+    fn try_jit(&mut self, frame: &Frame) -> Option<Res<Value>> {
+        if self.jit_depth >= JIT_MAX_DEPTH {
+            return None;
+        }
+        let code = match frame.func.jit.get() {
+            crate::jit::JitSlot::Never => return None,
+            crate::jit::JitSlot::Code(c) => c,
+            crate::jit::JitSlot::Count(n) => {
+                // A function with a loop is worth compiling after a few calls: there is no switch in the middle of a run.
+                let n = if n == 0 && frame.func.code.iter().enumerate().any(|(i, o)| crate::jit::jump_target(*o).map_or(false, |t| t as usize <= i)) {
+                    self.jit_threshold.saturating_sub(self.jit_loop_calls.max(1))
+                } else {
+                    n
+                };
+                if n + 1 < self.jit_threshold {
+                    frame.func.jit.set(crate::jit::JitSlot::Count(n + 1));
+                    return None;
+                }
+                if self.jit.is_none() {
+                    self.jit = crate::jit::Engine::new().map(Box::new);
+                }
+                let compiled = match self.jit.as_mut() {
+                    Some(e) => e.compile(&frame.func),
+                    None => None,
+                };
+                match compiled {
+                    Some(c) => {
+                        frame.func.jit.set(crate::jit::JitSlot::Code(c));
+                        c
+                    }
+                    None => {
+                        frame.func.jit.set(crate::jit::JitSlot::Never);
+                        return None;
+                    }
+                }
+            }
+        };
+        let env = &frame.env;
+        let env_ptr = Rc::as_ptr(env);
+        // SAFETY: the slot vector is not resized while the function runs; the environment lives as long as `frame`.
+        let slots = unsafe { (*env.slots.as_ptr()).as_mut_ptr() };
+        let mut out = Value::Undefined;
+        let vm: *mut Vm = self;
+        self.jit_depth += 1;
+        // SAFETY: `code` was made for exactly this signature and `proto`.
+        let st = unsafe { code(vm, slots, env_ptr, &mut out) };
+        self.jit_depth -= 1;
+        Some(if st == 0 { Ok(out) } else { Err(Throw(std::mem::replace(&mut self.jit_exc, Value::Undefined))) })
+    }
+
+    /// What `Op::Return` does after a call that ran natively: the result of a `new`, and the environment back to the pool.
+    fn finish_native(&mut self, fr: Frame, mut v: Value) -> Value {
+        if let Some(t) = fr.construct {
+            if !matches!(v, Value::Obj(_)) {
+                v = t;
+            }
+        }
+        let mut env = fr.env;
+        if self.env_pool.len() < 512 {
+            if let Some(m) = Rc::get_mut(&mut env) {
+                m.parent = None;
+                self.env_pool.push(env);
+            }
+        }
+        v
+    }
+
+    // ---- what native code calls (see `jit.rs`) ----
+
+    pub(crate) fn jit_get_global(&mut self, k: StrId) -> Res<Value> {
+        let g = self.global;
+        match self.lookup(Some(g), k) {
+            Some(PropVal::Data(v)) => Ok(v),
+            Some(PropVal::Accessor { get, .. }) => self.call_value(acc_val(get), Value::Obj(g), &[]),
+            None => {
+                let msg = format!("{} is not defined", self.str(k));
+                Err(self.error("ReferenceError", &msg))
+            }
+        }
+    }
+
+    pub(crate) fn jit_set_up(&mut self, env: *const Env, depth: u32, slot: u32, v: Value) {
+        // SAFETY: the environment of the running call is alive.
+        let env = unsafe { &*env };
+        if depth == 0 {
+            env.slots.borrow_mut()[slot as usize] = v;
+            return;
+        }
+        let mut e = env.parent.as_ref().expect("a parent environment");
+        for _ in 1..depth {
+            e = e.parent.as_ref().expect("a parent environment");
+        }
+        if e.old.get() {
+            let e2 = e.clone();
+            self.env_written(&e2, v);
+        }
+        e.slots.borrow_mut()[slot as usize] = v;
+    }
+
+    pub(crate) fn jit_closure(&mut self, idx: usize, env: Rc<Env>) -> ObjId {
+        let proto = Some(self.function_proto);
+        self.alloc(Object::new(proto, Kind::Func(Closure { func: idx, env })))
+    }
+
+    /// `Op::Call` / `Op::New` for native code: `hint` names the callee for the error message.
+    pub(crate) fn jit_call(&mut self, callee: Value, this: Value, args: &[Value], construct: bool, hint: Option<StrId>) -> Res<Value> {
+        let Value::Obj(cid) = callee else {
+            let name = match hint {
+                Some(k) => self.str(k).to_string(),
+                None => self.display(callee),
+            };
+            let msg = format!("{name} is not a function");
+            return Err(self.type_error(&msg));
+        };
+        match &self.objs[cid.0 as usize].kind {
+            Kind::Func(_) if construct => self.construct_value(callee, args),
+            Kind::Bound { target, args: ba, .. } if construct => {
+                // `new` on a bound function constructs its target.
+                let (target, mut all) = (*target, ba.clone());
+                all.extend_from_slice(args);
+                self.construct_value(target, &all)
+            }
+            Kind::Func(_) | Kind::Native(_) | Kind::Bound { .. } => self.call_value(callee, this, args),
+            _ => {
+                let msg = format!("{} is not a function", self.display(callee));
+                Err(self.type_error(&msg))
+            }
         }
     }
 
@@ -2298,6 +2483,15 @@ impl Vm {
                                 this
                             };
                             let new_frame = self.make_frame(fidx, penv, this, &stack[base + 2..], base, construct.then_some(this));
+                            if self.jit_on {
+                                if let Some(r) = self.try_jit(&new_frame) {
+                                    stack.truncate(base);
+                                    let v = tri!(r);
+                                    let v = self.finish_native(new_frame, v);
+                                    stack.push(v);
+                                    continue;
+                                }
+                            }
                             stack.truncate(base);
                             frames.push(new_frame);
                         }

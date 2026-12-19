@@ -13,6 +13,7 @@ mod builtins;
 mod codecache;
 mod compile;
 mod host;
+mod jit;
 mod value;
 mod vm;
 
@@ -28,6 +29,12 @@ pub use value::{ObjId, StrId, Value};
 pub fn lazy_stats() -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
     (vm::LAZY_COMPILED.load(Relaxed), vm::LAZY_US.load(Relaxed))
+}
+
+/// Functions compiled to native code so far, functions that could not be, and the microseconds compiling took (all `Vm`s).
+pub fn jit_totals() -> (u64, u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (jit::JIT_COMPILED.load(Relaxed), jit::JIT_REJECTED.load(Relaxed), jit::JIT_US.load(Relaxed))
 }
 
 pub use vm::{GcStats, FxMap, FxSet, NativeFn, Res, Throw, Vm};
