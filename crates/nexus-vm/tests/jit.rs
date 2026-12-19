@@ -165,9 +165,34 @@ fn functions_with_unsupported_ops_stay_interpreted() {
     let mut vm = Vm::new();
     vm.set_jit(true, 1);
     let base = vm.jit_stats();
-    let v = vm.eval("function f(x){ try { return x.a.b; } catch (e) { return 'c'; } } f({}) + f({a: {b: 'k'}}) + f({a: {b: 'k'}})").unwrap();
+    let v = vm.eval("function f(x){ var o = { get g() { return x.a.b; } }; return o.g; } f({a: {b: 'c'}}) + f({a: {b: 'k'}}) + f({a: {b: 'k'}})").unwrap();
     assert_eq!(vm.display(v), "ckk");
-    assert_eq!(vm.jit_stats().0 - base.0, 0);
+    // `f` (with the accessor) stays interpreted; only the getter itself is compiled.
+    assert_eq!(vm.jit_stats().0 - base.0, 1);
     assert!(vm.jit_stats().1 > base.1);
     assert_eq!(same_with("function f(o, k){ return (k in o) + ',' + (o instanceof Object) + ',' + delete o.x + ',' + typeof undeclared; } f({x: 1}, 'x') + f({}, 'y')", false), same_with("function f(o, k){ return (k in o) + ',' + (o instanceof Object) + ',' + delete o.x + ',' + typeof undeclared; } f({x: 1}, 'x') + f({}, 'y')", false));
+}
+
+#[test]
+fn rare_ops_are_compiled_and_agree_with_the_interpreter() {
+    // `in`, `instanceof`, `delete`, `typeof name`, `**`, for-in keys, regexp literals, computed object keys.
+    let src = "function f(o, k){ var r = [(k in o), (o instanceof Object), delete o.x, typeof undeclared, 2 ** 5]; \
+               var ks = []; for (var n in {a: 1, b: 2}) ks.push(n); \
+               var c = {['k' + k]: 1}; return r.join() + '|' + ks.join() + '|' + /a+/.test('caat') + '|' + Object.keys(c).join(); } \
+               f({x: 1}, 'x') + f({}, 'y')";
+    same(src);
+    // `throw` without a handler in the same function: the caller catches it.
+    assert_eq!(same("function t(x){ if (x > 2) throw new Error('big' + x); return x; } function f(n){ var s = 0; for (var i = 0; i < n; i++) s += t(i); return s; } var r; try { f(10); } catch (e) { r = e.message } r"), "big3");
+    assert_eq!(same("function t(){ throw 42; } var r; try { t(); } catch (e) { r = e + 1 } r"), "43");
+}
+
+#[test]
+fn try_catch_finally_inside_compiled_functions() {
+    // The handler runs in the native code: exception from a helper, from a callee, from `throw`, nested, rethrown.
+    assert_eq!(same("function f(x){ try { return x.a.b; } catch (e) { return 'c'; } } f({}) + f({a: {b: 'k'}}) + f({a: {b: 'k'}})"), "ckk");
+    assert_eq!(same("function g(n){ if (n > 1) throw new Error('e' + n); return n; } function f(n){ var s = ''; for (var i = 0; i < n; i++) { try { s += g(i); } catch (e) { s += '[' + e.message + ']'; } } return s; } f(4)"), "01[e2][e3]");
+    assert_eq!(same("function f(){ var r = []; try { try { throw 1; } catch (e) { r.push('in' + e); throw 2; } finally { r.push('fin'); } } catch (e) { r.push('out' + e); } return r.join(); } f()"), "in1,fin,out2");
+    assert_eq!(same("function f(x){ try { if (x) return 'ret'; return 'no'; } finally { x = 5; } } f(1) + f(0)"), "retno");
+    assert_eq!(same("function f(o){ for (var i = 0; i < 3; i++) { try { if (i == 1) continue; if (i == 2) break; o.n++; } catch (e) {} } return o.n; } f({n: 0})"), "1");
+    assert_eq!(same("function f(){ try { null.x; } catch (e) { return e instanceof TypeError; } } f()"), "true");
 }

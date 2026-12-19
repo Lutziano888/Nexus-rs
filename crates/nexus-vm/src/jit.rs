@@ -233,6 +233,70 @@ unsafe extern "C" fn h_call(vm: *mut Vm, base: *mut Value, argc: u32, construct:
     finish(vm, r, out)
 }
 
+const M_EXP: u32 = 0;
+const M_INSTANCEOF: u32 = 1;
+const M_IN: u32 = 2;
+const M_DELPROP: u32 = 3;
+const M_DELELEM: u32 = 4;
+const M_KEYS: u32 = 5;
+const M_TYPEOFGLOBAL: u32 = 6;
+const M_INITELEM: u32 = 7;
+const M_REGEXP: u32 = 8;
+const M_THROW: u32 = 9;
+const M_TAKEEXC: u32 = 10;
+
+/// The ops that are rare in hot code and need no inline path: operands at `base`, result to `out`.
+unsafe extern "C" fn h_misc(vm: *mut Vm, kind: u32, aux: u32, aux2: u32, base: *mut Value, out: *mut Value) -> u32 {
+    let vm = unsafe { &mut *vm };
+    let a = |i: usize| unsafe { *base.add(i) };
+    let r: crate::vm::Res<Value> = match kind {
+        M_EXP => {
+            let (x, y) = (vm.to_number(a(0)), vm.to_number(a(1)));
+            Ok(Value::Num(x.powf(y)))
+        }
+        M_INSTANCEOF => vm.instance_of(a(0), a(1)).map(Value::Bool),
+        M_IN => {
+            let key = vm.to_key(a(0));
+            vm.has_property(a(1), key).map(Value::Bool)
+        }
+        M_DELPROP => Ok(Value::Bool(vm.delete_prop(a(0), StrId(aux)))),
+        M_DELELEM => {
+            let key = vm.to_key(a(1));
+            Ok(Value::Bool(vm.delete_prop(a(0), key)))
+        }
+        M_KEYS => {
+            let keys = match a(0) {
+                Value::Undefined | Value::Null => Vec::new(),
+                other => vm.enumerable_keys(other),
+            };
+            Ok(Value::Obj(vm.new_array(keys)))
+        }
+        M_TYPEOFGLOBAL => {
+            let g = vm.global;
+            let v = match vm.lookup(Some(g), StrId(aux)) {
+                Some(crate::vm::PropVal::Data(v)) => v,
+                _ => Value::Undefined,
+            };
+            let t = vm.type_of(v);
+            Ok(Value::Str(vm.intern(t)))
+        }
+        M_INITELEM => {
+            if let Value::Obj(o) = a(0) {
+                let key = vm.to_key(a(1));
+                vm.put(o, key, a(2), true);
+            }
+            Ok(a(0))
+        }
+        M_REGEXP => {
+            let (ps, fs) = (vm.str(StrId(aux)).to_string(), vm.str(StrId(aux2)).to_string());
+            crate::builtins::make_regexp(vm, &ps, &fs)
+        }
+        M_TAKEEXC => Ok(std::mem::replace(&mut vm.jit_exc, Value::Undefined)),
+        _ => Err(crate::vm::Throw(a(0))),
+    };
+    finish(vm, r, out)
+}
+
 unsafe extern "C" fn h_setup(vm: *mut Vm, env: *const Env, depth: u32, slot: u32, v: *const Value) {
     let (vm, v) = unsafe { (&mut *vm, *v) };
     vm.jit_set_up(env, depth, slot, v);
@@ -263,6 +327,7 @@ struct Helpers {
     call: FuncId,
     setup: FuncId,
     up: FuncId,
+    misc: FuncId,
 }
 
 pub(crate) struct Engine {
@@ -310,6 +375,7 @@ impl Engine {
             ("h_call", h_call as *const u8),
             ("h_setup", h_setup as *const u8),
             ("h_up", h_up as *const u8),
+            ("h_misc", h_misc as *const u8),
         ];
         for (n, p) in syms {
             jb.symbol(*n, *p);
@@ -333,6 +399,7 @@ impl Engine {
             call: decl(&mut module, "h_call", &[types::I64, types::I64, types::I32, types::I32, types::I32, types::I64], Some(types::I32))?,
             setup: decl(&mut module, "h_setup", &[types::I64, types::I64, types::I32, types::I32, types::I64], None)?,
             up: decl(&mut module, "h_up", &[types::I64, types::I32], Some(types::I64))?,
+            misc: decl(&mut module, "h_misc", &[types::I64, types::I32, types::I32, types::I32, types::I64, types::I64], Some(types::I32))?,
         };
         Some(Engine { module, h, counter: 0, compiled: 0, rejected: 0 })
     }
@@ -367,6 +434,12 @@ fn effect(op: Op) -> Option<(usize, usize)> {
         Op::GetElem => (2, 1),
         Op::SetElem => (3, 1),
         Op::InitProp(_) => (2, 1),
+        Op::Exp | Op::InstanceOf | Op::In | Op::DeleteElem => (2, 1),
+        Op::DeleteProp(_) | Op::Keys => (1, 1),
+        Op::TypeOfGlobal(_) | Op::RegExp(..) => (0, 1),
+        Op::InitElem => (3, 1),
+        Op::Throw => (1, 0),
+        Op::TryStart(_) | Op::TryEnd => (0, 0),
         _ => return None,
     })
 }
@@ -378,44 +451,69 @@ pub(crate) fn jump_target(op: Op) -> Option<u32> {
     }
 }
 
-/// Stack depth before each op (`None`: not reachable) and the deepest the stack gets; `None` when some op is not
-/// supported or two paths meet with different depths.
-fn depths(code: &[Op]) -> Option<(Vec<Option<usize>>, usize)> {
+/// The handlers that are active at an op: `(target pc, stack depth at the `TryStart`)`, innermost last.
+type Handlers = Vec<(u32, usize)>;
+
+/// Stack depth before each op (`None`: not reachable), the active handlers there, and the deepest the stack gets;
+/// `None` when some op is not supported or two paths meet with different depths or handlers.
+fn depths(code: &[Op]) -> Option<(Vec<Option<usize>>, Vec<Handlers>, usize)> {
     let mut depth: Vec<Option<usize>> = vec![None; code.len() + 1];
-    let mut work = vec![(0usize, 0usize)];
+    let mut hs: Vec<Handlers> = vec![Vec::new(); code.len() + 1];
+    let mut work: Vec<(usize, usize, Handlers)> = vec![(0, 0, Vec::new())];
     let mut max = 0;
-    while let Some((pc, d)) = work.pop() {
+    while let Some((pc, d, h)) = work.pop() {
         if pc >= code.len() {
             return None;
         }
         match depth[pc] {
-            Some(x) if x == d => continue,
+            Some(x) if x == d && hs[pc] == h => continue,
             Some(_) => return None,
-            None => depth[pc] = Some(d),
+            None => {
+                depth[pc] = Some(d);
+                hs[pc] = h.clone();
+            }
         }
         let op = code[pc];
-        let (pops, pushes) = effect(op)?;
+        let Some((pops, pushes)) = effect(op) else {
+            if std::env::var_os("NEXUS_JIT_LOG").is_some() {
+                eprintln!("jit-reject-name {:?}", op);
+            }
+            return None;
+        };
         if d < pops {
             return None;
         }
         let after = d - pops + pushes;
         max = max.max(d).max(after);
         match op {
-            Op::Return => {}
-            Op::Jump(t) => work.push((t as usize, after)),
+            Op::Return | Op::Throw => {}
+            Op::Jump(t) => work.push((t as usize, after, h)),
             Op::JumpIfFalseOrPop(t) | Op::JumpIfTrueOrPop(t) | Op::JumpIfNotNullishOrPop(t) => {
-                work.push((t as usize, d));
-                work.push((pc + 1, after));
+                work.push((t as usize, d, h.clone()));
+                work.push((pc + 1, after, h));
+            }
+            Op::TryStart(t) => {
+                // The handler runs with the handlers of the `TryStart`, the exception on top of the stack.
+                work.push((t as usize, d + 1, h.clone()));
+                max = max.max(d + 1);
+                let mut inner = h;
+                inner.push((t, d));
+                work.push((pc + 1, d, inner));
+            }
+            Op::TryEnd => {
+                let mut outer = h;
+                outer.pop()?;
+                work.push((pc + 1, d, outer));
             }
             _ => {
                 if let Some(t) = jump_target(op) {
-                    work.push((t as usize, after));
+                    work.push((t as usize, after, h.clone()));
                 }
-                work.push((pc + 1, after));
+                work.push((pc + 1, after, h));
             }
         }
     }
-    Some((depth, max))
+    Some((depth, hs, max))
 }
 
 impl Engine {
@@ -431,7 +529,7 @@ impl Engine {
 
     fn compile_inner(&mut self, proto: &FuncProto) -> Option<JitFn> {
         let code = &proto.code;
-        let Some((depth, maxdepth)) = depths(code) else {
+        let Some((depth, handlers, maxdepth)) = depths(code) else {
             self.rejected += 1;
             return None;
         };
@@ -447,7 +545,7 @@ impl Engine {
         {
             let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
             let mut g = Gen::new(&mut b, &mut self.module, &self.h, maxdepth, code);
-            g.run(code, &depth);
+            g.run(code, &depth, &handlers);
             b.seal_all_blocks();
             b.finalize(self.module.target_config());
         }
@@ -483,6 +581,10 @@ struct Gen<'a, 'b> {
     stack: ir::StackSlot,
     ups: Vec<(u32, ir::Value)>,
     throw_block: ir::Block,
+    /// The handlers active at the op being translated.
+    cur: Handlers,
+    /// Per handler target: the block that moves the exception onto the stack, and the stack depth to put it at.
+    catches: Vec<(u32, ir::Block, usize)>,
 }
 
 // Indexes into `Gen::refs`.
@@ -503,6 +605,7 @@ const R_CLOSURE: usize = 13;
 const R_CALL: usize = 14;
 const R_SETUP: usize = 15;
 const R_UP: usize = 16;
+const R_MISC: usize = 17;
 
 impl<'a, 'b> Gen<'a, 'b> {
     fn new(b: &'a mut FunctionBuilder<'b>, module: &mut JITModule, h: &Helpers, maxdepth: usize, code: &[Op]) -> Gen<'a, 'b> {
@@ -513,11 +616,11 @@ impl<'a, 'b> Gen<'a, 'b> {
             let p = b.block_params(entry);
             (p[0], p[1], p[2], p[3])
         };
-        let ids = [h.binop, h.unop, h.cmp, h.truthy, h.getglobal, h.setglobal, h.getprop, h.setprop, h.getelem, h.setelem, h.initprop, h.newobject, h.newarray, h.closure, h.call, h.setup, h.up];
+        let ids = [h.binop, h.unop, h.cmp, h.truthy, h.getglobal, h.setglobal, h.getprop, h.setprop, h.getelem, h.setelem, h.initprop, h.newobject, h.newarray, h.closure, h.call, h.setup, h.up, h.misc];
         let refs = ids.iter().map(|&id| module.declare_func_in_func(id, b.func)).collect();
         let stack = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, (16 * maxdepth.max(1)) as u32, 4));
         let throw_block = b.create_block();
-        let mut g = Gen { b, refs, vm, slots, env, out, stack, ups: Vec::new(), throw_block };
+        let mut g = Gen { b, refs, vm, slots, env, out, stack, ups: Vec::new(), throw_block, cur: Vec::new(), catches: Vec::new() };
         // Environments `depth` levels up: their slot vectors are found once, here.
         let mut wanted: Vec<u32> = code.iter().filter_map(|o| match o { Op::GetUp(d, _) => Some(*d), _ => None }).collect();
         wanted.sort_unstable();
@@ -574,8 +677,27 @@ impl<'a, 'b> Gen<'a, 'b> {
     /// Continues in a new block when the helper's status (an i32) is not 0: the exception exit.
     fn check(&mut self, status: ir::Value) {
         let cont = self.b.create_block();
-        self.b.ins().brif(status, self.throw_block, &[], cont, &[]);
+        let exit = self.exc_exit();
+        self.b.ins().brif(status, exit, &[], cont, &[]);
         self.b.switch_to_block(cont);
+    }
+
+    /// Where an exception goes: the innermost handler of this function, or out of it.
+    fn exc_exit(&mut self) -> ir::Block {
+        let Some(&(t, dtry)) = self.cur.last() else { return self.throw_block };
+        if let Some(&(_, blk, _)) = self.catches.iter().find(|(x, _, _)| *x == t) {
+            return blk;
+        }
+        let blk = self.b.create_block();
+        self.catches.push((t, blk, dtry));
+        blk
+    }
+
+    /// Runs `h_misc`; an exception leaves through the common exit (`Throw` always does).
+    fn misc(&mut self, kind: u32, aux: u32, aux2: u32, base: ir::Value, out: ir::Value) {
+        let (vm, k, a1, a2) = (self.vm, self.iconst32(kind as i64), self.iconst32(aux as i64), self.iconst32(aux2 as i64));
+        let st = self.call(R_MISC, &[vm, k, a1, a2, base, out]);
+        self.check(st);
     }
 
     fn call(&mut self, r: usize, args: &[ir::Value]) -> ir::Value {
@@ -746,14 +868,14 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.block_params(done)[0]
     }
 
-    fn run(&mut self, code: &[Op], depth: &[Option<usize>]) {
+    fn run(&mut self, code: &[Op], depth: &[Option<usize>], handlers: &[Handlers]) {
         // A block per jump target.
         let mut blocks: Vec<Option<ir::Block>> = vec![None; code.len() + 1];
         for (pc, op) in code.iter().enumerate() {
             if depth[pc].is_none() {
                 continue;
             }
-            if let Some(t) = jump_target(*op) {
+            if let Some(t) = jump_target(*op).or(if let Op::TryStart(t) = op { Some(*t) } else { None }) {
                 if blocks[t as usize].is_none() {
                     blocks[t as usize] = Some(self.b.create_block());
                 }
@@ -775,8 +897,20 @@ impl<'a, 'b> Gen<'a, 'b> {
                 continue;
             }
             let op = code[pc];
+            self.cur = handlers[pc].clone();
             self.op(pc, op, d, &blocks, code);
-            live = !matches!(op, Op::Return | Op::Jump(_));
+            live = !matches!(op, Op::Return | Op::Throw | Op::Jump(_));
+        }
+        // Handlers: the exception goes on the stack where the `TryStart` was, then the handler's code continues.
+        let mut i = 0;
+        while i < self.catches.len() {
+            let (t, blk, dtry) = self.catches[i];
+            i += 1;
+            self.b.switch_to_block(blk);
+            let o = self.slot(dtry);
+            let (vm, k, z) = (self.vm, self.iconst32(M_TAKEEXC as i64), self.iconst32(0));
+            self.call(R_MISC, &[vm, k, z, z, o, o]);
+            self.b.ins().jump(blocks[t as usize].expect("handler block"), &[]);
         }
         // The exit for exceptions.
         self.b.switch_to_block(self.throw_block);
@@ -806,7 +940,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let v = self.b.ins().iconst(types::I32, s.0 as i64);
                 self.b.ins().store(MemFlagsData::trusted(), v, p, 4);
             }
-            Op::Pop => {}
+            Op::Pop | Op::TryStart(_) | Op::TryEnd => {}
             Op::Dup => {
                 let (dst, src) = (self.slot(d), self.slot(d - 1));
                 self.copy(dst, src);
@@ -1040,6 +1174,38 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let (o, v) = (self.slot(d - 2), self.slot(d - 1));
                 let (vm, kv) = (self.vm, self.iconst32(k.0 as i64));
                 self.call(R_INITPROP, &[vm, kv, o, v]);
+            }
+            Op::Exp | Op::InstanceOf | Op::In | Op::DeleteElem => {
+                let kind = match op { Op::Exp => M_EXP, Op::InstanceOf => M_INSTANCEOF, Op::In => M_IN, _ => M_DELELEM };
+                let o = self.slot(d - 2);
+                self.misc(kind, 0, 0, o, o);
+            }
+            Op::DeleteProp(k) => {
+                let o = self.slot(d - 1);
+                self.misc(M_DELPROP, k.0, 0, o, o);
+            }
+            Op::Keys => {
+                let o = self.slot(d - 1);
+                self.misc(M_KEYS, 0, 0, o, o);
+            }
+            Op::TypeOfGlobal(k) => {
+                let o = self.slot(d);
+                self.misc(M_TYPEOFGLOBAL, k.0, 0, o, o);
+            }
+            Op::RegExp(p, f) => {
+                let o = self.slot(d);
+                self.misc(M_REGEXP, p.0, f.0, o, o);
+            }
+            Op::InitElem => {
+                let o = self.slot(d - 3);
+                self.misc(M_INITELEM, 0, 0, o, o);
+            }
+            Op::Throw => {
+                let o = self.slot(d - 1);
+                let (vm, k, a1) = (self.vm, self.iconst32(M_THROW as i64), self.iconst32(0));
+                self.call(R_MISC, &[vm, k, a1, a1, o, o]);
+                let exit = self.exc_exit();
+                self.b.ins().jump(exit, &[]);
             }
             _ => unreachable!("effect() rejects other ops"),
         }
