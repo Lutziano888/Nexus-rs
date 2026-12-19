@@ -768,6 +768,8 @@ pub struct Vm {
     accessor_keys: Vec<bool>,
     /// Environments of finished calls that nobody captured, ready for the next call (their slot vectors keep their capacity).
     env_pool: Vec<Rc<Env>>,
+    /// Frame and value stacks of finished `exec1` calls, for the next one.
+    exec_pool: Vec<(Vec<Frame>, Vec<Value>)>,
     /// Arena slots freed by the collector, reused by the next allocations.
     free_objs: Vec<u32>,
     free_strs: Vec<u32>,
@@ -940,6 +942,7 @@ impl Vm {
             canon: Vec::new(),
             accessor_keys: Vec::new(),
             env_pool: Vec::new(),
+            exec_pool: Vec::new(),
             free_objs: Vec::new(),
             free_strs: Vec::new(),
             gc_threshold: GC_FLOOR,
@@ -1596,6 +1599,7 @@ impl Vm {
             Value::Obj(id) => Some(id),
             other => self.proto_of_primitive(other),
         };
+        let mut seen: std::collections::HashSet<StrId> = std::collections::HashSet::new();
         let mut idx_strings: Vec<Value> = Vec::new();
         if let Value::Str(s) = o {
             let n = self.str(s).encode_utf16().count();
@@ -1608,14 +1612,14 @@ impl Vm {
                 let present: Vec<usize> = items.iter().enumerate().filter(|(_, x)| **x != Value::Hole).map(|(i, _)| i).collect();
                 for i in present {
                     let k = self.intern(&i.to_string());
-                    if !out.contains(&k) {
+                    if seen.insert(k) {
                         out.push(k);
                     }
                 }
             }
             let keys: Vec<StrId> = self.objs[id.0 as usize].props.iter().filter(|p| p.enumerable).map(|p| p.key).collect();
             for k in keys {
-                if !out.contains(&k) {
+                if seen.insert(k) {
                     out.push(k);
                 }
             }
@@ -1672,7 +1676,7 @@ impl Vm {
         slots[0] = Value::Obj(self.global);
         let env = Rc::new(Env::new(slots, None));
         let frame = Frame { func: proto, pc: 0, env, base: 0, construct: None, handlers: Vec::new() };
-        match self.exec(vec![frame], Vec::new()) {
+        match self.exec1(frame) {
             Ok(v) => Ok(v),
             Err(Throw(v)) => Err(format!("Uncaught {}", self.describe(v))),
         }
@@ -1743,7 +1747,7 @@ impl Vm {
                     }
                 }
                 self.depth += 1;
-                let r = self.exec(vec![frame], Vec::new());
+                let r = self.exec1(frame);
                 self.depth -= 1;
                 r
             }
@@ -1781,7 +1785,7 @@ impl Vm {
                     }
                 }
                 self.depth += 1;
-                let r = self.exec(vec![frame], Vec::new());
+                let r = self.exec1(frame);
                 self.depth -= 1;
                 r
             }
@@ -1974,16 +1978,26 @@ impl Vm {
         Frame { func, pc: 0, env, base, construct, handlers: Vec::new() }
     }
 
-    fn exec(&mut self, frames: Vec<Frame>, stack: Vec<Value>) -> Res<Value> {
+    /// Runs one call to the end. The frame and value stacks come from a pool: native code calls back into scripts
+    /// all the time (`map`, `forEach`, timers, events), and two fresh vectors per call were a large share of the cost.
+    fn exec1(&mut self, frame: Frame) -> Res<Value> {
         // The profiler samples whatever was run last: hand that back to the caller, or to nobody, so that time spent
         // outside the interpreter (waiting, layout) is not counted for the last function.
         let before = PROF_FN.load(std::sync::atomic::Ordering::Relaxed);
-        let r = self.exec_frames(frames, stack);
+        let (mut frames, mut stack) = self.exec_pool.pop().unwrap_or_default();
+        frames.push(frame);
+        let r = self.exec_frames(&mut frames, &mut stack);
         PROF_FN.store(before, std::sync::atomic::Ordering::Relaxed);
+        // After an exception the frames and values of the failed call are still there.
+        frames.clear();
+        stack.clear();
+        if self.exec_pool.len() < 64 && stack.capacity() < 1 << 16 {
+            self.exec_pool.push((frames, stack));
+        }
         r
     }
 
-    fn exec_frames(&mut self, mut frames: Vec<Frame>, mut stack: Vec<Value>) -> Res<Value> {
+    fn exec_frames(&mut self, frames: &mut Vec<Frame>, stack: &mut Vec<Value>) -> Res<Value> {
         macro_rules! pop {
             () => {
                 stack.pop().expect("compiler invariant: a value on the stack")
@@ -2146,12 +2160,19 @@ impl Vm {
                 }
                 Op::Add => {
                     let (b, a) = (pop!(), pop!());
-                    let r = self.add_values(a, b);
-                    stack.push(r);
+                    if let (Value::Num(x), Value::Num(y)) = (a, b) {
+                        stack.push(Value::Num(x + y));
+                    } else {
+                        let r = self.add_values(a, b);
+                        stack.push(r);
+                    }
                 }
                 Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Exp => {
                     let (b, a) = (pop!(), pop!());
-                    let (x, y) = (self.to_number(a), self.to_number(b));
+                    let (x, y) = match (a, b) {
+                        (Value::Num(x), Value::Num(y)) => (x, y),
+                        _ => (self.to_number(a), self.to_number(b)),
+                    };
                     stack.push(Value::Num(match op {
                         Op::Sub => x - y,
                         Op::Mul => x * y,
@@ -2162,11 +2183,20 @@ impl Vm {
                 }
                 Op::Lt | Op::Gt | Op::Le | Op::Ge => {
                     let (b, a) = (pop!(), pop!());
-                    let r = match op {
+                    let r = if let (Value::Num(x), Value::Num(y)) = (a, b) {
+                        match op {
+                            Op::Lt => x < y,
+                            Op::Gt => x > y,
+                            Op::Le => x <= y,
+                            _ => x >= y,
+                        }
+                    } else {
+                        match op {
                         Op::Lt => self.less(a, b).unwrap_or(false),
                         Op::Gt => self.less(b, a).unwrap_or(false),
                         Op::Le => self.less(b, a).map_or(false, |x| !x),
                         _ => self.less(a, b).map_or(false, |x| !x),
+                        }
                     };
                     stack.push(Value::Bool(r));
                 }
@@ -2222,13 +2252,14 @@ impl Vm {
                 }
                 Op::Inc | Op::Dec => {
                     let a = pop!();
-                    let n = self.to_number(a);
+                    let n = if let Value::Num(n) = a { n } else { self.to_number(a) };
                     stack.push(Value::Num(if op == Op::Inc { n + 1.0 } else { n - 1.0 }));
                 }
                 Op::Jump(t) => frame.pc = t as usize,
                 Op::JumpIfFalse(t) => {
                     let v = pop!();
-                    if !self.truthy(v) {
+                    let t_ = if let Value::Bool(b) = v { b } else { self.truthy(v) };
+                    if !t_ {
                         frame.pc = t as usize;
                     }
                 }
