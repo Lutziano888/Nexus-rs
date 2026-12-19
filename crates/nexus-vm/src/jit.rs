@@ -28,7 +28,9 @@ pub(crate) type JitFn = unsafe extern "C" fn(*mut Vm, *mut Value, *const Env, *c
 pub(crate) enum JitSlot {
     /// Calls so far.
     Count(u32),
-    Code(JitFn),
+    /// Native code; `true`: it needs no environment of its own (see `Compiler::compile`) and is called with the
+    /// slots of a value stack and the *enclosing* environment.
+    Code(JitFn, bool),
     /// Being compiled by the background thread.
     Pending,
     /// Cannot be compiled (an op without translation) or compiling failed.
@@ -557,16 +559,20 @@ fn depths(code: &[Op]) -> Option<(Vec<Option<usize>>, Vec<Handlers>, usize)> {
 
 impl Compiler {
     /// Compiles a function; `None` when it uses an op without translation.
-    pub(crate) fn compile(&mut self, name: &str, code: &[Op]) -> Option<JitFn> {
+    pub(crate) fn compile(&mut self, name: &str, code: &[Op], env_optional: bool) -> Option<(JitFn, bool)> {
         use std::sync::atomic::Ordering::Relaxed;
         let t0 = std::time::Instant::now();
-        let r = self.compile_inner(name, code);
+        let r = self.compile_inner(name, code, env_optional);
         JIT_US.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
         if r.is_some() { JIT_COMPILED.fetch_add(1, Relaxed); } else { JIT_REJECTED.fetch_add(1, Relaxed); }
         r
     }
 
-    fn compile_inner(&mut self, pname: &str, code: &[Op]) -> Option<JitFn> {
+    /// A function that makes no closure and has no `arguments` object (`env_optional`) can run without an environment
+    /// object of its own: its locals are plain slots, `env` is the enclosing environment, and `GetUp(d)` means
+    /// `d - 1` levels up from it. Nobody can hold on to such a frame.
+    fn compile_inner(&mut self, pname: &str, code: &[Op], env_optional: bool) -> Option<(JitFn, bool)> {
+        let no_env = env_optional && !code.iter().any(|o| matches!(o, Op::Closure(_)));
         let Some((depth, handlers, maxdepth)) = depths(code) else {
             self.rejected += 1;
             return None;
@@ -582,7 +588,7 @@ impl Compiler {
         ctx.func.name = ir::UserFuncName::user(0, fid.as_u32());
         {
             let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-            let mut g = Gen::new(&mut b, &mut self.module, &self.h, maxdepth, code);
+            let mut g = Gen::new(&mut b, &mut self.module, &self.h, maxdepth, code, no_env as u32);
             g.run(code, &depth, &handlers);
             b.seal_all_blocks();
             b.finalize(self.module.target_config());
@@ -605,7 +611,7 @@ impl Compiler {
         let p = self.module.get_finalized_function(fid);
         self.compiled += 1;
         // SAFETY: the function was generated with the signature of `JitFn`.
-        Some(unsafe { std::mem::transmute::<*const u8, JitFn>(p) })
+        Some((unsafe { std::mem::transmute::<*const u8, JitFn>(p) }, no_env))
     }
 }
 
@@ -620,6 +626,8 @@ struct Gen<'a, 'b> {
     out: ir::Value,
     stack: ir::StackSlot,
     ups: Vec<(u32, ir::Value)>,
+    /// 1 when `env` is the enclosing environment (see `Compiler::compile_inner`), else 0.
+    shift: u32,
     throw_block: ir::Block,
     /// The handlers active at the op being translated.
     cur: Handlers,
@@ -650,7 +658,7 @@ const R_GETPROP_IC: usize = 18;
 const R_SETPROP_IC: usize = 19;
 
 impl<'a, 'b> Gen<'a, 'b> {
-    fn new(b: &'a mut FunctionBuilder<'b>, module: &mut JITModule, h: &Helpers, maxdepth: usize, code: &[Op]) -> Gen<'a, 'b> {
+    fn new(b: &'a mut FunctionBuilder<'b>, module: &mut JITModule, h: &Helpers, maxdepth: usize, code: &[Op], shift: u32) -> Gen<'a, 'b> {
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
@@ -662,13 +670,13 @@ impl<'a, 'b> Gen<'a, 'b> {
         let refs = ids.iter().map(|&id| module.declare_func_in_func(id, b.func)).collect();
         let stack = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, (16 * maxdepth.max(1)) as u32, 4));
         let throw_block = b.create_block();
-        let mut g = Gen { b, refs, vm, slots, env, ic, out, stack, ups: Vec::new(), throw_block, cur: Vec::new(), catches: Vec::new() };
+        let mut g = Gen { b, refs, vm, slots, env, ic, out, stack, ups: Vec::new(), throw_block, cur: Vec::new(), catches: Vec::new(), shift };
         // Environments `depth` levels up: their slot vectors are found once, here.
         let mut wanted: Vec<u32> = code.iter().filter_map(|o| match o { Op::GetUp(d, _) => Some(*d), _ => None }).collect();
         wanted.sort_unstable();
         wanted.dedup();
         for d in wanted {
-            let dv = g.b.ins().iconst(types::I32, d as i64);
+            let dv = g.b.ins().iconst(types::I32, (d - shift) as i64);
             let c = g.b.ins().call(g.refs[R_UP], &[env, dv]);
             let p = g.b.inst_results(c)[0];
             g.ups.push((d, p));
@@ -1009,7 +1017,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             Op::SetUp(depth_up, s) => {
                 let src = self.slot(d - 1);
                 let (vm, env) = (self.vm, self.env);
-                let (dv, sv) = (self.iconst32(depth_up as i64), self.iconst32(s as i64));
+                let (dv, sv) = (self.iconst32((depth_up - self.shift) as i64), self.iconst32(s as i64));
                 self.call(R_SETUP, &[vm, env, dv, sv, src]);
             }
             Op::GetGlobal(k) => {
@@ -1279,8 +1287,8 @@ pub(crate) struct Engine {
 enum Mode {
     Sync(Compiler),
     Background {
-        tx: std::sync::mpsc::Sender<(u64, String, Vec<Op>)>,
-        rx: std::sync::mpsc::Receiver<(u64, Option<usize>)>,
+        tx: std::sync::mpsc::Sender<(u64, String, Vec<Op>, bool)>,
+        rx: std::sync::mpsc::Receiver<(u64, Option<(usize, bool)>)>,
         pending: std::collections::HashMap<u64, std::rc::Rc<crate::compile::FuncProto>>,
         next: u64,
     },
@@ -1288,21 +1296,21 @@ enum Mode {
 
 /// The outcome of asking for native code.
 pub(crate) enum Compiled {
-    Ready(Option<JitFn>),
+    Ready(Option<(JitFn, bool)>),
     Queued,
 }
 
 impl Engine {
     pub(crate) fn new(background: bool) -> Option<Engine> {
         let mode = if background {
-            let (tx, jobs) = std::sync::mpsc::channel::<(u64, String, Vec<Op>)>();
-            let (done, rx) = std::sync::mpsc::channel::<(u64, Option<usize>)>();
+            let (tx, jobs) = std::sync::mpsc::channel::<(u64, String, Vec<Op>, bool)>();
+            let (done, rx) = std::sync::mpsc::channel::<(u64, Option<(usize, bool)>)>();
             std::thread::Builder::new()
                 .name("nexus-jit".into())
                 .spawn(move || {
                     let mut c = Compiler::new();
-                    while let Ok((id, name, code)) = jobs.recv() {
-                        let r = c.as_mut().and_then(|c| c.compile(&name, &code)).map(|f| f as usize);
+                    while let Ok((id, name, code, opt)) = jobs.recv() {
+                        let r = c.as_mut().and_then(|c| c.compile(&name, &code, opt)).map(|(f, e)| (f as usize, e));
                         if done.send((id, r)).is_err() {
                             break;
                         }
@@ -1322,13 +1330,13 @@ impl Engine {
     pub(crate) fn compile(&mut self, proto: &std::rc::Rc<crate::compile::FuncProto>) -> Compiled {
         match &mut self.mode {
             Mode::Sync(c) => {
-                let r = c.compile(&proto.name, &proto.code);
+                let r = c.compile(&proto.name, &proto.code, proto.arguments_slot.is_none());
                 if r.is_some() { self.compiled += 1 } else { self.rejected += 1 }
                 Compiled::Ready(r)
             }
             Mode::Background { tx, pending, next, .. } => {
                 *next += 1;
-                if tx.send((*next, proto.name.clone(), proto.code.clone())).is_err() {
+                if tx.send((*next, proto.name.clone(), proto.code.clone(), proto.arguments_slot.is_none())).is_err() {
                     self.rejected += 1;
                     return Compiled::Ready(None);
                 }
@@ -1344,9 +1352,9 @@ impl Engine {
         while let Ok((id, r)) = rx.try_recv() {
             let Some(proto) = pending.remove(&id) else { continue };
             match r {
-                Some(p) => {
+                Some((p, no_env)) => {
                     // SAFETY: the worker produced it with the signature of `JitFn`.
-                    proto.jit.set(JitSlot::Code(unsafe { std::mem::transmute::<usize, JitFn>(p) }));
+                    proto.jit.set(JitSlot::Code(unsafe { std::mem::transmute::<usize, JitFn>(p) }, no_env));
                     self.compiled += 1;
                 }
                 None => {

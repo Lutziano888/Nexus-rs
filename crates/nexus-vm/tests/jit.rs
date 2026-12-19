@@ -190,3 +190,22 @@ fn try_catch_finally_inside_compiled_functions() {
     assert_eq!(same("function f(o){ for (var i = 0; i < 3; i++) { try { if (i == 1) continue; if (i == 2) break; o.n++; } catch (e) {} } return o.n; } f({n: 0})"), "1");
     assert_eq!(same("function f(){ try { null.x; } catch (e) { return e instanceof TypeError; } } f()"), "true");
 }
+
+#[test]
+fn functions_without_closures_run_on_the_value_stack() {
+    // Reads and writes of variables of enclosing functions from a function that needs no environment of its own.
+    assert_eq!(same("function outer(){ var total = 10; var k = 3; function add(x){ total += x * k; return total; } var r = []; for (var i = 0; i < 4; i++) r.push(add(i)); return r.join() + '|' + total; } outer()"), "10,13,19,28|28");
+    // Two levels up.
+    assert_eq!(same("function a(){ var v = 1; function b(){ var w = 2; function c(x){ v += x; w += v; return v * 100 + w; } return [c(1), c(2)].join(); } return b(); } a()"), "204,408");
+    // Recursion, mutual recursion, exceptions out of a deep call, and a call that throws and is caught by the caller.
+    assert_eq!(same("function fact(n){ return n < 2 ? 1 : n * fact(n - 1); } fact(10)"), "3628800");
+    assert_eq!(same("function ev(n){ return n == 0 ? true : od(n - 1); } function od(n){ return n == 0 ? false : ev(n - 1); } ev(50) + ',' + od(7)"), "true,true");
+    assert_eq!(same("function t(n){ if (n == 0) throw new Error('deep'); return t(n - 1); } function f(){ try { t(30); } catch (e) { return e.message; } } f() + f()"), "deepdeep");
+    // `this`, arguments passed fewer/more than declared, `arguments` itself (needs an environment).
+    assert_eq!(same("function P(a, b){ return [this === undefined, a, b].join(); } P(1) + '/' + P(1, 2, 3)"), "true,1,/true,1,2");
+    assert_eq!(same("function s(){ var t = 0; for (var i = 0; i < arguments.length; i++) t += arguments[i]; return t; } s(1, 2, 3) + s(4)"), "10");
+    // A function that makes a closure keeps its environment; the closure sees later changes.
+    assert_eq!(same("function mk(){ var n = 0; return { inc: function(){ return ++n; }, get: function(){ return n; } }; } var o = mk(); o.inc(); o.inc(); o.get()"), "2");
+    // Deep recursion falls back to the interpreter and ends in a RangeError, the value stack is released.
+    assert_eq!(same("function d(n){ return n == 0 ? 0 : 1 + d(n - 1); } var r = []; try { d(100000); } catch (e) { r.push(e instanceof RangeError); } r.push(d(200)); r.join()"), "true,200");
+}

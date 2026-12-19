@@ -898,6 +898,10 @@ pub struct Vm {
     gcache: Vec<(u32, u32)>,
     /// Native code that runs right now (nested): the native stack is limited.
     jit_depth: u32,
+    /// Locals of native calls that need no environment object: a fixed block (never reallocated, native code holds
+    /// pointers into it) and the first free slot.
+    jit_stack: Vec<Value>,
+    jit_sp: usize,
     /// The exception a native function reports (status 1) is kept here.
     pub(crate) jit_exc: Value,
     /// Calls before a function is compiled.
@@ -1063,6 +1067,8 @@ impl Vm {
             gcache: vec![(u32::MAX, 0); 512],
             jit_bg: std::env::var("NEXUS_JIT_BG").map_or(true, |v| v != "0"),
             jit_depth: 0,
+            jit_stack: Vec::new(),
+            jit_sp: 0,
             jit_exc: Value::Undefined,
             jit_threshold: std::env::var("NEXUS_JIT_THRESHOLD").ok().and_then(|s| s.parse().ok()).unwrap_or(500),
             jit_loop_calls: std::env::var("NEXUS_JIT_LOOP_CALLS").ok().and_then(|s| s.parse().ok()).unwrap_or(10),
@@ -1951,13 +1957,13 @@ impl Vm {
         }
         let code = match frame.func.jit.get() {
             crate::jit::JitSlot::Never => return None,
-            crate::jit::JitSlot::Code(c) => c,
+            crate::jit::JitSlot::Code(c, ne) => (c, ne),
             crate::jit::JitSlot::Pending => {
                 if let Some(e) = self.jit.as_mut() {
                     e.poll();
                 }
                 match frame.func.jit.get() {
-                    crate::jit::JitSlot::Code(c) => c,
+                    crate::jit::JitSlot::Code(c, ne) => (c, ne),
                     _ => return None,
                 }
             }
@@ -1980,9 +1986,9 @@ impl Vm {
                     None => crate::jit::Compiled::Ready(None),
                 };
                 match compiled {
-                    crate::jit::Compiled::Ready(Some(c)) => {
-                        frame.func.jit.set(crate::jit::JitSlot::Code(c));
-                        c
+                    crate::jit::Compiled::Ready(Some((c, ne))) => {
+                        frame.func.jit.set(crate::jit::JitSlot::Code(c, ne));
+                        (c, ne)
                     }
                     crate::jit::Compiled::Ready(None) => {
                         frame.func.jit.set(crate::jit::JitSlot::Never);
@@ -1995,8 +2001,10 @@ impl Vm {
                 }
             }
         };
+        let (code, no_env) = code;
         let env = &frame.env;
-        let env_ptr = Rc::as_ptr(env);
+        // Code without an environment of its own gets the enclosing one (its `GetUp(d)` count from there).
+        let env_ptr = if no_env { env.parent.as_ref().map_or(std::ptr::null(), Rc::as_ptr) } else { Rc::as_ptr(env) };
         // SAFETY: the slot vector is not resized while the function runs; the environment lives as long as `frame`.
         let slots = unsafe { (*env.slots.as_ptr()).as_mut_ptr() };
         let mut out = Value::Undefined;
@@ -2094,7 +2102,17 @@ impl Vm {
     pub(crate) fn jit_set_up(&mut self, env: *const Env, depth: u32, slot: u32, v: Value) {
         // SAFETY: the environment of the running call is alive.
         let env = unsafe { &*env };
+        // Depth 0 is the environment itself: a call's own environment is young, but code that runs without one of
+        // its own gets the enclosing environment here, which may be old; the write barrier covers both.
         if depth == 0 {
+            if env.old.get() {
+                // SAFETY: the pointer is the running call's environment (or its enclosing one), alive for the call.
+                let e2 = unsafe {
+                    Rc::increment_strong_count(env as *const Env);
+                    Rc::from_raw(env as *const Env)
+                };
+                self.env_written(&e2, v);
+            }
             env.slots.borrow_mut()[slot as usize] = v;
             return;
         }
@@ -2128,13 +2146,47 @@ impl Vm {
             _ => return None,
         };
         let f = &self.funcs[fidx];
-        let crate::jit::JitSlot::Code(code) = f.jit.get() else { return None };
+        let crate::jit::JitSlot::Code(code, no_env) = f.jit.get() else { return None };
         if f.arguments_slot.is_some() {
             return None;
         }
         let (nslots, nparams, is_arrow) = (f.nslots, f.nparams, f.is_arrow);
         let ic = Vm::ic_cells(f);
         let penv = penv.clone();
+        let first = if is_arrow { 0 } else { 1 };
+        let vm: *mut Vm = self;
+        let mut out = Value::Undefined;
+        if no_env {
+            // Locals on the value stack; the enclosing environment is all the code needs.
+            const STACK: usize = 1 << 17;
+            if self.jit_stack.is_empty() {
+                self.jit_stack = vec![Value::Undefined; STACK];
+            }
+            let base = self.jit_sp;
+            if base + nslots > STACK {
+                return None;
+            }
+            let slots = unsafe { self.jit_stack.as_mut_ptr().add(base) };
+            // SAFETY: `base..base + nslots` is inside the block and belongs to this call alone.
+            unsafe {
+                for i in 0..nslots {
+                    *slots.add(i) = Value::Undefined;
+                }
+                if !is_arrow {
+                    *slots = this;
+                }
+                for i in 0..args.len().min(nparams) {
+                    *slots.add(first + i) = args[i];
+                }
+            }
+            self.jit_sp = base + nslots;
+            self.jit_depth += 1;
+            // SAFETY: `code` was made for exactly this signature and function.
+            let st = unsafe { code(vm, slots, Rc::as_ptr(&penv), ic, &mut out) };
+            self.jit_depth -= 1;
+            self.jit_sp = base;
+            return Some(if st == 0 { Ok(out) } else { Err(Throw(std::mem::replace(&mut self.jit_exc, Value::Undefined))) });
+        }
         let mut env = match self.env_pool.pop() {
             Some(mut e) => {
                 if let Some(m) = Rc::get_mut(&mut e) {
@@ -2155,15 +2207,12 @@ impl Vm {
             if !is_arrow {
                 sl[0] = this;
             }
-            let first = if is_arrow { 0 } else { 1 };
             for i in 0..args.len().min(nparams) {
                 sl[first + i] = args[i];
             }
             sl.as_mut_ptr()
         };
         let env_ptr = Rc::as_ptr(&env);
-        let mut out = Value::Undefined;
-        let vm: *mut Vm = self;
         self.jit_depth += 1;
         // SAFETY: `code` was made for exactly this signature and function; `slots`/`env` live until after the call.
         let st = unsafe { code(vm, slots, env_ptr, ic, &mut out) };
