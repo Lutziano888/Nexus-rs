@@ -131,8 +131,8 @@ struct Context {
 
 /// The `z-index` of a box that is painted late: its value if it is positioned (else 0).
 pub(crate) fn z_of(b: &LayoutBox) -> i32 {
-    match (b.style.reset.position, b.style.reset.z_index) {
-        (Position::Static, _) | (_, ZIndex::Auto) => 0,
+    match (positioned(b), b.style.reset.z_index) {
+        (false, _) | (_, ZIndex::Auto) => 0,
         (_, ZIndex::Value(n)) => n,
     }
 }
@@ -791,7 +791,13 @@ fn has_mask(style: &ComputedStyle) -> bool {
 
 /// Painted at the end of its stacking context, whole: positioned or with `alpha` (see [`Builder::alpha`]) < 1.
 pub(crate) fn deferred(b: &LayoutBox, alpha: f32) -> bool {
-    b.level == Level::OutOfFlow || b.style.reset.position != Position::Static || alpha < 1.0 || has_matrix(b)
+    b.level == Level::OutOfFlow || positioned(b) || alpha < 1.0 || has_matrix(b)
+}
+
+/// Painted like a positioned box: `position` is not `static`, or it is an item of a flex or grid container with a
+/// `z-index` (which applies to items even without `position`, CSS Flexbox §4.3).
+pub(crate) fn positioned(b: &LayoutBox) -> bool {
+    b.style.reset.position != Position::Static || (b.item && b.style.reset.z_index != ZIndex::Auto)
 }
 
 /// A box with a `transform` that is more than translations, a `filter`, `backdrop-filter`, `mix-blend-mode` or
@@ -878,7 +884,7 @@ pub(crate) fn screen_reader_only(b: &LayoutBox) -> bool {
 /// `z-index` other than `auto`. Positioned boxes inside it are painted in it, not in the context around it.
 pub(crate) fn own_context(b: &LayoutBox, alpha: f32) -> bool {
     let style = &b.style;
-    alpha < 1.0 || has_matrix(b) || (style.reset.position != Position::Static && style.reset.z_index != ZIndex::Auto)
+    alpha < 1.0 || has_matrix(b) || (positioned(b) && style.reset.z_index != ZIndex::Auto)
 }
 
 /// Pushes the child boxes of `id` onto `stack` with `chain` (the decorations of `id`, or what else goes with

@@ -601,3 +601,14 @@ fn gradient_backgrounds_become_gradient_items_between_the_color_and_the_border()
     // The last layer is painted first.
     assert!(d[grads[0]].starts_with("gradient radial") && d[grads[1]].starts_with("gradient linear"), "{d:#?}");
 }
+
+#[test]
+fn z_index_applies_to_flex_items_without_position() {
+    // apple.com: `.tile-ctas { z-index: 3 }` (a flex item) must paint over the later absolutely positioned image wrapper.
+    let d = lines(
+        "<div style=\"display:flex;position:relative;height:20px\">\
+         <div style=\"z-index:3;width:10px;height:10px;background:#f00\"></div>\
+         <div style=\"position:absolute;top:0;left:0;width:10px;height:10px;background:#00f\"></div></div>",
+    );
+    assert!(pos(&d, "#0000ffff") < pos(&d, "#ff0000ff"), "{d:#?}");
+}

@@ -208,3 +208,13 @@ fn auto_margins_center_an_item_in_its_area() {
     let l = lay(&grid("", "<div id=a style=\"width:100px;height:10px;margin-left:auto\"></div>"));
     assert_eq!(rect(&l, "a"), (200.0, 0.0, 100.0, 10.0));
 }
+
+#[test]
+fn implicit_auto_column_with_justify_content_center_fits_its_content() {
+    // apple.com `.tile-ctas { display:grid; justify-content:center }` around a padded button with text.
+    let l = lay(&grid("justify-content:center", "<a id=a style=\"display:block;padding:10px 20px\">Shop gifts</a>"));
+    let (x, _, w, h) = rect(&l, "a");
+    assert!(w > 60.0 && w < 200.0, "width {w}");
+    assert!((x - (300.0 - w) / 2.0).abs() < 0.5, "centered: x {x} w {w}");
+    assert!(h > 20.0, "height {h}");
+}
