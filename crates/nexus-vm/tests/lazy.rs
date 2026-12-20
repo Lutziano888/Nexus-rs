@@ -132,3 +132,11 @@ fn lazy_functions_really_are_compiled_late() {
     // `never` was never compiled, `once` once.
     assert_eq!(lazy_stats().0 - c0, 1);
 }
+
+#[test]
+fn a_lazy_function_that_does_not_compile_throws_when_called_with_arguments() {
+    // Unsupported syntax inside a lazily compiled function surfaces as an exception at the call, even with several
+    // parameters (the stand-in body used to have too few slots for them).
+    let out = run("var r; try { (function (a, b, c) { var { x } = a; return x; })(1, 2, 3); r = 'no'; } catch (e) { r = 'caught'; } r", true);
+    assert_eq!(out, "caught");
+}

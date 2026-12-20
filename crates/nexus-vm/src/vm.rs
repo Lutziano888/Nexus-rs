@@ -1277,7 +1277,7 @@ impl Vm {
             Err(e) => {
                 // The error surfaces where the function is called, as an exception.
                 let (ek, msg) = (self.intern("Error"), self.intern(&e));
-                FuncProto { name: old.name.clone(), code: vec![Op::GetGlobal(ek), Op::Undef, Op::Str(msg), Op::New(1), Op::Throw], nslots: 1, nparams: old.nparams, is_arrow: old.is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: None, ic: Default::default(), jit: Default::default() }
+                FuncProto { name: old.name.clone(), code: vec![Op::GetGlobal(ek), Op::Undef, Op::Str(msg), Op::New(1), Op::Throw], nslots: 1 + old.nparams, nparams: old.nparams, is_arrow: old.is_arrow, arguments_slot: None, slot_names: Vec::new(), lazy: None, ic: Default::default(), jit: Default::default() }
             }
         };
         LAZY_COMPILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
