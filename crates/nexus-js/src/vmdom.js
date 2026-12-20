@@ -222,6 +222,20 @@
     d.implementation = { createHTMLDocument: function () { return d; } };
     d.fonts = { ready: Promise.resolve(), load: function () { return Promise.resolve([]); }, check: function () { return true; }, addEventListener: function () {} };
     d.adoptedStyleSheets = [];
+    // The document's addresses (YouTube builds `new URL(path, document.baseURI)`; with `undefined` that throws).
+    function dprop(k, f) { if (!(k in d)) Object.defineProperty(d, k, { configurable: true, enumerable: true, get: f }); }
+    dprop('URL', function () { return g.location ? g.location.href : 'about:blank'; });
+    dprop('documentURI', function () { return g.location ? g.location.href : 'about:blank'; });
+    dprop('baseURI', function () {
+      var b = d.querySelector('base[href]'), loc = g.location ? g.location.href : 'about:blank';
+      if (!b) return loc;
+      try { return new g.URL(b.getAttribute('href'), loc).href; } catch (e) { return loc; }
+    });
+    dprop('domain', function () { return g.location ? g.location.hostname : ''; });
+    dprop('referrer', function () { return ''; });
+    dprop('characterSet', function () { return 'UTF-8'; });
+    dprop('contentType', function () { return 'text/html'; });
+    dprop('compatMode', function () { return 'CSS1Compat'; });
     Object.defineProperty(d, 'styleSheets', { configurable: true, enumerable: true, get: function () { return g.__styleSheets(); } });
     // The collections of the document (page code runs `Array.from(document.scripts)`; a real engine throws on undefined).
     [['scripts', 'script'], ['images', 'img'], ['forms', 'form'], ['links', 'a[href],area[href]'], ['anchors', 'a[name]'], ['embeds', 'embed']].forEach(function (p) {

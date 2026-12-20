@@ -351,3 +351,19 @@ fn browser_objects_pages_probe_exist() {
     );
     assert_eq!(out, vec!["true,true,string,function,true,true"]);
 }
+
+#[test]
+fn document_address_properties_follow_the_location() {
+    let mut doc = parse_html("<p></p>");
+    let mut js = VmScripting::new();
+    js.set_location("https://example.com/a/b?x=1#h");
+    js.run(
+        &mut doc,
+        "console.log(document.URL + '|' + document.documentURI + '|' + document.baseURI + '|' + document.domain + '|' + document.characterSet + '|' + document.compatMode);",
+    )
+    .unwrap();
+    let out = js.take_console().join("");
+    assert!(out.starts_with("https://example.com/a/b?x=1"), "{out}");
+    assert!(out.contains("|example.com|"), "{out}");
+    assert!(out.contains("UTF-8"), "{out}");
+}
