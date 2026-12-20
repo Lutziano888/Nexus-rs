@@ -292,6 +292,18 @@ impl Layouter<'_> {
         if lines.len() == 1 {
             if let Some(a) = avail_cross {
                 line_cross[0] = a;
+            } else if row && !wrap {
+                // The cross size of a single line is clamped to the container's min/max height (CSS Flexbox §9.4 step 8):
+                // `min-height` on an `auto`-height container makes its items stretch to it.
+                let e = crate::block::edges(&style, w);
+                let v_edges = e.border[0] + e.border[2] + e.padding[0] + e.padding[2];
+                let content = |v: f32| if r.box_sizing == BoxSizing::BorderBox { (v - v_edges).max(0.0) } else { v.max(0.0) };
+                if let Some(m) = max_size(r.max_height, None) {
+                    line_cross[0] = line_cross[0].min(content(m));
+                }
+                if let Some(m) = size(r.min_height, None) {
+                    line_cross[0] = line_cross[0].max(content(m));
+                }
             }
         }
         let total_cross_gaps = cross_gap * lines.len().saturating_sub(1) as f32;
@@ -400,6 +412,16 @@ impl Layouter<'_> {
                     let want = (lc - fixed.0 - fixed.1 - v_edges).max(0.0);
                     if want > g.height {
                         g.height = clamp_len(want);
+                        // A column flex item that distributes its own free space (`justify-content: flex-end`, auto margins …)
+                        // has to be laid out again at the stretched height (apple.com hero text sits at the bottom).
+                        let col = matches!(st.reset.flex_direction, FlexDirection::Column | FlexDirection::ColumnReverse);
+                        if col && self.is_flex(it.id) && st.reset.justify_content != JustifyContent::FlexStart {
+                            self.forced_height = Some(want + v_edges);
+                            self.layout_box(it.id, clamp_len(it.main), None, Fit::Block);
+                            self.forced_height = None;
+                            let g = &mut self.tree.get_mut(it.id).geo;
+                            g.height = clamp_len(want);
+                        }
                     }
                 }
             }

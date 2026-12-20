@@ -248,3 +248,11 @@ fn a_button_with_display_flex_is_a_row_not_the_centering_column_of_the_default_s
     assert_eq!(rect(&l, "x").1, rect(&l, "y").1, "side by side");
     assert_eq!(rect(&l, "y").0, rect(&l, "x").0 + 30.0);
 }
+
+#[test]
+fn a_stretched_row_item_lets_its_column_content_sit_at_the_end() {
+    // apple.com hero: `.tile-wrapper { display:flex; min-height:200px } .tile-content { display:flex; flex-direction:column; justify-content:flex-end }`
+    let l = lay("<div id=w style=\"display:flex;justify-content:center;width:300px;min-height:200px\"><div id=t style=\"display:flex;flex-direction:column;justify-content:flex-end;align-items:center\"><div id=h style=\"width:50px;height:30px\"></div></div></div>");
+    assert_eq!(rect(&l, "t").3, 200.0);
+    assert_eq!(rect(&l, "h").1, 170.0);
+}
