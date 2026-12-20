@@ -283,19 +283,136 @@ fn parse_unicode_range(value: &str) -> Vec<(u32, u32)> {
 }
 
 impl<'i> QualifiedRuleParser<'i> for RuleParser {
-    type Prelude = SelectorList;
+    /// The selectors and their source text (nested rules are written relative to it).
+    type Prelude = (SelectorList, String);
     type QualifiedRule = Vec<CssRule>;
     type Error = ();
 
-    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<SelectorList, PErr> {
+    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<(SelectorList, String), PErr> {
         self.imports_allowed = false;
-        parse_selector_list_from(input).map_err(|_| err(input))
+        let start = input.position();
+        let list = parse_selector_list_from(input).map_err(|_| err(input))?;
+        Ok((list, input.slice_from(start).trim().to_owned()))
     }
 
-    fn parse_block(&mut self, selectors: SelectorList, _start: &ParserState, input: &mut Parser<'i>) -> Result<Vec<CssRule>, PErr> {
-        let block = parse_declarations_from(input);
-        Ok(vec![CssRule::Style(StyleRule { selectors, block: Arc::new(block) })])
+    fn parse_block(&mut self, prelude: (SelectorList, String), _start: &ParserState, input: &mut Parser<'i>) -> Result<Vec<CssRule>, PErr> {
+        let (selectors, text) = prelude;
+        let start = input.position();
+        while input.next_including_whitespace_and_comments().is_ok() {}
+        let body = input.slice_from(start);
+        if !body.contains('{') {
+            let block = parse_declarations_from(&mut Parser::new(body));
+            return Ok(vec![CssRule::Style(StyleRule { selectors, block: Arc::new(block) })]);
+        }
+        // CSS nesting: the declarations belong to this rule, each nested rule is written out with its full selector.
+        let (decls, nested) = split_nested(body);
+        let block = parse_declarations_from(&mut Parser::new(&decls));
+        let mut rules = vec![CssRule::Style(StyleRule { selectors, block: Arc::new(block) })];
+        if self.depth + 1 < MAX_DEPTH {
+            for (prelude, inner) in nested {
+                if let Some(css) = nest_css(&text, &prelude, &inner) {
+                    rules.extend(parse_rule_list(&mut Parser::new(&css), self.depth + 1, false));
+                }
+            }
+        }
+        Ok(rules)
     }
+}
+
+/// Splits the body of a style rule into its declarations and its nested rules (`prelude`, `inner block`).
+fn split_nested(body: &str) -> (String, Vec<(String, String)>) {
+    let (mut decls, mut nested) = (String::new(), Vec::new());
+    let (mut depth, mut stmt, mut block_start, mut prelude_end) = (0usize, 0usize, 0usize, 0usize);
+    let mut quote: Option<char> = None;
+    let bytes: Vec<(usize, char)> = body.char_indices().collect();
+    let mut k = 0;
+    while k < bytes.len() {
+        let (i, c) = bytes[k];
+        if let Some(q) = quote {
+            if c == '\\' {
+                k += 1;
+            } else if c == q {
+                quote = None;
+            }
+        } else if c == '/' && body[i..].starts_with("/*") {
+            match body[i + 2..].find("*/") {
+                Some(e) => {
+                    let end = i + 2 + e + 2;
+                    while k < bytes.len() && bytes[k].0 < end {
+                        k += 1;
+                    }
+                    continue;
+                }
+                None => break,
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        } else if c == '{' {
+            if depth == 0 {
+                prelude_end = i;
+                block_start = i + 1;
+            }
+            depth += 1;
+        } else if c == '}' && depth > 0 {
+            depth -= 1;
+            if depth == 0 {
+                let prelude = body[stmt..prelude_end].trim();
+                if prelude.starts_with("--") {
+                    decls.push_str(&body[stmt..=i]);
+                } else {
+                    nested.push((prelude.to_owned(), body[block_start..i].to_owned()));
+                }
+                stmt = i + 1;
+            }
+        } else if c == ';' && depth == 0 {
+            decls.push_str(&body[stmt..=i]);
+            stmt = i + 1;
+        }
+        k += 1;
+    }
+    if stmt < body.len() && depth == 0 {
+        decls.push_str(&body[stmt..]);
+    }
+    (decls, nested)
+}
+
+/// Splits at top-level commas (not inside parentheses or brackets).
+fn split_commas(list: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut start) = (Vec::new(), 0i32, 0usize);
+    for (i, c) in list.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(list[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(list[start..].trim());
+    out.retain(|s| !s.is_empty());
+    out
+}
+
+/// The stylesheet text of one nested rule: its selectors joined with the parent's (`&` is the parent; without it the
+/// nested selector is a descendant), or the conditional group around a rule for the parent holding the declarations.
+fn nest_css(parent: &str, prelude: &str, inner: &str) -> Option<String> {
+    if let Some(at) = prelude.strip_prefix('@') {
+        let name = at.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').next().unwrap_or("").to_ascii_lowercase();
+        return matches!(name.as_str(), "media" | "supports" | "layer" | "container").then(|| format!("{prelude} {{ {parent} {{ {inner} }} }}"));
+    }
+    let (parents, kids) = (split_commas(parent), split_commas(prelude));
+    if parents.is_empty() || kids.is_empty() || parents.len() * kids.len() > 64 {
+        return None;
+    }
+    let mut joined = Vec::new();
+    for k in &kids {
+        for p in &parents {
+            joined.push(if k.contains('&') { k.replace('&', p) } else { format!("{p} {k}") });
+        }
+    }
+    Some(format!("{} {{ {inner} }}", joined.join(", ")))
 }
 
 impl<'i> AtRuleParser<'i> for RuleParser {

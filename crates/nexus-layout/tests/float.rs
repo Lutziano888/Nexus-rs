@@ -278,3 +278,13 @@ fn wikipedia_infobox_and_thumbs() {
     let h = rect(&l, "h");
     assert!(h.1 < 110.0 && h.0 + h.2 <= 300.0, "{h:?}");
 }
+
+#[test]
+fn floats_in_a_shrink_to_fit_box_stay_in_one_row() {
+    // Steam's menu: an absolutely positioned box of floated text links is exactly as wide as the links together.
+    let l = lay(
+        "<div id=m style=\"position:absolute;left:0;top:0;font-size:14.3px\"><a id=a style=\"float:left\">SHOP</a><a id=b style=\"float:left\">COMMUNITY</a><a id=c style=\"float:left\">INFO</a><a id=d style=\"float:left\">SUPPORT</a></div>",
+    );
+    let (ya, yd) = (rect(&l, "a").1, rect(&l, "d").1);
+    assert_eq!(ya, yd, "all four links share a row");
+}

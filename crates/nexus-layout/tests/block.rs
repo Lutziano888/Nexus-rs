@@ -197,3 +197,35 @@ fn webkit_center_centers_block_children_with_a_width() {
     let l = lay("<div style=\"width:200px;text-align:center\"><div id=a style=\"width:100px;height:10px\"></div></div>");
     assert_eq!(rect(&l, "a").0, 0.0);
 }
+
+#[test]
+fn logical_properties_map_onto_the_physical_ones() {
+    let l = lay(
+        "<div id=a style=\"margin-inline:10px 20px;margin-block-start:5px;padding-inline-start:7px;inline-size:100px;block-size:30px\"></div>\
+         <div id=p style=\"position:relative;height:50px\"><span id=s style=\"position:absolute;inset-inline-start:15px;inset-block:3px 4px;width:10px\"></span></div>\
+         <div id=b style=\"border-inline:2px solid red;width:50px;height:10px\"></div>",
+    );
+    // left margin 10, top margin 5, size 100x30 (+7px left padding)
+    assert_eq!(rect(&l, "a"), (10.0, 5.0, 107.0, 30.0));
+    let s = rect(&l, "s");
+    assert_eq!((s.0, s.2), (15.0, 10.0));
+    let b = rect(&l, "b");
+    assert_eq!(b.2, 54.0, "border-inline gives both sides a border");
+}
+
+#[test]
+fn css_nesting_is_written_out_with_the_parent_selector() {
+    let l = lay(
+        "<style>.a{display:block;width:100px;height:10px;\
+         & .b{display:block;width:50px;height:10px}\
+         .c{display:block;height:7px}\
+         &::after{content:\"\";display:block;width:100%;height:5px}}\
+         .d{display:block;width:40px;height:4px;@media (min-width:100px){width:80px}}\
+         .e,.f{display:block;height:3px;&:not(.x){width:20px}}</style>\
+         <div class=a id=a><span class=b id=b></span><div class=c id=c></div></div><div class=d id=d></div><div class=f id=f></div>",
+    );
+    assert_eq!(rect(&l, "b").2, 50.0, "`& .b`");
+    assert_eq!(rect(&l, "c").3, 7.0, "implicit descendant");
+    assert_eq!(rect(&l, "d").2, 80.0, "nested @media");
+    assert_eq!(rect(&l, "f").2, 20.0, "`&:not()` in a list");
+}

@@ -23,8 +23,8 @@ fn invalid_selector_drops_rule_only() {
 fn dirty_real_world_css_survives() {
     let css = "a{color:red} @-ms-viewport{width:device-width} .x{*zoom:1;_height:1px} @font-face{font-family:x;src:url(a.woff)} @keyframes k{from{opacity:0}to{opacity:1}} .n{ .inner{color:red} color:blue } @container (min-width: 1px){p{color:red}} b{color:green} .unclosed{color:red";
     let s = parse_stylesheet(css, Origin::Author);
-    // a, .x, .n (nested rule ignored), b, .unclosed (closed at EOF)
-    assert_eq!(s.style_rule_count(), 5);
+    // a, .x, .n, `.n .inner` (nested), b, .unclosed (closed at EOF)
+    assert_eq!(s.style_rule_count(), 6);
 }
 
 #[test]

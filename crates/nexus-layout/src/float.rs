@@ -85,7 +85,7 @@ impl Exclusions {
         // Every round moves `y` to a bottom edge below it: at most one round per float.
         for _ in 0..=self.len() {
             let (l, r) = self.free(y, h, x0, x1);
-            if r - l >= w {
+            if r - l + 0.01 >= w {
                 break;
             }
             match self.next_bottom(y, h) {
