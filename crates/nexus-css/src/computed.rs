@@ -806,6 +806,27 @@ impl ComputedStyle {
             "font-weight" => i.font_weight.to_string(),
             "color" => rgb(i.color),
             "background-color" => rgb(r.background_color),
+            "content" => match &r.content {
+                ContentC::Normal => "normal".into(),
+                ContentC::None => "none".into(),
+                ContentC::Items(items) => items.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" "),
+            },
+            "z-index" => match r.z_index {
+                ZIndex::Auto => "auto".into(),
+                ZIndex::Value(n) => n.to_string(),
+            },
+            "top" => fmt_size(r.inset[0]),
+            "right" => fmt_size(r.inset[1]),
+            "bottom" => fmt_size(r.inset[2]),
+            "left" => fmt_size(r.inset[3]),
+            "min-width" => fmt_size(r.min_width),
+            "min-height" => fmt_size(r.min_height),
+            "box-sizing" => if r.box_sizing == BoxSizing::BorderBox { "border-box".into() } else { "content-box".into() },
+            "line-height" => match i.line_height {
+                LineHeightC::Normal => "normal".into(),
+                LineHeightC::Px(v) => format!("{}px", fmt_num(v.0)),
+                LineHeightC::Number(v) => format!("{}px", fmt_num(v.0 * i.font_size.0)),
+            },
             _ => return None,
         })
     }

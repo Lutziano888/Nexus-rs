@@ -27,11 +27,14 @@ struct St {
     nav: Option<String>,
     /// Layouts the scripts may still ask for in this call (see [`VmScripting::with_layouter`]).
     on_demand: u32,
+    /// Computed values for `getComputedStyle` (see [`VmScripting::set_styles`]) and whether a script asked for them.
+    styles: HashMap<u32, std::sync::Arc<Vec<(&'static str, String)>>>,
+    wants_styles: bool,
 }
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, live: false, nav: None, on_demand: 0 });
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, live: false, nav: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
     static LAYOUTER: Cell<Option<*mut (dyn FnMut(&mut Document) -> LayoutOut + 'static)>> = const { Cell::new(None) };
 }
 
@@ -789,6 +792,23 @@ fn node_rect(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     })
 }
 
+/// The computed values of node `n` as `[name, value, name, value, …]` (empty when none were handed over); marks that
+/// a script asked for them, so the host supplies them (see `VmScripting::wants_styles`).
+pub(crate) fn computed_pairs(n: NodeId) -> Vec<(&'static str, String)> {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.wants_styles = true;
+        s.styles.get(&(n.index() as u32)).map(|v| (**v).clone()).unwrap_or_default()
+    })
+}
+
+/// `__computedAll(node)`: the script-visible computed values of the node as `[name, value, …]`.
+fn computed_all(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let Some(n) = node_of(vm, arg(a, 0)) else { return Ok(Value::Null) };
+    let items: Vec<Value> = computed_pairs(n).into_iter().flat_map(|(k, v)| [vm.str_value(k), vm.str_value(&v)]).collect();
+    Ok(vm.array_value(items))
+}
+
 /// `__viewport()`: `[width, height]`.
 fn viewport(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
     let (w, h) = ST.with(|s| s.borrow().viewport);
@@ -855,7 +875,7 @@ impl Drop for Lend {
 impl VmRealm {
     pub fn new() -> VmRealm {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, live: false, nav: None, on_demand: 0 });
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, live: false, nav: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
@@ -935,6 +955,7 @@ impl VmRealm {
         vm.def_fn(gl, "__runScript", run_script);
         vm.def_fn(gl, "eval", global_eval);
         vm.def_fn(gl, "__rect", node_rect);
+        vm.def_fn(gl, "__computedAll", computed_all);
         vm.def_fn(gl, "__cookieGet", cookie_get_native);
         vm.def_fn(gl, "__cookieSet", cookie_set_native);
         vm.def_fn(gl, "__navigate", navigate_native);
@@ -1333,6 +1354,21 @@ impl VmScripting {
     }
 
     /// Hands the script realm the boxes of the last layout (`(node index, [x, y, width, height])`) and the viewport.
+    /// Whether a script asked for computed values (`getComputedStyle`); the host then calls [`Self::set_styles`].
+    pub fn wants_styles(&self) -> bool {
+        ST.with(|s| s.borrow().wants_styles)
+    }
+
+    /// Whether computed values were handed over already.
+    pub fn has_styles(&self) -> bool {
+        ST.with(|s| !s.borrow().styles.is_empty())
+    }
+
+    /// Hands the realm the computed values for `getComputedStyle` (see `Page::style_snapshot`).
+    pub fn set_styles(&mut self, styles: Vec<(usize, std::sync::Arc<Vec<(&'static str, String)>>)>) {
+        ST.with(|s| s.borrow_mut().styles = styles.into_iter().map(|(n, v)| (n as u32, v)).collect());
+    }
+
     pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
         ST.with(|s| {
             let mut s = s.borrow_mut();

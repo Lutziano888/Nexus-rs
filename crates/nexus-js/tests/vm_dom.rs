@@ -404,3 +404,25 @@ fn create_html_document_is_a_separate_document() {
     .unwrap();
     assert_eq!(js.take_console(), vec!["2,true,true,1,2"]);
 }
+
+#[test]
+fn get_computed_style_uses_the_hosts_values() {
+    let mut doc = parse_html("<div id=a>x</div><p id=b>y</p>");
+    let a = doc.descendants(doc.root()).find(|&n| doc.local_name(n) == Some("div")).unwrap();
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "var c0 = getComputedStyle(document.getElementById('a')); console.log(c0.display + '|' + c0.content);").unwrap();
+    // Before any values were handed over: initial values, and the script's request is noted.
+    assert_eq!(js.take_console(), vec!["block|normal"]);
+    assert!(js.wants_styles());
+    js.set_styles(vec![(
+        a.index(),
+        std::sync::Arc::new(vec![("display", "flex".to_string()), ("font-size", "20px".to_string()), ("content", "\"2\"".to_string())]),
+    )]);
+    js.run(
+        &mut doc,
+        "document.getElementById('a').style.color = 'red'; var a = getComputedStyle(document.getElementById('a'));
+         console.log(a.display + '|' + a.fontSize + '|' + a.getPropertyValue('font-size') + '|' + a.content.replace(/\\D+/, '') + '|' + a.color);",
+    )
+    .unwrap();
+    assert_eq!(js.take_console(), vec!["flex|20px|20px|2\"|red"]);
+}

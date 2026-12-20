@@ -626,10 +626,11 @@ impl Page {
 
     /// Script-visible computed values of the elements with a style (for `getComputedStyle`).
     pub fn style_snapshot(&self) -> Vec<(usize, std::sync::Arc<Vec<(&'static str, String)>>)> {
-        const NAMES: [&str; 22] = [
+        const NAMES: [&str; 32] = [
             "display", "position", "float", "visibility", "overflow-x", "overflow-y", "text-align", "opacity", "width",
             "height", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right",
-            "padding-bottom", "padding-left", "font-size", "font-weight", "color", "background-color",
+            "padding-bottom", "padding-left", "font-size", "font-weight", "color", "background-color", "content", "z-index",
+            "top", "right", "bottom", "left", "min-width", "min-height", "box-sizing", "line-height",
         ];
         // These values depend on the shared style structs only, and a page has a few hundred distinct ones for
         // thousands of elements: format each pair once.

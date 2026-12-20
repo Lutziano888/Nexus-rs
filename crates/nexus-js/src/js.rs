@@ -77,20 +77,21 @@ impl Js {
     pub fn wants_styles(&self) -> bool {
         match self {
             Js::Boa(j) => j.wants_styles(),
-            Js::Vm(_) => false,
+            Js::Vm(j) => j.wants_styles(),
         }
     }
 
     pub fn has_styles(&self) -> bool {
         match self {
             Js::Boa(j) => j.has_styles(),
-            Js::Vm(_) => false,
+            Js::Vm(j) => j.has_styles(),
         }
     }
 
     pub fn set_styles(&mut self, styles: Vec<(usize, std::sync::Arc<Vec<(&'static str, String)>>)>) {
-        if let Js::Boa(j) = self {
-            j.set_styles(styles);
+        match self {
+            Js::Boa(j) => j.set_styles(styles),
+            Js::Vm(j) => j.set_styles(styles),
         }
     }
 

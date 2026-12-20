@@ -683,6 +683,16 @@ fn node_rect(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     }
 }
 
+fn computed_all(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = node_of(scope, a.get(0)) else { return rv.set_null() };
+    let mut items: Vec<v8::Local<v8::Value>> = Vec::new();
+    for (k, v) in super::computed_pairs(n) {
+        items.push(string(scope, k).into());
+        items.push(string(scope, &v).into());
+    }
+    rv.set(v8::Array::new_with_elements(scope, &items).into());
+}
+
 fn viewport(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
     let (w, h) = ST.with(|s| s.borrow().viewport);
     let items = [v8::Number::new(scope, f64::from(w)).into(), v8::Number::new(scope, f64::from(h)).into()];
@@ -862,6 +872,8 @@ impl V8Realm {
                 live: false,
                 nav: None,
                 on_demand: 0,
+                styles: Default::default(),
+                wants_styles: false,
             }
         });
         let mut r = V8Realm { context, isolate, id, due: None };
@@ -965,6 +977,7 @@ impl V8Realm {
             def(scope, g, "__httpTake", http_take);
             def(scope, g, "__runScript", run_script);
             def(scope, g, "__rect", node_rect);
+            def(scope, g, "__computedAll", computed_all);
             def(scope, g, "__cookieGet", cookie_get);
             def(scope, g, "__cookieSet", cookie_set);
             def(scope, g, "__navigate", navigate);

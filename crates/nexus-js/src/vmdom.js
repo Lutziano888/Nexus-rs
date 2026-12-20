@@ -356,10 +356,13 @@
   };
   // CSS initial values, so scripts that test `top !== 'auto'` or `maxWidth !== 'none'` (iron-fit, which centres
   // YouTube's dialogs) see an element that is not positioned; values set inline win.
-  var CSS_INITIAL = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', top: 'auto', right: 'auto', bottom: 'auto', left: 'auto', zIndex: 'auto', width: 'auto', height: 'auto', maxWidth: 'none', maxHeight: 'none', minWidth: '0px', minHeight: '0px', marginTop: '0px', marginRight: '0px', marginBottom: '0px', marginLeft: '0px', paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px', opacity: '1', overflow: 'visible', overflowX: 'visible', overflowY: 'visible', boxSizing: 'content-box', float: 'none', cursor: 'auto', transform: 'none', pointerEvents: 'auto', fontWeight: '400', lineHeight: 'normal', textAlign: 'start', color: 'rgb(0, 0, 0)', backgroundColor: 'rgba(0, 0, 0, 0)' };
+  var CSS_INITIAL = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', top: 'auto', right: 'auto', bottom: 'auto', left: 'auto', zIndex: 'auto', width: 'auto', height: 'auto', maxWidth: 'none', maxHeight: 'none', minWidth: '0px', minHeight: '0px', marginTop: '0px', marginRight: '0px', marginBottom: '0px', marginLeft: '0px', paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px', opacity: '1', overflow: 'visible', overflowX: 'visible', overflowY: 'visible', boxSizing: 'content-box', float: 'none', cursor: 'auto', transform: 'none', pointerEvents: 'auto', fontWeight: '400', lineHeight: 'normal', textAlign: 'start', color: 'rgb(0, 0, 0)', backgroundColor: 'rgba(0, 0, 0, 0)', content: 'normal', borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px', borderLeftWidth: '0px', letterSpacing: 'normal', whiteSpace: 'normal', verticalAlign: 'baseline', textDecoration: 'none solid rgb(0, 0, 0)', fontFamily: 'serif', fontStyle: 'normal' };
   g.getComputedStyle = function (el) {
     var s = (el && el.style) || {}; var r = {}; var dashed = {};
     for (var n in CSS_INITIAL) { r[n] = CSS_INITIAL[n]; dashed[dash(n)] = CSS_INITIAL[n]; }
+    // The host's computed values for the element (after the last layout): flat `[name, value, …]`.
+    var cv = el && el.nodeType === 1 && g.__computedAll ? g.__computedAll(el) : null;
+    if (cv) for (var q = 0; q + 1 < cv.length; q += 2) { var kk = cv[q]; dashed[kk] = cv[q + 1]; r[kk.replace(/-([a-z])/g, function (m, x) { return x.toUpperCase(); })] = cv[q + 1]; }
     if (s._m) { sync(s); for (var k in s._m) { var c = k.replace(/-([a-z])/g, function (m, x) { return x.toUpperCase(); }); r[c] = s._m[k]; dashed[k] = s._m[k]; } }
     r.getPropertyValue = function (k) { k = String(k); var v = dashed[k]; return v === undefined ? '' : v; };
     return r;
