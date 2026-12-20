@@ -415,6 +415,84 @@ fn parse_calc_value<'i>(input: &mut Parser<'i>) -> Result<Expr, PErr> {
     }
 }
 
+/// A `<number>` that may be a `calc()`/`min()`/`max()`/`clamp()` of numbers (`font-weight: clamp(400, 700, 700)`).
+/// Returns `None` (input untouched) when the next token is not a plain number or a math function.
+pub fn parse_number_or_math<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    let tok = input.next()?.clone();
+    match tok {
+        Token::Number { value, .. } => Ok(value),
+        Token::Function(ref name) if is_math_fn(name) => {
+            let name = name.to_ascii_lowercase();
+            let name = if name == "-webkit-calc" { "calc".to_string() } else { name };
+            input.parse_nested_block(|i| num_math(&name, i))
+        }
+        _ => Err(err(input)),
+    }
+}
+
+fn num_math<'i>(name: &str, input: &mut Parser<'i>) -> Result<f32, PErr> {
+    match name {
+        "min" | "max" => {
+            let args = input.parse_comma_separated(num_sum)?;
+            let f = if name == "min" { f32::min } else { f32::max };
+            args.into_iter().reduce(f).ok_or_else(|| err(input))
+        }
+        "clamp" => {
+            let args = input.parse_comma_separated(num_sum)?;
+            if args.len() != 3 {
+                return Err(err(input));
+            }
+            Ok(args[1].min(args[2]).max(args[0]))
+        }
+        _ => num_sum(input),
+    }
+}
+
+fn num_sum<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    let mut acc = num_product(input)?;
+    while let Ok(sign) = input.try_parse(|i| match i.next()? {
+        Token::Delim('+') => Ok(1.0f32),
+        Token::Delim('-') => Ok(-1.0f32),
+        _ => Err(err(i)),
+    }) {
+        acc += sign * num_product(input)?;
+    }
+    Ok(acc)
+}
+
+fn num_product<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    let mut acc = num_value(input)?;
+    while let Ok(op) = input.try_parse(|i| match i.next()? {
+        Token::Delim('*') => Ok('*'),
+        Token::Delim('/') => Ok('/'),
+        _ => Err(err(i)),
+    }) {
+        let rhs = num_value(input)?;
+        if op == '*' {
+            acc *= rhs;
+        } else if rhs != 0.0 {
+            acc /= rhs;
+        } else {
+            return Err(err(input));
+        }
+    }
+    Ok(acc)
+}
+
+fn num_value<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
+    let tok = input.next()?.clone();
+    match tok {
+        Token::Number { value, .. } => Ok(value),
+        Token::ParenthesisBlock => input.parse_nested_block(num_sum),
+        Token::Function(ref name) if is_math_fn(name) => {
+            let name = name.to_ascii_lowercase();
+            let name = if name == "-webkit-calc" { "calc".to_string() } else { name };
+            input.parse_nested_block(|i| num_math(&name, i))
+        }
+        _ => Err(err(input)),
+    }
+}
+
 /// An sRGB color with 8-bit channels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rgba {

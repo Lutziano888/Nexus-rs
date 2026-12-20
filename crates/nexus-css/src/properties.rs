@@ -1213,6 +1213,7 @@ fn parse_font_size<'i>(input: &mut Parser<'i>) -> Result<FontSize, PErr> {
 }
 
 fn parse_font_weight<'i>(input: &mut Parser<'i>) -> Result<FontWeight, PErr> {
+    let state = input.state();
     let tok = input.next()?.clone();
     match tok {
         Token::Ident(ref id) => match id.to_ascii_lowercase().as_str() {
@@ -1223,6 +1224,11 @@ fn parse_font_weight<'i>(input: &mut Parser<'i>) -> Result<FontWeight, PErr> {
             _ => Err(err(input)),
         },
         Token::Number { value, .. } if (1.0..=1000.0).contains(&value) => Ok(FontWeight::Absolute(value.round() as u16)),
+        Token::Function(_) => {
+            input.reset(&state);
+            let v = crate::values::parse_number_or_math(input)?;
+            if (1.0..=1000.0).contains(&v) { Ok(FontWeight::Absolute(v.round() as u16)) } else { Err(err(input)) }
+        }
         _ => Err(err(input)),
     }
 }
@@ -1247,6 +1253,9 @@ fn parse_line_height<'i>(input: &mut Parser<'i>) -> Result<LineHeight, PErr> {
         Token::Number { value, .. } if value >= 0.0 => Ok(value),
         _ => Err(err(i)),
     }) {
+        return Ok(LineHeight::Number(n));
+    }
+    if let Ok(n) = input.try_parse(|i| crate::values::parse_number_or_math(i).and_then(|v| if v >= 0.0 { Ok(v) } else { Err(err(i)) })) {
         return Ok(LineHeight::Number(n));
     }
     parse_lp_nonneg(input).map(LineHeight::Lp)
@@ -1477,7 +1486,7 @@ fn parse_grid_line<'i>(input: &mut Parser<'i>) -> Result<GridLine, PErr> {
 }
 
 fn parse_nonneg_number<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
-    let v = input.expect_number()?;
+    let v = crate::values::parse_number_or_math(input)?;
     if v < 0.0 || !v.is_finite() { Err(err(input)) } else { Ok(v) }
 }
 
@@ -2183,9 +2192,14 @@ fn parse_tab_size<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
 }
 
 fn parse_opacity<'i>(input: &mut Parser<'i>) -> Result<f32, PErr> {
-    match *input.next()? {
+    let state = input.state();
+    match input.next()?.clone() {
         Token::Number { value, .. } => Ok(value.clamp(0.0, 1.0)),
         Token::Percentage { unit_value, .. } => Ok(unit_value.clamp(0.0, 1.0)),
+        Token::Function(_) => {
+            input.reset(&state);
+            crate::values::parse_number_or_math(input).map(|v| v.clamp(0.0, 1.0))
+        }
         _ => Err(err(input)),
     }
 }

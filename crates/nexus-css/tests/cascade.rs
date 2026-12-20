@@ -881,3 +881,14 @@ fn content_alternative_text_is_not_drawn() {
     let t = id(&d, "t");
     assert_eq!(texts(&m.after(t).unwrap().reset.content), ["x"]);
 }
+
+#[test]
+fn numbers_may_be_math_functions() {
+    // IKEA: `font-weight: clamp(400, var(--w, 400), 700)`.
+    let (d, m) = style(
+        "<h1 id=a class=x></h1><p id=b></p>",
+        ".x{--w:700;font-weight:clamp(400, var(--w, 400), 700)} p{font-weight:calc(300 + 200);opacity:calc(1 / 4);line-height:calc(1.5 * 1)}",
+    );
+    assert_eq!(s(&d, &m, "a").inherited.font_weight, 700);
+    assert_eq!(s(&d, &m, "b").inherited.font_weight, 500);
+}
