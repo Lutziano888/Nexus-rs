@@ -16,6 +16,12 @@ pub use test_server::{Reply, Request, TestServer};
 
 /// The User-Agent sent with every request.
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Nexus/0.1";
+
+/// The `User-Agent` the browser sends: [`USER_AGENT`], or `NEXUS_USER_AGENT` (to try how a site reacts to another one).
+pub fn user_agent() -> &'static str {
+    static UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UA.get_or_init(|| std::env::var("NEXUS_USER_AGENT").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| USER_AGENT.to_owned()))
+}
 /// The Accept-Language sent with every request.
 pub const ACCEPT_LANGUAGE: &str = "de,en;q=0.8";
 /// Most fetches `fetch_many` runs at the same time.
@@ -305,10 +311,10 @@ impl Client {
             .max_redirects_will_error(false)
             .timeout_connect(Some(limits.connect))
             .timeout_global(Some(limits.total))
-            .user_agent(USER_AGENT)
+            .user_agent(user_agent())
             .tls_config(tls_config())
             .build();
-        let h2 = h2::H2Pool::new(limits.connect, limits.total, USER_AGENT).map(std::sync::Arc::new);
+        let h2 = h2::H2Pool::new(limits.connect, limits.total, user_agent()).map(std::sync::Arc::new);
         Client { agent: ureq::Agent::new_with_config(config), h2, limits, jar: Default::default(), cache: std::sync::Arc::new(std::sync::Mutex::new(std::env::var_os("NEXUS_CACHE_DIR").map(Into::into))) }
     }
 

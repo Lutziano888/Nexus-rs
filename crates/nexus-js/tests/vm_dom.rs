@@ -322,3 +322,10 @@ fn an_image_is_complete_once_the_host_reported_it() {
     js.run(&mut doc, "console.log(seen.join() + ' ' + i.complete);").unwrap();
     assert_eq!(js.take_console().last().map(String::as_str), Some("load true true"));
 }
+
+#[test]
+fn window_methods_work_when_called_bare() {
+    // WebIDL: a global operation called without a receiver (`addEventListener('x', f)` in strict code) acts on the window.
+    let out = run("", "'use strict'; var f = window.addEventListener; var n = 0; f('ping', function () { n++; }); window.dispatchEvent(new Event('ping')); var r = window.removeEventListener; r('ping', function () {}); console.log(n);");
+    assert_eq!(out, vec!["1"]);
+}

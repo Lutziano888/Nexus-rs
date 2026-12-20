@@ -13,13 +13,13 @@
   }
   function addL(type, f, opts) {
     if (!f) return;
-    var l = listenersOf(this, true), arr = l[type] || (l[type] = []);
+    var l = listenersOf(this == null ? g : this, true), arr = l[type] || (l[type] = []);
     var cap = opts === true || (opts && opts.capture) ? 1 : 0;
     for (var i = 0; i < arr.length; i++) if (arr[i].f === f && arr[i].c === cap) return;
     arr.push({ f: f, c: cap, once: !!(opts && opts.once) });
   }
   function removeL(type, f, opts) {
-    var l = listenersOf(this, false), arr = l && l[type];
+    var l = listenersOf(this == null ? g : this, false), arr = l && l[type];
     if (!arr) return;
     var cap = opts === true || (opts && opts.capture) ? 1 : 0;
     for (var i = 0; i < arr.length; i++) if (arr[i].f === f && arr[i].c === cap) { arr.splice(i, 1); return; }
@@ -251,7 +251,7 @@
     dispatch(g, new Event('load'));
   };
   g.navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', language: 'en-US', languages: ['en-US', 'en'], platform: 'Linux x86_64', onLine: true, cookieEnabled: true, hardwareConcurrency: 4, deviceMemory: 8, maxTouchPoints: 0, vendor: 'Google Inc.', webdriver: false, sendBeacon: function () { return true; }, mediaDevices: {}, serviceWorker: undefined, clipboard: {}, userAgentData: undefined };
-  g.screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary' } };
+  g.screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary', angle: 0, onchange: null, addEventListener: function () {}, removeEventListener: function () {}, dispatchEvent: function () { return true; }, lock: function () { return Promise.reject(new Error('NotSupportedError')); }, unlock: function () {} }, availLeft: 0, availTop: 0, isExtended: false };
   g.history = { length: 1, state: null, pushState: function (s) { this.state = s; }, replaceState: function (s) { this.state = s; }, back: function () {}, forward: function () {}, go: function () {}, scrollRestoration: 'auto' };
   ['innerWidth', 'outerWidth'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[0]); }, set: function () {}, configurable: true, enumerable: true }); }); ['innerHeight', 'outerHeight'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[1]); }, set: function () {}, configurable: true, enumerable: true }); }); g.devicePixelRatio = 1; g.scrollX = g.scrollY = g.pageXOffset = g.pageYOffset = 0;
   // __matchesMedia is in media.js. Lists report a change when the window is resized.

@@ -290,9 +290,22 @@ impl Fonts {
             "times" => "times new roman",
             "helvetica" => "arial",
             "courier" => "courier new",
+            _ => lower.as_str(),
+        };
+        if let Some(name) = self.names.get(alias) {
+            return Some(name.clone());
+        }
+        // Not installed (Linux, macOS): the metric-compatible or common stand-ins of the Windows defaults.
+        let stand_ins: &[&str] = match alias {
+            "arial" | "helvetica neue" | "segoe ui" | "system-ui" | "-apple-system" | "blinkmacsystemfont" | "roboto" => {
+                &["liberation sans", "helvetica", "dejavu sans", "inter", "freesans"]
+            }
+            "times new roman" | "georgia" | "palatino" | "cambria" => &["liberation serif", "dejavu serif", "freeserif"],
+            "consolas" | "courier new" | "menlo" | "monaco" | "sf mono" => &["liberation mono", "dejavu sans mono", "freemono"],
+            "comic sans ms" | "impact" => &["liberation sans", "dejavu sans"],
             _ => return None,
         };
-        self.names.get(alias).cloned()
+        stand_ins.iter().find_map(|n| self.names.get(*n).cloned())
     }
 
     /// The faces for a `font-family` list at `weight` (1–1000) and style.

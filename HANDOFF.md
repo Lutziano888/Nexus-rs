@@ -730,3 +730,27 @@ Nutzer-Plan (Nachtrag 64): V8 für den Rest, eigene Engine bleibt als Backup und
 - Fix (`v8host.rs`): **ein Isolate pro Thread** (einmal angelegt, nie freigegeben), jedes Realm ist nur ein eigener Context darin. Der Host-Zustand (`V`) gehört dem jüngsten Realm (`owner`); ein altes Realm räumt ihn beim Drop nicht mehr ab. Test `realms_may_be_dropped_in_any_order`.
 - Der Fenstertitel zeigt jetzt „Skript: V8“ oder „Skript: Nexus-VM“ (vorher stand immer Nexus-VM, auch mit V8).
 - Offen (nur im Fenster beobachtet, hier nicht nachstellbar): Bilder laden beim Weiterscrollen nicht mehr, Watch-Seite sieht falsch aus. Zu klären: passiert es mit `NEXUS_ENGINE=vm` genauso (dann liegt es am DOM/Layout, nicht an V8)?
+
+## Nachtrag 69 – Nacht-Auftrag: Seiten wie in Chromium (automatischer Vergleich) und Ruckeln
+
+Auftrag des Nutzers (schläft): „alle Websites sollen aussehen wie bei Brave, ich will nicht jede Seite durchgehen und dir sagen was falsch ist“, dazu Ruckeln. Vorgehen: **Chromium (Playwright) gegen nexus-shot**, Unterschiede automatisch suchen, Ursachen in DOM/Web-APIs/Layout/CSS beheben (beide Engines, Tests dazu).
+
+**Werkzeug (neu, im Repo):** `tools/sites.txt` (30 Seiten), `tools/chrome-shot.js` (Chromium 1280×800), `tools/compare.py` (unscharfer Grauvergleich + Tintenanteil + Bild nebeneinander), `tools/compare-sites.sh [liste] [ausgabeordner]` → Rangliste `Unterschied% Tinte(chrome) Tinte(nexus) URL`. Braucht node+playwright und einen **Release-Build von nexus-shot mit `--features v8`** (ohne das Feature überschreibt `cargo build -p nexus-shot` die Datei mit einer Version ohne V8!). Das Skript startet nexus-shot mit `--settle 6`.
+
+**Gefunden und behoben (alles mit Tests):**
+- `nexus-shot` behielt bei `vm`/`v8` das Skript-Realm nicht: `--settle` und die `load`-Ereignisse der Bilder liefen nie. Jetzt wird mit `--settle` das Realm wie im Fenster gehalten (`run_scripts_live`, `Js::run_due_timers`). **Das war auch die Ursache für graue Bilder auf BBC**: React entfernt den Platzhalter erst nach dem `load` des echten Bildes.
+- `img.complete` / `naturalWidth` / `naturalHeight` folgen jetzt dem `load`/`error` des Hosts (vmdom.js, beide Engines); vorher `undefined`.
+- `<style>.sheet` und `document.styleSheets` (CSSOM-Regeln lesen, `insertRule`/`deleteRule` schreiben den Text zurück) – styled-components (BBC) brach sonst beim Start ab („Route did not complete loading: /_error“).
+- `document.currentScript` zeigt beim Ausführen auf das `<script>`-Element (Next.js/Turbopack „chunk path empty“).
+- Fensterfunktionen ohne Empfänger (`addEventListener('x', f)` im strikten Modus) arbeiten auf dem Fenster (Cloudflare-Seiten warfen `__l`).
+- `screen.orientation` hat `addEventListener` usw. (Twitch brach ab).
+- CSS: `place-items`, `place-self`, `place-content` fehlten; Grid: `height:100%` eines Elements in einer einzeiligen Grid-Zeile mit fester Höhe, `margin: 0 auto` zentriert Grid-Elemente (BBC „NEWS“ war riesig und nicht mittig); Flex-Spalten-Element schrumpft nicht unter seinen Inhalt (rust-lang.org).
+- Schriften: Gibt es „Arial“/„Times New Roman“/„Segoe UI“ nicht (Linux), nahm die Auswahl die *erste Schrift der Datenbank* (eine Fett-Kursiv-Variante). Jetzt gibt es Ersatzlisten (Liberation/DejaVu/Inter …). Unter Windows ändert sich nichts, da dort die echten Schriften da sind.
+- Custom Elements mit ES2015-`class` (Reflect.construct), vollständige `console` (heise.de), IntersectionObserver prüft bei Scroll/Resize neu (YouTube-Vorschaubilder beim Weiterscrollen), `getBoundingClientRect` relativ zum Fenster.
+- `NEXUS_USER_AGENT=<text>`: anderer `User-Agent` zum Ausprobieren (Standard unverändert).
+
+**Nicht unsere Fehler (bei Auswertung der Rangliste ignorieren):** Spiegel/Wikipedia/…: Chromium zeigt Einwilligungs-/Spendenfenster, wir nicht. stackoverflow/medium: Cloudflare-Prüfseite (wird bewusst nicht umgangen). github im Sandbox-Proxy: 403. Asiatische Schriftzeichen als Kästchen: auf dem Linux-Rechner fehlt die Schrift.
+
+**Ruckeln – Stand der Untersuchung:** Das Fenster fasst Skript-Änderungen schon zusammen (höchstens alle 3 Frame-Zeiten, mindestens 120 ms ein Relayout) und lässt Timer nur 12 ms pro Frame laufen; Seitenladen und Bilddekodierung laufen schon auf Hintergrund-Threads. Was bleibt (zu groß für eine Nacht ohne Fenster zum Messen): das Skript-Realm läuft auf dem UI-Thread (ein langer Callback blockiert), Rasterisierung auf der CPU (tiny-skia), jede Knotenabfrage geht über die V8↔Rust-Brücke. Nächste Schritte in dieser Reihenfolge: (1) Realm in eigenen Thread, (2) Raster auf GPU, (3) DOM-Zugriffe im Stapel statt einzeln.
+
+**Was der Nutzer unter Windows zuerst prüfen soll:** `git pull`, `cargo build --release -p nexus --features v8`, `$env:NEXUS_ENGINE="v8"; .\target\release\nexus.exe` (Titel „Skript: V8“): YouTube-Startseite weiter scrollen (Vorschaubilder), Watch-Seite, BBC News (Bilder), heise, rust-lang.org.
