@@ -484,7 +484,29 @@
     var orig = NP[name];
     NP[name] = function (c) { var list = scriptsIn(c), r = orig.apply(this, arguments); if (list.length) runInserted(list); return r; };
   });
-  g.MessageChannel = function () { var a = { onmessage: null, postMessage: function (m) { var p = b; setTimeout(function () { if (p.onmessage) p.onmessage({ data: m }); }, 0); }, close: function () {}, start: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; var b = { onmessage: null, postMessage: function (m) { setTimeout(function () { if (a.onmessage) a.onmessage({ data: m }); }, 0); }, close: function () {}, start: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; this.port1 = a; this.port2 = b; };
+  // Message ports: `onmessage` and `addEventListener('message')` both hear what the other end posts (a task later).
+  function Port(name) { this.onmessage = null; this.__ls = []; this.__peer = null; this.__closed = false; this.name = name; }
+  Port.prototype.postMessage = function (m) { var peers = this.__peer ? [this.__peer] : []; peers.forEach(function (p) { setTimeout(function () { p.__deliver(m); }, 0); }); };
+  Port.prototype.__deliver = function (m) {
+    if (this.__closed) return;
+    var e = { type: 'message', data: m, target: this, currentTarget: this, origin: '', lastEventId: '', source: null, ports: [] };
+    if (typeof this.onmessage === 'function') { try { this.onmessage(e); } catch (x) { setTimeout(function () { throw x; }, 0); } }
+    this.__ls.slice().forEach(function (f) { try { f.call(this, e); } catch (x) { setTimeout(function () { throw x; }, 0); } }, this);
+  };
+  Port.prototype.addEventListener = function (t, f) { if (t === 'message' && typeof f === 'function' && this.__ls.indexOf(f) < 0) this.__ls.push(f); };
+  Port.prototype.removeEventListener = function (t, f) { var i = this.__ls.indexOf(f); if (t === 'message' && i >= 0) this.__ls.splice(i, 1); };
+  Port.prototype.dispatchEvent = function () { return true; };
+  Port.prototype.start = function () {}; Port.prototype.close = function () { this.__closed = true; };
+  g.MessageChannel = function () { var a = new Port(), b = new Port(); a.__peer = b; b.__peer = a; this.port1 = a; this.port2 = b; };
+  g.MessagePort = Port;
+  var bcast = {};
+  g.BroadcastChannel = function (name) {
+    Port.call(this, String(name)); var list = bcast[this.name] || (bcast[this.name] = []); list.push(this); var me = this;
+    this.postMessage = function (m) { list.slice().forEach(function (p) { if (p !== me) setTimeout(function () { p.__deliver(m); }, 0); }); };
+    this.close = function () { me.__closed = true; var i = list.indexOf(me); if (i >= 0) list.splice(i, 1); };
+  };
+  g.BroadcastChannel.prototype = Object.create(Port.prototype);
+  g.opener = null;
   g.postMessage = function (m) { setTimeout(function () { dispatch(g, new g.MessageEvent('message', { data: m })); }, 0); };
   ['PerformanceObserver', 'ReportingObserver'].forEach(function (n) {
     var C = function (cb) { this.cb = cb; }; ['observe', 'unobserve', 'disconnect', 'takeRecords'].forEach(function (m) { C.prototype[m] = function () { return []; }; }); g[n] = C;
