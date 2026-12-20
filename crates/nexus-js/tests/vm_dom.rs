@@ -426,3 +426,21 @@ fn get_computed_style_uses_the_hosts_values() {
     .unwrap();
     assert_eq!(js.take_console(), vec!["flex|20px|20px|2\"|red"]);
 }
+
+#[test]
+fn form_controls_have_properties() {
+    let mut doc = parse_html("<form id=f><select id=s><option value=a>A</option><option value=b selected>B</option><option>C</option></select><input id=c type=checkbox><button id=b>x</button><textarea id=t>hi</textarea></form>");
+    let mut js = VmScripting::new();
+    js.run(
+        &mut doc,
+        "var s = document.getElementById('s'), c = document.getElementById('c'), b = document.getElementById('b'), t = document.getElementById('t'); var out = [];
+         out.push(s.options.length, s.selectedIndex, s.value, s.options[1].selected, s.options[0].selected);
+         s.value = 'C'; out.push(s.selectedIndex, s.value); s.selectedIndex = 0; out.push(s.value);
+         out.push(c.checked); c.checked = true; out.push(c.checked, c.hasAttribute('checked')); c.checked = false; out.push(c.checked);
+         b.disabled = true; out.push(b.hasAttribute('disabled'), b.disabled); b.disabled = false; out.push(b.disabled);
+         out.push(t.value, b.form === document.getElementById('f')); t.value = 'new'; out.push(t.value);
+         console.log(out.join(','));",
+    )
+    .unwrap();
+    assert_eq!(js.take_console(), vec!["3,1,b,true,false,2,C,a,false,true,true,false,true,true,false,hi,true,new"]);
+}

@@ -200,7 +200,42 @@
   ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (k) {
     define(k, function () { if (this.localName !== 'a' && this.localName !== 'area') return this.__own === undefined ? undefined : this.__own[k]; var h = this.href, p = h && __urlParts(h); return p ? p[k] : ''; }, function (v) { if (this.localName !== 'a' && this.localName !== 'area') { if (!this.__own) Object.defineProperty(this, '__own', { value: {}, writable: true }); this.__own[k] = v; } });
   });
-  define('value', function () { return this.getAttribute('value') || ''; }, function (v) { this.setAttribute('value', v); });
+  // ---- form controls ----
+  // The host paints a control from its attributes, so the properties read and write them (`checked`, `selected`, `disabled`, …).
+  function optionsOf(sel) { var out = [], k = sel.firstChild; (function walk(n) { for (var c = n.firstChild; c; c = c.nextSibling) { if (c.nodeType !== 1) continue; if (c.localName === 'option') out.push(c); else if (c.localName === 'optgroup') walk(c); } })(sel); return out; }
+  function selIndex(sel) {
+    var o = optionsOf(sel);
+    for (var i = 0; i < o.length; i++) if (o[i].hasAttribute('selected')) return i;
+    return o.length && !sel.hasAttribute('multiple') ? 0 : -1;
+  }
+  function optText(o) { return o.hasAttribute('value') ? o.getAttribute('value') : (o.textContent || '').replace(/\s+/g, ' ').trim(); }
+  [['checked', 'checked'], ['selected', 'selected'], ['disabled', 'disabled'], ['readOnly', 'readonly'], ['required', 'required'], ['multiple', 'multiple'], ['hidden', 'hidden'], ['autofocus', 'autofocus'], ['open', 'open'], ['defaultChecked', 'checked'], ['defaultSelected', 'selected'], ['noValidate', 'novalidate'], ['formNoValidate', 'formnovalidate']].forEach(function (p) {
+    define(p[0], function () {
+      if (p[0] === 'selected' && this.localName === 'option') { if (this.hasAttribute('selected')) return true; var sel = this.parentNode; while (sel && sel.localName !== 'select') sel = sel.parentNode; return !!sel && !sel.hasAttribute('multiple') && selIndex(sel) === optionsOf(sel).indexOf(this) && !optionsOf(sel).some(function (x) { return x.hasAttribute('selected'); }); }
+      return this.nodeType === 1 && this.hasAttribute(p[1]);
+    }, function (v) {
+      if (p[0] === 'selected' && v && this.localName === 'option') { var sel = this.parentNode; while (sel && sel.localName !== 'select') sel = sel.parentNode; if (sel && !sel.hasAttribute('multiple')) optionsOf(sel).forEach(function (x) { if (x !== this) x.removeAttribute('selected'); }, this); }
+      if (v) this.setAttribute(p[1], ''); else this.removeAttribute(p[1]);
+    });
+  });
+  define('options', function () { return this.localName === 'select' ? optionsOf(this) : undefined; }, function () {});
+  define('selectedOptions', function () { if (this.localName !== 'select') return undefined; var o = optionsOf(this), i = selIndex(this); return this.hasAttribute('multiple') ? o.filter(function (x) { return x.hasAttribute('selected'); }) : (i >= 0 ? [o[i]] : []); }, function () {});
+  define('selectedIndex', function () { return this.localName === 'select' ? selIndex(this) : undefined; }, function (v) { if (this.localName !== 'select') return; var o = optionsOf(this); o.forEach(function (x, i) { if (i === v) x.setAttribute('selected', ''); else x.removeAttribute('selected'); }); });
+  define('form', function () { var n = this.parentNode; while (n && n.localName !== 'form') n = n.parentNode; return n || null; }, function () {});
+  define('text', function () { return this.localName === 'option' ? optText(this) : this.textContent; }, function (v) { this.textContent = v; });
+  define('defaultValue', function () { return this.localName === 'textarea' ? this.textContent : (this.getAttribute('value') || ''); }, function (v) { if (this.localName === 'textarea') this.textContent = v; else this.setAttribute('value', v); });
+  define('value', function () {
+    var n = this.localName;
+    if (n === 'select') { var o = optionsOf(this), i = selIndex(this); return i >= 0 && o[i] ? optText(o[i]) : ''; }
+    if (n === 'textarea') return this.textContent;
+    if (n === 'option') return optText(this);
+    return this.getAttribute('value') || '';
+  }, function (v) {
+    var n = this.localName; v = v == null ? '' : String(v);
+    if (n === 'select') { var o = optionsOf(this), hit = -1; for (var i = 0; i < o.length; i++) if (hit < 0 && optText(o[i]) === v) hit = i; o.forEach(function (x, i) { if (i === hit) x.setAttribute('selected', ''); else x.removeAttribute('selected'); }); return; }
+    if (n === 'textarea') { this.textContent = v; return; }
+    this.setAttribute('value', v);
+  });
   define('type', function () { return this.getAttribute('type') || ''; }, function (v) { this.setAttribute('type', v); });
   define('name', function () { return this.getAttribute('name') || ''; }, function (v) { this.setAttribute('name', v); });
   function boxOf(el) { var r = __rect(el); return r ? { x: r[0], y: r[1], w: r[2], h: r[3] } : { x: 0, y: 0, w: 0, h: 0 }; }
