@@ -341,3 +341,13 @@ fn message_channels_and_broadcast_channels_deliver_to_listeners() {
     js.run(&mut doc, "console.log(got.join());").unwrap();
     assert_eq!(js.take_console().last().map(String::as_str), Some("o:1,l:1,b:2"));
 }
+
+#[test]
+fn browser_objects_pages_probe_exist() {
+    // Pinterest/Twitch read these unconditionally.
+    let out = run(
+        "",
+        "console.log(['addEventListener' in navigator.serviceWorker, 'addEventListener' in visualViewport, typeof navigator.connection.effectiveType, typeof IDBKeyRange.upperBound(5).includes, IDBKeyRange.bound(1, 3).includes(2), 'addEventListener' in screen.orientation].join());",
+    );
+    assert_eq!(out, vec!["true,true,string,function,true,true"]);
+}

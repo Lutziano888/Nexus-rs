@@ -256,6 +256,17 @@
   ['innerWidth', 'outerWidth'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[0]); }, set: function () {}, configurable: true, enumerable: true }); }); ['innerHeight', 'outerHeight'].forEach(function (k) { Object.defineProperty(g, k, { get: function () { return Math.round(__viewport()[1]); }, set: function () {}, configurable: true, enumerable: true }); }); g.devicePixelRatio = 1; g.scrollX = g.scrollY = g.pageXOffset = g.pageYOffset = 0;
   // __matchesMedia is in media.js. Lists report a change when the window is resized.
   var mediaLists = null;
+  // `visualViewport` (pages test `'addEventListener' in visualViewport`) and the network information.
+  (function () {
+    var noop = function () {};
+    var vv = { offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, scale: 1, onresize: null, onscroll: null, addEventListener: noop, removeEventListener: noop, dispatchEvent: function () { return true; } };
+    Object.defineProperty(vv, 'width', { get: function () { return g.innerWidth; }, enumerable: true });
+    Object.defineProperty(vv, 'height', { get: function () { return g.innerHeight; }, enumerable: true });
+    g.visualViewport = vv;
+    g.navigator.serviceWorker = { controller: null, ready: new Promise(function () {}), oncontrollerchange: null, onmessage: null, addEventListener: noop, removeEventListener: noop, dispatchEvent: function () { return true; },
+      register: function () { return Promise.reject(new TypeError('Failed to register a ServiceWorker: not supported')); }, getRegistration: function () { return Promise.resolve(undefined); }, getRegistrations: function () { return Promise.resolve([]); }, startMessages: noop };
+    g.navigator.connection = { effectiveType: '4g', downlink: 10, rtt: 50, saveData: false, type: 'wifi', onchange: null, addEventListener: noop, removeEventListener: noop };
+  })();
   g.matchMedia = function (q) {
     // Only from the first use on, so pages that never ask have no listener of ours on the window.
     if (!mediaLists) { mediaLists = []; g.addEventListener('resize', function () { mediaLists.slice().forEach(function (check) { check(); }); }); }
@@ -653,7 +664,13 @@
   (function () {
     var fail = function () { var req = { readyState: 'pending', result: undefined, error: null }; setTimeout(function () { req.readyState = 'done'; req.error = new DOMException('IndexedDB is not available', 'NotSupportedError'); if (typeof req.onerror === 'function') req.onerror({ target: req, type: 'error', preventDefault: function () {}, stopPropagation: function () {} }); }, 0); return req; };
     g.indexedDB = { open: fail, deleteDatabase: fail, databases: function () { return Promise.resolve([]); }, cmp: function () { return 0; } };
-    g.IDBKeyRange = g.IDBKeyRange || function () {};
+    function KeyRange(lower, upper, lowerOpen, upperOpen) { this.lower = lower; this.upper = upper; this.lowerOpen = !!lowerOpen; this.upperOpen = !!upperOpen; }
+    KeyRange.prototype.includes = function (k) { return (this.lower === undefined || (this.lowerOpen ? k > this.lower : k >= this.lower)) && (this.upper === undefined || (this.upperOpen ? k < this.upper : k <= this.upper)); };
+    KeyRange.only = function (v) { return new KeyRange(v, v, false, false); };
+    KeyRange.lowerBound = function (v, open) { return new KeyRange(v, undefined, open, false); };
+    KeyRange.upperBound = function (v, open) { return new KeyRange(undefined, v, false, open); };
+    KeyRange.bound = function (l, u, lo, uo) { return new KeyRange(l, u, lo, uo); };
+    g.IDBKeyRange = g.IDBKeyRange || KeyRange;
   })();
   g.CustomElementRegistry = function () {};
   g.customElements = {
