@@ -74,6 +74,37 @@
   }
   NP.dispatchEvent = function (ev) { return dispatch(this, ev); };
   g.dispatchEvent = function (ev) { return dispatch(g, ev); };
+  // Event handler properties (`el.onclick = f`, `img.onload`, `window.onload`): each is one listener that is added when the
+  // property is first set (spec: the handler keeps the place of that first assignment) and calls the current function.
+  // Frameworks also ask `'onload' in img` to decide how to name an event, so the properties must exist.
+  (function () {
+    var types = ('load error abort click dblclick auxclick mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave contextmenu wheel ' +
+      'keydown keyup keypress focus blur focusin focusout change input submit reset invalid select scroll resize ' +
+      'pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel gotpointercapture lostpointercapture ' +
+      'dragstart drag dragend dragenter dragover dragleave drop copy cut paste toggle cancel close ' +
+      'animationstart animationend animationiteration transitionstart transitionend transitioncancel transitionrun ' +
+      'canplay canplaythrough play playing pause ended loadeddata loadedmetadata loadstart progress seeked seeking stalled suspend timeupdate volumechange waiting durationchange ratechange emptied ' +
+      'readystatechange hashchange popstate message messageerror beforeunload unload pageshow pagehide online offline storage languagechange visibilitychange fullscreenchange ' +
+      'orientationchange securitypolicyviolation selectionchange').split(' ');
+    function install(obj) {
+      types.forEach(function (t) {
+        Object.defineProperty(obj, 'on' + t, { configurable: true, enumerable: false,
+          get: function () { var o = (this == null ? g : this).__oh, h = o && o[t]; return h ? h.fn : null; },
+          set: function (v) {
+            var self = this == null ? g : this;
+            if (!self.__oh) Object.defineProperty(self, '__oh', { value: {}, enumerable: false });
+            var h = self.__oh[t];
+            if (!h) {
+              h = self.__oh[t] = { fn: null };
+              h.f = function (ev) { var fn = h.fn; if (typeof fn === 'function') { var r = fn.call(this, ev); if (r === false && ev && ev.preventDefault) ev.preventDefault(); } };
+              addL.call(self, t, h.f, false);
+            }
+            h.fn = typeof v === 'function' ? v : null;
+          } });
+      });
+    }
+    install(NP); install(g);
+  })();
   // The host reports an arrived (failed) picture by `load` (`error`) on the <img>; `complete` and the natural size follow.
   function imgEvent(t, type) { if ((type === 'load' || type === 'error') && t && t.localName === 'img') { t.__imgSrc = t.getAttribute('src'); t.__imgOk = type === 'load'; } }
   g.__dispatchEx = function (t, type, bubbles, cls, props) { if (type === 'resize') setTimeout(g.__ioAll, 0); imgEvent(t, type); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };

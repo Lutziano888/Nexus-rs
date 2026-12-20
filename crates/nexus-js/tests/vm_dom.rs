@@ -367,3 +367,25 @@ fn document_address_properties_follow_the_location() {
     assert!(out.contains("|example.com|"), "{out}");
     assert!(out.contains("UTF-8"), "{out}");
 }
+
+#[test]
+fn event_handler_properties_work_and_exist() {
+    let mut doc = parse_html("<div id=d><button id=b>x</button></div><img id=i>");
+    let mut js = VmScripting::new();
+    js.run(
+        &mut doc,
+        "var b = document.getElementById('b'), i = document.getElementById('i'); var log = [];
+         console.log(('onload' in i) + ',' + ('onclick' in b) + ',' + (b.onclick === null) + ',' + ('onload' in window));
+         b.onclick = function (e) { log.push('b:' + e.type); };
+         document.getElementById('d').addEventListener('click', function () { log.push('d'); });
+         b.dispatchEvent(new Event('click', { bubbles: true }));
+         b.onclick = function () { log.push('b2'); return false; };
+         b.dispatchEvent(new Event('click', { bubbles: true }));
+         b.onclick = null; b.dispatchEvent(new Event('click', { bubbles: true }));
+         window.onload = function () { log.push('win'); };
+         window.dispatchEvent(new Event('load'));
+         console.log(log.join(' '));",
+    )
+    .unwrap();
+    assert_eq!(js.take_console(), vec!["true,true,true,true", "b:click d b2 d d win"]);
+}
