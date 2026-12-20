@@ -354,3 +354,14 @@ fn form_control_value_keeps_natural_size() {
     let b = lay("<div><input id=a value=\"Ein langer Wert\"></div>");
     assert_eq!(rect(&a, "a"), rect(&b, "a"));
 }
+
+#[test]
+fn svg_size_attributes_give_the_natural_size() {
+    let l = lay(
+        "<div><svg id=a width=\"30\" height=\"44\" viewBox=\"0 0 30 44\"></svg><svg id=b width=\"20px\" height=\"10\"></svg>\
+         <svg id=c height=\"40\" viewBox=\"0 0 10 20\"></svg></div>",
+    );
+    assert_eq!(size(&l, "a"), (30.0, 44.0));
+    assert_eq!(size(&l, "b"), (20.0, 10.0));
+    assert_eq!(size(&l, "c"), (20.0, 40.0));
+}

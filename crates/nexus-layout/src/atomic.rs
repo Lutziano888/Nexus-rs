@@ -99,14 +99,30 @@ pub(crate) fn natural_size(
             },
         },
         "canvas" => (w > 0.0 && h > 0.0).then(|| w / h),
-        "svg" => doc.attr(node, "viewBox").and_then(view_box_ratio),
+        "svg" => doc.attr(node, "viewBox").or_else(|| doc.attr(node, "viewbox")).and_then(view_box_ratio),
         _ => None,
     };
     let ratio = ratio.filter(|r| r.is_finite() && *r > 0.0);
     // An `<svg>` with a `viewBox` but no size of its own has a ratio and no natural size: it fills the width it
     // gets (CSS 2.1 §10.3.2), the height follows from the ratio. 0 stands for "none" (see `replaced_size`).
-    if name == "svg" && ratio.is_some() {
-        return (0.0, 0.0, ratio);
+    if name == "svg" {
+        // `width`/`height` attributes of an `<svg>` give its size (SVG 2 §8.2, presentation attributes): plain numbers or `px`.
+        let side = |name: &str| {
+            let v = doc.attr(node, name)?.trim();
+            let v = v.strip_suffix("px").unwrap_or(v).trim();
+            v.parse::<f32>().ok().filter(|n| n.is_finite() && *n >= 0.0)
+        };
+        match (side("width"), side("height"), ratio) {
+            (Some(aw), Some(ah), r) => return (aw, ah, r.or_else(|| (aw > 0.0 && ah > 0.0).then(|| aw / ah))),
+            (Some(aw), None, Some(r)) => return (aw, aw / r, Some(r)),
+            (None, Some(ah), Some(r)) => return (ah * r, ah, Some(r)),
+            (Some(aw), None, None) => return (aw, h, None),
+            (None, Some(ah), None) => return (w, ah, None),
+            _ => {}
+        }
+        if ratio.is_some() {
+            return (0.0, 0.0, ratio);
+        }
     }
     (w, h, ratio)
 }
