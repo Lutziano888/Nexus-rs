@@ -2480,6 +2480,11 @@ fn parse_content<'i>(input: &mut Parser<'i>) -> Result<Content, PErr> {
         let tok = input.next()?.clone();
         let item = match tok {
             Token::QuotedString(ref s) => ContentItem::Text(s.as_ref().into()),
+            // `content: "x" / "alternative text"`: the text for assistive technology does not draw.
+            Token::Delim('/') if !items.is_empty() => {
+                while input.next().is_ok() {}
+                break;
+            }
             Token::Ident(ref id) if id.eq_ignore_ascii_case("open-quote") => ContentItem::OpenQuote,
             Token::Ident(ref id) if id.eq_ignore_ascii_case("close-quote") => ContentItem::CloseQuote,
             Token::Ident(ref id) if id.eq_ignore_ascii_case("no-open-quote") || id.eq_ignore_ascii_case("no-close-quote") => {

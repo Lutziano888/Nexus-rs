@@ -241,3 +241,10 @@ fn a_flexible_column_item_does_not_get_smaller_than_its_content() {
     assert_eq!(rect(&l, "m").3, 70.0);
     assert_eq!(rect(&l, "f").1, 70.0);
 }
+
+#[test]
+fn a_button_with_display_flex_is_a_row_not_the_centering_column_of_the_default_sheet() {
+    let l = lay("<button id=b style=\"display:flex;border:0;padding:0;font:inherit\"><span id=x style=\"width:30px;height:10px\"></span><span id=y style=\"width:20px;height:10px\"></span></button>");
+    assert_eq!(rect(&l, "x").1, rect(&l, "y").1, "side by side");
+    assert_eq!(rect(&l, "y").0, rect(&l, "x").0 + 30.0);
+}

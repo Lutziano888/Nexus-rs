@@ -870,3 +870,14 @@ fn selectors_with_ancestors_and_siblings_still_match() {
         assert_eq!(s(&d, &m, "deep").inherited.color, Rgba::BLACK, "{selector}");
     }
 }
+
+#[test]
+fn content_alternative_text_is_not_drawn() {
+    let texts = |c: &ContentC| match c {
+        ContentC::Items(v) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        _ => panic!("expected items"),
+    };
+    let (d, m) = style(r#"<p id=t></p>"#, r#"p::after{content:"\200b" " (external)"; content:"x" / " (external)"}"#);
+    let t = id(&d, "t");
+    assert_eq!(texts(&m.after(t).unwrap().reset.content), ["x"]);
+}

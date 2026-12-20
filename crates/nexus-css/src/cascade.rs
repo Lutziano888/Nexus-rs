@@ -1206,6 +1206,25 @@ impl<'d> Styler<'d> {
             }
         }
 
+        // The user-agent sheet makes a button a centering column to center its text vertically; a page that gives the
+        // button its own `display: flex` means a plain flex container (a row, items stretched).
+        let by_author = |id: LonghandId| match (decls[id as usize], ua_decls[id as usize]) {
+            (Some(a), Some(u)) => !std::ptr::eq(a, u),
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if by_author(LonghandId::Display) && self.doc.local_name(el) == Some("button") {
+            if !by_author(LonghandId::FlexDirection) {
+                reset.flex_direction = crate::FlexDirection::Row;
+            }
+            if !by_author(LonghandId::JustifyContent) {
+                reset.justify_content = crate::JustifyContent::FlexStart;
+            }
+            if !by_author(LonghandId::AlignItems) {
+                reset.align_items = crate::AlignItems::Stretch;
+            }
+        }
+
         // Computed-value fixups.
         for side in 0..4 {
             if matches!(reset.border_style[side], BorderStyle::None | BorderStyle::Hidden) {
