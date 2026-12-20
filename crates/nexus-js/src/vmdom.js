@@ -209,7 +209,7 @@
     return o.length && !sel.hasAttribute('multiple') ? 0 : -1;
   }
   function optText(o) { return o.hasAttribute('value') ? o.getAttribute('value') : (o.textContent || '').replace(/\s+/g, ' ').trim(); }
-  [['checked', 'checked'], ['selected', 'selected'], ['disabled', 'disabled'], ['readOnly', 'readonly'], ['required', 'required'], ['multiple', 'multiple'], ['hidden', 'hidden'], ['autofocus', 'autofocus'], ['open', 'open'], ['defaultChecked', 'checked'], ['defaultSelected', 'selected'], ['noValidate', 'novalidate'], ['formNoValidate', 'formnovalidate']].forEach(function (p) {
+  [['checked', 'checked'], ['selected', 'selected'], ['disabled', 'disabled'], ['readOnly', 'readonly'], ['required', 'required'], ['multiple', 'multiple'], ['autofocus', 'autofocus'], ['open', 'open'], ['defaultChecked', 'checked'], ['defaultSelected', 'selected'], ['noValidate', 'novalidate'], ['formNoValidate', 'formnovalidate']].forEach(function (p) {
     define(p[0], function () {
       if (p[0] === 'selected' && this.localName === 'option') { if (this.hasAttribute('selected')) return true; var sel = this.parentNode; while (sel && sel.localName !== 'select') sel = sel.parentNode; return !!sel && !sel.hasAttribute('multiple') && selIndex(sel) === optionsOf(sel).indexOf(this) && !optionsOf(sel).some(function (x) { return x.hasAttribute('selected'); }); }
       return this.nodeType === 1 && this.hasAttribute(p[1]);
