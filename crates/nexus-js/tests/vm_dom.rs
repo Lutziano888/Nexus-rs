@@ -389,3 +389,18 @@ fn event_handler_properties_work_and_exist() {
     .unwrap();
     assert_eq!(js.take_console(), vec!["true,true,true,true", "b:click d b2 d d win"]);
 }
+
+#[test]
+fn create_html_document_is_a_separate_document() {
+    // jQuery's support test: `createHTMLDocument("").body.innerHTML = "<form></form><form></form>"` must not touch the page.
+    let mut doc = parse_html("<p id=keep>x</p>");
+    let mut js = VmScripting::new();
+    js.run(
+        &mut doc,
+        "var d = document.implementation.createHTMLDocument(''); d.body.innerHTML = '<form></form><form></form>';
+         var b = d.createElement('base'); d.head.appendChild(b);
+         console.log(d.body.childNodes.length + ',' + (d !== document) + ',' + !!document.getElementById('keep') + ',' + document.body.childNodes.length + ',' + d.querySelectorAll('form').length);",
+    )
+    .unwrap();
+    assert_eq!(js.take_console(), vec!["2,true,true,1,2"]);
+}

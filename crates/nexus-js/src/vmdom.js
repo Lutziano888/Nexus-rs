@@ -250,7 +250,26 @@
     d.createRange = function () { return { setStart: function () {}, setEnd: function () {}, selectNodeContents: function () {}, collapse: function () {}, getBoundingClientRect: function () { return NP.getBoundingClientRect(); } }; };
     d.createTreeWalker = function () { return { nextNode: function () { return null; } }; };
     Object.defineProperty(d, 'location', { get: function () { return g.location; } });
-    d.implementation = { createHTMLDocument: function () { return d; } };
+    // `createHTMLDocument` gives a separate, detached document (jQuery writes `<form></form><form></form>` into its body to
+    // test the browser, and parses HTML in it): nodes are made by the real document but live in this document's own tree.
+    d.implementation = {
+      createHTMLDocument: function (title) {
+        var doc = Object.create(d), root = d.createElement('html'), head = d.createElement('head'), body = d.createElement('body');
+        root.appendChild(head); root.appendChild(body);
+        if (title !== undefined) { var t = d.createElement('title'); t.textContent = String(title); head.appendChild(t); }
+        function def(k, v) { Object.defineProperty(doc, k, { value: v, configurable: true, writable: true, enumerable: true }); }
+        def('documentElement', root); def('head', head); def('body', body); def('defaultView', null); def('readyState', 'complete');
+        def('querySelector', function (q) { return root.querySelector(q); });
+        def('querySelectorAll', function (q) { return root.querySelectorAll(q); });
+        def('getElementById', function (id) { return root.querySelector('[id="' + String(id).replace(/"/g, '\\"') + '"]'); });
+        def('getElementsByTagName', function (n) { return root.getElementsByTagName(n); });
+        def('getElementsByClassName', function (n) { return root.getElementsByClassName(n); });
+        def('createElement', function (n) { return d.createElement(n); });
+        return doc;
+      },
+      createDocument: function () { return this.createHTMLDocument(''); },
+      hasFeature: function () { return true; }
+    };
     d.fonts = { ready: Promise.resolve(), load: function () { return Promise.resolve([]); }, check: function () { return true; }, addEventListener: function () {} };
     d.adoptedStyleSheets = [];
     // The document's addresses (YouTube builds `new URL(path, document.baseURI)`; with `undefined` that throws).
