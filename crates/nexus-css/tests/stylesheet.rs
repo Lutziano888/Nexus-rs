@@ -152,3 +152,13 @@ fn font_face_rules_carry_family_sources_and_descriptors() {
     let CssRule::FontFace(f) = &s.rules[0] else { panic!() };
     assert_eq!(f.sources[0].url.as_ref(), "https://x/b.woff");
 }
+
+#[test]
+fn compressed_media_queries_parse() {
+    // Apple's minified sheets: no space after `@media`, none before `and`.
+    let css = "@media(min-width:735px)and (max-width:1068px)and (min-height:734px){a{color:red}} @media(min-width:1069px)and (min-height:776px){b{color:red}} @media only screen and (max-width: 833px){c{color:red}}";
+    let s = parse_stylesheet(css, Origin::Author);
+    let hits: Vec<bool> = s.rules.iter().map(|r| matches!(r, CssRule::Media(q, _) if q.evaluate(&Device::DESKTOP))).collect();
+    assert_eq!(s.rules.len(), 3);
+    assert_eq!(hits, vec![false, true, false], "desktop is 1280x800: only the second matches");
+}
