@@ -1,4 +1,4 @@
-# Zuerst lesen (Stand 18.12.2026): häufige Fehler
+# Zuerst lesen (Stand 21.12.2026): häufige Fehler
 
 ## Für dich am Morgen (PowerShell, im Ordner `D:\ZMC\Nexus-rs`)
 Nexus vorher schließen, sonst kann die `nexus.exe` nicht überschrieben werden. Die Arbeit aus der Cloud ist erst nach dem Holen und Bauen in deiner `nexus.exe`.
@@ -26,6 +26,31 @@ $env:NEXUS_ENGINE="vm"
 - Hat die Cloud-Sitzung einen anderen Zweig benutzt, steht sein Name hier oben oder in ihrer Abschlussmeldung.
 - Cookies neu importieren nur bei geschlossenem Nexus.
 - Neu aus der Cloud (Nachtrag 55): Code-Cache, Lazy-Übersetzung und Generationen-GC sind an; Inline-Caches (`$env:NEXUS_IC="1"`) und JIT (`$env:NEXUS_JIT="1"`) sind aus, weil sie auf der Seite nichts brachten. Abschalten falls etwas komisch aussieht: `$env:NEXUS_CODE_CACHE="0"`, `$env:NEXUS_LAZY="0"`, `$env:NEXUS_VM_GEN="0"`. Cache-Prüfung (zweimal laden, Schlüssel vergleichen): Nachtrag 55, Schritt 1.
+
+### Zusätzlich: Videos und YouTube testen (Stand 21.12., Nachtrag 81)
+Die Schritte oben (bis `git pull`), dann mit V8 bauen und starten:
+
+```powershell
+cargo build --release -p nexus --features v8
+```
+```powershell
+$env:NEXUS_ENGINE="v8"
+```
+```powershell
+$env:NEXUS_PLAYER="1"
+```
+```powershell
+.\target\release\nexus.exe https://www.youtube.com
+```
+
+Bitte prüfen (ging in der Cloud nicht):
+1. Spielt ein Video, und ist der Ton da, ohne Knacken an den Segmentnähten?
+2. Läuft es flüssig? (Windows-Timer und -Grafik sind anders als unter Linux.)
+3. Vor- und zurückspringen, Qualität wechseln, Pause, ein zweites Video öffnen.
+4. Laufen Fortschrittsbalken, Regler und Zeit mit?
+5. Hover-Effekte und Scrollen: bleiben keine alten Bildreste stehen?
+
+Wenn etwas ruckelt: vor dem Start `$env:NEXUS_PERF="1"` setzen und die Ausgabe mitschicken.
 
 ## Für jede Sitzung
 - **Zweig:** Die Arbeit liegt auf `main-m5rm6p-wmbmvh-ym60l2`. `main` (Standardzweig auf GitHub) ist über 140 Commits zurück, nicht davon ausgehen.
@@ -904,3 +929,44 @@ Nicht committet (Stand 21.12.2026). Plan aus Nachtrag 79 gebaut:
 - `nexus-engine/src/media.rs`: kein Neubau des Players mehr; `mse_buffered` kommt aus den Fragmentzeiten, neuer Op `mse_duration`.
 - Test neu: `segments_appended_while_playing_go_on_without_a_restart`.
 - **Tests:** `cargo test --release -p nexus-media -p nexus-engine`: 206 grün, 0 rot. **Offen:** auf der echten Watch-Seite prüfen (`NEXUS_ENGINE=v8 NEXUS_PLAYER=1`) – dort noch nicht gelaufen. Ganz alte, verworfene Abschnitte werden beim Zurückspulen nicht neu geladen.
+
+## Nachtrag 81 – Nachtlauf 21.12.: MediaSource geprüft, Video und Seite schneller
+
+Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Cloud (Linux, 4 Kerne, Xvfb, V8, Bau ohne LTO), vorher/nachher abwechselnd, Median aus je 3 Läufen. **YouTube selbst nicht gemessen:** Aus der Sandbox kam die Sperrseite („ungewöhnlicher Datenverkehr“). Das habe ich nicht umgangen; gemessen wurde mit lokalen Testvideos und selbst gebauten Seiten (Watch-ähnlich: ~40 Empfehlungen, 30 Kommentare, 3500 CSS-Regeln, Player-Leiste per `setInterval` 250 ms). Auf Windows ist nichts davon geprüft.
+
+### 1. MediaSource (Nachtrag 80) geprüft und repariert
+- Fragmente nach Zeit statt Anhänge-Reihenfolge; Seek in noch nicht Geladenes wartet und läuft dann dort; Lücken warten.
+- `abort()` verwirft halbe Segmente (vorher hing der Strom danach); `remove()`, `timestampOffset`, `changeType`; `buffered` je Puffer.
+- Daten nach `endOfStream` werden wieder gelesen; `duration` vor `addSourceBuffer` bleibt erhalten.
+- Qualitätswechsel: Decoder wird vorher geleert, `resize`-Ereignis, neue Ton-Konfiguration.
+- `waiting`/`playing` beim Leerlaufen (auch wenn der Sprung vor dem ersten Bild kommt – vorher fehlte `waiting` dann in etwa jedem zweiten Testlauf); die alte `MediaSource` wird freigegeben. Speicher: höchstens 96 MiB je Puffer.
+- Neue Tests: `crates/nexus-media/tests/live.rs`, dazu Fälle in den Engine- und JS-Medientests.
+
+### 2. Video-Wiedergabe
+| Posten | vorher | nachher |
+|---|---|---|
+| Zeichnen 480p auf 1200 px | 16 ms | 4 ms |
+| Zeichnen in abgerundetem Player-Rahmen | 27 ms, 11–26 Bilder verworfen | 12 ms, 0 verworfen |
+| YUV→RGBA 480p / 720p | 1,25 / 2,3 ms | 0,5 / 0,85 ms |
+| Verspätung der Bilder (Median) | ~6 ms | 0 ms |
+| Frames in 9 s bei 30-fps-Video | 551 | 299 |
+
+- Dekodieren (`rusty_h264`, fremde Kiste) bleibt: ~2,3 ms (480p), ~4,2 ms (720p). Nicht optimiert.
+- **`setInterval` lief im Fenster nie**, wenn kein einmaliger Timer mehr offen war (Fortschrittsbalken und Uhren standen). Behoben.
+
+### 3. Seite allgemein
+- **Skript-Änderungen ohne neues Layout:** Ändern sich nur `class/style/id/data-*/aria-*/role/tabindex/title` (außerhalb von `<svg>`) und nur Mal-Eigenschaften oder `translate`, werden die Boxen gepatcht. Neu gezeichnet werden nur die geänderten Zeilen. Watch-Testseite: 95 % der Frames 21 → 13 ms; pausiert mittlerer Frame 21 → 7 ms. Nebenbei behoben: `:hover { transform: translate(..) }` verschob nichts. Test: `crates/nexus-engine/tests/restyle_paint.rs` (Kurzweg und volles Layout müssen dieselbe Anzeigeliste geben).
+- **Inline-SVG-Icons** wurden nach jeder Änderung neu kodiert. Bei 400 Icons: Neu-Berechnung 6,6 → 1,6 ms, Frame 18,5 → 13 ms.
+- **`appendBuffer` (V8):** Bytes direkt statt als Zeichenkette: 20–27 ms → unter 1 ms je 2 MB (das war ein Ruckler je Videosegment).
+- **Eigene Engine:** `appendBuffer` kam dort nur mit Nullen an (`new Uint8Array(puffer, offset, länge)` sieht den Puffer nicht). Umgangen in `toBinary`; der Fehler in der VM selbst besteht noch.
+
+### Verworfen
+- Vektorisierte Fensterkopie: im Mikrotest schneller, in der App beim Scrollen langsamer (3,35 → 3,7 ms). Zurückgenommen.
+- Scrollen: mittleres Bild schon ~3,4 ms (p95 ~4,5 ms) auf den Testseiten; nichts geändert. Ladezeit (Stile, Boxbau, Layout) ebenfalls nicht verändert.
+- Binärer XHR direkt als `ArrayBuffer`: die längste Pause ist ~12 ms je 2 MB; der Umbau lohnt vorerst nicht.
+
+### Offen
+- `fetch(..).arrayBuffer()` liefert immer einen **leeren** Puffer (`Response.prototype.arrayBuffer` in `vmdom.js`). Seiten, die Videodaten so holen, bekommen nichts.
+- Boxbau wird bei echten Layout-Änderungen weiter komplett neu gemacht (Nachtrag 74).
+- `NEXUS_PLAYER=1` ist weiter nicht Standard; VP9/AV1/Opus fehlen; Ton nie gehört.
+- **Tests (ganzer Workspace, `--features nexus/v8,nexus-js/v8`):** 1267 grün, nur der bekannte `existing_relative_path_on_the_command_line_opens_the_file` rot.
