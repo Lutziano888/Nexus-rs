@@ -554,6 +554,13 @@ impl MediaHub {
 }
 
 impl MediaHost for MediaHub {
+    fn append(&mut self, arg: &str, bytes: Vec<u8>) {
+        let Some((id, bi)) = arg.split_once('\t') else { return };
+        if let Some(live) = id.parse().ok().and_then(|id: u32| self.mse.get(&id)).and_then(|m| m.buf(bi)) {
+            live.push(bytes.into_iter());
+        }
+    }
+
     fn call(&mut self, node: usize, op: &str, arg: &str) -> String {
         match op {
             "can" => return can_play_type(arg).to_owned(),

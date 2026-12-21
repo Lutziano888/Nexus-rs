@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex};
 /// `seek`, `volume`, `muted`, `loop`, `rate`, `can`.
 pub trait MediaHost: Send {
     fn call(&mut self, node: usize, op: &str, arg: &str) -> String;
+    /// The bytes of a `mse_append` whose buffer number is `arg`, for engines that can hand them over as they are
+    /// (V8: `__mediaBytes`); the Nexus VM puts them in the argument of `call` as one char per byte.
+    fn append(&mut self, _arg: &str, _bytes: Vec<u8>) {}
 }
 
 thread_local! {
@@ -25,4 +28,11 @@ pub(crate) fn media_call(node: usize, op: &str, arg: &str) -> String {
     let Some(host) = HOST.with(|h| h.borrow().clone()) else { return String::new() };
     let mut g = host.lock().unwrap_or_else(|e| e.into_inner());
     g.call(node, op, arg)
+}
+
+#[cfg(feature = "v8")]
+pub(crate) fn media_append(arg: &str, bytes: Vec<u8>) {
+    let Some(host) = HOST.with(|h| h.borrow().clone()) else { return };
+    let mut g = host.lock().unwrap_or_else(|e| e.into_inner());
+    g.append(arg, bytes)
 }

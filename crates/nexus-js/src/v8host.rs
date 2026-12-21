@@ -758,6 +758,25 @@ fn media(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     rv.set(string(scope, &r));
 }
 
+/// `__mediaBytes(buffer, data)`: `appendBuffer` with the bytes as they are (a typed array or `ArrayBuffer`).
+fn media_bytes(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let arg = arg_str(scope, &a, 0);
+    let data = a.get(1);
+    let view = match v8::Local::<v8::ArrayBufferView>::try_from(data) {
+        Ok(view) => Some(view),
+        Err(_) => v8::Local::<v8::ArrayBuffer>::try_from(data)
+            .ok()
+            .and_then(|b| v8::Uint8Array::new(scope, b, 0, b.byte_length()))
+            .map(Into::into),
+    };
+    // Anything else: the caller goes the way of the strings.
+    let Some(view) = view else { return rv.set_bool(false) };
+    let mut bytes = vec![0; view.byte_length()];
+    view.copy_contents(&mut bytes);
+    crate::media_host::media_append(&arg, bytes);
+    rv.set_bool(true);
+}
+
 fn resolve_url(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let (rel, base) = (arg_str(scope, &a, 0), arg_str(scope, &a, 1));
     let joined = match url::Url::parse(&base) {
@@ -1047,6 +1066,7 @@ impl V8Realm {
             def(scope, g, "__navigate", navigate);
             def(scope, g, "__viewport", viewport);
             def(scope, g, "__media", media);
+            def(scope, g, "__mediaBytes", media_bytes);
             def(scope, g, "__resolveUrl", resolve_url);
             def(scope, g, "__urlParts", url_parts);
 

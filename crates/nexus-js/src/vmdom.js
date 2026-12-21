@@ -706,8 +706,8 @@
     o.__fire = function (t) { o.dispatchEvent({ type: t, target: o, currentTarget: o, bubbles: false, cancelable: false }); };
   }
   function toBinary(data) {
-    // The Nexus VM's typed arrays are plain arrays of numbers (no `buffer`): they are read as they are.
-    var u = data instanceof ArrayBuffer ? new Uint8Array(data) : (data && data.buffer && data.byteLength !== undefined ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data), out = [];
+    // A view of bytes is read as it is (the Nexus VM's `new Uint8Array(buffer, offset, length)` does not see the buffer).
+    var u = data instanceof ArrayBuffer ? new Uint8Array(data) : (data && data.BYTES_PER_ELEMENT !== 1 && data.buffer && data.byteLength !== undefined ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data), out = [];
     for (var i = 0; i < u.length; i += 8192) out.push(String.fromCharCode.apply(null, u.subarray ? u.subarray(i, Math.min(i + 8192, u.length)) : u.slice(i, i + 8192)));
     return out.join('');
   }
@@ -776,7 +776,9 @@
   });
   SourceBuffer.prototype.appendBuffer = function (data) {
     sbCheck(this); sbReopen(this);
-    __media(null, 'mse_append', this.__ms.__id + '\t' + this.__bi + '\t' + toBinary(data));
+    // V8 hands typed arrays over as they are; the Nexus VM has no `__mediaBytes` and sends one char per byte.
+    var to = this.__ms.__id + '\t' + this.__bi;
+    if (!(g.__mediaBytes && g.__mediaBytes(to, data))) __media(null, 'mse_append', to + '\t' + toBinary(data));
     sbRun(this, ['updatestart', 'update', 'updateend']);
   };
   SourceBuffer.prototype.abort = function () {

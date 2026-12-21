@@ -23,6 +23,12 @@ impl MediaHost for Fake {
             _ => String::new(),
         }
     }
+
+    // V8 hands the bytes over here; the Nexus VM sends them in the argument of `call`. Both are logged alike.
+    fn append(&mut self, arg: &str, bytes: Vec<u8>) {
+        let data: String = bytes.iter().map(|&b| b as char).collect();
+        self.log.lock().unwrap().push(format!("mse_append({arg}\t{data})"));
+    }
 }
 
 fn run(html: &str, script: &str, state: &str) -> (Vec<String>, Vec<String>) {
@@ -182,4 +188,24 @@ fn a_new_source_closes_the_old_media_source_but_load_keeps_it() {
     );
     assert_eq!(out, vec!["closed closed 0 1", "InvalidStateError"], "{calls:?}");
     assert_eq!(calls.iter().filter(|c| c.as_str() == "mse_reset(7)").count(), 1, "{calls:?}");
+}
+
+#[test]
+fn append_buffer_hands_on_exactly_the_bytes_of_the_view() {
+    let (_, calls) = run(
+        "<video id=v></video>",
+        "var ms = new MediaSource(), v = document.getElementById('v'); v.src = URL.createObjectURL(ms);
+         ms.addEventListener('sourceopen', function () {
+           var sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.64001f\"');
+           var all = new Uint8Array([65, 66, 200, 0, 255]);
+           sb.appendBuffer(all);
+           sb.addEventListener('updateend', function once() {
+             sb.removeEventListener('updateend', once);
+             sb.appendBuffer(all.subarray(1, 4));
+           });
+         });",
+        "",
+    );
+    let appends: Vec<&str> = calls.iter().filter(|c| c.starts_with("mse_append")).map(String::as_str).collect();
+    assert_eq!(appends, ["mse_append(7\t0\tAB\u{c8}\0\u{ff})", "mse_append(7\t0\tB\u{c8}\0)"]);
 }
