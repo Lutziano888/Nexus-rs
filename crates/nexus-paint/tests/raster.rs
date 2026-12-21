@@ -963,7 +963,8 @@ fn linear_gradient_runs_from_one_color_to_the_other() {
     assert!(px(&p, 98, 5)[2] > 240 && px(&p, 98, 5)[0] < 15, "{:?}", px(&p, 98, 5));
 }
 
-/// The quick ways through rounded clips and moved groups give the pixels the plain ones gave.
+/// The quick ways through rounded clips and moved groups give the pixels the plain ones gave. (The first pair of
+/// hashes is from painting rounded clips straight onto the target; the layer used before differed by at most 1.)
 #[test]
 fn rounded_clips_and_moved_groups_keep_their_pixels() {
     let c = |r: u8, g: u8, b: u8, a: u8| Rgba { r, g, b, a };
@@ -983,7 +984,7 @@ fn rounded_clips_and_moved_groups_keep_their_pixels() {
     }
     let fnv = |d: &[u8]| d.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     let hashes: Vec<u64> = [1.0, 2.0].map(|s| fnv(draw(&l, (90.0 * s) as u32, (80.0 * s) as u32, 0, s).data())).to_vec();
-    assert_eq!(hashes, [8125530382536128873, 17586333919964803881]);
+    assert_eq!(hashes, [7687062870114671469, 14618708945139760952]);
     // A group that is not moved at all looks like its items without one (within rounding).
     let mut grouped = DisplayList::new();
     let t = grouped.push_transform([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
@@ -993,6 +994,50 @@ fn rounded_clips_and_moved_groups_keep_their_pixels() {
     scene(&mut plain);
     let (a, b) = (draw(&grouped, 40, 30, 0, 1.0), draw(&plain, 40, 30, 0, 1.0));
     assert!(a.data().iter().zip(b.data()).all(|(x, y)| x.abs_diff(*y) <= 2));
+}
+
+/// Inside a rounded clip the pixels are those of the unclipped content, outside those of the background, however
+/// far the content reaches; nested clips with large (overlapping) corner squares keep that.
+#[test]
+fn a_rounded_clip_keeps_inside_and_outside_apart() {
+    let c = |r: u8, g: u8, b: u8, a: u8| Rgba { r, g, b, a };
+    let content = |l: &mut DisplayList| {
+        l.push(fill(rect(0.0, 0.0, 100.0, 80.0), c(200, 40, 90, 180)));
+        l.push(fill(rect(5.0, 5.0, 40.0, 30.0), c(20, 160, 60, 255)));
+    };
+    let back = fill(rect(0.0, 0.0, 100.0, 80.0), c(10, 20, 30, 255));
+    let area = rect(10.0, 8.0, 60.0, 50.0);
+    let mut bare = DisplayList::new();
+    bare.push(back.clone());
+    let background = draw(&bare, 100, 80, 0, 1.0);
+    content(&mut bare);
+    let free = draw(&bare, 100, 80, 0, 1.0);
+    for (radius, nested) in [(12.0, false), (25.0, false), (25.0, true)] {
+        let mut l = DisplayList::new();
+        l.push(back.clone());
+        let outer = l.push_clip(area, Radii([[radius, radius]; 4]));
+        let inner = nested.then(|| l.push_clip(area, Radii([[40.0, 25.0]; 4])));
+        content(&mut l);
+        if let Some(i) = inner {
+            l.pop_clip(i);
+        }
+        l.pop_clip(outer);
+        let p = draw(&l, 100, 80, 0, 1.0);
+        for y in 0..80u32 {
+            for x in 0..100u32 {
+                let (dx, dy) = (x as f32 + 0.5 - 40.0, y as f32 + 0.5 - 33.0);
+                if !(10..70).contains(&x) || !(8..58).contains(&y) {
+                    assert_eq!(px(&p, x, y), px(&background, x, y), "outside {x},{y} r{radius}");
+                } else if dx.abs() < 4.0 && (10..56).contains(&y) || dy.abs() < 4.0 && !nested && (14..66).contains(&x) {
+                    assert_eq!(px(&p, x, y), px(&free, x, y), "inside {x},{y} r{radius}");
+                }
+            }
+        }
+        // The very corner of the box is cut away.
+        for (x, y) in [(10, 8), (69, 8), (69, 57), (10, 57)] {
+            assert_eq!(px(&p, x, y), px(&background, x, y), "corner {x},{y} r{radius}");
+        }
+    }
 }
 
 /// A filtered or clipped group far from the left edge keeps its pixels when its layer is cut to what it covers.

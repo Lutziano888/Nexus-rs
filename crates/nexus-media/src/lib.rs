@@ -6,6 +6,8 @@
 //! VP9, AV1, HEVC, Opus, DRM, adaptive streaming (`MediaSource`). The whole file is fetched before playback starts.
 
 mod audio;
+#[cfg(test)]
+mod bench;
 mod codec;
 mod demux;
 mod live;

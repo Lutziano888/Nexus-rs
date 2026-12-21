@@ -68,6 +68,9 @@ pub struct Poll {
     pub frame: Option<Frame>,
     /// The media time of `frame`, in seconds.
     pub frame_time: f64,
+    /// How far behind the clock `frame` is, in seconds, and how many pictures were passed over for it.
+    pub late: f64,
+    pub skipped: u32,
     /// Event names (`"loadedmetadata"`, …) in order.
     pub events: Vec<&'static str>,
 }
@@ -371,6 +374,7 @@ impl Player {
             let mut due = None;
             while let Some((t, _)) = g.vq.front() {
                 if *t <= pos + 0.002 || !g.shown {
+                    out.skipped += u32::from(due.is_some());
                     due = g.vq.pop_front();
                     g.shown = true;
                 } else {
@@ -378,6 +382,7 @@ impl Player {
                 }
             }
             if let Some((t, f)) = due {
+                out.late = (pos - t).max(0.0);
                 out.frame_time = t;
                 out.frame = Some(f);
             }

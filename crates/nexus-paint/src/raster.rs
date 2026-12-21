@@ -81,7 +81,7 @@ pub(crate) fn render_range(
     // The band in px, one px wider each way than the device rows.
     let band = (top as f64 / s - 1.0, (top as f64 + target.height() as f64) / s + 1.0);
     let mut sf = Surfaces { base: target, layers: Vec::new(), pool: Vec::new(), groups: Vec::new(), clips: Vec::new(), mul: 1.0 };
-    let mut r = Raster { top, scale, scratch: Scratch::default(), cmds: Vec::new(), cols: Vec::new() };
+    let mut r = Raster { top, scale, scratch: Scratch::default(), cmds: Vec::new(), cols: Vec::new(), rows: Default::default() };
     let n = range.end.min(list.items.len());
     let mut i = range.start;
     while i < n {
@@ -146,8 +146,7 @@ pub(crate) fn render_range(
                     } else if is_square(&corners) {
                         sf.push_strips(group, dev);
                     } else {
-                        sf.push_clip(group, dev, corners);
-                        stats.max_layers = stats.max_layers.max(sf.layers.len() as u32);
+                        sf.push_round(group, dev, corners);
                     }
                 }
             }
@@ -636,9 +635,9 @@ fn tint(mul: f32, c: Rgba) -> Rgba {
 enum Group {
     /// A layer: composite its pixels in `rect` (x0, y0, x1, y1) with this alpha at the end.
     Layer { alpha: f32, rect: [i64; 4] },
-    /// A layer of a clip: composite the pixels in `rect` that are inside `clip` (x0, y0, x1, y1, rounded by
-    /// `corners`: top left, top right, bottom right, bottom left, device px) at the end; the rest is dropped.
-    Clip { rect: [i64; 4], clip: [i64; 4], corners: [[f64; 2]; 4] },
+    /// A clip rounded by `corners` (top left, top right, bottom right, bottom left, device px): painted straight
+    /// onto the target; `outside` is put back and the pixels `under` the corners are mixed in again at the end.
+    Round { outside: Vec<([i64; 4], Vec<u8>)>, under: Vec<([i64; 4], Vec<u8>)>, clip: [i64; 4], corners: [[f64; 2]; 4] },
     /// A square clip: the content was painted straight onto the target; these pixels outside the clip (rectangle x0, y0,
     /// x1, y1 and its rows of RGBA bytes) are put back at the end.
     Strips(Vec<([i64; 4], Vec<u8>)>),
@@ -696,9 +695,20 @@ impl Surfaces<'_, '_> {
         }
     }
 
-    /// Starts a square clip group without a layer: saves what is outside `clip` in `rect` so that `pop` can put it back
-    /// after the content has been painted onto the target.
-    fn push_strips(&mut self, rect: [i64; 4], clip: [i64; 4]) {
+    /// The pixels of the target in `p` (x0, y0, x1, y1), row by row.
+    fn save(&mut self, p: [i64; 4]) -> Vec<u8> {
+        let mut data = self.target();
+        let stride = data.width() as usize * 4;
+        let mut bytes = Vec::with_capacity(((p[2] - p[0]) * (p[3] - p[1])) as usize * 4);
+        for y in p[1]..p[3] {
+            let row = y as usize * stride;
+            bytes.extend_from_slice(&data.data_mut()[row + p[0] as usize * 4..row + p[2] as usize * 4]);
+        }
+        bytes
+    }
+
+    /// `rect` and `clip` cut to the target, and what of `rect` is outside `clip`, saved.
+    fn save_outside(&mut self, rect: [i64; 4], clip: [i64; 4]) -> ([i64; 4], [i64; 4], Vec<([i64; 4], Vec<u8>)>) {
         let (w, h) = (self.base.width() as i64, self.base.height() as i64);
         let r = [rect[0].clamp(0, w), rect[1].clamp(0, h), rect[2].clamp(0, w), rect[3].clamp(0, h)];
         let c = [clip[0].clamp(r[0], r[2]), clip[1].clamp(r[1], r[3]), clip[2].clamp(r[0], r[2]), clip[3].clamp(r[1], r[3])];
@@ -708,41 +718,56 @@ impl Surfaces<'_, '_> {
         } else {
             parts.extend([[r[0], r[1], r[2], c[1]], [r[0], c[3], r[2], r[3]], [r[0], c[1], c[0], c[3]], [c[2], c[1], r[2], c[3]]]);
         }
-        let mut data = self.target();
-        let stride = w as usize * 4;
-        let saved = parts
-            .into_iter()
-            .filter(|p| p[2] > p[0] && p[3] > p[1])
-            .map(|p| {
-                let mut bytes = Vec::with_capacity(((p[2] - p[0]) * (p[3] - p[1])) as usize * 4);
-                for y in p[1]..p[3] {
-                    let row = y as usize * stride;
-                    bytes.extend_from_slice(&data.data_mut()[row + p[0] as usize * 4..row + p[2] as usize * 4]);
-                }
-                (p, bytes)
-            })
-            .collect();
-        self.groups.push(Group::Strips(saved));
+        let saved = parts.into_iter().filter(|p| p[2] > p[0] && p[3] > p[1]).map(|p| (p, self.save(p))).collect();
+        (r, c, saved)
+    }
+
+    fn enter_clip(&mut self, clip: [i64; 4]) {
         let inner = self.clips.last().map_or(clip, |c| [c[0].max(clip[0]), c[1].max(clip[1]), c[2].min(clip[2]), c[3].min(clip[3])]);
         self.clips.push(inner);
     }
 
-    /// Starts a clip group: what is painted until its `pop` is kept only inside `clip`. Without a free layer the
-    /// content is painted unclipped.
-    fn push_clip(&mut self, rect: [i64; 4], clip: [i64; 4], corners: [[f64; 2]; 4]) {
-        let layer = if self.layers.len() < MAX_LAYERS {
-            self.pool.pop().or_else(|| Pixmap::new(self.base.width(), self.base.height()))
-        } else {
-            None
-        };
-        match layer {
-            Some(l) => {
-                self.layers.push(l);
-                self.groups.push(Group::Clip { rect, clip, corners });
-                let inner = self.clips.last().map_or(clip, |c| [c[0].max(clip[0]), c[1].max(clip[1]), c[2].min(clip[2]), c[3].min(clip[3])]);
-                self.clips.push(inner);
+    /// Starts a square clip group without a layer: saves what is outside `clip` in `rect` so that `pop` can put it back
+    /// after the content has been painted onto the target.
+    fn push_strips(&mut self, rect: [i64; 4], clip: [i64; 4]) {
+        let (_, _, saved) = self.save_outside(rect, clip);
+        self.groups.push(Group::Strips(saved));
+        self.enter_clip(clip);
+    }
+
+    /// Starts a rounded clip group, without a layer either: saves what is outside `clip` and what lies under its
+    /// corners. `pop` puts the first back and mixes the second in where the corners cut: painting P over D and then
+    /// taking m·P + (1 − m)·D is the same as painting a layer and laying m times of it over D.
+    fn push_round(&mut self, rect: [i64; 4], clip: [i64; 4], corners: [[f64; 2]; 4]) {
+        let (r, _, outside) = self.save_outside(rect, clip);
+        let mut under: Vec<([i64; 4], Vec<u8>)> = Vec::new();
+        for (k, c) in corners.iter().enumerate() {
+            if !(c[0] > 0.0 && c[1] > 0.0) {
+                continue;
             }
-            None => self.groups.push(Group::Mul(self.mul)),
+            let (rx, ry) = (c[0].ceil() as i64 + 1, c[1].ceil() as i64 + 1);
+            let x = if k == 0 || k == 3 { [clip[0], clip[0].saturating_add(rx)] } else { [clip[2].saturating_sub(rx), clip[2]] };
+            let y = if k < 2 { [clip[1], clip[1].saturating_add(ry)] } else { [clip[3].saturating_sub(ry), clip[3]] };
+            let p = [x[0].max(r[0]).max(clip[0]), y[0].max(r[1]).max(clip[1]), x[1].min(r[2]).min(clip[2]), y[1].min(r[3]).min(clip[3])];
+            if p[2] > p[0] && p[3] > p[1] {
+                under.push((p, self.save(p)));
+            }
+        }
+        self.groups.push(Group::Round { outside, under, clip, corners });
+        self.enter_clip(clip);
+    }
+
+    /// Puts saved pixels back.
+    fn restore(&mut self, saved: Vec<([i64; 4], Vec<u8>)>) {
+        let mut target = self.target();
+        let stride = target.width() as usize * 4;
+        let data = target.data_mut();
+        for (p, bytes) in saved {
+            let row_len = (p[2] - p[0]) as usize * 4;
+            for (k, y) in (p[1]..p[3]).enumerate() {
+                let at = y as usize * stride + p[0] as usize * 4;
+                data[at..at + row_len].copy_from_slice(&bytes[k * row_len..(k + 1) * row_len]);
+            }
         }
     }
 
@@ -752,22 +777,13 @@ impl Surfaces<'_, '_> {
             Some(Group::Mul(m)) => self.mul = m,
             Some(Group::Strips(saved)) => {
                 self.clips.pop();
-                let mut target = self.target();
-                let stride = target.width() as usize * 4;
-                let data = target.data_mut();
-                for (p, bytes) in saved {
-                    let row_len = (p[2] - p[0]) as usize * 4;
-                    for (k, y) in (p[1]..p[3]).enumerate() {
-                        let at = y as usize * stride + p[0] as usize * 4;
-                        data[at..at + row_len].copy_from_slice(&bytes[k * row_len..(k + 1) * row_len]);
-                    }
-                }
+                self.restore(saved);
             }
-            Some(Group::Clip { rect, clip, corners }) => {
-                let Some(mut layer) = self.layers.pop() else { return };
-                composite_clip(&mut self.target(), &mut layer, rect, clip, &corners);
-                self.pool.push(layer);
+            Some(Group::Round { outside, under, clip, corners }) => {
                 self.clips.pop();
+                let mut target = self.target();
+                round_corners(&mut target, &under, clip, &corners);
+                self.restore(outside);
             }
             Some(Group::Layer { alpha, rect }) => {
                 let Some(mut layer) = self.layers.pop() else { return };
@@ -812,44 +828,30 @@ fn corner_cover(x: i64, y: i64, clip: [i64; 4], corners: &[[f64; 2]; 4]) -> u32 
     inside * 255 / 16
 }
 
-/// Source-over of the pixels of `layer` (premultiplied) in `rect` that lie inside `clip` onto `dst`; `rect` is
-/// cleared in `layer` afterwards.
-fn composite_clip(dst: &mut PixmapMut<'_>, layer: &mut Pixmap, rect: [i64; 4], clip: [i64; 4], corners: &[[f64; 2]; 4]) {
+/// Mixes the pixels saved under the corner squares `under` back into `dst` where the rounded `clip` does not
+/// cover: dst·m + saved·(1 − m).
+fn round_corners(dst: &mut PixmapMut<'_>, under: &[([i64; 4], Vec<u8>)], clip: [i64; 4], corners: &[[f64; 2]; 4]) {
     let w = dst.width() as usize;
-    let (x0, x1) = (rect[0].max(0) as usize, (rect[2].max(0) as usize).min(w));
-    let y1 = (rect[3].max(0) as usize).min(dst.height() as usize);
-    if x1 <= x0 {
-        return;
-    }
-    let (d, l) = (dst.data_mut(), layer.data_mut());
-    let [tl, tr, br, bl] = *corners;
-    for y in (rect[1].max(0) as usize)..y1 {
-        let row = y as i64;
-        if row >= clip[1] && row < clip[3] {
-            // Between these columns the row is in no corner square (see `corner_cover`): fully inside.
-            let top = |r: [f64; 2]| if (row as f64) < clip[1] as f64 + r[1] { r[0] } else { 0.0 };
-            let bottom = |r: [f64; 2]| if row as f64 + 1.0 > clip[3] as f64 - r[1] { r[0] } else { 0.0 };
-            let inner0 = clip[0] + top(tl).max(bottom(bl)).ceil() as i64;
-            let inner1 = clip[2] - top(tr).max(bottom(br)).ceil() as i64;
-            for x in (x0.max(clip[0].max(0) as usize))..(x1.min(clip[2].max(0) as usize)) {
-                let i = (y * w + x) * 4;
-                let (dp, lp) = (&mut d[i..i + 4], &l[i..i + 4]);
-                if lp[3] == 0 {
+    let data = dst.data_mut();
+    for (k, (p, bytes)) in under.iter().enumerate() {
+        let row_len = (p[2] - p[0]) as usize * 4;
+        for (j, y) in (p[1]..p[3]).enumerate() {
+            let saved = &bytes[j * row_len..(j + 1) * row_len];
+            for (i, x) in (p[0]..p[2]).enumerate() {
+                // Corner squares of large radii overlap: each pixel is mixed once.
+                if under[..k].iter().any(|(q, _)| x >= q[0] && x < q[2] && y >= q[1] && y < q[3]) {
                     continue;
                 }
-                let inside = (x as i64) >= inner0 && (x as i64) < inner1;
-                let m = if inside { 255 } else { corner_cover(x as i64, row, clip, corners) };
-                if m == 255 && lp[3] == 255 {
-                    dp.copy_from_slice(lp);
-                } else if m > 0 {
-                    let ia = 255 - (lp[3] as u32 * m + 127) / 255;
-                    for k in 0..4 {
-                        dp[k] = ((lp[k] as u32 * m + 127) / 255 + (dp[k] as u32 * ia + 127) / 255).min(255) as u8;
-                    }
+                let m = corner_cover(x, y, clip, corners);
+                if m >= 255 {
+                    continue;
+                }
+                let at = (y as usize * w + x as usize) * 4;
+                for (d, s) in data[at..at + 4].iter_mut().zip(&saved[i * 4..i * 4 + 4]) {
+                    *d = ((*d as u32 * m + *s as u32 * (255 - m) + 127) / 255) as u8;
                 }
             }
         }
-        l[(y * w + x0) * 4..(y * w + x1) * 4].fill(0);
     }
 }
 
@@ -886,6 +888,8 @@ struct Raster {
     cmds: Vec<PathCmd>,
     /// The bitmap columns of the target columns an image is painted on.
     cols: Vec<Tap>,
+    /// Source rows of opaque images mixed along x.
+    rows: crate::scale::Rows,
 }
 
 /// A coordinate in device px as an integer, within ±10¹²; not finite → 0.
@@ -1232,11 +1236,19 @@ impl Raster {
             let stride = w as usize * 4;
             let one = tw == bw as i64 && th == bh as i64;
             let dst = pm.data_mut();
+            // Nothing shows through (video frames, photos): the rows are written, not blended.
+            let opaque = m == 255 && bm.is_opaque();
+            self.rows.clear();
             for y in y0..y1 {
                 let Some(r) = tap(y - ty0, th, bh, repeat[1]) else { continue };
                 let start = y as usize * stride;
                 let row = &mut dst[start + x0 as usize * 4..start + x1 as usize * 4];
-                if one {
+                if opaque && one && !repeat[0] {
+                    let from = (r[0] as usize * bw as usize + cols[0][0] as usize) * 4;
+                    row.copy_from_slice(&data[from..from + row.len()]);
+                } else if opaque && !one {
+                    self.rows.blit(row, data, bw as usize, &cols, r);
+                } else if one {
                     // 1:1: every target pixel is one bitmap pixel.
                     let src = &data[r[0] as usize * bw as usize * 4..][..bw as usize * 4];
                     for (d, c) in row.chunks_exact_mut(4).zip(&cols) {
@@ -1461,12 +1473,12 @@ impl Raster {
 }
 
 /// Where a target pixel samples a bitmap on one axis: bitmap indices i0 and i1 and the weight of i1 in 256ths.
-type Tap = [u32; 3];
+pub(crate) type Tap = [u32; 3];
 
 /// The [`Tap`] of device pixel `d` (counted from the tile's first pixel) on an axis where the tile is `t` > 0
 /// device px and the bitmap `n` > 0 px: the pixel center, modulo `t` if `repeat`, scaled to the bitmap and
 /// clamped to its edge pixels. None outside a tile that does not repeat.
-fn tap(d: i64, t: i64, n: u32, repeat: bool) -> Option<Tap> {
+pub(crate) fn tap(d: i64, t: i64, n: u32, repeat: bool) -> Option<Tap> {
     let d = if repeat {
         d.rem_euclid(t)
     } else if (0..t).contains(&d) {
@@ -1491,7 +1503,7 @@ fn tap(d: i64, t: i64, n: u32, repeat: bool) -> Option<Tap> {
 }
 
 /// Bitmap `data` (premultiplied, `bw` px per row) sampled bilinearly at columns `c` and rows `r`.
-fn sample(data: &[u8], bw: usize, c: Tap, r: Tap) -> [u8; 4] {
+pub(crate) fn sample(data: &[u8], bw: usize, c: Tap, r: Tap) -> [u8; 4] {
     let at = |x: u32, y: u32| {
         let i = (y as usize * bw + x as usize) * 4;
         [data[i], data[i + 1], data[i + 2], data[i + 3]]

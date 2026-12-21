@@ -21,6 +21,7 @@ pub struct Bitmap {
     width: u32,
     height: u32,
     data: Arc<[u8]>,
+    opaque: bool,
 }
 
 impl Bitmap {
@@ -30,7 +31,22 @@ impl Bitmap {
         if width == 0 || height == 0 || len != data.len() as u64 {
             return None;
         }
-        Some(Bitmap { width, height, data })
+        let opaque = data.chunks_exact(4).all(|p| p[3] == 255);
+        Some(Bitmap { width, height, data, opaque })
+    }
+
+    /// Like [`Bitmap::new`] for pixels the caller knows to be opaque (decoded video), without looking at them.
+    pub fn new_opaque(width: u32, height: u32, data: Arc<[u8]>) -> Option<Bitmap> {
+        let len = (width as u64).checked_mul(height as u64)?.checked_mul(4)?;
+        if width == 0 || height == 0 || len != data.len() as u64 {
+            return None;
+        }
+        Some(Bitmap { width, height, data, opaque: true })
+    }
+
+    /// Every pixel has alpha 255.
+    pub fn is_opaque(&self) -> bool {
+        self.opaque
     }
 
     pub fn width(&self) -> u32 {

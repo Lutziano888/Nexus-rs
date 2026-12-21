@@ -12,6 +12,7 @@ mod list;
 mod media;
 mod path;
 mod raster;
+mod scale;
 mod text;
 
 pub use build::{build_display_list, build_display_list_with};

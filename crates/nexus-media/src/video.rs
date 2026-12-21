@@ -25,7 +25,7 @@ pub(crate) struct H264 {
 }
 
 /// Annex-B parameter sets and the NAL length size of an `avcC` record.
-fn parse_avcc(avcc: &[u8]) -> Option<(Vec<u8>, usize)> {
+pub(crate) fn parse_avcc(avcc: &[u8]) -> Option<(Vec<u8>, usize)> {
     if avcc.len() < 7 || avcc[0] != 1 {
         return None;
     }
@@ -52,7 +52,7 @@ fn parse_avcc(avcc: &[u8]) -> Option<(Vec<u8>, usize)> {
 }
 
 /// A length-prefixed sample as an Annex-B access unit.
-fn to_annex_b(sample: &[u8], nal_len: usize) -> Option<Vec<u8>> {
+pub(crate) fn to_annex_b(sample: &[u8], nal_len: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(sample.len() + 16);
     let mut i = 0;
     while i + nal_len <= sample.len() {
