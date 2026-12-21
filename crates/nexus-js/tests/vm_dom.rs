@@ -157,10 +157,16 @@ fn images_report_load_and_media_fetches_fail_fast() {
     )
     .unwrap();
     js.finish_loading(&mut doc);
-    for _ in 0..5 {
+    // The refusal comes from the network thread: give it a moment.
+    let mut out = Vec::new();
+    for _ in 0..500 {
         js.run_due_timers(&mut doc);
+        out.extend(js.take_console());
+        if out.len() >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    let out = js.take_console();
     assert!(out.contains(&"load true 1".to_string()), "{out:?}");
     assert!(out.contains(&"refused".to_string()), "{out:?}");
 }

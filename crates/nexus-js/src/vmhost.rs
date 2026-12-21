@@ -953,6 +953,8 @@ pub(crate) struct VmRealm {
     vm: Vm,
     /// When the next one-shot timer is due (epoch ms); refreshed after every task so [`Self::next_timer_due`] needs no VM.
     due: Option<f64>,
+    /// The same, with intervals: what the window wakes for.
+    wake: Option<f64>,
 }
 
 
@@ -1059,7 +1061,7 @@ impl VmRealm {
         let loc = vm.plain_object();
         vm.def_accessor(loc, "href", Some(get_href), None);
         vm.set_global("__location", Value::Obj(loc));
-        let mut s = VmRealm { vm, due: None };
+        let mut s = VmRealm { vm, due: None, wake: None };
         s.vm.eval(include_str!("vmdom.js")).unwrap_or_else(|e| panic!("DOM prelude failed: {e}"));
         s.vm.eval(include_str!("media.js")).unwrap_or_else(|e| panic!("media.js failed: {e}"));
         s
@@ -1157,12 +1159,22 @@ impl VmRealm {
 
     fn refresh_due(&mut self) {
         self.due = self.vm.next_timer();
+        self.wake = self.vm.next_wake();
     }
 
-    /// When the next timer (or a running exchange's delivery) is due; no script runs for the answer.
+    /// When the next one-shot timer (or a running exchange's delivery) is due; no script runs for the answer.
     pub fn next_timer_due(&self) -> Option<std::time::Instant> {
+        self.instant_of(self.due)
+    }
+
+    /// Like [`Self::next_timer_due`], with intervals: when the window has to run tasks next.
+    pub fn next_wakeup(&self) -> Option<std::time::Instant> {
+        self.instant_of(self.wake)
+    }
+
+    fn instant_of(&self, at: Option<f64>) -> Option<std::time::Instant> {
         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-        let mut wait = self.due.map(|at| (at - now_ms).max(0.0));
+        let mut wait = at.map(|at| (at - now_ms).max(0.0));
         if http_open() > 0 {
             // An answer that has arrived is due at once. "In 2 ms" counts from this call, so a caller that waits
             // for the moment to pass would never see it pass and the answer would sit until a timer fired.
@@ -1403,12 +1415,21 @@ impl VmScripting {
         each!(self, r => r.run_due_timers_within(doc, budget))
     }
 
-    /// When the next timer (or a running exchange's delivery) is due; no script runs for the answer.
+    /// When the next one-shot timer (or a running exchange's delivery) is due; no script runs for the answer.
     pub fn next_timer_due(&self) -> Option<std::time::Instant> {
         match &self.inner {
             Inner::Nexus(r) => r.next_timer_due(),
             #[cfg(feature = "v8")]
             Inner::V8(r) => r.next_timer_due(),
+        }
+    }
+
+    /// Like [`Self::next_timer_due`], with intervals: when the window has to run tasks next.
+    pub fn next_wakeup(&self) -> Option<std::time::Instant> {
+        match &self.inner {
+            Inner::Nexus(r) => r.next_wakeup(),
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.next_wakeup(),
         }
     }
 

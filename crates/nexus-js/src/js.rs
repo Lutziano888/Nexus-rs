@@ -184,4 +184,12 @@ impl Js {
             Js::Vm(j) => j.next_timer_due(),
         }
     }
+
+    /// When the window has to run tasks next: intervals count too (loading waits for one-shot timers only).
+    pub fn next_wakeup(&self) -> Option<Instant> {
+        match self {
+            Js::Boa(j) => j.next_timer_due(),
+            Js::Vm(j) => j.next_wakeup(),
+        }
+    }
 }

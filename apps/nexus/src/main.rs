@@ -1263,7 +1263,7 @@ impl App {
         if s.scroll.gliding() {
             return None;
         }
-        s.js.as_ref()?.next_timer_due()
+        s.js.as_ref()?.next_wakeup()
     }
 
     /// A click on the page while a select list is open: a row chooses its option, a click on the select itself only

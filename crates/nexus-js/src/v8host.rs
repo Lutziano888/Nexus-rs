@@ -871,6 +871,8 @@ pub(crate) struct V8Realm {
     id: u64,
     /// When the next one-shot timer is due (epoch ms); refreshed after every task.
     due: Option<f64>,
+    /// The same, with intervals: what the window wakes for.
+    wake: Option<f64>,
 }
 
 static REALM_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -937,7 +939,7 @@ impl V8Realm {
                 wants_styles: false,
             }
         });
-        let mut r = V8Realm { context, isolate, id, due: None };
+        let mut r = V8Realm { context, isolate, id, due: None, wake: None };
         r.boot();
         r
     }
@@ -1088,9 +1090,9 @@ impl V8Realm {
     }
 
     fn refresh_due(&mut self) {
-        self.due = self.scoped(|scope| {
-            let r = Self::call(scope, "__nextTimer", &[]);
-            r.and_then(|v| v.number_value(scope)).filter(|&n| n >= 0.0)
+        (self.due, self.wake) = self.scoped(|scope| {
+            let mut time = |name| Self::call(scope, name, &[]).and_then(|v| v.number_value(scope)).filter(|&n| n >= 0.0);
+            (time("__nextTimer"), time("__nextWake"))
         });
     }
 
@@ -1189,8 +1191,16 @@ impl V8Realm {
     }
 
     pub(crate) fn next_timer_due(&self) -> Option<std::time::Instant> {
+        self.instant_of(self.due)
+    }
+
+    pub(crate) fn next_wakeup(&self) -> Option<std::time::Instant> {
+        self.instant_of(self.wake)
+    }
+
+    fn instant_of(&self, at: Option<f64>) -> Option<std::time::Instant> {
         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-        let mut wait = self.due.map(|at| (at - now_ms).max(0.0));
+        let mut wait = at.map(|at| (at - now_ms).max(0.0));
         if super::http_open() > 0 {
             let arrived = super::HTTP_DONE.lock().is_ok_and(|d| !d.is_empty());
             let poll = if arrived { 0.0 } else { 2.0 };

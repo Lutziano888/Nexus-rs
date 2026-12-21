@@ -158,7 +158,16 @@ impl Vm {
 
     /// When the next one-shot timer is due (epoch milliseconds), if any is pending.
     pub fn next_timer(&mut self) -> Option<f64> {
-        let f = self.lookup_global("__nextTimer");
+        self.timer_time("__nextTimer")
+    }
+
+    /// Like [`Vm::next_timer`], with intervals: when something is due next at all.
+    pub fn next_wake(&mut self) -> Option<f64> {
+        self.timer_time("__nextWake")
+    }
+
+    fn timer_time(&mut self, name: &str) -> Option<f64> {
+        let f = self.lookup_global(name);
         match self.call_value(f, Value::Undefined, &[]) {
             Ok(Value::Num(n)) if n >= 0.0 => Some(n),
             _ => None,

@@ -182,6 +182,12 @@
     for (var i = 0; i < timers.length; i++) if (!timers[i].dead && !timers[i].every) return timers[i].at;
     return -1;
   };
+  // When anything is due next, intervals included (the window wakes for it; loading waits for one-shots only).
+  g.__nextWake = function () {
+    // A very short interval must not keep the window busy: it wakes for it every 4 ms at most.
+    for (var i = 0; i < timers.length; i++) if (!timers[i].dead) return timers[i].every && timers[i].every < 4 ? Math.max(timers[i].at, Date.now() + 4) : timers[i].at;
+    return -1;
+  };
   g.__runTimers = function (now, limit) {
     var ran = 0;
     while (timers.length && timers[0].at <= now) {
