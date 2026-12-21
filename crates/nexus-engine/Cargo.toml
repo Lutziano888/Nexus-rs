@@ -15,6 +15,7 @@ url.workspace = true
 cssparser.workspace = true
 nexus-net.workspace = true
 nexus-image.workspace = true
+nexus-media.workspace = true
 
 [dev-dependencies]
 nexus-net = { workspace = true, features = ["test-server"] }

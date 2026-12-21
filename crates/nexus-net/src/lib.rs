@@ -612,6 +612,26 @@ impl Client {
         Ok(ScriptReply { url, status, headers, body })
     }
 
+    /// Fetches a media file (`<video>`, `<audio>`): the whole body (2xx only), at most `max` bytes (more is an
+    /// error), with its content type. The cookies and redirects are those of every other request.
+    pub fn fetch_media(&self, url: &Url, max: u64) -> Result<(Vec<u8>, Option<String>), NetError> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(NetError { kind: NetErrorKind::Scheme, detail: format!("scheme {}", url.scheme()) });
+        }
+        let headers = vec![("accept".to_owned(), "video/*,audio/*;q=0.9,*/*;q=0.5".to_owned()), ("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned())];
+        let (mut res, _) = self.call("GET", url, &headers, &[])?;
+        if !(200..300).contains(&res.status) {
+            return Err(NetError { kind: NetErrorKind::Protocol, detail: format!("status {}", res.status) });
+        }
+        let content_type = res.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let mut body = Vec::new();
+        (&mut res.body).take(max + 1).read_to_end(&mut body).map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
+        if body.len() as u64 > max {
+            return Err(NetError { kind: NetErrorKind::Protocol, detail: "media file too large".to_owned() });
+        }
+        Ok((body, content_type))
+    }
+
     /// Fetches all `urls` with at most [`MAX_PARALLEL`] at a time; results in input order.
     pub fn fetch_many(&self, urls: &[Url], kind: Kind) -> Vec<Result<Response, NetError>> {
         let next = AtomicUsize::new(0);

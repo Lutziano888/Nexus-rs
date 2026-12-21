@@ -1,5 +1,6 @@
 //! Diagnostics: `NEXUS_DRIVE=<file>` drives the window without a mouse, for tests on a real desktop. One step per
-//! line, `<seconds after start> <command>`: `click <x> <y>` (CSS px in the page's viewport), `shot <file.png>`
+//! line, `<seconds after start> <command>`: `click <x> <y>` (CSS px in the page's viewport), `move <x> <y>` (the mouse,
+//! without a click), `scroll <dy>` (like the wheel), `shot <file.png>`
 //! (the page as it was last drawn), `eval <file.js>` (runs on the shown page, console printed)
 //! or `quit`. Lines that do not parse are skipped; `#` starts a comment.
 //!
@@ -12,6 +13,9 @@ use std::time::{Duration, Instant};
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Click(f32, f32),
+    Move(f32, f32),
+    /// Like the mouse wheel: CSS px, down is positive.
+    Scroll(f32),
     Shot(PathBuf),
     Eval(PathBuf),
     Quit,
@@ -60,7 +64,12 @@ fn step(line: &str, start: Instant) -> Option<(Instant, Command)> {
             let (x, y) = arg.trim().split_once(' ')?;
             Command::Click(x.trim().parse().ok()?, y.trim().parse().ok()?)
         }
-        "shot" if !arg.is_empty() => Command::Shot(PathBuf::from(arg.trim())),
+        "move" => {
+            let (x, y) = arg.trim().split_once(' ')?;
+            Command::Move(x.trim().parse().ok()?, y.trim().parse().ok()?)
+        }
+        "scroll" => Command::Scroll(arg.trim().parse().ok()?),
+        "shot" if !arg.is_empty() =>Command::Shot(PathBuf::from(arg.trim())),
         "eval" if !arg.is_empty() => Command::Eval(PathBuf::from(arg.trim())),
         "quit" => Command::Quit,
         _ => return None,

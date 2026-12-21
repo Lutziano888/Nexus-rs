@@ -60,6 +60,11 @@ impl Js {
         }
     }
 
+    /// See [`crate::VmScripting::measured_layout_is_current`]; never for the other engine, which does not measure.
+    pub fn measured_layout_is_current(&self) -> bool {
+        matches!(self, Js::Vm(j) if j.measured_layout_is_current())
+    }
+
     pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
         match self {
             Js::Boa(j) => j.set_layout(rects, viewport),

@@ -804,3 +804,61 @@ fn a_page_announces_its_sheets_and_scripts_at_once_before_reading_any() {
     let calls = loader.0.into_inner().unwrap();
     assert_eq!(calls.first().map(String::as_str), Some("page [/a.css] [/one.js /two.js]"), "{calls:?}");
 }
+
+// The rules of the sheets are kept from one styling to the next: a changed `<style>` and another width get new ones.
+#[test]
+fn restyling_picks_up_changed_sheets_and_another_width() {
+    let mut p = load("<style id=s>#t{color:red}@media(max-width:600px){#t{color:blue}}</style><p id=t>x</p>", &[]);
+    p.restyle();
+    assert_eq!(color(&p, "t"), RED);
+    let s = node(&p, "s");
+    p.doc.set_text_content(s, "#t{color:blue}@media(max-width:600px){#t{color:red}}");
+    p.restyle();
+    assert_eq!(color(&p, "t"), BLUE);
+    let mut fonts = test_fonts();
+    p.resize(&Device { width: 500.0, ..Device::DESKTOP }, &mut fonts);
+    assert_eq!(color(&p, "t"), RED);
+    p.restyle();
+    assert_eq!(color(&p, "t"), RED);
+}
+
+// A restyle after small changes of the document styles what they reach and keeps the rest.
+#[test]
+fn restyling_after_changes_gives_the_same_as_styling_everything() {
+    let css = "#a.on ~ p{color:red} ul.on li{color:blue} ul li:last-child{color:red} div:empty + b{color:blue} i{color:black}";
+    let mut p = load(
+        &format!("<style>{css}</style><span id=a></span><p id=p1>x</p><p id=p2>y</p><ul id=u><li id=l1>1</li><li id=l2>2</li></ul><div id=e></div><b id=b>z</b><i id=i>i</i>"),
+        &[],
+    );
+    p.restyle();
+    assert_ne!(color(&p, "p1"), RED);
+    // A class on an element reaches the siblings after it.
+    let a = node(&p, "a");
+    p.doc.set_attr(a, "class", "on");
+    p.restyle();
+    assert_eq!((color(&p, "p1"), color(&p, "p2")), (RED, RED));
+    // A class on the list reaches its items; the last one keeps its own rule (it comes later).
+    let u = node(&p, "u");
+    p.doc.set_attr(u, "class", "on");
+    p.restyle();
+    assert_eq!((color(&p, "l1"), color(&p, "l2")), (BLUE, RED));
+    // An appended item is the last one now.
+    let li = p.doc.create_element("li");
+    p.doc.append(u, li);
+    p.restyle();
+    assert_eq!((color(&p, "l2"), p.styles.get(li).unwrap().inherited.color), (BLUE, RED));
+    // The empty div gets a child: the rule with `:empty` stops matching.
+    assert_eq!(color(&p, "b"), BLUE);
+    let e = node(&p, "e");
+    let s = p.doc.create_element("span");
+    p.doc.append(e, s);
+    p.restyle();
+    assert_ne!(color(&p, "b"), BLUE);
+    p.doc.detach(s);
+    p.restyle();
+    assert_eq!(color(&p, "b"), BLUE);
+    // Taking the class off again.
+    p.doc.remove_attr(a, "class");
+    p.restyle();
+    assert_ne!(color(&p, "p1"), RED);
+}

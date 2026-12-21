@@ -15,7 +15,7 @@ mod ua;
 mod values;
 
 pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
-pub use cascade::{apply_declarations, compute_styles_in, recompute_styles, state_changed_nodes, Interaction, compute_styles, compute_styles_with, StyleMap};
+pub use cascade::{apply_declarations, compute_styles_in, compute_styles_indexed, RuleIndex, dirty_for_changes, recompute_styles, state_changed_nodes, Interaction, compute_styles, compute_styles_with, StyleMap};
 pub use computed::{transform_matrix, ClipShapeC, FilterOpC, AnimationC, Timing, TransformOpC, ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, font_features, BgSizeC, ComputedStyle, ContentC, CustomProps, DecoThicknessC, InheritedStyle, LineHeightC, MaxSizeC,
     ResetStyle, SizeC, UnderlineOffsetC, VerticalAlignC,
@@ -31,7 +31,7 @@ pub use properties::{BlendMode, ClipShape, FilterFn, GRADIENT_MARK,
     AccentColor, Appearance, AspectRatio, CaretColor, SvgFill, ColorScheme, Cursor, PointerEvents, UserSelect,
 };
 pub use media::{parse_media_query_list, Device, MediaQueryList};
-pub use selectors::{matches, matches_in, parse_selector_list, MatchContext, PseudoElement, RuleKey, Selector, SelectorList};
+pub use selectors::{matches, matches_in, parse_selector_list, MatchContext, PseudoElement, RuleKey, Reach, Selector, SelectorList};
 pub use stylesheet::{Keyframes, parse_stylesheet, CssRule, FontDisplay, FontFace, FontSource, Origin, StyleRule, Stylesheet};
 pub use ua::{ua_quirks_stylesheet, ua_stylesheet};
 pub use values::{

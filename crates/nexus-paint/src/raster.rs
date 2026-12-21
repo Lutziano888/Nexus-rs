@@ -108,7 +108,9 @@ pub(crate) fn render_range(
             Item::PushTransform { m, src, fx, end } => {
                 let e = *end as usize;
                 // A bad end: the items are painted as they are.
-                if e > i && e < n {
+                // Without effects, a matrix that moves nothing (`translateZ(0)`) needs no layer: the items are painted
+                // as they are.
+                if e > i && e < n && (fx.is_some() || *m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]) {
                     if visible {
                         let sub = transformed(list, i + 1..e, m, src, fx.as_deref(), &mut sf, top, scale, fonts, glyphs, images);
                         stats.items += sub.items;
@@ -283,42 +285,76 @@ fn transformed(
     }
     let Some(mut layer) = Pixmap::new(gw as u32, gh as u32) else { return none };
     let stats = render_range(list, range, &mut layer.as_mut(), gy0 as i32, scale, fonts, glyphs, images);
-    let (lw, lh) = (layer.width() as i64, layer.height() as i64);
+    // The layer starts at the left edge of the document (items are placed there); what lies left of the part needed
+    // is cut off now, so that effects and sampling do not walk over it.
+    let lh = layer.height() as i64;
+    let gx0 = (((need.0 - reach).max(src.x as f64) * s).floor() as i64 - 2).clamp(0, gw - 1);
+    let lw = gw - gx0;
+    let mut pixels = layer.take();
+    if gx0 > 0 {
+        for y in 0..lh as usize {
+            let from = (y * gw as usize + gx0 as usize) * 4;
+            pixels.copy_within(from..from + lw as usize * 4, y * lw as usize * 4);
+        }
+        pixels.truncate((lw * lh) as usize * 4);
+    }
     if let Some(fx) = fx {
-        effects::apply_filters(layer.data_mut(), lw as usize, lh as usize, &fx.filter, scale);
+        effects::apply_filters(&mut pixels, lw as usize, lh as usize, &fx.filter, scale);
         if let Some(clip) = &fx.clip {
-            effects::clip_to(layer.data_mut(), lw as usize, lh as usize, clip, scale, 0.0, gy0 as f32);
+            effects::clip_to(&mut pixels, lw as usize, lh as usize, clip, scale, gx0 as f32, gy0 as f32);
         }
     }
     let mode = fx.map_or(BlendMode::Normal, |f| f.blend);
-    let ld = layer.data();
+    let ld = &pixels[..];
     let mul = sf.mul.clamp(0.0, 1.0);
     let mut target = sf.target();
     let td = target.data_mut();
     if let Some(fx) = fx.filter(|f| !f.backdrop.is_empty()) {
         backdrop_filter(td, tw as usize, th as usize, fx, s, top);
     }
-    let identity = m.iter().zip([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-9);
-    for py in y0..y1 {
-        for px in x0..x1 {
-            if identity {
-                // Same grid: the pixel as it is.
-                let (sx, sy) = (px, py + top as i64 - gy0);
-                if sx < 0 || sy < 0 || sx >= lw || sy >= lh {
-                    continue;
-                }
-                let k = (sy * lw + sx) as usize * 4;
-                let acc = [ld[k] as f32 * mul, ld[k + 1] as f32 * mul, ld[k + 2] as f32 * mul, ld[k + 3] as f32 * mul];
-                let t = (py * tw + px) as usize * 4;
-                effects::composite(mode, acc, &mut td[t..t + 4]);
+    // A shift by whole device pixels: every target pixel is one group pixel.
+    let whole = |v: f64| ((v * s - (v * s).round()).abs() < 1e-6).then(|| (v * s).round() as i64);
+    let straight = m[..4].iter().zip([1.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-9);
+    if let Some((ox, oy)) = straight.then(|| whole(m[4]).zip(whole(m[5]))).flatten() {
+        let ox = ox + gx0;
+        let (from, to) = (x0.max(ox), x1.min(lw + ox));
+        for py in y0..y1 {
+            let sy = py + top as i64 - oy - gy0;
+            if sy < 0 || sy >= lh || from >= to {
                 continue;
             }
+            let group = &ld[(sy * lw + from - ox) as usize * 4..(sy * lw + to - ox) as usize * 4];
+            let row = &mut td[(py * tw + from) as usize * 4..(py * tw + to) as usize * 4];
+            for (d, l) in row.chunks_exact_mut(4).zip(group.chunks_exact(4)) {
+                if l[3] == 0 {
+                    continue;
+                }
+                if mode != BlendMode::Normal || mul < 1.0 {
+                    effects::composite(mode, [l[0], l[1], l[2], l[3]].map(|v| v as f32 * mul), d);
+                } else if l[3] == 255 {
+                    d.copy_from_slice(l);
+                } else {
+                    let ia = 255 - l[3] as u32;
+                    for c in 0..4 {
+                        d[c] = (l[c] as u32 + (d[c] as u32 * ia + 127) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        return stats;
+    }
+    for py in y0..y1 {
+        for px in x0..x1 {
             // The pixel center of the target in the group's device px, minus the half pixel of the sampling grid.
             let (gx, gy) = back((px as f64 + 0.5) / s, (py + top as i64) as f64 / s + 0.5 / s);
-            let (u, v) = (gx * s - 0.5, gy * s - gy0 as f64 - 0.5);
+            let (u, v) = (gx * s - gx0 as f64 - 0.5, gy * s - gy0 as f64 - 0.5);
             let (iu, iv) = (u.floor(), v.floor());
             let (fu, fv) = ((u - iu) as f32, (v - iv) as f32);
             let (iu, iv) = (iu as i64, iv as i64);
+            let covered = |x: i64, y: i64| x >= 0 && y >= 0 && x < lw && y < lh && ld[(y * lw + x) as usize * 4 + 3] != 0;
+            if !(covered(iu, iv) || covered(iu + 1, iv) || covered(iu, iv + 1) || covered(iu + 1, iv + 1)) {
+                continue;
+            }
             let mut acc = [0f32; 4];
             for (dy, wy) in [(0, 1.0 - fv), (1, fv)] {
                 for (dx, wx) in [(0, 1.0 - fu), (1, fu)] {
@@ -560,6 +596,17 @@ fn boxes_for_gauss(sigma: f64, n: usize) -> Vec<i64> {
     (0..n).map(|i| if i < m { lo } else { lo + 2 }).collect()
 }
 
+/// A line of `len` pixels, opaque in `from..to`, blurred as the shadows are.
+fn blurred_span(len: usize, from: i64, to: i64, blur: f64) -> Vec<u8> {
+    let mut a: Vec<u8> = (0..len as i64).map(|i| if i >= from && i < to { 255 } else { 0 }).collect();
+    let mut tmp = vec![0u8; len];
+    for size in boxes_for_gauss(blur / 2.0, 3) {
+        box_pass(&a, &mut tmp, len, 1, ((size - 1) / 2).max(0) as usize, true);
+        std::mem::swap(&mut a, &mut tmp);
+    }
+    a
+}
+
 /// One box blur pass with radius `r` over `w` × `h` single-channel pixels, along rows or columns; outside is 0.
 fn box_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, rows: bool) {
     let (lines, len, stride, step) = if rows { (h, w, w, 1) } else { (w, h, 1, w) };
@@ -775,22 +822,34 @@ fn composite_clip(dst: &mut PixmapMut<'_>, layer: &mut Pixmap, rect: [i64; 4], c
         return;
     }
     let (d, l) = (dst.data_mut(), layer.data_mut());
+    let [tl, tr, br, bl] = *corners;
     for y in (rect[1].max(0) as usize)..y1 {
-        let row_in = (y as i64) >= clip[1] && (y as i64) < clip[3];
-        for x in x0..x1 {
-            let i = (y * w + x) * 4;
-            let (dp, lp) = (&mut d[i..i + 4], &mut l[i..i + 4]);
-            if lp[3] != 0 && row_in && (x as i64) >= clip[0] && (x as i64) < clip[2] {
-                let m = corner_cover(x as i64, y as i64, clip, corners);
-                if m > 0 {
+        let row = y as i64;
+        if row >= clip[1] && row < clip[3] {
+            // Between these columns the row is in no corner square (see `corner_cover`): fully inside.
+            let top = |r: [f64; 2]| if (row as f64) < clip[1] as f64 + r[1] { r[0] } else { 0.0 };
+            let bottom = |r: [f64; 2]| if row as f64 + 1.0 > clip[3] as f64 - r[1] { r[0] } else { 0.0 };
+            let inner0 = clip[0] + top(tl).max(bottom(bl)).ceil() as i64;
+            let inner1 = clip[2] - top(tr).max(bottom(br)).ceil() as i64;
+            for x in (x0.max(clip[0].max(0) as usize))..(x1.min(clip[2].max(0) as usize)) {
+                let i = (y * w + x) * 4;
+                let (dp, lp) = (&mut d[i..i + 4], &l[i..i + 4]);
+                if lp[3] == 0 {
+                    continue;
+                }
+                let inside = (x as i64) >= inner0 && (x as i64) < inner1;
+                let m = if inside { 255 } else { corner_cover(x as i64, row, clip, corners) };
+                if m == 255 && lp[3] == 255 {
+                    dp.copy_from_slice(lp);
+                } else if m > 0 {
                     let ia = 255 - (lp[3] as u32 * m + 127) / 255;
                     for k in 0..4 {
                         dp[k] = ((lp[k] as u32 * m + 127) / 255 + (dp[k] as u32 * ia + 127) / 255).min(255) as u8;
                     }
                 }
             }
-            lp.fill(0);
         }
+        l[(y * w + x0) * 4..(y * w + x1) * 4].fill(0);
     }
 }
 
@@ -908,30 +967,47 @@ impl Raster {
         }
         let corners = device_radii(&radii.0, s, w as f64, h as f64);
         let grown = corners.map(|[rx, ry]| if rx > 0.0 && ry > 0.0 { [(rx + sp as f64).max(0.0), (ry + sp as f64).max(0.0)] } else { [0.0; 2] });
-        let mut a = vec![0u8; bw * bh];
-        let rr = grown.iter().fold([0.0f64; 2], |m, c| [m[0].max(c[0]), m[1].max(c[1])]);
-        let (rrx, rry) = (rr[0].ceil() as i64 + 1, rr[1].ceil() as i64 + 1);
-        for y in sh[1].max(by)..sh[3].min(by + bh as i64) {
-            let row = (y - by) as usize * bw;
-            let (x0, x1) = (sh[0].max(bx), sh[2].min(bx + bw as i64));
-            let corner_row = y < sh[1] + rry || y >= sh[3] - rry;
-            for x in x0..x1 {
-                let c = if corner_row && (x < sh[0] + rrx || x >= sh[2] - rrx) { corner_cover(x, y, sh, &grown) } else { 255 };
-                a[row + (x - bx) as usize] = c as u8;
+        // A shadow blurred much wider than its corners are round is, to the eye, the product of its blurred
+        // horizontal and vertical extent: two lines to blur instead of the whole area, on every frame.
+        let separable = bl > 0.0 && grown.iter().all(|c| c[0].max(c[1]) <= bl / 2.0);
+        let (mut a, mut across, mut down) = (Vec::new(), Vec::new(), Vec::new());
+        if separable {
+            across = blurred_span(bw, sh[0] - bx, sh[2] - bx, bl);
+            down = blurred_span(bh, sh[1] - by, sh[3] - by, bl);
+        } else {
+            a = vec![0u8; bw * bh];
+            let rr = grown.iter().fold([0.0f64; 2], |m, c| [m[0].max(c[0]), m[1].max(c[1])]);
+            let (rrx, rry) = (rr[0].ceil() as i64 + 1, rr[1].ceil() as i64 + 1);
+            for y in sh[1].max(by)..sh[3].min(by + bh as i64) {
+                let row = (y - by) as usize * bw;
+                let (x0, x1) = (sh[0].max(bx), sh[2].min(bx + bw as i64));
+                let corner_row = y < sh[1] + rry || y >= sh[3] - rry;
+                for x in x0..x1 {
+                    let c = if corner_row && (x < sh[0] + rrx || x >= sh[2] - rrx) { corner_cover(x, y, sh, &grown) } else { 255 };
+                    a[row + (x - bx) as usize] = c as u8;
+                }
+            }
+            if bl > 0.0 {
+                let mut tmp = vec![0u8; a.len()];
+                for size in boxes_for_gauss(bl / 2.0, 3) {
+                    let r = ((size - 1) / 2).max(0) as usize;
+                    box_pass(&a, &mut tmp, bw, bh, r, true);
+                    box_pass(&tmp, &mut a, bw, bh, r, false);
+                }
             }
         }
-        if bl > 0.0 {
-            let mut tmp = vec![0u8; a.len()];
-            for size in boxes_for_gauss(bl / 2.0, 3) {
-                let r = ((size - 1) / 2).max(0) as usize;
-                box_pass(&a, &mut tmp, bw, bh, r, true);
-                box_pass(&tmp, &mut a, bw, bh, r, false);
-            }
-        }
+        let round = corners.iter().fold(0.0f64, |m, c| m.max(c[1])).ceil() as i64 + 1;
         for y in vis[1]..vis[3] {
             let prow = (oy + y) as usize * pm.width() as usize;
-            for x in vis[0]..vis[2] {
-                let mut cover = a[(y - by) as usize * bw + (x - bx) as usize] as u32;
+            // Beside the box only what is left and right of it is visited: nothing is painted under it.
+            let spans = if y >= e[1] + round && y < e[3] - round {
+                [(vis[0], e[0].min(vis[2])), (e[2].max(vis[0]), vis[2])]
+            } else {
+                [(vis[0], vis[2]), (0, 0)]
+            };
+            for x in spans.into_iter().flat_map(|(from, to)| from..to) {
+                let (i, j) = ((x - bx) as usize, (y - by) as usize);
+                let mut cover = if separable { (across[i] as u32 * down[j] as u32 + 127) / 255 } else { a[j * bw + i] as u32 };
                 if cover == 0 {
                     continue;
                 }

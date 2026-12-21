@@ -3,16 +3,16 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nexus_css::{
-    compute_styles_in, parse_media_query_list, recompute_styles, state_changed_nodes, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
+    compute_styles_in, compute_styles_indexed, dirty_for_changes, RuleIndex, parse_media_query_list, recompute_styles, state_changed_nodes, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
     Rgba, StyleMap, Stylesheet,
 };
 pub use nexus_dom::Document;
 use nexus_dom::parse_html_bytes;
-use nexus_layout::{build_box_tree_with, layout, BoxKind, BoxTree, Rect};
+use nexus_layout::{build_box_tree_with, layout, layout_with, BoxKind, BoxTree, Rect};
 use nexus_paint::{build_display_list_with, element_top, hit_test, hit_test_scrolled, DisplayList, ImageLookup, Item, Radii};
 use nexus_text::Fonts;
 pub use url::Url;
@@ -26,6 +26,7 @@ mod image_service;
 mod select;
 mod images;
 mod load;
+mod media;
 mod script;
 
 pub use activate::{activate, is_clickable};
@@ -39,6 +40,7 @@ mod nav;
 mod scroll;
 mod srcset;
 pub use image_service::{data_url, ImageEvent, ImageService, ImageSource};
+pub use media::{release_media_host, MediaHub, MediaTick};
 pub use images::{ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
 pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
@@ -182,6 +184,11 @@ pub struct Page {
     pub styles: StyleMap,
     /// Author stylesheets in cascade order; the UA sheet comes before them.
     pub stylesheets: Vec<Stylesheet>,
+    /// The rules of the sheets above, ready to match, with the device they were picked for; `None` until a styling
+    /// needs them and after the sheets changed.
+    rules: Option<(Device, RuleIndex)>,
+    /// What the interaction state was when `styles` were computed.
+    styled_ix: Option<Interaction>,
     /// Where each of `stylesheets` came from (document order), so `<style>`s the scripts add, change or remove can
     /// be picked up again without loading the linked sheets a second time.
     sheet_sources: Vec<SheetSource>,
@@ -202,6 +209,8 @@ pub struct Page {
     pub base: Option<Url>,
     /// The page's images: chosen sources, requests and what their headers said.
     pub images: PageImages,
+    /// The page's `<video>` and `<audio>` players (shared with the scripts, which reach them through `__media`).
+    pub media: Arc<Mutex<MediaHub>>,
     /// The text of the page's classic scripts, fetched but not run yet: see [`Page::run_scripts`].
     pub scripts: Vec<String>,
     /// The arena index of the element of each of `scripts`.
@@ -233,6 +242,15 @@ pub struct Page {
 
 fn ms_since(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Diagnostics: with `NEXUS_PERF=1`, writes how long a step of the work took since `t` to stderr, with the time
+/// since the first such line.
+pub fn perf(t: Instant, what: std::fmt::Arguments) {
+    static ON: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
+    if let Some(start) = ON.get_or_init(|| std::env::var_os("NEXUS_PERF").map(|_| Instant::now())) {
+        eprintln!("perf: {:8.3} s  {:7.1} ms  {what}", start.elapsed().as_secs_f64(), ms_since(t));
+    }
 }
 
 impl Page {
@@ -275,11 +293,14 @@ impl Page {
         anim.update(&mut styles, Instant::now(), false, &stylesheets, device);
         let style_ms = ms_since(t);
         let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
+        let id = PAGE_IDS.fetch_add(1, Ordering::Relaxed);
 
         Page {
             doc,
             styles,
             stylesheets,
+            rules: None,
+            styled_ix: None,
             sheet_sources,
             page_fonts,
             timings: Timings { parse_ms, js_ms, css_ms, fonts_ms, style_ms, ..Timings::default() },
@@ -290,6 +311,7 @@ impl Page {
             layout_count: 0,
             base,
             images,
+            media: Arc::new(Mutex::new(MediaHub::new(id))),
             scripts,
             script_nodes,
             modules,
@@ -303,7 +325,7 @@ impl Page {
             open_select: None,
             select_display: None,
             anim,
-            id: PAGE_IDS.fetch_add(1, Ordering::Relaxed),
+            id,
         }
     }
 
@@ -316,12 +338,27 @@ impl Page {
             }
         }
         let t = Instant::now();
-        let mut tree = build_box_tree_with(&self.doc, &self.styles, fonts, &self.images.states());
+        let mut tree = build_box_tree_with(&self.doc, &self.styles, fonts, &self.layout_states());
         self.timings.box_ms = ms_since(t);
+        perf(t, format_args!("boxes"));
 
         let t = Instant::now();
         layout(&mut tree, self.viewport.0, self.viewport.1);
         self.timings.layout_ms = ms_since(t);
+        perf(t, format_args!("layout"));
+        // `NEXUS_LAYOUT_CHECK=1`: lay out a second tree without reusing anything and report what differs.
+        if std::env::var_os("NEXUS_LAYOUT_CHECK").is_some() {
+            let mut plain = build_box_tree_with(&self.doc, &self.styles, fonts, &self.layout_states());
+            layout_with(&mut plain, self.viewport.0, self.viewport.1, false);
+            let wrong = (0..tree.boxes.len().min(plain.boxes.len()))
+                .filter(|&i| format!("{:?}", tree.boxes[i].geo) != format!("{:?}", plain.boxes[i].geo))
+                .collect::<Vec<_>>();
+            let lines = tree.inlines.iter().zip(&plain.inlines).filter(|(a, b)| format!("{:?}{:?}", a.lines, a.frags) != format!("{:?}{:?}", b.lines, b.frags)).count();
+            eprintln!("layout check: {} boxes, {} different, {} text blocks different", tree.boxes.len(), wrong.len(), lines);
+            for &i in wrong.iter().take(3) {
+                eprintln!("  box {i} {:?}: {:?} / {:?}", tree.boxes[i].source, tree.boxes[i].geo, plain.boxes[i].geo);
+            }
+        }
         self.boxes = Some(tree);
         self.display = None;
         self.layout_count += 1;
@@ -341,11 +378,63 @@ impl Page {
         }
     }
 
+    /// What the layout builds the replaced boxes of images and videos from.
+    fn layout_states(&self) -> nexus_layout::ImageStates {
+        let mut states = self.images.states();
+        self.media.lock().unwrap_or_else(|e| e.into_inner()).extend_states(&mut states);
+        states
+    }
+
+    /// Makes the scripts of this thread reach the players of this page (call before running a script of the page).
+    pub fn media_install(&self) {
+        let host: Arc<Mutex<dyn nexus_js::MediaHost>> = self.media.clone();
+        nexus_js::set_media_host(Some(host));
+    }
+
+    /// Where the media files of the page may come from (the same as for its images).
+    pub fn set_media_source(&self, source: ImageSource) {
+        self.media.lock().unwrap_or_else(|e| e.into_inner()).set_source(source);
+    }
+
+    /// Starts the players of the `<video>` and `<audio>` elements the document names (throttled; `force` always).
+    pub fn media_scan(&self, force: bool) {
+        self.media.lock().unwrap_or_else(|e| e.into_inner()).scan(&self.doc, self.base.as_ref(), force);
+    }
+
+    /// The pictures and events due now, see [`MediaTick`].
+    pub fn media_tick(&self) -> MediaTick {
+        self.media.lock().unwrap_or_else(|e| e.into_inner()).tick()
+    }
+
+    /// Whether a player is playing or loading (the window keeps ticking).
+    pub fn media_busy(&self) -> bool {
+        self.media.lock().unwrap_or_else(|e| e.into_inner()).busy()
+    }
+
+    /// A click on the `<video>`/`<audio>` at `node` (or below it) at the document position `x`, `y`: play, pause,
+    /// seek or mute as the controls say. True if the player took the click.
+    pub fn media_click(&self, node: NodeId, x: f32, y: f32) -> bool {
+        let Some(tree) = &self.boxes else { return false };
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            if matches!(self.doc.local_name(n), Some("video" | "audio")) {
+                let Some(id) = tree.box_of(n) else { return false };
+                let content = tree.get(id).geo.content_box();
+                return self.media.lock().unwrap_or_else(|e| e.into_inner()).click(n, content, x, y);
+            }
+            cur = self.doc.node(n).parent;
+        }
+        false
+    }
+
     /// Builds the display list from the laid-out boxes; does nothing before [`Page::layout`].
     pub fn paint(&mut self, fonts: &Fonts) {
         let Some(tree) = &self.boxes else { return };
         let t = Instant::now();
-        let mut list = build_display_list_with(&self.doc, tree, fonts, &self.images);
+        let mut list = {
+            let media = self.media.lock().unwrap_or_else(|e| e.into_inner());
+            build_display_list_with(&self.doc, tree, fonts, &MediaLookup { images: &self.images, media: &media })
+        };
         // The selection lies under the text of its field; the caret is a hairline over it.
         if let Some(selection) = &self.selection_paint {
             let at = list.items.iter().position(|item| match item {
@@ -373,6 +462,7 @@ impl Page {
         }
         self.display = Some(list);
         self.timings.paint_ms = ms_since(t);
+        perf(t, format_args!("display list"));
     }
 
     /// Runs the page's scripts (once, on the thread that keeps the returned realm for events and timers), then
@@ -429,6 +519,12 @@ impl Page {
         self.restyle_quiet();
         self.layout(fonts);
         js.set_layout(self.node_rects(), self.viewport);
+        // Diagnostics: `NEXUS_JS_PRELUDE=<file>` runs before the page's scripts, to hook what they call.
+        if let Some(code) = std::env::var_os("NEXUS_JS_PRELUDE").and_then(|f| std::fs::read_to_string(f).ok()) {
+            if let Err(e) = js.run_script(&mut self.doc, &code, None) {
+                eprintln!("prelude: {e}");
+            }
+        }
         for (i, source) in sources.iter().enumerate() {
             let t = Instant::now();
             let r = js.run_script(&mut self.doc, source, nodes.get(i).copied());
@@ -530,10 +626,48 @@ impl Page {
     fn restyle_with(&mut self, now: Instant, transitions: bool) {
         let t = Instant::now();
         self.refresh_stylesheets();
-        self.styles = styles_for(&self.doc, &self.stylesheets, &self.device, self.interaction());
+        let ix = self.interaction();
+        // What the document changed since the styles were computed, if that is known (see `Document::take_changes`).
+        let changes = self.doc.take_changes();
+        let same_rules = self.rules.as_ref().is_some_and(|(d, _)| *d == self.device);
+        let same_state = self.styled_ix == Some(ix);
+        let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
+        let mut partial = None;
+        if let Some(changes) = changes.filter(|_| same_rules && same_state && !self.styles.is_empty() && !uses_counters(&self.styles) && !forced_full_restyle()) {
+            let mut dirty = dirty_for_changes(&self.doc, &changes, index.reach());
+            // What moves holds its animated value in the old styles; the animator wants the cascade's.
+            dirty.extend(self.anim.nodes());
+            partial = Some((changes.len(), dirty));
+        }
+        match &partial {
+            Some((_, dirty)) => {
+                self.styles = recompute_styles(&self.doc, index, &self.device, ix, &self.styles, dirty);
+                if restyle_check() {
+                    let full = compute_styles_indexed(&self.doc, index, &self.device, ix);
+                    let wrong = (0..self.doc.len())
+                        .map(NodeId::from_index)
+                        .filter(|&n| self.styles.get(n) != full.get(n) || self.styles.before(n) != full.before(n) || self.styles.after(n) != full.after(n))
+                        .collect::<Vec<_>>();
+                    eprintln!("restyle check: {} dirty, {} different", dirty.len(), wrong.len());
+                    for n in wrong.iter().take(5) {
+                        eprintln!("  different: <{}> id={:?} class={:?}", self.doc.local_name(*n).unwrap_or("-"), self.doc.attr(*n, "id"), self.doc.attr(*n, "class"));
+                        let (a, b) = (format!("{:?}", self.styles.get(*n)), format!("{:?}", full.get(*n)));
+                        let fields: Vec<_> = a.split(", ").zip(b.split(", ")).filter(|(x, y)| x != y).take(4).collect();
+                        eprintln!("    now {fields:?}");
+                    }
+                }
+            }
+            None => self.styles = compute_styles_indexed(&self.doc, index, &self.device, ix),
+        }
+        self.styled_ix = Some(ix);
+        self.doc.track_changes();
         self.anim.update(&mut self.styles, now, transitions, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
+        match &partial {
+            Some((changes, dirty)) => perf(t, format_args!("restyle (partial: {changes} changes, {} elements)", dirty.len())),
+            None => perf(t, format_args!("restyle")),
+        }
     }
 
     /// Picks up `<style>` elements a script added, changed or removed (linked sheets are kept as loaded); `true` if
@@ -585,6 +719,7 @@ impl Page {
         }
         self.stylesheets = sources.iter().flat_map(|s| s.sheets.iter().cloned()).collect();
         self.sheet_sources = sources;
+        self.rules = None;
         true
     }
 
@@ -704,24 +839,27 @@ impl Page {
 
     fn state_changed(&mut self, before: Interaction) -> Update {
         let after = self.interaction();
+        self.styled_ix = Some(after);
         let t = Instant::now();
         let sheets = sheets_of(&self.doc, &self.stylesheets);
         let dirty = state_changed_nodes(&self.doc, &sheets, &self.device, before, after);
+        perf(t, format_args!("hover: which elements ({})", dirty.len()));
         if dirty.is_empty() {
             return Update::None;
         }
-        let uses_counters = (0..self.styles.len()).any(|i| {
-            self.styles.get(NodeId::from_index(i)).is_some_and(|s| {
-                !s.reset.counter_reset.is_empty() || !s.reset.counter_increment.is_empty() || !s.reset.counter_set.is_empty()
-            })
-        });
+        let uses_counters = uses_counters(&self.styles);
+        let step = Instant::now();
         let old: Vec<Option<ComputedStyle>> =
             (0..self.styles.len()).map(|i| self.styles.get(NodeId::from_index(i)).cloned()).collect();
         if uses_counters {
-            self.styles = compute_styles_in(&self.doc, &sheets, &self.device, after);
+            let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
+            self.styles = compute_styles_indexed(&self.doc, index, &self.device, after);
         } else {
-            self.styles = recompute_styles(&self.doc, &sheets, &self.device, after, &self.styles, &dirty);
+            let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
+            self.styles = recompute_styles(&self.doc, index, &self.device, after, &self.styles, &dirty);
         }
+        perf(step, format_args!("hover: styles again"));
+        let step = Instant::now();
         self.anim.update(&mut self.styles, Instant::now(), true, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
@@ -741,6 +879,7 @@ impl Page {
             changed.push(node);
         }
         self.patch_boxes(&changed);
+        perf(step, format_args!("hover: compare and patch ({})", changed.len()));
         if changed.is_empty() { Update::None } else { Update::Repaint }
     }
 
@@ -1023,6 +1162,35 @@ fn sheets_of<'a>(doc: &Document, author: &'a [Stylesheet]) -> Vec<&'a Stylesheet
     }
     sheets.extend(author.iter());
     sheets
+}
+
+/// The index of `cache` if it is for `device`, else one built now.
+fn rule_index<'a>(cache: &'a mut Option<(Device, RuleIndex)>, doc: &Document, author: &[Stylesheet], device: &Device) -> &'a RuleIndex {
+    if cache.as_ref().is_none_or(|(d, _)| d != device) {
+        *cache = Some((*device, RuleIndex::new(&sheets_of(doc, author), device)));
+    }
+    &cache.as_ref().expect("filled above").1
+}
+
+/// Whether a style uses counters, which a partial restyle does not carry over.
+fn uses_counters(styles: &StyleMap) -> bool {
+    (0..styles.len()).any(|i| {
+        styles.get(NodeId::from_index(i)).is_some_and(|s| {
+            !s.reset.counter_reset.is_empty() || !s.reset.counter_increment.is_empty() || !s.reset.counter_set.is_empty()
+        })
+    })
+}
+
+/// `NEXUS_FULL_RESTYLE=1`: always style everything again (to compare against the partial restyle).
+fn forced_full_restyle() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("NEXUS_FULL_RESTYLE").is_some())
+}
+
+/// `NEXUS_RESTYLE_CHECK=1`: after each partial restyle, style everything again and report the differences.
+fn restyle_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("NEXUS_RESTYLE_CHECK").is_some())
 }
 
 fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device, ix: Interaction) -> StyleMap {
@@ -1367,5 +1535,21 @@ impl Imports {
         }
         self.loads += 1;
         loader.load(url)
+    }
+}
+
+/// The images of the page and the controls of its media elements, for the display list.
+struct MediaLookup<'a> {
+    images: &'a PageImages,
+    media: &'a MediaHub,
+}
+
+impl ImageLookup for MediaLookup<'_> {
+    fn background(&self, url: &str) -> Option<(Arc<str>, u32, u32)> {
+        self.images.background(url)
+    }
+
+    fn media(&self, node: NodeId) -> Option<nexus_paint::MediaView> {
+        self.media.view(node)
     }
 }

@@ -44,7 +44,8 @@ pub struct Keyframes {
 
 #[derive(Clone, Debug)]
 pub struct StyleRule {
-    pub selectors: SelectorList,
+    /// Shared with the [`crate::RuleIndex`], which is kept from one styling of a page to the next.
+    pub selectors: Arc<SelectorList>,
     pub block: Arc<DeclarationBlock>,
 }
 
@@ -302,12 +303,12 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser {
         let body = input.slice_from(start);
         if !body.contains('{') {
             let block = parse_declarations_from(&mut Parser::new(body));
-            return Ok(vec![CssRule::Style(StyleRule { selectors, block: Arc::new(block) })]);
+            return Ok(vec![CssRule::Style(StyleRule { selectors: Arc::new(selectors), block: Arc::new(block) })]);
         }
         // CSS nesting: the declarations belong to this rule, each nested rule is written out with its full selector.
         let (decls, nested) = split_nested(body);
         let block = parse_declarations_from(&mut Parser::new(&decls));
-        let mut rules = vec![CssRule::Style(StyleRule { selectors, block: Arc::new(block) })];
+        let mut rules = vec![CssRule::Style(StyleRule { selectors: Arc::new(selectors), block: Arc::new(block) })];
         if self.depth + 1 < MAX_DEPTH {
             for (prelude, inner) in nested {
                 if let Some(css) = nest_css(&text, &prelude, &inner) {

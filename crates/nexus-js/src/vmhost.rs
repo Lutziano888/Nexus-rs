@@ -15,12 +15,16 @@ struct St {
     proto: Option<ObjId>,
     /// Prototype of text and comment nodes: the node prototype plus `data`.
     cdata_proto: Option<ObjId>,
+    /// Prototypes of the element types with properties of their own (`__tagProto`), by local name.
+    tag_protos: HashMap<String, ObjId>,
     dirty: bool,
     location: String,
     rects: HashMap<u32, [f32; 4]>,
     viewport: (f32, f32),
     /// The document changed since the last layout the scripts were given.
     stale: bool,
+    /// A measurement laid the page out and nothing that shows changed since.
+    measured: bool,
     /// Set once the page finished loading: from then on a script may navigate (`location.reload()`, `location.href = …`).
     live: bool,
     /// The address a script asked to go to; the browser takes it with [`VmScripting::take_navigation`].
@@ -34,7 +38,7 @@ struct St {
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, live: false, nav: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
     static LAYOUTER: Cell<Option<*mut (dyn FnMut(&mut Document) -> LayoutOut + 'static)>> = const { Cell::new(None) };
 }
 
@@ -71,11 +75,19 @@ fn with_doc<R>(vm: &mut Vm, f: impl FnOnce(&mut Document) -> R) -> Res<R> {
     Ok(f(unsafe { &mut *p }))
 }
 
+fn dirty_if(shows: bool) {
+    // A change outside the document, or to the same value, needs no new styles.
+    if shows {
+        dirty();
+    }
+}
+
 fn dirty() {
     ST.with(|s| {
         let mut s = s.borrow_mut();
         s.dirty = true;
         s.stale = true;
+        s.measured = false;
     });
 }
 
@@ -111,8 +123,12 @@ fn wrap(vm: &mut Vm, n: NodeId) -> Value {
         return v;
     }
     let proto = ST.with(|s| s.borrow().proto).expect("node prototype");
-    let char_data = ST.with(|s| s.borrow().cdata_proto).filter(|_| matches!(with_doc(vm, |d| kind_of(d, n)), Ok(3 | 8)));
-    let v = vm.new_host(char_data.unwrap_or(proto), idx);
+    let own = with_doc(vm, |d| match kind_of(d, n) {
+        3 | 8 => ST.with(|s| s.borrow().cdata_proto),
+        1 => d.local_name(n).and_then(|name| ST.with(|s| s.borrow().tag_protos.get(name).copied())),
+        _ => None,
+    });
+    let v = vm.new_host(own.ok().flatten().unwrap_or(proto), idx);
     ST.with(|s| s.borrow_mut().wrappers.insert(idx, v));
     v
 }
@@ -239,11 +255,24 @@ fn get_text(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
 fn set_text(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let n = this_node(vm, this)?;
     let t = arg_str(vm, a, 0);
-    with_doc(vm, |d| match &mut d.node_mut(n).data {
-        NodeData::Text(x) | NodeData::Comment(x) => *x = t,
-        _ => d.set_text_content(n, &t),
+    let shows = with_doc(vm, |d| {
+        let connected = d.is_connected(n);
+        let differs = match &d.node(n).data {
+            NodeData::Text(x) | NodeData::Comment(x) => Some(*x != t),
+            _ => None,
+        };
+        match differs {
+            Some(new) => {
+                d.set_text_data(n, &t);
+                connected && new
+            }
+            None => {
+                d.set_text_content(n, &t);
+                connected
+            }
+        }
     })?;
-    dirty();
+    dirty_if(shows);
     Ok(Value::Undefined)
 }
 
@@ -262,7 +291,7 @@ fn get_outer_html(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
 fn set_inner_html(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let n = this_node(vm, this)?;
     let html = arg_str(vm, a, 0);
-    with_doc(vm, |d| {
+    let shows = with_doc(vm, |d| {
         while let Some(c) = d.node(n).first_child {
             d.detach(c);
         }
@@ -270,8 +299,9 @@ fn set_inner_html(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
         for k in crate::dom2::fragment_nodes(d, n, &html) {
             d.append(target, k);
         }
+        d.is_connected(n)
     })?;
-    dirty();
+    dirty_if(shows);
     Ok(Value::Undefined)
 }
 
@@ -299,8 +329,12 @@ fn set_class(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
 }
 fn set_attr_named(vm: &mut Vm, this: Value, name: &str, value: String) -> Res<Value> {
     let n = this_node(vm, this)?;
-    with_doc(vm, |d| d.set_attr(n, name, &value))?;
-    dirty();
+    let shows = with_doc(vm, |d| {
+        let new = d.attr(n, name) != Some(value.as_str());
+        d.set_attr(n, name, &value);
+        new && d.is_connected(n)
+    })?;
+    dirty_if(shows);
     Ok(Value::Undefined)
 }
 
@@ -322,8 +356,12 @@ fn set_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
 fn remove_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let n = this_node(vm, this)?;
     let name = arg_str(vm, a, 0).to_lowercase();
-    with_doc(vm, |d| d.remove_attr(n, &name))?;
-    dirty();
+    let shows = with_doc(vm, |d| {
+        let had = d.attr(n, &name).is_some();
+        d.remove_attr(n, &name);
+        had && d.is_connected(n)
+    })?;
+    dirty_if(shows);
     Ok(Value::Undefined)
 }
 
@@ -342,7 +380,8 @@ fn attr_names(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
 
 fn append_child(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let (p, c) = (this_node(vm, this)?, arg_node(vm, a, 0)?);
-    with_doc(vm, |d| {
+    let shows = with_doc(vm, |d| {
+        let shows = d.is_connected(p) || d.is_connected(c);
         if d.node(c).parent.is_some() {
             d.detach(c);
         }
@@ -356,15 +395,17 @@ fn append_child(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
         } else {
             d.append(p, c);
         }
+        shows
     })?;
-    dirty();
+    dirty_if(shows);
     Ok(arg(a, 0))
 }
 
 fn insert_before(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let (p, c) = (this_node(vm, this)?, arg_node(vm, a, 0)?);
     let reference = node_of(vm, arg(a, 1));
-    with_doc(vm, |d| {
+    let shows = with_doc(vm, |d| {
+        let shows = d.is_connected(p) || d.is_connected(c);
         if d.node(c).parent.is_some() {
             d.detach(c);
         }
@@ -379,30 +420,40 @@ fn insert_before(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
                 None => d.append(p, k),
             }
         }
+        shows
     })?;
-    dirty();
+    dirty_if(shows);
     Ok(arg(a, 0))
 }
 
 fn remove_child(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let _ = this_node(vm, this)?;
     let c = arg_node(vm, a, 0)?;
-    with_doc(vm, |d| d.detach(c))?;
-    dirty();
+    let shows = with_doc(vm, |d| {
+        let shows = d.is_connected(c);
+        d.detach(c);
+        shows
+    })?;
+    dirty_if(shows);
     Ok(arg(a, 0))
 }
 
 fn remove_self(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
     let n = this_node(vm, this)?;
-    with_doc(vm, |d| d.detach(n))?;
-    dirty();
+    let shows = with_doc(vm, |d| {
+        let shows = d.is_connected(n);
+        d.detach(n);
+        shows
+    })?;
+    dirty_if(shows);
     Ok(Value::Undefined)
 }
 
 fn replace_child(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let _ = this_node(vm, this)?;
     let (new, old) = (arg_node(vm, a, 0)?, arg_node(vm, a, 1)?);
-    with_doc(vm, |d| {
+    let shows = with_doc(vm, |d| {
+        let shows = d.is_connected(old) || d.is_connected(new);
         if d.node(new).parent.is_some() {
             d.detach(new);
         }
@@ -414,8 +465,9 @@ fn replace_child(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
             d.insert_before(old, k);
         }
         d.detach(old);
+        shows
     })?;
-    dirty();
+    dirty_if(shows);
     Ok(arg(a, 1))
 }
 
@@ -589,6 +641,15 @@ fn cookie_get_native(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
     str_result(vm, crate::bridge::cookie_read(&base))
 }
 
+/// `__tagProto(name, proto)`: elements with this local name get `proto` (it inherits from the node prototype).
+fn tag_proto_native(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let name = arg_str(vm, a, 0);
+    if let Value::Obj(proto) = arg(a, 1) {
+        ST.with(|s| s.borrow_mut().tag_protos.insert(name, proto));
+    }
+    Ok(Value::Undefined)
+}
+
 /// `__cookieSet(text)`: `document.cookie = text`.
 fn cookie_set_native(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let base = ST.with(|s| s.borrow().location.clone());
@@ -643,6 +704,26 @@ fn encode_http_parts(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option
     })
 }
 
+/// Like [`encode_http_parts`], but the body is one char per byte (code points 0 to 255), so binary data (video
+/// segments) survives the trip into a script string.
+fn encode_http_parts_bin(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option<(String, String)> {
+    r.map(|(status, hs, b)| {
+        let mut out = format!("{status}\n");
+        for (k, v) in hs {
+            out.push_str(&format!("{k}: {}\n", v.replace('\n', " ")));
+        }
+        (out, b.iter().map(|&c| c as char).collect())
+    })
+}
+
+/// A method written `"POST#bin"` asks for a binary body: the method, and whether it does.
+fn split_bin(method: String) -> (String, bool) {
+    match method.strip_suffix("#bin") {
+        Some(m) => (m.to_owned(), true),
+        None => (method, false),
+    }
+}
+
 /// A request body: text, or `"\0BIN:"` followed by one char per byte for binary data.
 fn body_bytes(s: String) -> Vec<u8> {
     match s.strip_prefix("\0BIN:") {
@@ -681,7 +762,7 @@ pub fn http_open() -> usize {
 /// `__httpStart(method, url, headerLines, body)`: starts the exchange on its own thread, returns its id.
 fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     use std::sync::atomic::Ordering::SeqCst;
-    let method = arg_str(vm, a, 0);
+    let (method, bin) = split_bin(arg_str(vm, a, 0));
     let url = arg_str(vm, a, 1);
     let headers = parse_headers(&arg_str(vm, a, 2));
     let body = body_bytes(arg_str(vm, a, 3));
@@ -695,6 +776,8 @@ fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
                 nexus_vm::preparse(&t);
                 ("200\n".to_string(), t)
             })
+        } else if bin {
+            encode_http_parts_bin(crate::modules::http_fetch(&method, &url, &headers, &body))
         } else {
             encode_http_parts(crate::modules::http_fetch(&method, &url, &headers, &body))
         };
@@ -775,6 +858,7 @@ fn relayout_if_stale() {
         s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
         s.viewport = viewport;
         s.stale = false;
+        s.measured = true;
     });
 }
 
@@ -807,6 +891,14 @@ fn computed_all(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let Some(n) = node_of(vm, arg(a, 0)) else { return Ok(Value::Null) };
     let items: Vec<Value> = computed_pairs(n).into_iter().flat_map(|(k, v)| [vm.str_value(k), vm.str_value(&v)]).collect();
     Ok(vm.array_value(items))
+}
+
+/// `__media(element, op, arg)`: asks the media host (see `media_host.rs`); the answer is a string.
+fn media(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let node = node_of(vm, arg(a, 0)).map_or(usize::MAX, |n| n.index());
+    let (op, arg) = (arg_str(vm, a, 1), arg_str(vm, a, 2));
+    let r = crate::media_host::media_call(node, &op, &arg);
+    Ok(vm.str_value(&r))
 }
 
 /// `__viewport()`: `[width, height]`.
@@ -875,7 +967,7 @@ impl Drop for Lend {
 impl VmRealm {
     pub fn new() -> VmRealm {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, live: false, nav: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
@@ -958,8 +1050,10 @@ impl VmRealm {
         vm.def_fn(gl, "__computedAll", computed_all);
         vm.def_fn(gl, "__cookieGet", cookie_get_native);
         vm.def_fn(gl, "__cookieSet", cookie_set_native);
+        vm.def_fn(gl, "__tagProto", tag_proto_native);
         vm.def_fn(gl, "__navigate", navigate_native);
         vm.def_fn(gl, "__viewport", viewport);
+        vm.def_fn(gl, "__media", media);
         vm.def_fn(gl, "__resolveUrl", resolve_url);
         vm.def_fn(gl, "__urlParts", url_parts);
         let loc = vm.plain_object();
@@ -1091,6 +1185,7 @@ impl VmRealm {
             let mut v: Vec<Value> = s.wrappers.values().copied().collect();
             v.extend(s.proto.map(Value::Obj));
             v.extend(s.cdata_proto.map(Value::Obj));
+            v.extend(s.tag_protos.values().copied().map(Value::Obj));
             v
         });
         let t = std::time::Instant::now();
@@ -1367,6 +1462,12 @@ impl VmScripting {
     /// Hands the realm the computed values for `getComputedStyle` (see `Page::style_snapshot`).
     pub fn set_styles(&mut self, styles: Vec<(usize, std::sync::Arc<Vec<(&'static str, String)>>)>) {
         ST.with(|s| s.borrow_mut().styles = styles.into_iter().map(|(n, v)| (n as u32, v)).collect());
+    }
+
+    /// Whether a measurement of the scripts laid this very document out: the layouter restyled and nothing that shows
+    /// changed since, so the host does not have to restyle and lay out again before painting.
+    pub fn measured_layout_is_current(&self) -> bool {
+        ST.with(|s| s.borrow().measured)
     }
 
     pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {

@@ -88,7 +88,72 @@ pub struct Selector {
     pseudo: Option<PseudoElement>,
 }
 
+/// How far a change in the document reaches the elements that selectors match (see [`Selector::note_reach`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// The attributes (`class`, `id` and the names in `[…]`) that selectors ask about on an element that is not
+    /// the one they style: when one of these changes, the elements below and beside it can match differently.
+    pub ancestor_attrs: std::collections::HashSet<String>,
+    /// `+` or `~`: an element's class or attributes decide what follows it.
+    pub sibling_combinator: bool,
+    /// `:nth-child`, `:first-child` …: the place among the siblings counted from the start.
+    pub nth_from_start: bool,
+    /// `:last-child`, `:only-child`: only the sibling right before an inserted or removed element can change.
+    pub last_child: bool,
+    /// `:nth-last-child`, `:last-of-type` …: any sibling before an inserted or removed element can change.
+    pub nth_from_end: bool,
+    /// `:empty`: the parent of an inserted or removed node, or of changed text.
+    pub empty: bool,
+}
+
 impl Selector {
+    /// The attribute names asked about on elements other than the subject (`beside`: this selector is itself one
+    /// of those, inside a `:not()` or `:is()` of such an element).
+    fn note_attrs(&self, beside: bool, out: &mut std::collections::HashSet<String>) {
+        for (i, compound) in self.compounds.iter().enumerate() {
+            let other = beside || i > 0;
+            for simple in compound {
+                match simple {
+                    Simple::Class(_) if other => {
+                        out.insert("class".into());
+                    }
+                    Simple::Id(_) if other => {
+                        out.insert("id".into());
+                    }
+                    Simple::Attr { name, .. } if other => {
+                        out.insert(name.to_string());
+                    }
+                    Simple::Not(l) | Simple::Is(l) => l.iter().for_each(|s| s.note_attrs(other, out)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Records in `r` what a change next to an element can do to what this matches.
+    pub(crate) fn note_reach(&self, r: &mut Reach) {
+        self.note_attrs(false, &mut r.ancestor_attrs);
+        if self.combinators.iter().any(|c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling)) {
+            r.sibling_combinator = true;
+        }
+        for simple in self.compounds.iter().flatten() {
+            match simple {
+                Simple::Empty => r.empty = true,
+                Simple::Nth { a, b, from_end, of_type } => {
+                    if !*from_end {
+                        r.nth_from_start = true;
+                    } else if *a == 0 && *b == 1 && !*of_type {
+                        r.last_child = true;
+                    } else {
+                        r.nth_from_end = true;
+                    }
+                }
+                Simple::Not(l) | Simple::Is(l) => l.iter().for_each(|s| s.note_reach(r)),
+                _ => {}
+            }
+        }
+    }
+
     /// Whether what it matches can change with the focus, the mouse or a press (`:hover`, `:active`, `:focus…`).
     pub fn is_stateful(&self) -> bool {
         fn simple(s: &Simple) -> bool {
@@ -99,6 +164,38 @@ impl Selector {
             }
         }
         self.compounds.iter().flatten().any(simple)
+    }
+
+    /// `false` if a change of the state of the elements in `changed` certainly leaves what this matches as it was:
+    /// no compound that asks for a state could be one of them, judged by its id, classes and tag.
+    pub(crate) fn state_may_change(&self, changed: &bloom::AncestorFilter) -> bool {
+        self.compounds.iter().any(|compound| {
+            let mut asks = false;
+            for simple in compound {
+                match simple {
+                    Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin => asks = true,
+                    Simple::Not(l) | Simple::Is(l) => {
+                        // A state further up or aside inside the brackets is on another element than this one.
+                        if l.iter().any(|s| s.compounds.len() > 1 && s.is_stateful()) {
+                            return true;
+                        }
+                        asks |= l.iter().any(Selector::is_stateful);
+                    }
+                    _ => {}
+                }
+            }
+            let mut names = [0; 4];
+            let hashes = compound.iter().filter_map(|s| match s {
+                Simple::Id(v) => Some(bloom::hash(bloom::Name::Id, v)),
+                Simple::Class(v) => Some(bloom::hash(bloom::Name::Class, v)),
+                Simple::Tag(v) => Some(bloom::hash(bloom::Name::Tag, v)),
+                _ => None,
+            });
+            for (slot, h) in names.iter_mut().zip(hashes) {
+                *slot = h;
+            }
+            asks && changed.may_contain(&names)
+        })
     }
 
     /// Packed specificity `a << 20 | b << 10 | c`, each part saturating at 1023.

@@ -673,6 +673,27 @@ impl CustomProps {
         }
     }
 
+    /// Whether both have the same properties with the same values (the order of a map says nothing).
+    pub fn same_as(&self, other: &CustomProps) -> bool {
+        // On the same base only what is on top can differ.
+        let same_base = match (&self.base, &other.base) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if same_base {
+            return self.own == other.own;
+        }
+        let mut n = 0;
+        for (k, v) in self.iter() {
+            if other.get(k) != Some(v) {
+                return false;
+            }
+            n += 1;
+        }
+        n == other.iter().count()
+    }
+
     /// Every property that has a value, in no particular order.
     pub fn iter(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<str>)> + '_ {
         let base = self.base.iter().flat_map(|b| b.own.iter()).filter(|(k, _)| !self.own.contains_key(&***k));
@@ -730,7 +751,7 @@ impl PartialEq for ComputedStyle {
             && (Arc::ptr_eq(&self.reset, &other.reset) || self.reset == other.reset)
             && match (&self.custom, &other.custom) {
                 (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.iter().eq(b.iter()),
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.same_as(b),
                 _ => false,
             }
     }

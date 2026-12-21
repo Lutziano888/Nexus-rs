@@ -87,6 +87,30 @@ fn template_content_and_clone() {
     assert_eq!(out, vec!["2 true 0", "2 3 b", "11 2 div", "<div id=\"a\"><span id=\"b\">x</span></div><p id=\"c\"></p>"]);
 }
 
+/// A template's content is inert, as in a browser: an element class that writes into its element must not write into
+/// the template (Polymer then finds other nodes than it noted when it parsed the template).
+#[test]
+fn elements_in_a_template_stay_inert() {
+    let out = run(
+        "<template id=t><div><my-a></my-a></div></template><template id=u><my-a></my-a></template><div id=h></div>",
+        "var n = 0;
+         function A() { HTMLElement.call(this); n++; this.appendChild(document.createComment('stamped')); }
+         A.prototype = Object.create(HTMLElement.prototype); A.prototype.constructor = A;
+         customElements.define('my-a', A);
+         var c = document.getElementById('t').content, w = c.firstChild, a = w.firstChild;
+         w.insertBefore(document.createTextNode(' '), a); w.appendChild(a);
+         var x = document.createElement('i'); w.appendChild(x); x.innerHTML = '<my-a></my-a>';
+         var copy = c.cloneNode(true);
+         console.log(n, a.childNodes.length, copy.firstChild.querySelector('my-a').childNodes.length);
+         var used = document.importNode(c, true); console.log(n, a.childNodes.length, used.querySelector('my-a').childNodes.length);
+         document.getElementById('h').appendChild(w.cloneNode(true)); console.log(n);
+         var f = document.createDocumentFragment(); f.appendChild(document.getElementById('u').content);
+         var moved = f.firstChild; console.log(n, moved.childNodes.length);
+         document.getElementById('h').appendChild(f); console.log(n, moved.childNodes.length);",
+    );
+    assert_eq!(out, vec!["0 0 0", "2 0 1", "4", "4 0", "5 1"]);
+}
+
 #[test]
 fn fragments_splice_in_every_insertion() {
     let out = run(
@@ -202,6 +226,43 @@ fn measuring_after_a_change_asks_the_layouter() {
     }
     assert_eq!(js.take_console(), vec!["123 45 3 123"]);
     assert_eq!(calls, 1);
+}
+
+// The host skips styles and layout when the layout it made for a measurement is still the current one.
+#[test]
+fn the_layout_made_for_a_measurement_stays_current_until_the_next_change() {
+    let mut doc = parse_html("<div id=a></div>");
+    let mut js = VmScripting::new();
+    let mut layouter = |_d: &mut nexus_dom::Document| (Vec::new(), (800.0f32, 600.0f32));
+    let _guard = nexus_js::install_layouter(&mut layouter);
+    js.run(&mut doc, "var a = document.getElementById('a'); a.className = 'x'; a.getBoundingClientRect();").unwrap();
+    assert!(js.measured_layout_is_current());
+    js.run(&mut doc, "a.className = 'y';").unwrap();
+    assert!(!js.measured_layout_is_current());
+    // Rects the host hands over need not come with new styles (the focus moved): that is no measurement.
+    js.set_layout(Vec::new(), (800.0, 600.0));
+    assert!(!js.measured_layout_is_current());
+}
+
+// A change the page does not show costs no new styles: nodes outside the document, and the same value again.
+#[test]
+fn only_changes_the_page_shows_count_as_changes() {
+    let mut doc = parse_html("<div id=a class=x>hi</div>");
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "var a = document.getElementById('a');").unwrap();
+    js.take_dirty();
+    js.run(&mut doc, "var d = document.createElement('div'); d.className = 'k'; d.textContent = 't'; d.appendChild(document.createElement('b')); d.innerHTML += '<i>n</i>'; d.removeChild(d.firstChild);").unwrap();
+    assert!(!js.take_dirty(), "a detached tree is not shown");
+    js.run(&mut doc, "a.className = 'x'; a.setAttribute('id', 'a'); a.removeAttribute('nope'); a.firstChild.data = 'hi';").unwrap();
+    assert!(!js.take_dirty(), "the same values again");
+    js.run(&mut doc, "a.className = 'y';").unwrap();
+    assert!(js.take_dirty(), "another class");
+    js.run(&mut doc, "a.appendChild(d);").unwrap();
+    assert!(js.take_dirty(), "put into the page");
+    js.run(&mut doc, "document.createElement('div').appendChild(d);").unwrap();
+    assert!(js.take_dirty(), "taken out of the page");
+    js.run(&mut doc, "a.remove();").unwrap();
+    assert!(js.take_dirty(), "removed");
 }
 
 #[test]
@@ -443,4 +504,68 @@ fn form_controls_have_properties() {
     )
     .unwrap();
     assert_eq!(js.take_console(), vec!["3,1,b,true,false,2,C,a,false,true,true,false,true,true,false,hi,true,new"]);
+}
+
+/// Properties only some elements have in a browser: there they reflect the attribute (addresses resolved), on every
+/// other element they are plain properties of the page's own (a web component keeps its data in them).
+#[test]
+fn element_specific_properties_stay_off_other_elements() {
+    let out = run(
+        "<script src='/s/base.js'></script><link href='/a.css' rel=stylesheet><meta name=m content=v><x-card id=c><p>kid</p></x-card><template id=t><b>x</b></template>",
+        "var s = document.querySelector('script'); console.log(s.src, new URL(s.src).pathname);
+         console.log(document.querySelector('link').href);
+         console.log(document.querySelector('meta').content, document.getElementById('t').content.childNodes.length);
+         var c = document.getElementById('c'), o = { a: 1 };
+         console.log(c.content, c.src, c.value, c.type, c.text, c.options);
+         c.content = o; c.options = o; c.text = o; c.value = o; c.type = 7; c.src = o; c.form = o; c.selected = true; c.disabled = o; c.name = o; c.href = o;
+         console.log(c.content === o, c.options === o, c.text === o, c.value === o, c.type === 7, c.src === o, c.form === o, c.selected === true, c.disabled === o, c.name === o, c.href === o);
+         console.log(c.innerHTML, c.getAttributeNames().join());
+         var d = document.createElement('div'); d.style = 'color: red'; console.log(d.getAttribute('style'), d.style.color);
+         var fresh = document.createElement('x-new'); console.log('text' in fresh, 'value' in fresh, 'content' in fresh, 'src' in fresh, 'sheet' in d, 'value' in document.createElement('input'), 'value' in HTMLInputElement.prototype);",
+    );
+    assert_eq!(
+        out,
+        vec![
+            "https://example.com/s/base.js /s/base.js",
+            "https://example.com/a.css",
+            "v 1",
+            "undefined undefined undefined undefined undefined undefined",
+            "true true true true true true true true true true true",
+            "<p>kid</p> id",
+            "color: red; red",
+            "false false false false false true true",
+        ]
+    );
+}
+
+/// Scrolling the page: what comes into view is reported to its `IntersectionObserver` (that is how pages load their
+/// pictures), and `window` hears the `scroll` event, as in a browser.
+#[test]
+fn scrolling_the_page_reaches_observers_and_window_listeners() {
+    let mut doc = parse_html("<img id=a>");
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "var seen = [], scrolls = 0; var a = document.getElementById('a'); new IntersectionObserver(function (es) { es.forEach(function (e) { seen.push(e.isIntersecting); }); }).observe(a); window.addEventListener('scroll', function () { scrolls++; });").unwrap();
+    let a = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("a")).unwrap();
+    js.set_layout(vec![(a.index(), [0.0, 3000.0, 100.0, 100.0])], (800.0, 600.0));
+    // Past the looks a new observation gets by itself (0, 0.7 and 2.1 s).
+    js.finish_loading(&mut doc);
+    for _ in 0..8 {
+        js.run_due_timers(&mut doc);
+    }
+    js.run(&mut doc, "console.log(seen.join(), scrolls);").unwrap();
+    js.set_scroll(2900.0);
+    js.dispatch_ex(&mut doc, None, "scroll", false, "Event", &[], &[]);
+    js.run_due_timers(&mut doc);
+    js.run(&mut doc, "console.log(seen.join(), scrolls);").unwrap();
+    assert_eq!(js.take_console(), vec!["false 0".to_string(), "false,true 1".to_string()]);
+}
+
+#[test]
+fn class_list_reads_like_an_array() {
+    // YouTube's scope lookup does `Array.from(el.classList).indexOf("style-scope")` and `el.classList[i + 1]`.
+    let out = run(
+        "<div id=a class='x style-scope yt-formatted-string'></div>",
+        "var l = document.getElementById('a').classList; var c = []; for (var k of l) c.push(k); console.log(Array.from(l).join('|'), l[2], c.length, Array.from(l).indexOf('style-scope'));",
+    );
+    assert_eq!(out, vec!["x|style-scope|yt-formatted-string yt-formatted-string 3 1"]);
 }

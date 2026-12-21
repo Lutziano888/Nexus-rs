@@ -68,13 +68,13 @@ fn a_partial_restyle_equals_a_full_one() {
     let (none, on_s) = (Interaction::default(), Interaction { hover: Some(node(&d, "s")), ..Interaction::default() });
     let old = full(&d, &sh, none);
     let changed = state_changed_nodes(&d, &[&sh], &Device::DESKTOP, none, on_s);
-    let partial = recompute_styles(&d, &[&sh], &Device::DESKTOP, on_s, &old, &changed);
+    let partial = recompute_styles(&d, &RuleIndex::new(&[&sh], &Device::DESKTOP), &Device::DESKTOP, on_s, &old, &changed);
     let want = full(&d, &sh, on_s);
     for n in d.descendants(d.root()) {
         assert_eq!(partial.get(n), want.get(n), "node {n:?}");
     }
     // And back.
-    let back = recompute_styles(&d, &[&sh], &Device::DESKTOP, none, &partial, &changed);
+    let back = recompute_styles(&d, &RuleIndex::new(&[&sh], &Device::DESKTOP), &Device::DESKTOP, none, &partial, &changed);
     for n in d.descendants(d.root()) {
         assert_eq!(back.get(n), old.get(n), "node {n:?}");
     }
@@ -87,6 +87,32 @@ fn a_changed_parent_restyles_the_children_that_inherit() {
     let (none, on_a) = (Interaction::default(), Interaction { hover: Some(node(&d, "a")), ..Interaction::default() });
     let old = full(&d, &sh, none);
     let changed = state_changed_nodes(&d, &[&sh], &Device::DESKTOP, none, on_a);
-    let partial = recompute_styles(&d, &[&sh], &Device::DESKTOP, on_a, &old, &changed);
+    let partial = recompute_styles(&d, &RuleIndex::new(&[&sh], &Device::DESKTOP), &Device::DESKTOP, on_a, &old, &changed);
     assert_eq!(partial.get(node(&d, "s")).unwrap().inherited.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
+}
+
+/// Skipping the rules that cannot apply must not skip one that does: the listed elements are those whose style differs.
+#[test]
+fn every_kind_of_state_rule_is_still_found() {
+    let html = "<div id=o class='Card big'><p id=a class=t>x</p><p id=b>y</p></div><div id=other class=card><p id=c class=t>z</p></div>";
+    let d = parse_html(html);
+    let on_a = Interaction { hover: Some(node(&d, "a")), ..Interaction::default() };
+    let listed = |css: &str| {
+        let mut ids: Vec<String> = state_changed_nodes(&d, &[&sheet(css)], &Device::DESKTOP, Interaction::default(), on_a)
+            .into_iter()
+            .map(|n| d.attr(n, "id").unwrap_or("?").to_string())
+            .collect();
+        ids.sort();
+        ids.join(",")
+    };
+    assert_eq!(listed(".Card:hover .t{color:red}"), "a", "a class on an ancestor");
+    assert_eq!(listed("#o:hover > #b{color:red}"), "b", "an id on an ancestor");
+    assert_eq!(listed("DIV:hover p{color:red}"), "a,b", "a tag, in either case");
+    assert_eq!(listed("*:hover{color:red}"), "?,?,a,o", "any element");
+    assert_eq!(listed("#a:hover ~ p{color:red}"), "b", "a sibling after it");
+    assert_eq!(listed(".t:not(:hover){color:red}"), "a", "a negated state");
+    assert_eq!(listed("p:is(:hover, .zzz){color:red}"), "a", "a state inside :is()");
+    assert_eq!(listed("#b:is(.big:hover *){color:red}"), "b", "a state further up, inside :is()");
+    assert_eq!(listed("@media (min-width: 1px) { .big:hover{color:red} }"), "o", "inside a media rule");
+    assert_eq!(listed(".card:hover .t, .zzz:hover p{color:red}"), "", "rules for other elements");
 }

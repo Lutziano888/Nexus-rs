@@ -5,7 +5,7 @@ use nexus_css::{BoxSizing, Clear, ComputedStyle, Display, MaxSizeC, Overflow, Po
 
 use crate::atomic::fixed_margins;
 use crate::float::Exclusions;
-use crate::layout::Layouter;
+use crate::layout::{BoxKey, Layouter};
 use crate::text::clamp_len;
 use crate::tree::{BoxId, BoxKind, Children, Geometry, ItemKind, Level, Source};
 
@@ -259,12 +259,46 @@ impl Layouter<'_> {
     /// (atomic inlines, floats, out-of-flow boxes and markers shrink; tables in normal flow
     /// shrink to fit too, M3 has no table layout). A positioned box is the containing block of
     /// its out-of-flow descendants while its children are laid out.
+    ///
+    /// A box that is asked again for the very same input, with nothing laid out inside it since, keeps what it
+    /// has: flex and grid containers measure their items several times (a watch page asks 7 times per box).
     pub(crate) fn layout_box(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
+        let key = BoxKey {
+            cb_w: cb_w.to_bits(),
+            cb_h: cb_h.map(f32::to_bits),
+            fit: match fit {
+                Fit::Block => (0, 0),
+                Fit::Shrink(a) => (1, a.to_bits()),
+                Fit::Fill(a) => (2, a.to_bits()),
+            },
+            forced: (self.forced_width.map(f32::to_bits), self.forced_height.map(f32::to_bits)),
+            center: self.center_in,
+            origin: (self.origin.0.to_bits(), self.origin.1.to_bits()),
+            at: (self.at.0.to_bits(), self.at.1.to_bits()),
+        };
+        if self.reuse {
+            if let Some(&(k, flow)) = self.done.get(&id.0) {
+                if k == key {
+                    self.forced_width = None;
+                    self.forced_height = None;
+                    return flow;
+                }
+            }
+            // Laying it out again changes what is below it, and so what its parents have in place.
+            let mut p = id.0;
+            while p != u32::MAX {
+                self.done.remove(&p);
+                p = self.parent.get(p as usize).copied().unwrap_or(u32::MAX);
+            }
+        }
         let mine = self.tree.get(id).style.inherited.text_align == nexus_css::TextAlign::WebkitCenter;
         let parent = std::mem::replace(&mut self.center_in, mine);
         self.center_parent = parent;
         let flow = self.layout_box_in(id, cb_w, cb_h, fit);
         self.center_in = parent;
+        if self.reuse && self.reusable.get(id.0 as usize).copied().unwrap_or(false) {
+            self.done.insert(id.0, (key, flow));
+        }
         flow
     }
 

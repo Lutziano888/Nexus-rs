@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use cssparser::{Parser, Token};
-use nexus_dom::{Document, NodeId};
+use nexus_dom::{Change, Document, NodeId};
 
 use crate::{ShadowC, TransformOp, TransformOpC};
 use crate::bloom::AncestorFilter;
@@ -16,6 +16,7 @@ use crate::computed::{
     FONT_SIZE_TABLE, MEDIUM,
 };
 use crate::declarations::{parse_declaration_block, DeclarationBlock};
+use crate::selectors::{Reach, SelectorList};
 use crate::hints::presentational_hints;
 use crate::computed::{DecoThicknessC, TrackBoundC, TrackEntryC, TrackSizeC, UnderlineOffsetC};
 use crate::properties::{TrackBound, TrackEntry, TrackSize};
@@ -195,7 +196,12 @@ impl Interaction {
 
 /// Computes the styles of all elements.
 pub fn compute_styles_in(doc: &Document, sheets: &[&Stylesheet], device: &Device, ix: Interaction) -> StyleMap {
-    compute_impl(doc, sheets, device, ix, None)
+    compute_impl(doc, &RuleIndex::new(sheets, device), device, ix, None)
+}
+
+/// [`compute_styles_in`] with an index built before from the same sheets and device.
+pub fn compute_styles_indexed(doc: &Document, index: &RuleIndex, device: &Device, ix: Interaction) -> StyleMap {
+    compute_impl(doc, index, device, ix, None)
 }
 
 /// The styles of `old` with those of the `dirty` elements computed again for `ix`, and of the elements below them
@@ -204,14 +210,160 @@ pub fn compute_styles_in(doc: &Document, sheets: &[&Stylesheet], device: &Device
 /// carried over, so a page that uses them needs the full computation.
 pub fn recompute_styles(
     doc: &Document,
-    sheets: &[&Stylesheet],
+    index: &RuleIndex,
     device: &Device,
     ix: Interaction,
     old: &StyleMap,
     dirty: &[NodeId],
 ) -> StyleMap {
     let set: HashSet<NodeId> = dirty.iter().copied().collect();
-    compute_impl(doc, sheets, device, ix, Some((old, &set)))
+    compute_impl(doc, index, device, ix, Some((old, &set)))
+}
+
+/// The elements whose rules may match differently after `changes` (see `Document::take_changes`): the changed
+/// element and what is below it (descendant and child selectors), and as far as the rules of `reach` look at
+/// siblings and parents, those too. Give it to [`recompute_styles`].
+pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> Vec<NodeId> {
+    struct Dirty<'d> {
+        doc: &'d Document,
+        seen: HashSet<NodeId>,
+        out: Vec<NodeId>,
+    }
+    impl Dirty<'_> {
+        fn one(&mut self, n: NodeId) {
+            if self.doc.element(n).is_some() && self.seen.insert(n) {
+                self.out.push(n);
+            }
+        }
+        /// `n` and what is below it.
+        fn subtree(&mut self, n: NodeId) {
+            for d in self.doc.descendants(n) {
+                self.one(d);
+            }
+        }
+        /// Every sibling from `first` on, each with what is below it.
+        fn following(&mut self, first: Option<NodeId>) {
+            let mut cur = first;
+            while let Some(s) = cur {
+                self.subtree(s);
+                cur = self.doc.node(s).next_sibling;
+            }
+        }
+        /// `p` may have become empty or not empty (`:empty`), unless it has a child that was there before and is
+        /// not empty: then it matches as it did. If it may have, what it matches reaches below it and, with `+`
+        /// and `~`, after it.
+        fn emptiness(&mut self, p: NodeId, touched: &HashSet<NodeId>, siblings: bool) {
+            if self.doc.element(p).is_none() {
+                return;
+            }
+            let steady = self.doc.children(p).any(|c| {
+                !touched.contains(&c)
+                    && match &self.doc.node(c).data {
+                        nexus_dom::NodeData::Comment(_) => false,
+                        nexus_dom::NodeData::Text(t) => !t.is_empty(),
+                        _ => true,
+                    }
+            });
+            if !steady {
+                self.subtree(p);
+                if siblings {
+                    self.following(self.doc.node(p).next_sibling);
+                }
+            }
+        }
+        /// The siblings before `from` (walking back): all of them, or only the nearest element.
+        fn preceding(&mut self, from: Option<NodeId>, all: bool) {
+            let mut cur = from;
+            while let Some(s) = cur {
+                if all {
+                    self.subtree(s);
+                } else if self.doc.element(s).is_some() {
+                    self.subtree(s);
+                    break;
+                }
+                cur = self.doc.node(s).prev_sibling;
+            }
+        }
+    }
+    let mut d = Dirty { doc, seen: HashSet::new(), out: Vec::new() };
+    // What was added or had its text changed: these are not what a parent's emptiness stood on before.
+    let touched: HashSet<NodeId> = if reach.empty {
+        changes
+            .iter()
+            .filter_map(|c| match *c {
+                Change::Added(n) | Change::Text(n) => Some(n),
+                _ => None,
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let siblings_after = reach.sibling_combinator || reach.nth_from_start;
+    let siblings_before = reach.nth_from_end || reach.last_child;
+    for change in changes {
+        match *change {
+            Change::Attr(n, ref name) => {
+                if !doc.is_connected(n) {
+                    continue;
+                }
+                // Only a name that rules ask about on other elements (and the table attributes the cells take
+                // their padding and border from) reaches below and beside the element.
+                let wide = reach.ancestor_attrs.contains(&**name) || matches!(&**name, "cellpadding" | "border");
+                if wide {
+                    d.subtree(n);
+                    if reach.sibling_combinator {
+                        d.following(doc.node(n).next_sibling);
+                    }
+                } else {
+                    d.one(n);
+                }
+            }
+            Change::Added(n) => {
+                if !doc.is_connected(n) {
+                    continue;
+                }
+                d.subtree(n);
+                if siblings_after {
+                    d.following(doc.node(n).next_sibling);
+                }
+                if siblings_before {
+                    d.preceding(doc.node(n).prev_sibling, reach.nth_from_end);
+                }
+                if reach.empty {
+                    if let Some(p) = doc.node(n).parent {
+                        d.emptiness(p, &touched, reach.sibling_combinator);
+                    }
+                }
+            }
+            Change::Removed { parent, next } => {
+                if !doc.is_connected(parent) {
+                    continue;
+                }
+                let next = next.filter(|&x| doc.node(x).parent == Some(parent));
+                if siblings_after {
+                    d.following(next);
+                }
+                if siblings_before {
+                    let before = match next {
+                        Some(x) => doc.node(x).prev_sibling,
+                        None => doc.node(parent).last_child,
+                    };
+                    d.preceding(before, reach.nth_from_end);
+                }
+                if reach.empty {
+                    d.emptiness(parent, &touched, reach.sibling_combinator);
+                }
+            }
+            Change::Text(n) => {
+                if reach.empty && doc.is_connected(n) {
+                    if let Some(p) = doc.node(n).parent {
+                        d.emptiness(p, &touched, reach.sibling_combinator);
+                    }
+                }
+            }
+        }
+    }
+    d.out
 }
 
 /// The elements whose rules match differently for `before` and for `after`, among those a change of the focus,
@@ -227,8 +379,10 @@ pub fn state_changed_nodes(
     if before == after {
         return Vec::new();
     }
-    let index = RuleIndex::new(sheets, device);
-    let stateful = &index.stateful;
+    let mut stateful = Vec::new();
+    for sheet in sheets {
+        stateful_selectors(&sheet.rules, device, &mut stateful);
+    }
     if stateful.is_empty() {
         return Vec::new();
     }
@@ -249,6 +403,31 @@ pub fn state_changed_nodes(
             flipped.extend(ca.iter().filter(|n| !cb.contains(n)));
             flipped.extend(cb.iter().filter(|n| !ca.contains(n)));
         }
+    }
+    // Most state rules are for other elements than these: drop them before looking at the document. The focused
+    // element stays on the chain when the focus moves below it, so it counts as well.
+    let mut names = AncestorFilter::default();
+    for &n in flipped.iter().chain(before.focus.iter()).chain(after.focus.iter()) {
+        names.add(doc, n);
+    }
+    let mut live: NameMap<Vec<&Selector>> = NameMap::default();
+    let mut live_universal: Vec<&Selector> = Vec::new();
+    // A name may be an id in one selector and a class in another: the key carries which.
+    let key = |kind: char, name: &str| format!("{kind}{name}").into_boxed_str();
+    for sel in stateful.into_iter().filter(|s| s.state_may_change(&names)) {
+        let k = match sel.key() {
+            RuleKey::Id(k) => key('#', &k),
+            RuleKey::Class(k) => key('.', &k),
+            RuleKey::Tag(k) => key('<', &k),
+            RuleKey::Universal => {
+                live_universal.push(sel);
+                continue;
+            }
+        };
+        live.entry(k).or_default().push(sel);
+    }
+    if live.is_empty() && live_universal.is_empty() {
+        return Vec::new();
     }
     // Candidates: each flipped element, what is below it and the siblings after it with what is below them.
     let mut candidates: Vec<NodeId> = Vec::new();
@@ -271,18 +450,52 @@ pub fn state_changed_nodes(
     let (mut a, mut b) = (before.context(), after.context());
     candidates
         .into_iter()
-        .filter(|&el| stateful.iter().any(|sel| matches_in(sel, doc, el, &mut a) != matches_in(sel, doc, el, &mut b)))
+        .filter(|&el| {
+            let mut differs = |sel: &&Selector| matches_in(sel, doc, el, &mut a) != matches_in(sel, doc, el, &mut b);
+            let mut in_bucket = |kind: char, name: &str| live.get(&key(kind, name)).is_some_and(|l| l.iter().any(&mut differs));
+            doc.attr(el, "id").is_some_and(|id| in_bucket('#', id))
+                || doc.attr(el, "class").is_some_and(|c| c.split_ascii_whitespace().any(|c| in_bucket('.', c)))
+                || doc.local_name(el).is_some_and(|t| in_bucket('<', &t.to_ascii_lowercase()))
+                || live_universal.iter().any(differs)
+        })
         .collect()
+}
+
+/// The selectors that name `:hover`, `:active` or a focus state, in the rules that apply on `device`.
+fn stateful_selectors<'a>(rules: &'a [CssRule], device: &Device, out: &mut Vec<&'a Selector>) {
+    for rule in rules {
+        match rule {
+            CssRule::Style(r) => out.extend(r.selectors.0.iter().filter(|s| s.pseudo_element() != Some(PseudoElement::Other) && s.is_stateful())),
+            CssRule::Media(query, inner) => {
+                if query.evaluate(device) {
+                    stateful_selectors(inner, device, out);
+                }
+            }
+            CssRule::Import(..) | CssRule::FontFace(_) | CssRule::Keyframes(_) => {}
+        }
+    }
+}
+
+/// `a == b`, remembering how two sets of custom properties compared (they are `Arc`s kept alive by the caller).
+fn same_style(a: &ComputedStyle, b: &ComputedStyle, equal: &mut HashMap<(usize, usize), bool>) -> bool {
+    (Arc::ptr_eq(&a.inherited, &b.inherited) || a.inherited == b.inherited)
+        && (Arc::ptr_eq(&a.reset, &b.reset) || a.reset == b.reset)
+        && match (&a.custom, &b.custom) {
+            (None, None) => true,
+            (Some(x), Some(y)) => {
+                Arc::ptr_eq(x, y) || *equal.entry((Arc::as_ptr(x) as usize, Arc::as_ptr(y) as usize)).or_insert_with(|| x.same_as(y))
+            }
+            _ => false,
+        }
 }
 
 fn compute_impl(
     doc: &Document,
-    sheets: &[&Stylesheet],
+    index: &RuleIndex,
     device: &Device,
     ix: Interaction,
     partial: Option<(&StyleMap, &HashSet<NodeId>)>,
 ) -> StyleMap {
-    let index = RuleIndex::new(sheets, device);
     let mut styler = Styler::new(doc, device);
     let mut cx = ix.context();
     let mut map = StyleMap {
@@ -302,6 +515,8 @@ fn compute_impl(
     let mut filters = vec![AncestorFilter::default(); doc.len()];
     // Partial: which elements got another style than before (their children inherit it).
     let mut changed = vec![false; doc.len()];
+    // Custom property sets already compared (a page has a thousand of them on most elements, shared by many).
+    let mut equal: HashMap<(usize, usize), bool> = HashMap::new();
     if let Some((old, _)) = partial {
         if let Some(root) = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some()) {
             styler.root_font_size = old.get(root).map(|s| s.inherited.font_size.0);
@@ -348,7 +563,7 @@ fn compute_impl(
         filter.add(doc, el);
         filters[el.index()] = filter;
         for &r in &matched {
-            match r.selector.pseudo_element() {
+            match r.selector().pseudo_element() {
                 None => main.push(r),
                 Some(PseudoElement::Before) => before.push(r),
                 Some(PseudoElement::After) => after.push(r),
@@ -390,7 +605,7 @@ fn compute_impl(
         }
         scopes[el.index()] = Some(own_scope);
         if let Some((old, _)) = partial {
-            changed[el.index()] = old.get(el) != Some(&style);
+            changed[el.index()] = !old.get(el).is_some_and(|o| same_style(o, &style, &mut equal));
         }
         map.styles[el.index()] = Some(style);
     }
@@ -427,9 +642,11 @@ fn dark_control(doc: &Document, el: NodeId, style: &mut ComputedStyle) {
 
 // ---------- rule index ----------
 
-struct IndexedRule<'a> {
-    selector: &'a Selector,
-    block: &'a DeclarationBlock,
+struct IndexedRule {
+    /// The rule's selectors; this entry is the one at `at`.
+    selectors: Arc<SelectorList>,
+    at: u32,
+    block: Arc<DeclarationBlock>,
     origin: Origin,
     specificity: u32,
     order: u32,
@@ -470,19 +687,30 @@ impl std::hash::Hasher for NameHasher {
 
 type NameMap<V> = HashMap<Box<str>, V, std::hash::BuildHasherDefault<NameHasher>>;
 
-/// Style rules bucketed by the rightmost compound's id, class, tag or none.
-#[derive(Default)]
-struct RuleIndex<'a> {
-    /// The selectors that name `:hover`, `:active` or a focus state.
-    stateful: Vec<&'a Selector>,
-    ids: NameMap<Vec<IndexedRule<'a>>>,
-    classes: NameMap<Vec<IndexedRule<'a>>>,
-    tags: NameMap<Vec<IndexedRule<'a>>>,
-    universal: Vec<IndexedRule<'a>>,
+impl IndexedRule {
+    fn selector(&self) -> &Selector {
+        &self.selectors.0[self.at as usize]
+    }
 }
 
-impl<'a> RuleIndex<'a> {
-    fn new(sheets: &[&'a Stylesheet], device: &Device) -> Self {
+/// Style rules bucketed by the rightmost compound's id, class, tag or none. It only depends on the sheets and the
+/// device, so a page builds it once for many stylings.
+#[derive(Default)]
+pub struct RuleIndex {
+    ids: NameMap<Vec<IndexedRule>>,
+    classes: NameMap<Vec<IndexedRule>>,
+    tags: NameMap<Vec<IndexedRule>>,
+    universal: Vec<IndexedRule>,
+    reach: Reach,
+}
+
+impl RuleIndex {
+    /// What the rules can look at beyond an element itself (see [`dirty_for_changes`]).
+    pub fn reach(&self) -> &Reach {
+        &self.reach
+    }
+
+    pub fn new(sheets: &[&Stylesheet], device: &Device) -> Self {
         let mut index = RuleIndex::default();
         let mut order = 0;
         for sheet in sheets {
@@ -491,27 +719,26 @@ impl<'a> RuleIndex<'a> {
         index
     }
 
-    fn add(&mut self, rules: &'a [CssRule], origin: Origin, device: &Device, order: &mut u32) {
+    fn add(&mut self, rules: &[CssRule], origin: Origin, device: &Device, order: &mut u32) {
         for rule in rules {
             match rule {
                 CssRule::Style(r) => {
-                    for selector in &r.selectors.0 {
+                    for (at, selector) in r.selectors.0.iter().enumerate() {
                         if selector.pseudo_element() == Some(PseudoElement::Other) {
                             continue;
                         }
-                        if selector.is_stateful() {
-                            self.stateful.push(selector);
-                        }
+                        selector.note_reach(&mut self.reach);
                         let rule = IndexedRule {
-                            selector,
-                            block: &r.block,
+                            selectors: r.selectors.clone(),
+                            at: at as u32,
+                            block: r.block.clone(),
                             origin,
                             specificity: selector.specificity(),
                             order: *order,
                             ancestors: selector.ancestor_hashes(),
                         };
                         // `get_mut` first: most keys exist already, and `entry` would allocate a new key each time.
-                        fn push<'r>(map: &mut NameMap<Vec<IndexedRule<'r>>>, k: &str, rule: IndexedRule<'r>) {
+                        fn push(map: &mut NameMap<Vec<IndexedRule>>, k: &str, rule: IndexedRule) {
                             match map.get_mut(k) {
                                 Some(v) => v.push(rule),
                                 None => {
@@ -545,11 +772,11 @@ impl<'a> RuleIndex<'a> {
         el: NodeId,
         ancestors: &AncestorFilter,
         cx: &mut MatchContext,
-        out: &mut Vec<&'s IndexedRule<'a>>,
+        out: &mut Vec<&'s IndexedRule>,
     ) {
-        let mut consider = |list: Option<&'s Vec<IndexedRule<'a>>>| {
+        let mut consider = |list: Option<&'s Vec<IndexedRule>>| {
             for r in list.into_iter().flatten() {
-                if ancestors.may_contain(&r.ancestors) && matches_in(r.selector, doc, el, cx) {
+                if ancestors.may_contain(&r.ancestors) && matches_in(r.selector(), doc, el, cx) {
                     out.push(r);
                 }
             }
@@ -1080,7 +1307,7 @@ impl<'d> Styler<'d> {
     fn compute(
         &mut self,
         parent: Option<&ComputedStyle>,
-        rules: &[&IndexedRule<'_>],
+        rules: &[&IndexedRule],
         hints: &[PropertyDeclaration],
         inline: Option<&DeclarationBlock>,
         el: NodeId,
@@ -1105,26 +1332,26 @@ impl<'d> Styler<'d> {
         let mut decls: [Option<&PropertyDeclaration>; N] = [None; N];
         let mut customs = Vec::new();
         for r in rules.iter().filter(|r| r.origin == Origin::UserAgent) {
-            apply_block(&mut decls, &mut customs, r.block, false);
+            apply_block(&mut decls, &mut customs, &r.block, false);
         }
         // What `revert` rolls back to.
         let ua_decls = decls;
         // Presentational hints: author level, specificity 0, before all author rules.
         apply_decls(&mut decls, hints);
         for r in rules.iter().filter(|r| r.origin == Origin::Author) {
-            apply_block(&mut decls, &mut customs, r.block, false);
+            apply_block(&mut decls, &mut customs, &r.block, false);
         }
         if let Some(b) = inline {
             apply_block(&mut decls, &mut customs, b, false);
         }
         for r in rules.iter().filter(|r| r.origin == Origin::Author) {
-            apply_block(&mut decls, &mut customs, r.block, true);
+            apply_block(&mut decls, &mut customs, &r.block, true);
         }
         if let Some(b) = inline {
             apply_block(&mut decls, &mut customs, b, true);
         }
         for r in rules.iter().filter(|r| r.origin == Origin::UserAgent) {
-            apply_block(&mut decls, &mut customs, r.block, true);
+            apply_block(&mut decls, &mut customs, &r.block, true);
         }
 
         let custom = if customs.is_empty() { parent_custom } else { self.vars.customs(&customs, parent_custom) };

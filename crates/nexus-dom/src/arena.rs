@@ -61,7 +61,26 @@ pub struct Node {
 pub struct Document {
     pub quirks_mode: QuirksMode,
     nodes: Vec<Node>,
+    tracking: bool,
+    overflowed: bool,
+    changes: Vec<Change>,
 }
+
+/// A change to the part of the tree that is in the document, as far as styles can depend on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The attribute of this name of this element was set, changed or removed.
+    Attr(NodeId, LocalName),
+    /// This node (with what is below it) was put into the document.
+    Added(NodeId),
+    /// A node was taken out of the children of `parent`; `next` was the sibling after it then.
+    Removed { parent: NodeId, next: Option<NodeId> },
+    /// The text of this text node (or comment) changed.
+    Text(NodeId),
+}
+
+/// More changes than this are not listed: the next restyle looks at everything.
+const MAX_CHANGES: usize = 2048;
 
 impl Default for Document {
     fn default() -> Self {
@@ -72,7 +91,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new() };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new() };
         doc.create(NodeData::Document);
         doc
     }
@@ -85,12 +104,30 @@ impl Document {
         &self.nodes[id.index()]
     }
 
+    /// Raw access to a node: what is changed through it is not recorded (see [`Document::take_changes`]), so the
+    /// next restyle has to look at the whole document.
     pub fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        self.untracked(id);
         &mut self.nodes[id.index()]
     }
 
+    /// A change to `id` that is not recorded: it matters only if `id` is in the document (a detached tree is
+    /// listed as added when it is attached).
+    fn untracked(&mut self, id: NodeId) {
+        if self.tracking && !self.overflowed && self.is_connected(id) {
+            self.overflowed = true;
+        }
+    }
+
+    fn raw_mut(&mut self, id: NodeId) -> &mut Node {
+        &mut self.nodes[id.index()]
+    }
+
+    /// Raw access for the parser, which builds a document before anything is tracked; a change made later is not
+    /// recorded either.
     pub(crate) fn node_data_mut(&mut self, id: NodeId) -> &mut NodeData {
-        &mut self.node_mut(id).data
+        self.untracked(id);
+        &mut self.nodes[id.index()].data
     }
 
     pub fn len(&self) -> usize {
@@ -115,39 +152,75 @@ impl Document {
         id
     }
 
+    /// Whether `id` is in the document: not part of a detached tree, a fragment or template contents.
+    pub fn is_connected(&self, id: NodeId) -> bool {
+        std::iter::successors(Some(id), |&n| self.node(n).parent).last() == Some(self.root())
+    }
+
+    /// Starts listing the changes to what is in the document from now on (and forgets the earlier ones). A page
+    /// calls it once its styles are computed.
+    pub fn track_changes(&mut self) {
+        self.tracking = true;
+        self.overflowed = false;
+        self.changes.clear();
+    }
+
+    /// The changes since [`Document::track_changes`] or the last call, or `None` if they are not known (not
+    /// tracking, raw access, too many). Starts a new list.
+    pub fn take_changes(&mut self) -> Option<Vec<Change>> {
+        let known = self.tracking && !self.overflowed;
+        self.overflowed = false;
+        let list = std::mem::take(&mut self.changes);
+        known.then_some(list)
+    }
+
+    fn note(&mut self, change: Change) {
+        if self.changes.len() >= MAX_CHANGES {
+            self.overflowed = true;
+        } else {
+            self.changes.push(change);
+        }
+    }
+
     /// Appends `child` as last child of `parent`, detaching it first if needed.
     pub fn append(&mut self, parent: NodeId, child: NodeId) {
         self.detach(child);
+        if self.tracking && self.is_connected(parent) {
+            self.note(Change::Added(child));
+        }
         let last = self.node(parent).last_child;
         {
-            let c = self.node_mut(child);
+            let c = self.raw_mut(child);
             c.parent = Some(parent);
             c.prev_sibling = last;
         }
         match last {
-            Some(l) => self.node_mut(l).next_sibling = Some(child),
-            None => self.node_mut(parent).first_child = Some(child),
+            Some(l) => self.raw_mut(l).next_sibling = Some(child),
+            None => self.raw_mut(parent).first_child = Some(child),
         }
-        self.node_mut(parent).last_child = Some(child);
+        self.raw_mut(parent).last_child = Some(child);
     }
 
     /// Inserts `new` directly before `sibling`, detaching it first if needed.
     pub fn insert_before(&mut self, sibling: NodeId, new: NodeId) {
         self.detach(new);
+        if self.tracking && self.is_connected(sibling) {
+            self.note(Change::Added(new));
+        }
         let parent = self.node(sibling).parent;
         let prev = self.node(sibling).prev_sibling;
         {
-            let n = self.node_mut(new);
+            let n = self.raw_mut(new);
             n.parent = parent;
             n.prev_sibling = prev;
             n.next_sibling = Some(sibling);
         }
-        self.node_mut(sibling).prev_sibling = Some(new);
+        self.raw_mut(sibling).prev_sibling = Some(new);
         match prev {
-            Some(p) => self.node_mut(p).next_sibling = Some(new),
+            Some(p) => self.raw_mut(p).next_sibling = Some(new),
             None => {
                 if let Some(p) = parent {
-                    self.node_mut(p).first_child = Some(new);
+                    self.raw_mut(p).first_child = Some(new);
                 }
             }
         }
@@ -155,7 +228,10 @@ impl Document {
 
     /// Sets attribute `name` of element `id` (added when missing); false when `id` is no element.
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) -> bool {
-        let NodeData::Element(e) = self.node_data_mut(id) else { return false };
+        if self.tracking && self.is_connected(id) && self.attr(id, name) != Some(value) {
+            self.note(Change::Attr(id, LocalName::from(name)));
+        }
+        let NodeData::Element(e) = &mut self.nodes[id.index()].data else { return false };
         match e.attrs.iter_mut().find(|a| &*a.name.local == name) {
             Some(a) => a.value = value.into(),
             None => e.attrs.push(Attr { name: QualName::new(None, ns!(), LocalName::from(name)), value: value.into() }),
@@ -165,8 +241,27 @@ impl Document {
 
     /// Removes attribute `name` of element `id`.
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
-        if let NodeData::Element(e) = self.node_data_mut(id) {
+        if self.tracking && self.attr(id, name).is_some() && self.is_connected(id) {
+            self.note(Change::Attr(id, LocalName::from(name)));
+        }
+        if let NodeData::Element(e) = &mut self.nodes[id.index()].data {
             e.attrs.retain(|a| &*a.name.local != name);
+        }
+    }
+
+    /// Sets the text of a text node or comment; false for any other node. Whether it changed is up to the caller.
+    pub fn set_text_data(&mut self, id: NodeId, text: &str) -> bool {
+        match &mut self.nodes[id.index()].data {
+            NodeData::Text(t) | NodeData::Comment(t) => {
+                if *t != text {
+                    *t = text.to_string();
+                    if self.tracking && self.is_connected(id) {
+                        self.note(Change::Text(id));
+                    }
+                }
+                true
+            }
+            _ => false,
         }
     }
 
@@ -179,9 +274,12 @@ impl Document {
     /// Replaces the content of `id`: a text node or comment gets `text`; an element loses its children and gets
     /// one text node (none for an empty string).
     pub fn set_text_content(&mut self, id: NodeId, text: &str) {
-        match self.node_data_mut(id) {
+        match &mut self.nodes[id.index()].data {
             NodeData::Text(t) | NodeData::Comment(t) => {
                 *t = text.to_string();
+                if self.tracking && self.is_connected(id) {
+                    self.note(Change::Text(id));
+                }
                 return;
             }
             NodeData::Element(_) | NodeData::Document => {}
@@ -198,27 +296,35 @@ impl Document {
 
     /// Unlinks a node from its parent and siblings. Its own children stay attached.
     pub fn detach(&mut self, id: NodeId) {
+        if self.tracking {
+            if let Some(p) = self.nodes[id.index()].parent {
+                if self.is_connected(p) {
+                    let next = self.nodes[id.index()].next_sibling;
+                    self.note(Change::Removed { parent: p, next });
+                }
+            }
+        }
         let (parent, prev, next) = {
             let n = self.node(id);
             (n.parent, n.prev_sibling, n.next_sibling)
         };
         match prev {
-            Some(p) => self.node_mut(p).next_sibling = next,
+            Some(p) => self.raw_mut(p).next_sibling = next,
             None => {
                 if let Some(par) = parent {
-                    self.node_mut(par).first_child = next;
+                    self.raw_mut(par).first_child = next;
                 }
             }
         }
         match next {
-            Some(n) => self.node_mut(n).prev_sibling = prev,
+            Some(n) => self.raw_mut(n).prev_sibling = prev,
             None => {
                 if let Some(par) = parent {
-                    self.node_mut(par).last_child = prev;
+                    self.raw_mut(par).last_child = prev;
                 }
             }
         }
-        let n = self.node_mut(id);
+        let n = self.raw_mut(id);
         n.parent = None;
         n.prev_sibling = None;
         n.next_sibling = None;

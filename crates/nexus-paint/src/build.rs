@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use nexus_css::{transform_matrix, BlendMode, ClipShapeC, Color, FilterOpC, bg_layer, Appearance, BorderStyle, BgSizeC, ComputedStyle, LP, Overflow, Position, Rgba, Visibility, ZIndex};
-use nexus_dom::Document;
+use nexus_dom::{Document, NodeId};
 use nexus_layout::{BoxId, BoxKind, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect, Source};
 use nexus_text::Fonts;
 
@@ -141,6 +141,11 @@ pub(crate) fn z_of(b: &LayoutBox) -> i32 {
 pub(crate) fn sort_by_z<T>(tree: &BoxTree, boxes: &mut [(BoxId, T)]) -> usize {
     boxes.sort_by_key(|(id, _)| z_of(tree.get(*id)));
     boxes.iter().take_while(|(id, _)| z_of(tree.get(*id)) < 0).count()
+}
+
+/// The local name of element `n`.
+fn doc_name(doc: &Document, n: NodeId) -> Option<&str> {
+    doc.local_name(n)
 }
 
 struct Builder<'a> {
@@ -569,16 +574,29 @@ impl Builder<'_> {
         if style.reset.appearance != Appearance::None {
             self.control(b, rect);
         }
-        if let BoxKind::Replaced { natural_w, natural_h, image: Some(key), .. } = &b.kind {
+        if let BoxKind::Replaced { natural_w, natural_h, image, .. } = &b.kind {
             let content = b.geo.content_box();
             let inner = inset(radii, std::array::from_fn(|s| b.geo.border[s] + b.geo.padding[s]));
-            // No natural size (an `<svg>` with a ratio only): the picture fills the box.
-            let nat = if *natural_w > 0.0 && *natural_h > 0.0 { (*natural_w, *natural_h) } else { (content.width, content.height) };
-            let (w, h) = object_size(style.reset.object_fit, nat, (content.width, content.height));
-            let (x, y) = place(style.reset.object_position, (content.x, content.y, content.width, content.height), (w, h));
-            let tile = Rect { x, y, width: w, height: h };
-            let (key, clip) = (key.clone(), content);
-            self.list.push(Item::Image { key, tile, repeat: [false; 2], clip, radii: inner, alpha: 1.0, mask: None });
+            let media = match b.source {
+                Source::Element(n) if matches!(doc_name(self.doc, n), Some("video" | "audio")) => Some(n),
+                _ => None,
+            };
+            if let Some(key) = image {
+                // A video is shown on black (the bars of `object-fit: contain`).
+                if media.is_some() {
+                    self.list.push(Item::Rect { rect: content, color: Rgba::BLACK, radii: inner });
+                }
+                // No natural size (an `<svg>` with a ratio only): the picture fills the box.
+                let nat = if *natural_w > 0.0 && *natural_h > 0.0 { (*natural_w, *natural_h) } else { (content.width, content.height) };
+                let (w, h) = object_size(style.reset.object_fit, nat, (content.width, content.height));
+                let (x, y) = place(style.reset.object_position, (content.x, content.y, content.width, content.height), (w, h));
+                let tile = Rect { x, y, width: w, height: h };
+                let (key, clip) = (key.clone(), content);
+                self.list.push(Item::Image { key, tile, repeat: [false; 2], clip, radii: inner, alpha: 1.0, mask: None });
+            }
+            if let Some(n) = media.filter(|&n| self.doc.attr(n, "controls").is_some()) {
+                crate::media::paint(&mut self.list, content, self.images.media(n).as_ref());
+            }
         }
     }
 

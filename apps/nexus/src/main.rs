@@ -46,7 +46,8 @@ const LOAD_PANIC: &str = "Beim Laden ist ein interner Fehler aufgetreten.";
 /// Sent to the event loop by a load thread or the image service.
 enum UserEvent {
     Loaded { generation: u64, result: Result<Loaded, LoadError> },
-    Image(ImageEvent),
+    /// A result of the image service is waiting in [`App::inbox`].
+    ImageReady,
     /// The answer to a script's `fetch`/`XMLHttpRequest`.
     Net { generation: u64, id: u32, result: Result<nexus_engine::NetReply, ()> },
 }
@@ -87,6 +88,9 @@ struct App {
     active: usize,
     /// Fetches and decodes the images of the page shown; its results come back as [`UserEvent::Image`].
     images: ImageService,
+    /// Results of the image service not yet applied. They are taken before the timers run: a script batch can take
+    /// hundreds of ms, and the event queue is only read after it.
+    inbox: Arc<Mutex<Vec<ImageEvent>>>,
     /// Decoded images, kept across pages (Back shows them at once).
     bitmaps: DecodedCache,
     /// What the headers that arrived since the last frame need of the page; applied once before the next frame.
@@ -279,11 +283,11 @@ fn apply_image_event(
             update != Update::None
         }
         ImageEvent::Decoded { generation: g, key, bitmap } if g == generation => {
-            bitmaps.insert(key, bitmap);
             // The frame only paints new rows when scrolling: the bitmap may land in rows already shown.
-            if let Some(frame) = &mut shown.frame {
-                frame.invalidate();
+            if let (Some(frame), Some(list)) = (&mut shown.frame, &shown.page.display) {
+                frame.image_arrived(list, &key);
             }
+            bitmaps.insert(key, bitmap);
             true
         }
         _ => false,
@@ -344,10 +348,13 @@ impl App {
         // Runs on a worker thread under the service lock: only hands the event to the event loop (never blocks,
         // never calls the service). The mutex makes the proxy `Sync` on every platform.
         let to_window = Mutex::new(proxy.clone());
+        let inbox: Arc<Mutex<Vec<ImageEvent>>> = Arc::default();
+        let waiting = inbox.clone();
         let notify = move |event: ImageEvent| {
+            waiting.lock().unwrap_or_else(|e| e.into_inner()).push(event);
             let proxy = to_window.lock().unwrap_or_else(|e| e.into_inner());
             // A closed event loop wants no images any more.
-            let _ = proxy.send_event(UserEvent::Image(event));
+            let _ = proxy.send_event(UserEvent::ImageReady);
         };
         App {
             start,
@@ -359,6 +366,7 @@ impl App {
             tabs: vec![Tab::new()],
             active: 0,
             images: ImageService::new(Box::new(notify)),
+            inbox,
             bitmaps: DecodedCache::new(DECODED_BUDGET),
             pending: Update::None,
             decoding: HashMap::new(),
@@ -419,6 +427,8 @@ impl App {
         let scroll = self.scroll_y();
         self.session.suspend(scroll);
         self.shown = None;
+        // The players of the parked page stop with it (the thread keeps no host of a page that is gone).
+        nexus_engine::release_media_host();
         self.pending = Update::None;
         self.script_dirty = false;
         self.decoding.clear();
@@ -587,7 +597,12 @@ impl App {
                 (error_page(&e, &self.device), Some(message), ImageSource::default())
             }
         };
+        // The media of the page come from where its images come from; scripts reach the players from now on.
+        page.set_media_source(source.clone());
+        page.media_install();
         let mut js = page.run_scripts_live(&mut self.fonts);
+        page.media_install();
+        page.media_scan(true);
         // Styled for the viewport when the load started: a new width restyles, lays out and paints.
         if !page.resize(&self.device, &mut self.fonts) {
             page.layout(&mut self.fonts);
@@ -689,14 +704,25 @@ impl App {
                 Err(()) => eprintln!("net: #{id} -> failed"),
             }
         }
+        s.page.media_install();
         if let Some(js) = &mut s.js {
             js.net_done(&mut s.page.doc, id, result);
         }
         self.after_script();
     }
 
-    fn image_event(&mut self, event: ImageEvent) {
-        let Some(s) = &mut self.shown else { return };
+    /// Applies the results of the image service that wait; true if the picture must be drawn again.
+    fn take_images(&mut self) -> bool {
+        let events = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut redraw = false;
+        for event in events {
+            redraw |= self.image_event(event);
+        }
+        redraw
+    }
+
+    fn image_event(&mut self, event: ImageEvent) -> bool {
+        let Some(s) = &mut self.shown else { return false };
         let (ImageEvent::Probed { generation, key, .. } | ImageEvent::Decoded { generation, key, .. }) = &event;
         let answered = (*generation == s.generation).then(|| key.clone());
         let redraw = apply_image_event(s, s.generation, event, &mut self.bitmaps, &mut self.pending);
@@ -707,6 +733,7 @@ impl App {
         if redraw {
             self.request_redraw();
         }
+        redraw
     }
 
     fn title(&self) -> String {
@@ -781,6 +808,7 @@ impl App {
         let started = Instant::now();
         self.redraw_due = None;
         self.redraw_frame();
+        nexus_engine::perf(started, format_args!("frame (all of it)"));
         self.last_redraw = Some((Instant::now(), started.elapsed()));
     }
 
@@ -788,6 +816,7 @@ impl App {
         self.sync_size();
         self.glide();
         self.animate();
+        self.media_work();
         self.flush_script();
         self.image_work();
         let labels = self.tab_labels();
@@ -832,7 +861,10 @@ impl App {
             && fit(&mut s.frame, w, h - bar_h, scale)
             && let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display)
         {
-            ms += frame.render_with(list, s.scroll.y(), &self.fonts, &mut self.glyphs, &self.bitmaps).ms;
+            let t = Instant::now();
+            let stats = frame.render_with(list, s.scroll.y(), &self.fonts, &mut self.glyphs, &self.bitmaps);
+            nexus_engine::perf(t, format_args!("draw page: full={} rows={} items={} overlays={}", stats.full, stats.rows, stats.items, list.overlays.len()));
+            ms += stats.ms;
             frame.copy_xrgb(page_buf);
             painted = true;
         }
@@ -852,6 +884,39 @@ impl App {
 
     fn scroll_y(&self) -> f32 {
         self.shown.as_ref().map_or(0.0, |s| s.scroll.y())
+    }
+
+    /// Brings the `<video>`/`<audio>` elements of the shown page up to date: new pictures go into the bitmap cache,
+    /// their events to the scripts, a new size or new controls make the page lay out or paint again. While a player
+    /// runs, the next frame is asked for in 16 ms.
+    fn media_work(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        s.page.media_scan(false);
+        let tick = s.page.media_tick();
+        for (key, bitmap) in tick.frames {
+            if let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display) {
+                frame.image_arrived(list, &key);
+            }
+            self.bitmaps.insert(key, bitmap);
+        }
+        if tick.relayout {
+            self.pending = self.pending.max(Update::Relayout);
+        } else if tick.repaint {
+            self.pending = self.pending.max(Update::Repaint);
+        }
+        if tick.busy {
+            let due = Instant::now() + Duration::from_millis(16);
+            self.redraw_due = Some(self.redraw_due.map_or(due, |d| d.min(due)));
+        }
+        if !tick.events.is_empty() {
+            let events = tick.events;
+            self.with_js(|js, doc| {
+                for (index, name) in events {
+                    js.dispatch(doc, Some(NodeId::from_index(index)), name, false, "Event", &[]);
+                }
+            });
+            self.after_script();
+        }
     }
 
     /// Moves the running CSS transitions to this frame: the page paints (or lays out) again with the new values.
@@ -915,14 +980,25 @@ impl App {
         let now = Instant::now();
         let dt = self.last_glide.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).min(0.05);
         self.last_glide = Some(now);
-        if s.scroll.tick(dt) {
+        let moved = s.scroll.tick(dt);
+        let resting = !s.scroll.gliding();
+        if moved {
             if let Some(j) = &mut s.js {
+                let t = Instant::now();
                 j.set_scroll(s.scroll.y());
                 j.dispatch(&mut s.page.doc, None, "scroll", false, "Event", &[]);
+                nexus_engine::perf(t, format_args!("scroll event"));
             }
             self.after_script();
             self.update_cursor();
+        }
+        // Like Chrome, `:hover` follows once the page rests: restyling on every step of a glide would stall it.
+        if resting {
+            // One more turn of the event loop, so the timers that waited for the glide run now.
+            self.request_redraw();
+            let t = Instant::now();
             self.track_hover();
+            nexus_engine::perf(t, format_args!("hover after scroll"));
         }
     }
 
@@ -1038,25 +1114,6 @@ impl App {
         }
     }
 
-    /// Whether a click at the mouse position does something (see [`nexus_engine::is_clickable`], or a script
-    /// listens for `click` on the element or above it).
-    fn clickable_under_mouse(&mut self) -> bool {
-        let Some((node, ..)) = self.element_under_mouse() else { return false };
-        let Some(s) = &mut self.shown else { return false };
-        if nexus_engine::is_clickable(&s.page.doc, node) {
-            return true;
-        }
-        let Some(js) = &mut s.js else { return false };
-        let mut cur = Some(node);
-        while let Some(n) = cur {
-            if js.has_listener(n.index(), "click") {
-                return true;
-            }
-            cur = s.page.doc.node(n).parent;
-        }
-        false
-    }
-
     /// After a script ran: when it changed the document, styles, layout and paint are made again; a selection the
     /// script asked for goes to the caret.
     fn after_script(&mut self) {
@@ -1095,6 +1152,10 @@ impl App {
             self.request_redraw();
             return;
         }
+        // The caret is placed by the layout, which `flush_script` leaves out after a measurement.
+        if selected && s.js.as_ref().is_some_and(Js::measured_layout_is_current) {
+            s.page.layout(&mut self.fonts);
+        }
         // Many events can come before the next frame: the work waits for it and is done once. A frame costs layout and
         // painting of the whole page: while the script keeps changing it, frames follow at most every 3 frame times
         // (and 120 ms), the rest belongs to the script.
@@ -1124,15 +1185,22 @@ impl App {
             return;
         }
         let Some(s) = &mut self.shown else { return };
-        s.page.restyle();
-        s.page.layout(&mut self.fonts);
+        let started = Instant::now();
+        // A measurement by the scripts may have laid this very document out a moment ago.
+        if !s.js.as_ref().is_some_and(Js::measured_layout_is_current) {
+            s.page.restyle();
+            s.page.layout(&mut self.fonts);
+        }
         s.page.paint(&self.fonts);
+        let handover = Instant::now();
         if let Some(j) = &mut s.js {
             j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
             if j.wants_styles() {
                 j.set_styles(s.page.style_snapshot());
             }
         }
+        nexus_engine::perf(handover, format_args!("boxes and styles for the scripts"));
+        nexus_engine::perf(started, format_args!("update after scripts (all of it)"));
         s.scroll.set_extent(s.page.content_height(), self.device.height);
         s.frame = None;
         self.request_images();
@@ -1144,9 +1212,11 @@ impl App {
     /// dialog that was just shown can centre itself. `None` without a page or scripts.
     fn with_js<R>(&mut self, f: impl FnOnce(&mut Js, &mut nexus_engine::Document) -> R) -> Option<R> {
         let s = self.shown.as_mut()?;
+        s.page.media_install();
         let js = s.js.as_mut()?;
         let viewport = (self.device.width as f32, self.device.height as f32);
         let fonts = &mut self.fonts;
+        let (images, generation, scroll_y) = (&self.images, s.generation, s.scroll.y());
         // The layout needs the whole page: it takes the document back for a moment (the scripts get it in `doc`).
         let mut doc = std::mem::take(&mut s.page.doc);
         let page = &mut s.page;
@@ -1154,6 +1224,8 @@ impl App {
             std::mem::swap(&mut page.doc, d);
             page.restyle();
             page.layout(fonts);
+            // A script batch can last hundreds of ms: the images it just revealed load meanwhile.
+            images.request(generation, page.image_requests(scroll_y));
             let out = (page.node_rects(), viewport);
             std::mem::swap(&mut page.doc, d);
             out
@@ -1168,12 +1240,21 @@ impl App {
         let now = Instant::now();
         // Long batches freeze the window: a page like YouTube has callbacks of 100 ms and more.
         self.with_js(|js, doc| js.run_due_timers_within(doc, now, Some(Duration::from_millis(12))));
+        if now.elapsed() > Duration::from_millis(5) {
+            nexus_engine::perf(now, format_args!("timers"));
+        }
         self.after_script();
     }
 
-    /// When the next timer of the shown page is due.
+    /// When the next timer of the shown page is due. None during a wheel glide: a page's callbacks can take 100 ms and
+    /// more (YouTube fills in each picture that came into view), so they wait until the page rests. A browser scrolls on
+    /// a thread of its own; here scripts and scrolling share one.
     fn next_timer(&self) -> Option<Instant> {
-        self.shown.as_ref()?.js.as_ref()?.next_timer_due()
+        let s = self.shown.as_ref()?;
+        if s.scroll.gliding() {
+            return None;
+        }
+        s.js.as_ref()?.next_timer_due()
     }
 
     /// A click on the page while a select list is open: a row chooses its option, a click on the select itself only
@@ -1269,7 +1350,9 @@ impl App {
             // A text field shows the I-beam, whatever its CSS `cursor` says (Chrome does the same).
             CursorIcon::Text
         } else {
-            page_cursor(self.cursor_under_mouse(), self.link_under_mouse().is_some() || self.clickable_under_mouse())
+            // Only a link shows the hand by itself; anything else says so with its CSS `cursor` (a click listener on
+            // an ancestor, like YouTube's on the whole page, does not).
+            page_cursor(self.cursor_under_mouse(), self.link_under_mouse().is_some())
         };
         if icon != self.icon {
             self.icon = icon;
@@ -1714,6 +1797,24 @@ impl App {
                 self.pressed = false;
                 self.track_active(false);
             }
+            drive::Command::Move(x, y) => {
+                let Some(gfx) = &self.gfx else { return };
+                let scale = sane_scale(gfx.window.scale_factor());
+                eprintln!("drive: move {x} {y}");
+                self.cursor = (f64::from(x * scale), f64::from(y * scale) + f64::from(bar_px(scale)));
+                self.update_cursor();
+                let t = Instant::now();
+                self.track_hover();
+                nexus_engine::perf(t, format_args!("hover after move"));
+            }
+            drive::Command::Scroll(dy) => {
+                eprintln!("drive: scroll {dy}");
+                if let Some(s) = &mut self.shown
+                    && s.scroll.glide_by(dy)
+                {
+                    self.request_redraw();
+                }
+            }
             drive::Command::Shot(path) => {
                 let saved = self.shown.as_ref().and_then(|s| s.frame.as_ref()).map(|f| f.save_png(&path));
                 eprintln!("drive: shot {} {saved:?}", path.display());
@@ -1835,6 +1936,11 @@ impl App {
                     }
                 }
                 self.after_script();
+                // The controls of a video or audio element take the click.
+                if !prevented && self.shown.as_ref().is_some_and(|s| s.page.media_click(node, px, py)) {
+                    self.request_redraw();
+                    return;
+                }
                 // The link or control clicked takes the focus (`:focus`), plain content takes it away; a field then
                 // shows its ring and, for a text control, the caret at the click. A link about to be followed is
                 // not focused: that would restyle and lay out the page it leaves.
@@ -1911,6 +2017,8 @@ impl ApplicationHandler<UserEvent> for App {
             .with_active(!self.drive.on)
             .with_title(self.title())
             .with_inner_size(LogicalSize::new(1280.0, 800.0));
+        // Diagnostics: a driven window can be measured at the size someone really uses.
+        let attrs = if self.drive.on && std::env::var_os("NEXUS_MAXIMIZED").is_some() { attrs.with_maximized(true) } else { attrs };
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Rc::new(w),
             Err(e) => {
@@ -1941,13 +2049,19 @@ impl ApplicationHandler<UserEvent> for App {
                 self.loaded(generation, result);
                 self.save_cookies();
             }
-            UserEvent::Image(event) => self.image_event(event),
+            UserEvent::ImageReady => {
+                self.take_images();
+            }
             UserEvent::Net { generation, id, result } => self.net_event(generation, id, result),
         }
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if self.next_timer().is_some_and(|t| t <= Instant::now()) {
+            // Images that came in while the last batch ran are drawn before the next batch starts.
+            if self.take_images() {
+                self.redraw();
+            }
             self.run_timers();
         }
         if let StartCause::ResumeTimeReached { .. } | StartCause::Init = cause {
@@ -1968,6 +2082,13 @@ impl ApplicationHandler<UserEvent> for App {
             self.run_drive(event_loop, command);
         }
         if let Some(t) = self.drive.next() {
+            wake = wake.min(t);
+        }
+        // A player runs (a script or a click started it): its pictures and events are fetched every 16 ms.
+        if self.redraw_due.is_none() && self.shown.as_ref().is_some_and(|s| s.page.media_busy()) {
+            self.redraw_due = Some(Instant::now() + Duration::from_millis(16));
+        }
+        if let Some(t) = self.redraw_due {
             wake = wake.min(t);
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake));

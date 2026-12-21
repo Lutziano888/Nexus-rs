@@ -107,7 +107,15 @@
   })();
   // The host reports an arrived (failed) picture by `load` (`error`) on the <img>; `complete` and the natural size follow.
   function imgEvent(t, type) { if ((type === 'load' || type === 'error') && t && t.localName === 'img') { t.__imgSrc = t.getAttribute('src'); t.__imgOk = type === 'load'; } }
-  g.__dispatchEx = function (t, type, bubbles, cls, props) { if (type === 'resize') setTimeout(g.__ioAll, 0); imgEvent(t, type); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };
+  // Scroll and resize move what an `IntersectionObserver` watches: it looks again, once for all steps until then. The
+  // scroll event of the page is sent to the document and bubbles (true here), so `window` hears it.
+  var lookDue = false;
+  function viewportEvent(t, type) {
+    if (type !== 'scroll' && type !== 'resize') return false;
+    if (!lookDue) { lookDue = true; setTimeout(function () { lookDue = false; g.__ioAll(); }, 0); }
+    return type === 'scroll' && t === document;
+  }
+  g.__dispatchEx = function (t, type, bubbles, cls, props) { bubbles = viewportEvent(t, type) || bubbles; imgEvent(t, type); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };
   // Diagnostics: the listeners on a node and its ancestors, e.g. `button#a: click×1 | ytd-app: yt-action×2`.
   g.__listenerReport = function (t) {
     var out = [], n = t;
@@ -120,13 +128,13 @@
     return out.join(' | ');
   };
   g.__hasListener = function (t, type) { var l = t.__l && t.__l[type]; return !!(l && l.length); };
-  g.__dispatch = function (t, type, bubbles) { if (type === 'scroll') setTimeout(g.__ioAll, 0); imgEvent(t, type); var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; return dispatch(t, ev); };
+  g.__dispatch = function (t, type, bubbles) { bubbles = viewportEvent(t, type) || bubbles; imgEvent(t, type); var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; return dispatch(t, ev); };
 
   // ---- classList, style, dataset ----
   function classList(el) {
     function cur() { return (el.className || '').split(/\s+/).filter(function (x) { return x; }); }
     function set(a) { el.className = a.join(' '); }
-    return {
+    var list = {
       add: function () { var a = cur(); for (var i = 0; i < arguments.length; i++) if (a.indexOf(arguments[i]) < 0) a.push(arguments[i]); set(a); },
       remove: function () { var a = cur(); for (var i = 0; i < arguments.length; i++) { var j = a.indexOf(arguments[i]); if (j >= 0) a.splice(j, 1); } set(a); },
       contains: function (c) { return cur().indexOf(c) >= 0; },
@@ -136,12 +144,20 @@
       get length() { return cur().length; },
       get value() { return el.className; },
       toString: function () { return el.className; },
-      forEach: function (f) { cur().forEach(f); }
+      forEach: function (f) { cur().forEach(f); },
+      keys: function () { return cur().map(function (_, i) { return i; })[Symbol.iterator](); },
+      values: function () { return cur()[Symbol.iterator](); },
+      entries: function () { return cur().map(function (x, i) { return [i, x]; })[Symbol.iterator](); },
+      supports: function () { return true; }
     };
+    list[Symbol.iterator] = function () { return cur()[Symbol.iterator](); };
+    // `classList[0]`, `Array.from(classList)`, `for (c of classList)`: page code (YouTube's scope lookup) reads the list like an array.
+    if (typeof Proxy !== 'function') { list.__sync = function () { var a = cur(), n = a.length; for (var i = 0; i < n; i++) list[i] = a[i]; for (var j = n; list.hasOwnProperty(j); j++) delete list[j]; return list; }; return list; }
+    return new Proxy(list, { get: function (t, k, r) { if (typeof k === 'string') { var c = k.charCodeAt(0); if (c >= 48 && c <= 57) { var v = cur()[+k]; return v; } } return Reflect.get(t, k, r); } });
   }
   function define(name, get, set) { Object.defineProperty(NP, name, { get: get, set: set }); }
   function cache(el, key, make) { var v = el['__' + key]; if (!v) { v = make(el); Object.defineProperty(el, '__' + key, { value: v }); } return v; }
-  define('classList', function () { return cache(this, 'cl', classList); });
+  define('classList', function () { var l = cache(this, 'cl', classList); return l.__sync ? l.__sync() : l; });
   // `el.style`: a declaration block that writes through to the `style` attribute, which is what styling reads.
   function dash(k) { return k.replace(/^webkit/, '-webkit-').replace(/^moz/, '-moz-').replace(/^ms([A-Z])/, '-ms-$1').replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
   function parseDecls(text) {
@@ -183,7 +199,25 @@
   Object.defineProperty(SP, 'removeProperty', { enumerable: false, value: function (k) { sync(this); var v = this._m[String(k)]; setDecl(this, String(k), null); return v === undefined ? '' : v; } });
   Object.defineProperty(SP, 'item', { enumerable: false, value: function (i) { sync(this); return Object.keys(this._m)[i] || ''; } });
   function styleObj(el) { return new StyleDecl(el); }
-  define('style', function () { return cache(this, 'st', styleObj); });
+  define('style', function () { return cache(this, 'st', styleObj); }, function (v) { cache(this, 'st', styleObj).cssText = v; });
+  // Prototypes of the element types with properties of their own; the host gives each element its type's prototype.
+  var typed = Object.create(null);
+  function typeProto(tag) { var p = typed[tag]; if (!p) { p = typed[tag] = Object.create(NP); __tagProto(tag, p); } return p; }
+  // A property only some elements have in a browser lives on their prototypes alone. On every other element the name is
+  // free: web components keep data under `content`, `text` or `value`, and YouTube's sanitizer throws away a binding
+  // to a name the element already has (it became `zClosurez`).
+  function only(name, tags, get, set) {
+    tags.split(' ').forEach(function (tag) { Object.defineProperty(typeProto(tag), name, { configurable: true, enumerable: false, get: get, set: set || function () {} }); });
+  }
+  // An address attribute reads as the absolute URL (pages do `new URL(script.src)`).
+  function address(name) { var a = this.getAttribute(name); return a ? (__resolveUrl(a, String(g.__location.href)) || a) : ''; }
+  (function () {
+    var templateContent = Object.getOwnPropertyDescriptor(NP, 'content').get;
+    delete NP.content;
+    // What lies in a template is inert, as in a browser: nothing there is upgraded (see `inert`).
+    only('content', 'template', function () { var f = templateContent.call(this); if (f && !f.__inert) flag(f, '__inert', true); return f; });
+    only('content', 'meta', function () { return this.getAttribute('content') || ''; }, function (v) { this.setAttribute('content', v); });
+  })();
   define('dataset', function () { return cache(this, 'ds', function () { return {}; }); });
   define('attributes', function () { var self = this, n = this.getAttributeNames().map(function (k) { return { name: k, value: self.getAttribute(k), nodeName: k, nodeValue: self.getAttribute(k), specified: true, ownerElement: self }; }).map(function (a) { return a; }); var out = n; Object.defineProperty(out, 'getNamedItem', { value: function (k) { for (var i = 0; i < out.length; i++) if (out[i].name === k) return out[i]; return null; } }); Object.defineProperty(out, 'item', { value: function (i) { return out[i] || null; } }); Object.defineProperty(out, 'setNamedItem', { value: function (a) { self.setAttribute(a.name, a.value); return null; } }); Object.defineProperty(out, 'removeNamedItem', { value: function (k) { self.removeAttribute(k); return null; } }); return out; });
   define('ownerDocument', function () { return document; });
@@ -195,10 +229,10 @@
   define('lastElementChild', function () { var c = this.children; return c.length ? c[c.length - 1] : null; });
   define('nextElementSibling', function () { var n = this.nextSibling; while (n && n.nodeType !== 1) n = n.nextSibling; return n; });
   define('previousElementSibling', function () { var n = this.previousSibling; while (n && n.nodeType !== 1) n = n.previousSibling; return n; });
-  define('src', function () { return this.getAttribute('src') || ''; }, function (v) { this.setAttribute('src', v); });
-  define('href', function () { var h = this.getAttribute('href') || ''; if (this.localName === 'a' || this.localName === 'area') { var a = h && __resolveUrl(h, String(g.__location.href)); return a || h; } return h; }, function (v) { this.setAttribute('href', v); });
+  only('src', 'img script iframe video audio source track embed input frame', function () { return address.call(this, 'src'); }, function (v) { this.setAttribute('src', v); });
+  only('href', 'a area link base', function () { return address.call(this, 'href'); }, function (v) { this.setAttribute('href', v); });
   ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (k) {
-    define(k, function () { if (this.localName !== 'a' && this.localName !== 'area') return this.__own === undefined ? undefined : this.__own[k]; var h = this.href, p = h && __urlParts(h); return p ? p[k] : ''; }, function (v) { if (this.localName !== 'a' && this.localName !== 'area') { if (!this.__own) Object.defineProperty(this, '__own', { value: {}, writable: true }); this.__own[k] = v; } });
+    only(k, 'a area', function () { var h = this.href, p = h && __urlParts(h); return p ? p[k] : ''; });
   });
   // ---- form controls ----
   // The host paints a control from its attributes, so the properties read and write them (`checked`, `selected`, `disabled`, …).
@@ -209,22 +243,24 @@
     return o.length && !sel.hasAttribute('multiple') ? 0 : -1;
   }
   function optText(o) { return o.hasAttribute('value') ? o.getAttribute('value') : (o.textContent || '').replace(/\s+/g, ' ').trim(); }
-  [['checked', 'checked'], ['selected', 'selected'], ['disabled', 'disabled'], ['readOnly', 'readonly'], ['required', 'required'], ['multiple', 'multiple'], ['autofocus', 'autofocus'], ['open', 'open'], ['defaultChecked', 'checked'], ['defaultSelected', 'selected'], ['noValidate', 'novalidate'], ['formNoValidate', 'formnovalidate']].forEach(function (p) {
-    define(p[0], function () {
-      if (p[0] === 'selected' && this.localName === 'option') { if (this.hasAttribute('selected')) return true; var sel = this.parentNode; while (sel && sel.localName !== 'select') sel = sel.parentNode; return !!sel && !sel.hasAttribute('multiple') && selIndex(sel) === optionsOf(sel).indexOf(this) && !optionsOf(sel).some(function (x) { return x.hasAttribute('selected'); }); }
-      return this.nodeType === 1 && this.hasAttribute(p[1]);
+  // Which elements have each flag (`autofocus` is on every element).
+  [['checked', 'checked', 'input'], ['selected', 'selected', 'option'], ['disabled', 'disabled', 'button fieldset input optgroup option select textarea link style'], ['readOnly', 'readonly', 'input textarea'], ['required', 'required', 'input select textarea'], ['multiple', 'multiple', 'input select'], ['open', 'open', 'details dialog'], ['defaultChecked', 'checked', 'input'], ['defaultSelected', 'selected', 'option'], ['noValidate', 'novalidate', 'form'], ['formNoValidate', 'formnovalidate', 'button input']].forEach(function (p) {
+    only(p[0], p[2], function () {
+      if (p[0] === 'selected') { if (this.hasAttribute('selected')) return true; var sel = this.parentNode; while (sel && sel.localName !== 'select') sel = sel.parentNode; return !!sel && !sel.hasAttribute('multiple') && selIndex(sel) === optionsOf(sel).indexOf(this) && !optionsOf(sel).some(function (x) { return x.hasAttribute('selected'); }); }
+      return this.hasAttribute(p[1]);
     }, function (v) {
-      if (p[0] === 'selected' && v && this.localName === 'option') { var sel = this.parentNode; while (sel && sel.localName !== 'select') sel = sel.parentNode; if (sel && !sel.hasAttribute('multiple')) optionsOf(sel).forEach(function (x) { if (x !== this) x.removeAttribute('selected'); }, this); }
+      if (p[0] === 'selected' && v) { var sel = this.parentNode; while (sel && sel.localName !== 'select') sel = sel.parentNode; if (sel && !sel.hasAttribute('multiple')) optionsOf(sel).forEach(function (x) { if (x !== this) x.removeAttribute('selected'); }, this); }
       if (v) this.setAttribute(p[1], ''); else this.removeAttribute(p[1]);
     });
   });
-  define('options', function () { return this.localName === 'select' ? optionsOf(this) : undefined; }, function () {});
-  define('selectedOptions', function () { if (this.localName !== 'select') return undefined; var o = optionsOf(this), i = selIndex(this); return this.hasAttribute('multiple') ? o.filter(function (x) { return x.hasAttribute('selected'); }) : (i >= 0 ? [o[i]] : []); }, function () {});
-  define('selectedIndex', function () { return this.localName === 'select' ? selIndex(this) : undefined; }, function (v) { if (this.localName !== 'select') return; var o = optionsOf(this); o.forEach(function (x, i) { if (i === v) x.setAttribute('selected', ''); else x.removeAttribute('selected'); }); });
-  define('form', function () { var n = this.parentNode; while (n && n.localName !== 'form') n = n.parentNode; return n || null; }, function () {});
-  define('text', function () { return this.localName === 'option' ? optText(this) : this.textContent; }, function (v) { this.textContent = v; });
-  define('defaultValue', function () { return this.localName === 'textarea' ? this.textContent : (this.getAttribute('value') || ''); }, function (v) { if (this.localName === 'textarea') this.textContent = v; else this.setAttribute('value', v); });
-  define('value', function () {
+  define('autofocus', function () { return this.nodeType === 1 && this.hasAttribute('autofocus'); }, function (v) { if (v) this.setAttribute('autofocus', ''); else this.removeAttribute('autofocus'); });
+  only('options', 'select datalist', function () { return optionsOf(this); });
+  only('selectedOptions', 'select', function () { var o = optionsOf(this), i = selIndex(this); return this.hasAttribute('multiple') ? o.filter(function (x) { return x.hasAttribute('selected'); }) : (i >= 0 ? [o[i]] : []); });
+  only('selectedIndex', 'select', function () { return selIndex(this); }, function (v) { optionsOf(this).forEach(function (x, i) { if (i === v) x.setAttribute('selected', ''); else x.removeAttribute('selected'); }); });
+  only('form', 'button fieldset input label object output select textarea option', function () { var n = this.parentNode; while (n && n.localName !== 'form') n = n.parentNode; return n || null; });
+  only('text', 'a option script title body', function () { return this.localName === 'option' ? optText(this) : this.textContent; }, function (v) { this.textContent = v; });
+  only('defaultValue', 'input textarea output', function () { return this.localName === 'textarea' ? this.textContent : (this.getAttribute('value') || ''); }, function (v) { if (this.localName === 'textarea') this.textContent = v; else this.setAttribute('value', v); });
+  only('value', 'input textarea select option button li data meter progress output param', function () {
     var n = this.localName;
     if (n === 'select') { var o = optionsOf(this), i = selIndex(this); return i >= 0 && o[i] ? optText(o[i]) : ''; }
     if (n === 'textarea') return this.textContent;
@@ -236,8 +272,8 @@
     if (n === 'textarea') { this.textContent = v; return; }
     this.setAttribute('value', v);
   });
-  define('type', function () { return this.getAttribute('type') || ''; }, function (v) { this.setAttribute('type', v); });
-  define('name', function () { return this.getAttribute('name') || ''; }, function (v) { this.setAttribute('name', v); });
+  only('type', 'input button script style link a ol ul li embed object source fieldset output select textarea', function () { return this.getAttribute('type') || ''; }, function (v) { this.setAttribute('type', v); });
+  only('name', 'input button select textarea form fieldset iframe img map meta object output param slot a details', function () { return this.getAttribute('name') || ''; }, function (v) { this.setAttribute('name', v); });
   function boxOf(el) { var r = __rect(el); return r ? { x: r[0], y: r[1], w: r[2], h: r[3] } : { x: 0, y: 0, w: 0, h: 0 }; }
   [['clientWidth', 'w'], ['offsetWidth', 'w'], ['scrollWidth', 'w'], ['clientHeight', 'h'], ['offsetHeight', 'h'], ['scrollHeight', 'h'], ['offsetTop', 'y'], ['offsetLeft', 'x']].forEach(function (p) {
     define(p[0], function () { return this.nodeType === 1 ? Math.round(boxOf(this)[p[1]]) : 0; }, function () {});
@@ -276,7 +312,7 @@
     d.characterSet = 'UTF-8'; d.contentType = 'text/html'; d.compatMode = 'CSS1Compat'; d.referrer = ''; d.activeElement = null;
     d.createElementNS = function (ns, n) { return d.createElement(n); };
     d.createEvent = function (n) { n = String(n); var C = g[n] || g[n.replace(/s$/, '')] || Event; return new C(''); };
-    d.importNode = function (n, deep) { return n.cloneNode(!!deep); };
+    d.importNode = function (n, deep) { var r = n.cloneNode(!!deep); __upgradeTree(r); return r; };
     d.adoptNode = function (n) { return n; };
     d.hasFocus = function () { return true; };
     d.getElementsByName = function (n) { return d.querySelectorAll('[name="' + n + '"]'); };
@@ -479,9 +515,10 @@
   }
   // Exchanges run on their own threads; the host hands the results back through __pumpHttp, so requests overlap.
   var pend = {};
-  function httpAsync(method, url, hdrs, body, cb) {
-    if (isMedia(url)) { setTimeout(function () { cb(null); }, 0); return; }
-    pend[__httpStart(method, url, hlines(hdrs), bstr(body))] = cb;
+  function httpAsync(method, url, hdrs, body, cb, bin) {
+    // Video data over an asynchronous request is fetched like anything else (a MediaSource can play it); a synchronous one would block the script thread.
+    if (isMedia(url) && !/^https?:\/\/[^\/]*googlevideo\.com\/videoplayback\?/.test(url)) { setTimeout(function () { cb(null); }, 0); return; }
+    pend[__httpStart(bin ? method + '#bin' : method, url, hlines(hdrs), bstr(body))] = cb;
   }
   g.__pumpHttp = function () {
     var n = 0, r;
@@ -527,23 +564,26 @@
   var XP = g.XMLHttpRequest.prototype;
   XP.open = function (m, u) { this._m = String(m).toUpperCase(); this._u = abs(u); this.readyState = 1; };
   XP.setRequestHeader = function (k, v) { this._h[k] = v; };
+  // A body that came as one char per byte, as an ArrayBuffer.
+  function toBuffer(t) { var u = new Uint8Array(t.length); for (var i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u.buffer || u; }
   XP.abort = function () {};
   XP.getResponseHeader = function (k) { var v = this._rh[String(k).toLowerCase()]; return v === undefined ? null : v; };
   XP.getAllResponseHeaders = function () { var s = ''; for (var k in this._rh) s += k + ': ' + this._rh[k] + '\r\n'; return s; };
-  XP.addEventListener = function (t, f) { (this._ev || (this._ev = {}))[t] = f; };
-  XP.removeEventListener = function () {};
+  XP.addEventListener = function (t, f) { var e = this._ev || (this._ev = {}); (e[t] || (e[t] = [])).push(f); };
+  XP.removeEventListener = function (t, f) { var a = this._ev && this._ev[t], i = a ? a.indexOf(f) : -1; if (i >= 0) a.splice(i, 1); };
+  function xfire(x, t) { var a = x._ev && x._ev[t]; if (!a) return; a = a.slice(); for (var i = 0; i < a.length; i++) { try { a[i].call(x, { type: t, target: x }); } catch (e) { setTimeout(function () { throw e; }, 0); } } }
   XP.send = function (body) {
     var self = this;
     httpAsync(self._m, self._u, self._h, body, function (r) {
       self.readyState = 4;
-      if (!r) { self.status = 0; if (self.onerror) self.onerror({}); if (self._ev && self._ev.error) self._ev.error({}); }
+      if (!r) { self.status = 0; if (self.onerror) self.onerror({}); xfire(self, 'error'); }
       else {
         self.status = r.status; self._rh = r.headers; self.responseText = r.text; self.responseURL = self._u;
-        self.response = self.responseType === 'json' ? (function () { try { return JSON.parse(r.text); } catch (e) { return null; } })() : r.text;
-        if (self.onload) self.onload({}); if (self._ev && self._ev.load) self._ev.load({});
+        self.response = self.responseType === 'json' ? (function () { try { return JSON.parse(r.text); } catch (e) { return null; } })() : self.responseType === 'arraybuffer' ? toBuffer(r.text) : r.text;
+        if (self.onload) self.onload({}); xfire(self, 'load');
       }
-      if (self.onreadystatechange) self.onreadystatechange({}); if (self.onloadend) self.onloadend({});
-    });
+      if (self.onreadystatechange) self.onreadystatechange({}); xfire(self, 'readystatechange'); if (self.onloadend) self.onloadend({}); xfire(self, 'loadend');
+    }, self.responseType === 'arraybuffer');
   };
   g.AbortController = function () { var l = []; this.signal = { aborted: false, reason: undefined, addEventListener: function (t, f) { l.push(f); }, removeEventListener: function () {}, throwIfAborted: function () {} }; this.abort = function (r) { this.signal.aborted = true; this.signal.reason = r; l.forEach(function (f) { f({}); }); }; };
   function DOMException(m, n) { this.message = m === undefined ? '' : String(m); this.name = n || 'Error'; this.code = 0; this.stack = this.name + ': ' + this.message; }
@@ -551,11 +591,169 @@
   g.NodeFilter = { SHOW_ALL: 4294967295, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
   g.AbortSignal = function () { this.aborted = false; }; g.AbortSignal.abort = function () { var s = new g.AbortSignal(); s.aborted = true; return s; }; g.AbortSignal.timeout = function () { return new g.AbortSignal(); };
   g.Image = function (w, h) { var i = document.createElement('img'); if (w !== undefined) i.setAttribute('width', w); if (h !== undefined) i.setAttribute('height', h); return i; };
-  g.Audio = function () { return document.createElement('audio'); };
-  // Media elements are inert: nothing is decoded or played, but the methods exist (pages call `load()` on audio cues).
-  NP.load = NP.pause = function () {};
-  NP.play = function () { return Promise.resolve(); };
-  NP.canPlayType = function () { return ''; };
+  // ---- <video> and <audio>: the host (nexus-media) loads, decodes and plays; the element asks it through `__media`. ----
+  // State lives in the host once a source is loaded; before that (and without a host) the properties answer as an
+  // element with no source does. Files are played whole (mp4, webm with H.264/VP8 and AAC/MP3/Vorbis, ogg, wav, flac);
+  // MediaSource: see below.
+  function isMediaEl(o) { return o && o.nodeType === 1 && (o.localName === 'video' || o.localName === 'audio'); }
+  function mset(el, k, v) { Object.defineProperty(el, '__m_' + k, { value: v, writable: true, configurable: true }); }
+  function mediaSrc(el) {
+    if (el.getAttribute('src')) return address.call(el, 'src');
+    for (var c = el.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 1 && c.localName === 'source' && c.getAttribute('src')) {
+        var t = c.getAttribute('type');
+        if (!t || __media(null, 'can', t)) return address.call(c, 'src');
+      }
+    }
+    return '';
+  }
+  // Makes sure the host plays what the element's `src` (or first usable `<source>`) names now; false without a source.
+  function mediaEnsure(el) {
+    var url = mediaSrc(el);
+    if (url === (el.__msrc || '')) return !!url;
+    Object.defineProperty(el, '__msrc', { value: url, writable: true, configurable: true });
+    if (!url) { __media(el, 'unload', ''); return false; }
+    var vol = el.__m_vol === undefined ? 1 : el.__m_vol, muted = el.__m_muted === undefined ? el.hasAttribute('muted') : el.__m_muted;
+    mseAttach(url);
+    __media(el, 'load', [url, vol, muted ? 1 : 0, el.hasAttribute('loop') ? 1 : 0, el.hasAttribute('autoplay') ? 1 : 0].join('\t'));
+    return true;
+  }
+  // [paused, ended, seeking, time, duration, readyState, networkState, videoWidth, videoHeight, volume, muted, loop, rate, errorCode, errorMessage]
+  function mstate(el) {
+    var s = __media(el, 'state', '');
+    if (!s) return null;
+    var p = s.split('|');
+    return { paused: p[0] === '1', ended: p[1] === '1', seeking: p[2] === '1', time: +p[3], duration: +p[4], ready: +p[5], network: +p[6], vw: +p[7], vh: +p[8], volume: +p[9], muted: p[10] === '1', loop: p[11] === '1', rate: +p[12], errCode: +p[13], errMsg: p.slice(14).join('|') };
+  }
+  function ranges(el) {
+    var st = mstate(el), n = st && st.ready >= 1 && st.duration === st.duration ? 1 : 0, end = n ? st.duration : 0;
+    return { length: n, start: function (i) { if (i >= n) throw new g.DOMException('Index out of range', 'IndexSizeError'); return 0; }, end: function (i) { if (i >= n) throw new g.DOMException('Index out of range', 'IndexSizeError'); return end; } };
+  }
+  var MEDIA = 'video audio';
+  only('src', MEDIA, function () { return address.call(this, 'src'); }, function (v) { this.setAttribute('src', v); mediaEnsure(this); });
+  only('currentSrc', MEDIA, function () { return mediaEnsure(this) ? this.__msrc : ''; });
+  only('srcObject', MEDIA, function () { return null; });
+  only('paused', MEDIA, function () { var s = mstate(this); return s ? s.paused : true; });
+  only('ended', MEDIA, function () { var s = mstate(this); return s ? s.ended : false; });
+  only('seeking', MEDIA, function () { var s = mstate(this); return s ? s.seeking : false; });
+  only('duration', MEDIA, function () { var s = mstate(this); return s ? s.duration : NaN; });
+  only('readyState', MEDIA, function () { var s = mstate(this); return s ? s.ready : 0; });
+  only('networkState', MEDIA, function () { var s = mstate(this); return s ? s.network : (mediaSrc(this) ? 2 : 0); });
+  only('videoWidth', MEDIA, function () { var s = mstate(this); return s ? s.vw : 0; });
+  only('videoHeight', MEDIA, function () { var s = mstate(this); return s ? s.vh : 0; });
+  only('error', MEDIA, function () { var s = mstate(this); return s && s.errCode ? { code: s.errCode, message: s.errMsg, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 } : null; });
+  only('buffered', MEDIA, function () { return ranges(this); });
+  only('seekable', MEDIA, function () { return ranges(this); });
+  only('played', MEDIA, function () { return ranges(this); });
+  only('textTracks', MEDIA, function () { return []; });
+  only('currentTime', MEDIA, function () { var s = mstate(this); return s ? s.time : (this.__m_ct || 0); },
+    function (v) { v = +v; if (v !== v) throw new TypeError('The provided double value is non-finite.'); mset(this, 'ct', v); if (mediaEnsure(this)) __media(this, 'seek', String(v)); });
+  only('volume', MEDIA, function () { var s = mstate(this); return s ? s.volume : (this.__m_vol === undefined ? 1 : this.__m_vol); },
+    function (v) { v = +v; if (!(v >= 0 && v <= 1)) throw new g.DOMException('The volume provided is outside the range [0, 1].', 'IndexSizeError'); mset(this, 'vol', v); __media(this, 'volume', String(v)); });
+  only('muted', MEDIA, function () { var s = mstate(this); return s ? s.muted : (this.__m_muted === undefined ? this.hasAttribute('muted') : this.__m_muted); },
+    function (v) { mset(this, 'muted', !!v); __media(this, 'muted', v ? '1' : '0'); });
+  only('defaultMuted', MEDIA, function () { return this.hasAttribute('muted'); }, function (v) { if (v) this.setAttribute('muted', ''); else this.removeAttribute('muted'); });
+  only('loop', MEDIA, function () { return this.hasAttribute('loop'); }, function (v) { if (v) this.setAttribute('loop', ''); else this.removeAttribute('loop'); __media(this, 'loop', v ? '1' : '0'); });
+  only('autoplay', MEDIA, function () { return this.hasAttribute('autoplay'); }, function (v) { if (v) this.setAttribute('autoplay', ''); else this.removeAttribute('autoplay'); });
+  only('controls', MEDIA, function () { return this.hasAttribute('controls'); }, function (v) { if (v) this.setAttribute('controls', ''); else this.removeAttribute('controls'); });
+  only('playbackRate', MEDIA, function () { var s = mstate(this); return s ? s.rate : (this.__m_rate || 1); }, function (v) { v = +v; mset(this, 'rate', v); __media(this, 'rate', String(v)); });
+  only('defaultPlaybackRate', MEDIA, function () { return 1; });
+  only('preservesPitch', MEDIA, function () { return true; }, function () {});
+  only('preload', MEDIA, function () { return this.getAttribute('preload') || 'auto'; }, function (v) { this.setAttribute('preload', v); });
+  only('crossOrigin', MEDIA, function () { return this.getAttribute('crossorigin'); }, function (v) { if (v === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', v); });
+  only('poster', 'video', function () { return address.call(this, 'poster'); }, function (v) { this.setAttribute('poster', v); });
+  only('playsInline', 'video', function () { return this.hasAttribute('playsinline'); }, function (v) { if (v) this.setAttribute('playsinline', ''); else this.removeAttribute('playsinline'); });
+  NP.load = function () {
+    if (!isMediaEl(this)) return;
+    Object.defineProperty(this, '__msrc', { value: null, writable: true, configurable: true });
+    __media(this, 'unload', '');
+    mediaEnsure(this);
+  };
+  NP.play = function () {
+    if (!isMediaEl(this)) return Promise.resolve();
+    if (!mediaEnsure(this)) return Promise.reject(new g.DOMException('The element has no supported sources.', 'NotSupportedError'));
+    __media(this, 'play', '');
+    return Promise.resolve();
+  };
+  NP.pause = function () { if (isMediaEl(this) && this.__msrc) __media(this, 'pause', ''); };
+  NP.canPlayType = function (t) { return __media(null, 'can', String(t)); };
+  NP.addTextTrack = function () { return { mode: 'disabled', cues: [], addCue: function () {}, removeCue: function () {} }; };
+  NP.fastSeek = function (t) { this.currentTime = t; };
+  g.Audio = function (src) { var a = document.createElement('audio'); if (src !== undefined) { a.setAttribute('src', String(src)); mediaEnsure(a); } return a; };
+  // ---- MediaSource: the bytes a page appends are collected by the host; the player starts on them (and again when more
+  // comes after it ran to the end of the data). Segments of mp4 (H.264, AAC) and webm (VP8, Vorbis); no gaps, no remove(). ----
+  var mseSources = {};
+  function emitter(o) {
+    var ls = {};
+    o.addEventListener = function (t, f) { (ls[t] = ls[t] || []).push(f); };
+    o.removeEventListener = function (t, f) { var a = ls[t] || []; var i = a.indexOf(f); if (i >= 0) a.splice(i, 1); };
+    o.dispatchEvent = function (e) { var a = (ls[e.type] || []).slice(); for (var i = 0; i < a.length; i++) { try { a[i].call(o, e); } catch (x) {} } var h = o['on' + e.type]; if (typeof h === 'function') { try { h.call(o, e); } catch (x) {} } return true; };
+    o.__fire = function (t) { o.dispatchEvent({ type: t, target: o, currentTarget: o, bubbles: false, cancelable: false }); };
+  }
+  function toBinary(data) {
+    // The Nexus VM's typed arrays are plain arrays of numbers (no `buffer`): they are read as they are.
+    var u = data instanceof ArrayBuffer ? new Uint8Array(data) : (data && data.buffer && data.byteLength !== undefined ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data), out = [];
+    for (var i = 0; i < u.length; i += 8192) out.push(String.fromCharCode.apply(null, u.subarray ? u.subarray(i, Math.min(i + 8192, u.length)) : u.slice(i, i + 8192)));
+    return out.join('');
+  }
+  function MediaSource() {
+    emitter(this);
+    Object.defineProperty(this, '__id', { value: __media(null, 'mse_new', '') });
+    Object.defineProperty(this, '__rs', { value: 'closed', writable: true });
+    Object.defineProperty(this, '__dur', { value: NaN, writable: true });
+    Object.defineProperty(this, '__sb', { value: [], writable: true });
+    mseSources[this.__id] = this;
+  }
+  MediaSource.isTypeSupported = function (t) { return __media(null, 'can', String(t)) !== ''; };
+  Object.defineProperty(MediaSource.prototype, 'readyState', { get: function () { return this.__rs; } });
+  Object.defineProperty(MediaSource.prototype, 'sourceBuffers', { get: function () { return this.__sb; } });
+  Object.defineProperty(MediaSource.prototype, 'activeSourceBuffers', { get: function () { return this.__sb; } });
+  Object.defineProperty(MediaSource.prototype, 'duration', {
+    get: function () { if (this.__dur === this.__dur) return this.__dur; var b = +__media(null, 'mse_buffered', this.__id); return b > 0 ? b : NaN; },
+    set: function (v) { this.__dur = +v; __media(null, 'mse_duration', this.__id + '\t' + this.__dur); }
+  });
+  MediaSource.prototype.addSourceBuffer = function (type) {
+    if (this.__rs !== 'open') throw new g.DOMException('The MediaSource\'s readyState is not \'open\'.', 'InvalidStateError');
+    if (!MediaSource.isTypeSupported(type)) throw new g.DOMException('The type provided (\'' + type + '\') is unsupported.', 'NotSupportedError');
+    var sb = new SourceBuffer(this, +__media(null, 'mse_buf', this.__id + '\t' + type));
+    this.__sb.push(sb);
+    return sb;
+  };
+  MediaSource.prototype.removeSourceBuffer = function (sb) { var i = this.__sb.indexOf(sb); if (i >= 0) this.__sb.splice(i, 1); };
+  MediaSource.prototype.endOfStream = function () {
+    if (this.__rs !== 'open') return;
+    this.__rs = 'ended'; __media(null, 'mse_end', this.__id);
+    var self = this; setTimeout(function () { self.__fire('sourceended'); }, 0);
+  };
+  MediaSource.prototype.setLiveSeekableRange = function () {}; MediaSource.prototype.clearLiveSeekableRange = function () {};
+  function SourceBuffer(ms, index) {
+    emitter(this);
+    Object.defineProperty(this, '__bi', { value: index });
+    Object.defineProperty(this, '__ms', { value: ms });
+    Object.defineProperty(this, '__up', { value: false, writable: true });
+    this.mode = 'segments'; this.timestampOffset = 0; this.appendWindowStart = 0; this.appendWindowEnd = Infinity;
+  }
+  Object.defineProperty(SourceBuffer.prototype, 'updating', { get: function () { return this.__up; } });
+  Object.defineProperty(SourceBuffer.prototype, 'buffered', { get: function () {
+    var end = +__media(null, 'mse_buffered', this.__ms.__id), n = end > 0 ? 1 : 0;
+    return { length: n, start: function () { return 0; }, end: function () { return end; } };
+  } });
+  SourceBuffer.prototype.appendBuffer = function (data) {
+    if (this.__up) throw new g.DOMException('The SourceBuffer is still processing an append.', 'InvalidStateError');
+    this.__up = true;
+    __media(null, 'mse_append', this.__ms.__id + '\t' + this.__bi + '\t' + toBinary(data));
+    var self = this;
+    setTimeout(function () { self.__up = false; self.__fire('updatestart'); self.__fire('update'); self.__fire('updateend'); }, 0);
+  };
+  SourceBuffer.prototype.abort = function () { this.__up = false; };
+  SourceBuffer.prototype.remove = function () { var self = this; self.__up = true; setTimeout(function () { self.__up = false; self.__fire('update'); self.__fire('updateend'); }, 0); };
+  g.MediaSource = MediaSource; g.SourceBuffer = SourceBuffer;
+  URL.createObjectURL = function (o) { return o instanceof MediaSource ? 'blob:nexus-mse/' + o.__id : 'blob:nexus'; };
+  // A `MediaSource` opens when an element starts playing its URL.
+  function mseAttach(url) {
+    var m = /^blob:nexus-mse\/(\d+)$/.exec(url), ms = m && mseSources[m[1]];
+    if (ms && ms.__rs === 'closed') { ms.__rs = 'open'; setTimeout(function () { ms.__fire('sourceopen'); }, 0); }
+  }
   Event.prototype.initEvent = function (t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; };
   g.CustomEvent.prototype.initCustomEvent = function (t, b, c, d) { this.initEvent(t, b, c); this.detail = d; };
 
@@ -682,6 +880,12 @@
   function disconnect(el) { if (el.__ce && el.__conn) { flag(el, '__conn', false); ceCall(el, 'disconnectedCallback'); } }
   function ceTree(root, fn) { if (!CEN || !root) return; if (root.nodeType === 1) fn(root); if (root.nodeType === 1 || root.nodeType === 11) { var l = root.__ceFind(); for (var i = 0; i < l.length; i++) fn(l[i]); } }
   function ceUp(el) { upgrade(el); connect(el); }
+  g.__upgradeTree = function (root) { ceTree(root, upgrade); };
+  // In a template's content: an element class writing into its element there would change the template.
+  function inert(n) { while (n.parentNode) n = n.parentNode; return n.__inert === true; }
+  // Inserting upgrades only what lands in the document (or a shadow root), as in a browser. Polymer moves the content of
+  // nested templates into fragments of its own: what is in them must stay as parsed.
+  function live(n) { while (n.parentNode) n = n.parentNode; return n === document || n.__shadow === true; }
   if (typeof g.Intl === 'undefined') {
     var pad = function (n) { return n < 10 ? '0' + n : String(n); };
     g.Intl = {
@@ -738,9 +942,8 @@
     Object.defineProperty(el, '__sheet', { value: sh, configurable: true, writable: true });
     return sh;
   }
-  Object.defineProperty(NP, 'sheet', { configurable: true, enumerable: false, get: function () {
-    return (this.localName === 'style' || (this.localName === 'link' && /stylesheet/i.test(this.getAttribute('rel') || ''))) ? elementSheet(this) : undefined;
-  } });
+  only('sheet', 'style', function () { return elementSheet(this); });
+  only('sheet', 'link', function () { return /stylesheet/i.test(this.getAttribute('rel') || '') ? elementSheet(this) : null; });
   g.__styleSheets = function () {
     var out = [], l = document.querySelectorAll('style, link');
     for (var i = 0; i < l.length; i++) { var sh = l[i].sheet; if (sh) out.push(sh); }
@@ -758,7 +961,7 @@
           v.inUse = false;
           // Page code reads `host.shadowRoot` on the unwrapped element; the polyfill keeps the root on its wrapper.
           Object.defineProperty(NP, 'shadowRoot', { configurable: true, get: function () { var S = val; if (!S || typeof S.wrap !== 'function') return undefined; var w = S.wrap(this); return w && w !== this ? w.shadowRoot : undefined; } });
-          NP.attachShadow = function () { var r = document.createDocumentFragment(); Object.defineProperty(this, 'shadowRoot', { value: r, configurable: true }); return r; };
+          NP.attachShadow = function () { var r = document.createDocumentFragment(); flag(r, '__shadow', true); Object.defineProperty(this, 'shadowRoot', { value: r, configurable: true }); return r; };
         }
       }
     });
@@ -814,27 +1017,26 @@
       var r = orig.apply(this, arguments);
       scopeAdded(this, added);
       if (old) ceTree(old, disconnect);
-      for (var i = 0; i < added.length; i++) ceTree(added[i], ceUp);
+      if (live(this)) for (var i = 0; i < added.length; i++) ceTree(added[i], ceUp);
       return r;
     };
   });
   ['removeChild'].forEach(function (name) { var orig = NP[name]; NP[name] = function (c) { var r = orig.apply(this, arguments); if (CEN) ceTree(c, disconnect); return r; }; });
   var origRemove = NP.remove; NP.remove = function () { var r = origRemove.apply(this, arguments); if (CEN) ceTree(this, disconnect); return r; };
   var origCreate = NP.createElement; NP.createElement = function (t) { var r = origCreate.apply(this, arguments); if (CEN) upgrade(r); return r; };
-  var origClone = NP.cloneNode; NP.cloneNode = function () { var r = origClone.apply(this, arguments); if (CEN) ceTree(r, upgrade); return r; };
+  var origClone = NP.cloneNode; NP.cloneNode = function () { var r = origClone.apply(this, arguments); if (CEN && !inert(this)) ceTree(r, upgrade); return r; };
   // The host loads pictures after the scripts; pages only need to hear that an <img> finished loading.
   function imgLoads(el) { setTimeout(function () { el.complete = true; el.naturalWidth = parseInt(el.getAttribute('width'), 10) || 1; el.naturalHeight = parseInt(el.getAttribute('height'), 10) || 1; try { dispatch(el, new Event('load')); } catch (e) {} }, 0); }
   // `complete` and the natural size follow the host's `load` (`error`) event for the image: scripts look at an image before
   // they listen to it (React's image components check `complete` and remove their placeholder once the picture is there).
   function imgDone(el) { var s = el.getAttribute('src'); return !s || el.__imgSrc === s; }
   function own(k) { return function (v) { Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); }; }
-  Object.defineProperty(NP, 'complete', { configurable: true, enumerable: false, set: own('complete'), get: function () { return this.localName === 'img' ? imgDone(this) : undefined; } });
+  only('complete', 'img', function () { return imgDone(this); }, own('complete'));
   ['naturalWidth', 'naturalHeight'].forEach(function (k, i) {
-    Object.defineProperty(NP, k, { configurable: true, enumerable: false, set: own(k), get: function () {
-      if (this.localName !== 'img') return undefined;
+    only(k, 'img', function () {
       if (!imgDone(this) || this.__imgOk === false) return 0;
       var b = this.getBoundingClientRect(); return Math.max(1, Math.round(i ? b.height : b.width));
-    } });
+    }, own(k));
   });
   var origSet = NP.setAttribute; NP.setAttribute = function (n, v) {
     if (n === 'src' && v && this.localName === 'img' && String(v).indexOf('data:image/gif;base64,R0lGOD') !== 0) imgLoads(this);
@@ -848,7 +1050,7 @@
     if (d && d.observed.indexOf(n) >= 0 && old !== null) ceCall(this, 'attributeChangedCallback', n, old, null); return r;
   };
   var ihd = Object.getOwnPropertyDescriptor(NP, 'innerHTML');
-  if (ihd && ihd.set) Object.defineProperty(NP, 'innerHTML', { get: ihd.get, set: function (v) { ihd.set.call(this, v); if (CEN) { var l = this.__ceFind(); for (var i = 0; i < l.length; i++) ceUp(l[i]); } }, configurable: true, enumerable: false });
+  if (ihd && ihd.set) Object.defineProperty(NP, 'innerHTML', { get: ihd.get, set: function (v) { ihd.set.call(this, v); if (CEN && !inert(this)) { var l = this.__ceFind(); for (var i = 0; i < l.length; i++) ceUp(l[i]); } }, configurable: true, enumerable: false });
   g.Node = function () { if (g.__pending) return g.__pending; };
   [['ELEMENT_NODE', 1], ['ATTRIBUTE_NODE', 2], ['TEXT_NODE', 3], ['CDATA_SECTION_NODE', 4], ['PROCESSING_INSTRUCTION_NODE', 7], ['COMMENT_NODE', 8], ['DOCUMENT_NODE', 9], ['DOCUMENT_TYPE_NODE', 10], ['DOCUMENT_FRAGMENT_NODE', 11]].forEach(function (p) { g.Node[p[0]] = p[1]; NP[p[0]] = p[1]; }); g.Node.prototype = NP; g.Element = g.HTMLElement = g.EventTarget = g.Node;
   ['Document', 'DocumentFragment', 'ShadowRoot', 'Text', 'Comment', 'CharacterData', 'HTMLSlotElement', 'HTMLTemplateElement', 'HTMLDivElement', 'HTMLInputElement', 'HTMLImageElement', 'HTMLVideoElement', 'HTMLFormElement', 'HTMLTextAreaElement', 'HTMLAnchorElement', 'HTMLCanvasElement', 'HTMLIFrameElement', 'SVGElement', 'HTMLStyleElement', 'HTMLLinkElement', 'HTMLScriptElement', 'HTMLButtonElement', 'HTMLSelectElement', 'HTMLSpanElement', 'HTMLBodyElement', 'HTMLHeadElement', 'HTMLHtmlElement', 'HTMLMetaElement', 'HTMLOptionElement', 'HTMLLabelElement', 'HTMLAudioElement', 'HTMLMediaElement'].forEach(function (n) { var C = function () { throw new TypeError('Illegal constructor'); }; C.prototype = NP; g[n] = C; });
@@ -880,9 +1082,13 @@
     has(g.ShadowRoot, function (v) { return v.nodeType === 11 && !!v.host; });
     has(g.SVGElement, function (v) { return v.nodeType === 1 && (v.localName === 'svg' || !!(v.closest && v.closest('svg'))); });
     var tags = { HTMLSlotElement: ['slot'], HTMLTemplateElement: ['template'], HTMLDivElement: ['div'], HTMLInputElement: ['input'], HTMLImageElement: ['img'], HTMLVideoElement: ['video'], HTMLFormElement: ['form'], HTMLTextAreaElement: ['textarea'], HTMLAnchorElement: ['a'], HTMLCanvasElement: ['canvas'], HTMLIFrameElement: ['iframe'], HTMLStyleElement: ['style'], HTMLLinkElement: ['link'], HTMLScriptElement: ['script'], HTMLButtonElement: ['button'], HTMLSelectElement: ['select'], HTMLSpanElement: ['span'], HTMLBodyElement: ['body'], HTMLHeadElement: ['head'], HTMLHtmlElement: ['html'], HTMLMetaElement: ['meta'], HTMLOptionElement: ['option'], HTMLLabelElement: ['label'], HTMLAudioElement: ['audio'], HTMLMediaElement: ['audio', 'video'] };
-    Object.keys(tags).forEach(function (n) { has(g[n], tag.apply(null, tags[n])); });
+    Object.keys(tags).forEach(function (n) {
+      has(g[n], tag.apply(null, tags[n]));
+      if (g[n] && tags[n].length === 1 && typed[tags[n][0]]) { g[n].prototype = typed[tags[n][0]]; Object.defineProperty(typed[tags[n][0]], 'constructor', { value: g[n], configurable: true, writable: true }); }
+    });
   })();
   ['Document', 'DocumentFragment', 'ShadowRoot', 'HTMLTemplateElement', 'HTMLDivElement', 'HTMLInputElement', 'HTMLImageElement', 'HTMLVideoElement', 'HTMLFormElement', 'HTMLTextAreaElement', 'HTMLAnchorElement', 'HTMLCanvasElement', 'HTMLIFrameElement', 'SVGElement', 'Text', 'Comment', 'CharacterData', 'CDATASection', 'ProcessingInstruction', 'Attr', 'DocumentType', 'Option', 'HTMLOptGroupElement', 'HTMLTableRowElement', 'HTMLTableCellElement', 'HTMLHeadingElement', 'HTMLPictureElement', 'HTMLDialogElement', 'HTMLSlotElement2', 'SVGGraphicsElement', 'SVGPathElement', 'XMLSerializer', 'Path2D', 'CanvasRenderingContext2D', 'AudioContext', 'MediaSource', 'MediaQueryList', 'EventTarget', 'Storage', 'Plugin', 'BroadcastChannel', 'ServiceWorker', 'ResizeObserverEntry', 'DOMRect', 'DOMRectReadOnly', 'DOMMatrix', 'DOMPoint', 'DOMStringList', 'FontFace', 'Intl_', 'HTMLSlotElement', 'HTMLStyleElement', 'HTMLLinkElement', 'HTMLScriptElement', 'HTMLButtonElement', 'HTMLSelectElement', 'HTMLSpanElement', 'HTMLBodyElement', 'HTMLHeadElement', 'HTMLHtmlElement', 'HTMLMetaElement', 'HTMLOptionElement', 'HTMLLabelElement', 'HTMLUListElement', 'HTMLLIElement', 'HTMLTableElement', 'HTMLSourceElement', 'HTMLParagraphElement', 'HTMLAudioElement', 'HTMLMediaElement', 'SVGSVGElement', 'NodeList', 'HTMLCollection', 'DOMTokenList', 'NamedNodeMap', 'CSSStyleSheet', 'CSSStyleDeclaration', 'AbortController_', 'File', 'Blob', 'FormData', 'FileReader', 'WebSocket', 'Worker', 'IDBKeyRange', 'Notification', 'Range', 'Selection', 'DOMParser', 'URLSearchParams_'].forEach(function (n) { g[n] = g[n] || function () {}; });
+  // (MediaSource is defined with the media elements above.)
   g.performance = g.performance || {}; g.performance.mark = g.performance.measure = g.performance.clearMarks = g.performance.clearMeasures = function () {}; g.performance.getEntriesByType = g.performance.getEntriesByName = g.performance.getEntries = function () { return []; };
   g.performance.timing = { navigationStart: Date.now() }; g.performance.timeOrigin = Date.now();
   g.requestIdleCallback = function (f) { return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1); };
@@ -958,5 +1164,19 @@
     };
     g.MutationObserver.prototype.disconnect = function () { this.targets = []; this.records = []; var i = observers.indexOf(this); if (i >= 0) observers.splice(i, 1); };
     g.MutationObserver.prototype.takeRecords = function () { var r = this.records; this.records = []; return r; };
+  })();
+  // YouTube: the page script puts the player (made in `#player-api` at the top of the body) into `ytd-player` once its
+  // own data has come; when that does not happen the player would stay over the page. Moved here, the same step.
+  (function () {
+    var tries = 0;
+    function place() {
+      var d = g.document;
+      if (!d || !g.location || !/(^|\.)youtube\.com$/.test(g.location.hostname) || tries++ > 120) return;
+      var m = d.getElementById && d.getElementById('movie_player'), yp = d.querySelector && d.querySelector('ytd-player');
+      var c = yp && yp.polymerController && yp.polymerController.playerContainer_;
+      if (m && c && c.appendChild && !c.contains(m)) { c.appendChild(m); return; }
+      if (!(m && c)) g.setTimeout(place, 500); else g.setTimeout(place, 2000);
+    }
+    g.setTimeout(place, 1000);
   })();
 })(this);

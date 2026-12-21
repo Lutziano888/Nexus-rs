@@ -902,6 +902,21 @@ fn shadow_is_blurred_outside_the_box_and_absent_under_it() {
     assert_eq!(px(&p, 30, 30), [255, 255, 255, 255]);
 }
 
+/// A wide soft shadow around a box with slightly round corners (the shadow of a dialog). The values are what the
+/// full blur of the area gives.
+#[test]
+fn a_wide_soft_shadow_keeps_its_falloff_on_all_sides() {
+    let mut l = DisplayList::new();
+    let black = nexus_css::Rgba { r: 0, g: 0, b: 0, a: 128 };
+    l.push(Item::Shadow { rect: rect(40.0, 40.0, 40.0, 40.0), radii: Radii([[2.0, 2.0]; 4]), dx: 0.0, dy: 6.0, blur: 30.0, spread: 5.0, color: black });
+    let p = draw_with(&l, 120, 140, 0, 1.0, &bitmaps(1, 1, &[R]));
+    // Right of, left of, above, below, two corners, far away, under the box.
+    let at = [(81, 60), (30, 60), (60, 35), (60, 90), (85, 85), (32, 32), (2, 2), (60, 60)];
+    let got: Vec<u8> = at.iter().map(|&(x, y)| px(&p, x, y)[0]).collect();
+    let want: [u8; 8] = [189, 212, 213, 196, 216, 239, 255, 255];
+    assert!(got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 3), "{got:?}");
+}
+
 #[test]
 fn inset_shadow_paints_a_band_inside_the_box() {
     let r = rect(20.0, 20.0, 20.0, 20.0);
@@ -946,4 +961,53 @@ fn linear_gradient_runs_from_one_color_to_the_other() {
     assert!(px(&p, 1, 5)[0] > 240 && px(&p, 1, 5)[2] < 15, "{:?}", px(&p, 1, 5));
     assert!(near4(px(&p, 50, 5), [128, 0, 128, 255], 4), "{:?}", px(&p, 50, 5));
     assert!(px(&p, 98, 5)[2] > 240 && px(&p, 98, 5)[0] < 15, "{:?}", px(&p, 98, 5));
+}
+
+/// The quick ways through rounded clips and moved groups give the pixels the plain ones gave.
+#[test]
+fn rounded_clips_and_moved_groups_keep_their_pixels() {
+    let c = |r: u8, g: u8, b: u8, a: u8| Rgba { r, g, b, a };
+    let scene = |l: &mut DisplayList| {
+        l.push(fill(rect(0.0, 0.0, 30.0, 20.0), c(200, 40, 90, 180)));
+        l.push(rounded(rect(8.0, 6.0, 20.0, 18.0), c(20, 160, 60, 255), 5.0, 5.0));
+    };
+    let mut l = DisplayList::new();
+    let clip = l.push_clip(rect(3.5, 2.0, 60.0, 40.0), Radii([[12.0, 9.0], [6.0, 6.0], [20.0, 15.0], [0.0, 0.0]]));
+    l.push(fill(rect(0.0, 0.0, 80.0, 60.0), c(40, 80, 200, 150)));
+    l.push(fill(rect(20.0, 10.0, 30.0, 40.0), c(250, 200, 0, 255)));
+    l.pop_clip(clip);
+    for (dx, dy) in [(9.0, 44.0), (41.0, 45.0), (-6.0, 20.0), (50.5, 3.25)] {
+        let t = l.push_transform([1.0, 0.0, 0.0, 1.0, dx, dy]);
+        scene(&mut l);
+        l.pop_transform(t);
+    }
+    let fnv = |d: &[u8]| d.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let hashes: Vec<u64> = [1.0, 2.0].map(|s| fnv(draw(&l, (90.0 * s) as u32, (80.0 * s) as u32, 0, s).data())).to_vec();
+    assert_eq!(hashes, [8125530382536128873, 17586333919964803881]);
+    // A group that is not moved at all looks like its items without one (within rounding).
+    let mut grouped = DisplayList::new();
+    let t = grouped.push_transform([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    scene(&mut grouped);
+    grouped.pop_transform(t);
+    let mut plain = DisplayList::new();
+    scene(&mut plain);
+    let (a, b) = (draw(&grouped, 40, 30, 0, 1.0), draw(&plain, 40, 30, 0, 1.0));
+    assert!(a.data().iter().zip(b.data()).all(|(x, y)| x.abs_diff(*y) <= 2));
+}
+
+/// A filtered or clipped group far from the left edge keeps its pixels when its layer is cut to what it covers.
+#[test]
+fn a_group_with_effects_far_to_the_right_keeps_its_pixels() {
+    use nexus_css::FilterOpC;
+    let mut l = DisplayList::new();
+    for (x, ops) in [(150.0, vec![FilterOpC::Blur(nexus_css::F32(3.0))]), (230.0, vec![FilterOpC::Invert(nexus_css::F32(1.0))])] {
+        let mut fx = nexus_paint::Effects::new(rect(x, 10.0, 30.0, 20.0));
+        fx.filter = ops;
+        let g = l.push_group([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], Some(fx));
+        l.push(fill(rect(x, 10.0, 30.0, 20.0), Rgba { r: 200, g: 40, b: 90, a: 180 }));
+        l.pop_transform(g);
+    }
+    let fnv = |d: &[u8]| d.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let hashes: Vec<u64> = [1.0, 1.5].map(|s| fnv(draw(&l, (300.0 * s) as u32, (40.0 * s) as u32, 0, s).data())).to_vec();
+    assert_eq!(hashes, [18293501361374178829, 9525557249397856945]);
 }

@@ -11,7 +11,7 @@ use nexus_css::{matches, parse_selector_list, SelectorList};
 use nexus_dom::{Document, NodeData, NodeId};
 use nexus_v8::v8;
 
-use super::{dirty, kind_of, query, relayout_if_stale, VmRealm, DOC, ST};
+use super::{dirty, dirty_if, kind_of, query, relayout_if_stale, VmRealm, DOC, ST};
 
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
 type Ret<'s> = v8::ReturnValue<'s, v8::Value>;
@@ -25,6 +25,8 @@ struct V8St {
     template: Option<v8::Global<v8::ObjectTemplate>>,
     proto: Option<v8::Global<v8::Object>>,
     cdata: Option<v8::Global<v8::Object>>,
+    /// Prototypes of the element types with properties of their own (`__tagProto`), by local name.
+    tags: HashMap<String, v8::Global<v8::Object>>,
     output: Vec<String>,
     owner: u64,
 }
@@ -114,10 +116,11 @@ fn wrap<'s>(scope: &mut v8::PinScope<'s, '_>, n: NodeId) -> v8::Local<'s, v8::Va
     if let Some(l) = V.with(|v| v.borrow().wrappers.get(&idx).map(|g| v8::Local::new(scope, g))) {
         return l.into();
     }
-    let char_data = matches!(doc(|d| kind_of(d, n)), Some(3 | 8));
+    let (char_data, tag) = doc(|d| (matches!(kind_of(d, n), 3 | 8), d.local_name(n).map(str::to_string))).unwrap_or_default();
     let (tmpl, proto) = V.with(|v| {
         let v = v.borrow();
-        let p = if char_data { v.cdata.as_ref() } else { v.proto.as_ref() };
+        let typed = tag.as_ref().and_then(|t| v.tags.get(t));
+        let p = if char_data { v.cdata.as_ref() } else { typed.or(v.proto.as_ref()) };
         (v8::Local::new(scope, v.template.as_ref().expect("template")), v8::Local::new(scope, p.expect("proto")))
     });
     let obj = tmpl.new_instance(scope).expect("node wrapper");
@@ -219,11 +222,24 @@ fn get_text(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 fn set_text(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let t = arg_str(scope, &a, 0);
-    dd!(scope, |d| match &mut d.node_mut(n).data {
-        NodeData::Text(x) | NodeData::Comment(x) => *x = t,
-        _ => d.set_text_content(n, &t),
+    let shows = dd!(scope, |d| {
+        let connected = d.is_connected(n);
+        let differs = match &d.node(n).data {
+            NodeData::Text(x) | NodeData::Comment(x) => Some(*x != t),
+            _ => None,
+        };
+        match differs {
+            Some(new) => {
+                d.set_text_data(n, &t);
+                connected && new
+            }
+            None => {
+                d.set_text_content(n, &t);
+                connected
+            }
+        }
     });
-    dirty();
+    dirty_if(shows);
 }
 
 fn get_inner_html(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -241,7 +257,7 @@ fn get_outer_html(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 fn set_inner_html(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let html = arg_str(scope, &a, 0);
-    dd!(scope, |d| {
+    let shows = dd!(scope, |d| {
         while let Some(c) = d.node(n).first_child {
             d.detach(c);
         }
@@ -249,8 +265,9 @@ fn set_inner_html(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
         for k in crate::dom2::fragment_nodes(d, n, &html) {
             d.append(target, k);
         }
+        d.is_connected(n)
     });
-    dirty();
+    dirty_if(shows);
 }
 
 fn get_id(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -267,8 +284,12 @@ fn get_class(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 
 fn set_attr_named(scope: &mut v8::PinScope, a: &Args, name: &str, value: String) {
     let Some(n) = this_node(scope, a) else { return };
-    dd!(scope, |d| d.set_attr(n, name, &value));
-    dirty();
+    let shows = dd!(scope, |d| {
+        let new = d.attr(n, name) != Some(value.as_str());
+        d.set_attr(n, name, &value);
+        new && d.is_connected(n)
+    });
+    dirty_if(shows);
 }
 
 fn set_id(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
@@ -299,8 +320,12 @@ fn set_attribute(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 fn remove_attribute(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let name = arg_str(scope, &a, 0).to_lowercase();
-    dd!(scope, |d| d.remove_attr(n, &name));
-    dirty();
+    let shows = dd!(scope, |d| {
+        let had = d.attr(n, &name).is_some();
+        d.remove_attr(n, &name);
+        had && d.is_connected(n)
+    });
+    dirty_if(shows);
 }
 
 fn has_attribute(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -319,7 +344,8 @@ fn attr_names(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 fn append_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(p) = this_node(scope, &a) else { return };
     let Some(c) = arg_node(scope, &a, 0) else { return };
-    dd!(scope, |d| {
+    let shows = dd!(scope, |d| {
+        let shows = d.is_connected(p) || d.is_connected(c);
         if d.node(c).parent.is_some() {
             d.detach(c);
         }
@@ -333,8 +359,9 @@ fn append_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         } else {
             d.append(p, c);
         }
+        shows
     });
-    dirty();
+    dirty_if(shows);
     rv.set(a.get(0));
 }
 
@@ -342,7 +369,8 @@ fn insert_before(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(p) = this_node(scope, &a) else { return };
     let Some(c) = arg_node(scope, &a, 0) else { return };
     let reference = node_of(scope, a.get(1));
-    dd!(scope, |d| {
+    let shows = dd!(scope, |d| {
+        let shows = d.is_connected(p) || d.is_connected(c);
         if d.node(c).parent.is_some() {
             d.detach(c);
         }
@@ -356,8 +384,9 @@ fn insert_before(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
                 None => d.append(p, k),
             }
         }
+        shows
     });
-    dirty();
+    dirty_if(shows);
     rv.set(a.get(0));
 }
 
@@ -366,15 +395,23 @@ fn remove_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         return;
     }
     let Some(c) = arg_node(scope, &a, 0) else { return };
-    dd!(scope, |d| d.detach(c));
-    dirty();
+    let shows = dd!(scope, |d| {
+        let shows = d.is_connected(c);
+        d.detach(c);
+        shows
+    });
+    dirty_if(shows);
     rv.set(a.get(0));
 }
 
 fn remove_self(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    dd!(scope, |d| d.detach(n));
-    dirty();
+    let shows = dd!(scope, |d| {
+        let shows = d.is_connected(n);
+        d.detach(n);
+        shows
+    });
+    dirty_if(shows);
 }
 
 fn replace_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -383,7 +420,8 @@ fn replace_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     }
     let Some(new) = arg_node(scope, &a, 0) else { return };
     let Some(old) = arg_node(scope, &a, 1) else { return };
-    dd!(scope, |d| {
+    let shows = dd!(scope, |d| {
+        let shows = d.is_connected(old) || d.is_connected(new);
         if d.node(new).parent.is_some() {
             d.detach(new);
         }
@@ -395,8 +433,9 @@ fn replace_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
             d.insert_before(old, k);
         }
         d.detach(old);
+        shows
     });
-    dirty();
+    dirty_if(shows);
     rv.set(a.get(1));
 }
 
@@ -569,6 +608,15 @@ fn cookie_set(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     crate::bridge::cookie_write(&location(), &text);
 }
 
+/// `__tagProto(name, proto)`: elements with this local name get `proto` (it inherits from the node prototype).
+fn tag_proto(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let name = arg_str(scope, &a, 0);
+    if let Ok(proto) = v8::Local::<v8::Object>::try_from(a.get(1)) {
+        let proto = v8::Global::new(scope, proto);
+        V.with(|v| v.borrow_mut().tags.insert(name, proto));
+    }
+}
+
 fn navigate(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let url = arg_str(scope, &a, 0);
     ST.with(|s| {
@@ -606,11 +654,14 @@ fn http(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 fn http_start(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     use std::sync::atomic::Ordering::SeqCst;
     let (method, url, headers, body) = http_args(scope, &a);
+    let (method, bin) = super::split_bin(method);
     let id = super::HTTP_NEXT.fetch_add(1, SeqCst);
     super::HTTP_OPEN.fetch_add(1, SeqCst);
     let spawned = std::thread::Builder::new().spawn(move || {
         let r = if method == "@script" {
             crate::modules::fetch_text(&url).map(|t| ("200\n".to_string(), t))
+        } else if bin {
+            super::encode_http_parts_bin(crate::modules::http_fetch(&method, &url, &headers, &body))
         } else {
             super::encode_http_parts(crate::modules::http_fetch(&method, &url, &headers, &body))
         };
@@ -697,6 +748,14 @@ fn viewport(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
     let (w, h) = ST.with(|s| s.borrow().viewport);
     let items = [v8::Number::new(scope, f64::from(w)).into(), v8::Number::new(scope, f64::from(h)).into()];
     rv.set(v8::Array::new_with_elements(scope, &items).into());
+}
+
+/// `__media(element, op, arg)`: asks the media host (see `media_host.rs`); the answer is a string.
+fn media(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let node = node_of(scope, a.get(0)).map_or(usize::MAX, |n| n.index());
+    let (op, arg) = (arg_str(scope, &a, 1), arg_str(scope, &a, 2));
+    let r = crate::media_host::media_call(node, &op, &arg);
+    rv.set(string(scope, &r));
 }
 
 fn resolve_url(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -864,11 +923,13 @@ impl V8Realm {
                 wrappers: Default::default(),
                 proto: None,
                 cdata_proto: None,
+                tag_protos: Default::default(),
                 dirty: false,
                 location: "about:blank".into(),
                 rects: Default::default(),
                 viewport: (1280.0, 800.0),
                 stale: false,
+                measured: false,
                 live: false,
                 nav: None,
                 on_demand: 0,
@@ -980,8 +1041,10 @@ impl V8Realm {
             def(scope, g, "__computedAll", computed_all);
             def(scope, g, "__cookieGet", cookie_get);
             def(scope, g, "__cookieSet", cookie_set);
+            def(scope, g, "__tagProto", tag_proto);
             def(scope, g, "__navigate", navigate);
             def(scope, g, "__viewport", viewport);
+            def(scope, g, "__media", media);
             def(scope, g, "__resolveUrl", resolve_url);
             def(scope, g, "__urlParts", url_parts);
 

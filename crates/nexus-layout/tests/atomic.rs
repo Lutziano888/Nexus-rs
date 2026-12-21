@@ -365,3 +365,25 @@ fn svg_size_attributes_give_the_natural_size() {
     assert_eq!(size(&l, "b"), (20.0, 10.0));
     assert_eq!(size(&l, "c"), (20.0, 40.0));
 }
+
+#[test]
+fn video_without_a_picture_is_300_by_150() {
+    let l = lay("<video id=v></video>");
+    assert_eq!(size(&l, "v"), (300.0, 150.0));
+}
+
+#[test]
+fn video_takes_the_size_of_its_picture_and_keeps_the_ratio() {
+    let l = lay_images("<video id=v></video>", &[("v", ready(320, 180, 1.0))]);
+    assert_eq!(size(&l, "v"), (320.0, 180.0));
+    let l = lay_images("<video id=v width=160></video>", &[("v", ready(320, 180, 1.0))]);
+    assert_eq!(size(&l, "v"), (160.0, 90.0));
+    let l = lay_images("<video id=v style=\"width:64px\"></video>", &[("v", ready(320, 180, 1.0))]);
+    assert_eq!(size(&l, "v"), (64.0, 36.0));
+}
+
+#[test]
+fn audio_shows_a_bar_only_with_controls() {
+    let l = lay("<audio id=a controls></audio>");
+    assert_eq!(size(&l, "a"), (300.0, 54.0));
+}

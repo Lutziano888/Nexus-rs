@@ -12,6 +12,11 @@ use crate::list::Radii;
 pub trait ImageLookup {
     /// Key and pixel size of the background image `url` as written in the style; `None`: not (yet) known.
     fn background(&self, url: &str) -> Option<(Arc<str>, u32, u32)>;
+
+    /// What the controls of the `<video>` or `<audio>` element `node` show; `None`: nothing is known (not loaded).
+    fn media(&self, _node: nexus_dom::NodeId) -> Option<crate::media::MediaView> {
+        None
+    }
 }
 
 /// No images: every background image is unknown.

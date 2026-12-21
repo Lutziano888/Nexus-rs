@@ -174,7 +174,7 @@ pub(crate) fn apply_filters(data: &mut [u8], w: usize, h: usize, ops: &[FilterOp
                 }
             }
             _ => {
-                for p in data.chunks_exact_mut(4) {
+                for p in data.chunks_exact_mut(4).filter(|p| p[3] != 0) {
                     if let Some(c) = color_fn(op, unpremul(p)) {
                         store(p, c);
                     }

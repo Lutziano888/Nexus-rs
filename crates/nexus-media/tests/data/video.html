@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Video-Test</title>
+<style>body{font:16px sans-serif;margin:20px} video{display:block;margin:10px 0;background:#222} #log{white-space:pre;font:13px monospace}</style></head>
+<body>
+<h1>Video-Test</h1>
+<p>Text vor dem Video (Fluss).</p>
+<video id="v" src="test_h264_aac.mp4" controls width="480"></video>
+<p>Text nach dem Video.</p>
+<video id="w" controls muted loop style="width:240px;height:240px;object-fit:cover"><source src="test_vp8_vorbis.webm" type="video/webm"></video>
+<video id="e" width="200"></video>
+<div id="log"></div>
+<script>
+var v = document.getElementById('v'), log = document.getElementById('log');
+function say(s) { log.textContent += s + '\n'; }
+say('canPlayType mp4/avc1: ' + v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'));
+say('canPlayType webm/vp9: "' + v.canPlayType('video/webm; codecs="vp9"') + '"');
+['loadedmetadata','canplay','play','pause','ended','seeked'].forEach(function (n) {
+  v.addEventListener(n, function () { say(n + ' t=' + v.currentTime.toFixed(2) + ' dur=' + v.duration + ' ready=' + v.readyState + ' paused=' + v.paused + ' ended=' + v.ended); });
+});
+v.addEventListener('loadedmetadata', function () { say('size ' + v.videoWidth + 'x' + v.videoHeight); });
+</script>
+</body></html>

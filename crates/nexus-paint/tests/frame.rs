@@ -243,3 +243,41 @@ fn render_with_images_after_invalidate_repaints() {
     assert_eq!(at(&f, 5, 5), [255, 0, 0, 255]);
     assert_eq!(at(&f, 15, 15), WHITE_PX);
 }
+
+/// An image that arrives paints only the rows it covers again, not the whole window.
+#[test]
+fn an_arriving_image_repaints_only_its_rows() {
+    let image = |l: &mut DisplayList, key: &str, y: f32| {
+        let r = rect(10.0, y, 20.0, 10.0);
+        l.push(Item::Image { key: key.into(), tile: r, repeat: [false; 2], clip: r, radii: Radii::default(), alpha: 1.0, mask: None });
+    };
+    let mut list = sample_list();
+    image(&mut list, "near", 40.0);
+    image(&mut list, "far", 1500.0);
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut images = TestBitmaps::default();
+    for scale in [1.0f32, 1.5] {
+        images.0.clear();
+        let mut f = Frame::new(200, 150, scale).unwrap();
+        f.render_with(&list, 0.0, &fonts, &mut glyphs, &images);
+        images.0.insert("near".into(), bitmap(1, 1, &[[255, 0, 255, 255]]));
+        images.0.insert("far".into(), bitmap(1, 1, &[[255, 0, 255, 255]]));
+        f.image_arrived(&list, "far");
+        assert_eq!(f.render_with(&list, 0.0, &fonts, &mut glyphs, &images).rows, 0, "not on the screen");
+        f.image_arrived(&list, "near");
+        let s = f.render_with(&list, 0.0, &fonts, &mut glyphs, &images);
+        assert!(!s.full && s.rows > 0 && s.rows < 40, "scale {scale}: {s:?}");
+        let mut fresh = Frame::new(200, 150, scale).unwrap();
+        fresh.render_with(&list, 0.0, &fonts, &mut glyphs, &images);
+        assert_eq!(max_diff(f.rgba(), fresh.rgba()), 0, "scale {scale}");
+        // Arriving and scrolling in the same frame.
+        images.0.insert("near".into(), bitmap(1, 1, &[[0, 255, 0, 255]]));
+        f.image_arrived(&list, "near");
+        let s = f.render_with(&list, 20.0, &fonts, &mut glyphs, &images);
+        assert!(!s.full, "scale {scale}: {s:?}");
+        fresh.invalidate();
+        fresh.render_with(&list, 20.0, &fonts, &mut glyphs, &images);
+        assert_eq!(max_diff(f.rgba(), fresh.rgba()), 0, "scale {scale}, scrolled");
+    }
+}

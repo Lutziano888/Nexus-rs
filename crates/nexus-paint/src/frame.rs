@@ -8,7 +8,7 @@ use nexus_text::{Fonts, GlyphCache};
 use tiny_skia::{Color, Pixmap, PixmapMut};
 
 use crate::image::{Bitmaps, NoImages};
-use crate::list::DisplayList;
+use crate::list::{DisplayList, Item};
 use crate::raster::{render_range, render_with, snap};
 
 /// The most pixels per side of a frame.
@@ -57,6 +57,8 @@ pub struct Frame {
     top: Option<i32>,
     /// The generation and canvas of the list the content shows.
     shown: Option<(u64, Rgba)>,
+    /// Document device rows (first, end) to paint again: an image arrived there.
+    damage: Option<(i32, i32)>,
 }
 
 impl Frame {
@@ -65,7 +67,7 @@ impl Frame {
         if !valid(width, height, scale) {
             return None;
         }
-        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, scale, top: None, shown: None })
+        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, scale, top: None, shown: None, damage: None })
     }
 
     /// Changes size and scale; the content becomes invalid. False (and nothing changed) for a bad
@@ -87,6 +89,19 @@ impl Frame {
     /// The next [`Frame::render`] paints everything.
     pub fn invalidate(&mut self) {
         self.top = None;
+    }
+
+    /// The bitmap of `key` arrived: the next render paints the rows again that its images in `list` cover.
+    pub fn image_arrived(&mut self, list: &DisplayList, key: &str) {
+        for (item, b) in list.items.iter().zip(&list.bounds) {
+            let Item::Image { key: k, .. } = item else { continue };
+            if &**k != key {
+                continue;
+            }
+            // A pixel more on each side for soft edges; the casts saturate.
+            let (y0, y1) = (snap(b.y, self.scale).saturating_sub(1), snap(b.y + b.height, self.scale).saturating_add(1));
+            self.damage = Some(self.damage.map_or((y0, y1), |(a, z)| (a.min(y0), z.max(y1))));
+        }
     }
 
     /// Paints `list` scrolled by `scroll` px. `fonts` and `glyphs` must be the [`Fonts`] the list was built with and
@@ -142,7 +157,15 @@ impl Frame {
                 Some((0, h, t))
             }
         };
-        if let Some((first, rows, doc_top)) = band {
+        // Rows with an image that arrived, unless the band covers them anyway.
+        let damaged = self.damage.take().and_then(|(y0, y1)| {
+            let at = |y: i32| (y as i64 - t as i64).clamp(0, h as i64) as u32;
+            let (first, end) = (at(y0), at(y1));
+            let covered = band.is_some_and(|(b, rows, _)| b <= first && end <= b + rows);
+            (first < end && !covered).then(|| (first, end - first, t + first as i32))
+        });
+        let mut painted = 0;
+        for (first, rows, doc_top) in band.into_iter().chain(damaged) {
             let stride = w as usize * 4;
             let data = self.pixmap.data_mut();
             let slice = &mut data[first as usize * stride..(first + rows) as usize * stride];
@@ -153,8 +176,9 @@ impl Frame {
                     let mix = |v: u8| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
                     target.fill(Color::from_rgba8(mix(canvas.r), mix(canvas.g), mix(canvas.b), 255));
                 }
-                stats.items = render_with(list, &mut target, doc_top, scale, fonts, glyphs, images).items;
-                stats.rows = rows;
+                stats.items += render_with(list, &mut target, doc_top, scale, fonts, glyphs, images).items;
+                painted += rows;
+                stats.rows = painted;
             }
         }
         self.top = Some(t);

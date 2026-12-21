@@ -36,7 +36,7 @@ pub(crate) fn natural_size(
     let name = doc.local_name(node).unwrap_or("");
     // A decoded image: its pixels over its density (a bad density counts as 1).
     let ready = match image {
-        Some(&ImageState::Ready { width, height, density, .. }) if name == "img" && width > 0 && height > 0 => {
+        Some(&ImageState::Ready { width, height, density, .. }) if matches!(name, "img" | "video") && width > 0 && height > 0 => {
             let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
             Some((width as f32, height as f32, d))
         }
@@ -44,7 +44,11 @@ pub(crate) fn natural_size(
     };
     let (w, h) = match name {
         "img" => ready.map_or((0.0, 0.0), |(w, h, d)| (w / d, h / d)),
-        "svg" | "iframe" | "video" | "embed" | "object" => (300.0, 150.0),
+        // The size of the picture once the video is known; before that (and with no picture) the default.
+        "video" => ready.map_or((300.0, 150.0), |(w, h, d)| (w / d, h / d)),
+        "svg" | "iframe" | "embed" | "object" => (300.0, 150.0),
+        // The bar of `<audio controls>`.
+        "audio" => (300.0, 54.0),
         // The bitmap size: non-negative integer attributes, else 300×150 (HTML §4.12.5).
         "canvas" => {
             let side = |name: &str, default: i64| {
@@ -90,6 +94,7 @@ pub(crate) fn natural_size(
     };
     let (w, h) = (clamp_len(w).max(0.0), clamp_len(h).max(0.0));
     let ratio = match name {
+        "video" => ready.map(|(pw, ph, _)| pw / ph),
         "img" => match ready {
             Some((pw, ph, _)) => Some(pw / ph),
             // Not decoded: the ratio of the `width` and `height` attributes, if both are positive.

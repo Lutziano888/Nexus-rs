@@ -218,6 +218,12 @@ impl Animator {
         now.saturating_duration_since(self.epoch).as_secs_f64()
     }
 
+    /// The elements that have a transition or an animation, running or holding its last frame: `styles` holds
+    /// their animated values, not what the cascade gives.
+    pub(crate) fn nodes(&self) -> Vec<NodeId> {
+        self.active.iter().map(|r| r.node).chain(self.anims.iter().map(|a| a.node)).collect()
+    }
+
     /// A transition or an animation is going (one that only holds its last frame is not).
     pub(crate) fn animating(&self) -> bool {
         !self.active.is_empty() || self.anims.iter().any(|a| !a.over)
