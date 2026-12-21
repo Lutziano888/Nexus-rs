@@ -130,3 +130,28 @@ fn hover_moves_a_translated_box() {
     let after = p.node_rects().into_iter().find(|r| r.0 == card.index()).unwrap().1;
     assert_eq!(after[1], before[1] - 5.0);
 }
+
+#[test]
+fn inline_svg_pictures_follow_their_markup_and_color() {
+    let html = "<div id=d style='color:#f00'><svg id=s width=10 height=10><path id=p d='M0 0h10v10z' fill=currentColor></path></svg></div>";
+    let base = Url::parse("https://ex.test/page.html").unwrap();
+    let mut page = Page::load(html.as_bytes(), None, Some(&base), &MapLoader(HashMap::new()), &Device::DESKTOP);
+    let mut fonts = test_fonts();
+    // The `data:` URL asked for after the latest change, written out.
+    let mut asked = |page: &mut Page| {
+        page.restyle();
+        page.layout(&mut fonts);
+        let mut urls: Vec<String> = page.image_requests(0.0).into_iter().map(|r| r.url.to_string()).collect();
+        assert!(urls.len() <= 1);
+        urls.pop()
+    };
+    let first = asked(&mut page).expect("the icon");
+    assert!(first.contains("%23ff0000") && first.contains("h10v10z"), "{first}");
+    assert_eq!(asked(&mut page), None, "asked for once");
+    let d = node(&page, "d");
+    page.doc.set_attr(d, "style", "color:#0f0");
+    assert!(asked(&mut page).expect("new colour").contains("%2300ff00"));
+    let path = node(&page, "p");
+    page.doc.set_attr(path, "d", "M0 0h5v5z");
+    assert!(asked(&mut page).expect("new shape").contains("h5v5z"));
+}

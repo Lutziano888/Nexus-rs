@@ -67,6 +67,14 @@ struct Selected {
     density: f32,
 }
 
+/// What the `data:` URL of an inline `<svg>` was written from, and the source it gave.
+struct Svg {
+    markup: String,
+    color: Option<nexus_css::Rgba>,
+    fill: Option<SvgFill>,
+    selected: Option<Selected>,
+}
+
 /// A requested key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -94,6 +102,8 @@ pub struct PageImages {
     file_page: bool,
     /// Every `<img>` with its chosen source; `None`: no usable source.
     selected: HashMap<NodeId, Option<Selected>>,
+    /// The inline `<svg>`s as last written: writing and parsing their URLs again costs far more than comparing.
+    svgs: HashMap<NodeId, Svg>,
     /// Requested keys (at most [`MAX_IMAGES`]) and what is known about them.
     entries: HashMap<Arc<str>, State>,
     /// Keys not requested because the page has [`MAX_IMAGES`] already.
@@ -137,14 +147,24 @@ impl PageImages {
             })
             .collect();
         // Inline `<svg>`s are pictures too: their markup travels as a `data:` URL.
+        let mut before = std::mem::take(&mut self.svgs);
         for n in doc.descendants(doc.root()).filter(|&n| is_outer_svg(doc, n)) {
             let style = styles.get(n);
             let color = style.map(|s| s.inherited.color);
-            let sel = svg_data_url(doc, n, color, style.and_then(|s| s.inherited.fill)).and_then(|written| {
-                let (url, key) = self.resolve(&written)?;
-                Some(Selected { url, key, density: 1.0 })
-            });
-            self.selected.insert(n, sel);
+            let fill = style.and_then(|s| s.inherited.fill);
+            let markup = doc.outer_html(n);
+            let svg = match before.remove(&n) {
+                Some(svg) if svg.markup == markup && svg.color == color && svg.fill == fill => svg,
+                _ => {
+                    let selected = svg_data_url(&markup, color, fill).and_then(|written| {
+                        let (url, key) = self.resolve(&written)?;
+                        Some(Selected { url, key, density: 1.0 })
+                    });
+                    Svg { markup, color, fill, selected }
+                }
+            };
+            self.selected.insert(n, svg.selected.clone());
+            self.svgs.insert(n, svg);
         }
         self.uses = None;
     }
@@ -472,14 +492,14 @@ fn with_fill(markup: String, fill: SvgFill, current: nexus_css::Rgba) -> String 
     format!("{}<g {paint}>{}</g>{}", &markup[..=open], &markup[open + 1..close], &markup[close..])
 }
 
-/// The `data:image/svg+xml` URL of inline `<svg>` `n`: its markup with the XML namespace, and `currentColor` replaced
+/// The `data:image/svg+xml` URL of an inline `<svg>` with the outer HTML `markup`: that markup with the XML namespace, and `currentColor` replaced
 /// by `color` (the element's text color; black without one). Of the page's style sheets only the `fill` of the `<svg>`
 /// itself reaches into it: shapes without a `fill` of their own take it.
-fn svg_data_url(doc: &Document, n: NodeId, color: Option<nexus_css::Rgba>, fill: Option<SvgFill>) -> Option<String> {
-    let mut markup = doc.outer_html(n);
+fn svg_data_url(markup: &str, color: Option<nexus_css::Rgba>, fill: Option<SvgFill>) -> Option<String> {
     if markup.len() > 256 * 1024 {
         return None;
     }
+    let mut markup = markup.to_owned();
     if !markup.contains("xmlns=") {
         markup = markup.replacen("<svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"", 1);
     }
