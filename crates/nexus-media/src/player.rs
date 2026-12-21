@@ -71,6 +71,8 @@ pub struct Poll {
     /// How far behind the clock `frame` is, in seconds, and how many pictures were passed over for it.
     pub late: f64,
     pub skipped: u32,
+    /// Seconds until the next decoded picture is due, while playing.
+    pub next: Option<f64>,
     /// Event names (`"loadedmetadata"`, …) in order.
     pub events: Vec<&'static str>,
 }
@@ -385,6 +387,9 @@ impl Player {
                 out.late = (pos - t).max(0.0);
                 out.frame_time = t;
                 out.frame = Some(f);
+            }
+            if g.running() && g.rate > 0.0 {
+                out.next = g.vq.front().map(|(t, _)| ((t - 0.002 - pos) / g.rate).max(0.0));
             }
             if g.running() && !g.playing_sent {
                 g.playing_sent = true;

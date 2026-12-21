@@ -38,6 +38,8 @@ use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, p
 
 const BACKGROUND: u32 = 0x00FF_FFFF;
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
+/// How often players are asked for pictures and events at least.
+const MEDIA_EVERY: Duration = Duration::from_millis(16);
 /// Shown when no thread can be started for a load.
 const NO_THREAD: &str = "Der Ladevorgang kann nicht gestartet werden.";
 /// Shown when a load thread panics.
@@ -132,6 +134,8 @@ struct App {
     last_redraw: Option<(Instant, Duration)>,
     /// A redraw that waits for its turn after script changes.
     redraw_due: Option<Instant>,
+    /// When the players are asked again for pictures and events (while one plays or loads).
+    media_due: Option<Instant>,
     /// Diagnostics: `NEXUS_DRIVE`.
     drive: drive::Drive,
 }
@@ -390,6 +394,7 @@ impl App {
             last_script_nav: None,
             last_redraw: None,
             redraw_due: None,
+            media_due: None,
             drive: drive::Drive::from_env(start),
         }
     }
@@ -888,11 +893,14 @@ impl App {
 
     /// Brings the `<video>`/`<audio>` elements of the shown page up to date: new pictures go into the bitmap cache,
     /// their events to the scripts, a new size or new controls make the page lay out or paint again. While a player
-    /// runs, the next frame is asked for in 16 ms.
-    fn media_work(&mut self) {
-        let Some(s) = &mut self.shown else { return };
+    /// runs, it is asked again when its next picture is due (at least every 16 ms). True if there is something new to
+    /// draw.
+    fn media_work(&mut self) -> bool {
+        self.media_due = None;
+        let Some(s) = &mut self.shown else { return false };
         s.page.media_scan(false);
         let tick = s.page.media_tick();
+        let draw = !tick.frames.is_empty() || tick.relayout || tick.repaint;
         for (key, bitmap) in tick.frames {
             if let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display) {
                 frame.image_arrived(list, &key);
@@ -905,8 +913,8 @@ impl App {
             self.pending = self.pending.max(Update::Repaint);
         }
         if tick.busy {
-            let due = Instant::now() + Duration::from_millis(16);
-            self.redraw_due = Some(self.redraw_due.map_or(due, |d| d.min(due)));
+            let wait = tick.next.map_or(MEDIA_EVERY, |n| n.clamp(Duration::from_millis(2), MEDIA_EVERY));
+            self.media_due = Some(Instant::now() + wait);
         }
         if !tick.events.is_empty() {
             let events = tick.events;
@@ -917,6 +925,7 @@ impl App {
             });
             self.after_script();
         }
+        draw
     }
 
     /// Moves the running CSS transitions to this frame: the page paints (or lays out) again with the new values.
@@ -2084,9 +2093,17 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(t) = self.drive.next() {
             wake = wake.min(t);
         }
-        // A player runs (a script or a click started it): its pictures and events are fetched every 16 ms.
-        if self.redraw_due.is_none() && self.shown.as_ref().is_some_and(|s| s.page.media_busy()) {
-            self.redraw_due = Some(Instant::now() + Duration::from_millis(16));
+        // A player runs (a script or a click started it): its pictures and events are fetched when they are due, and
+        // the page is drawn only when they change it.
+        let due = match self.media_due {
+            Some(t) => t <= Instant::now(),
+            None => self.shown.as_ref().is_some_and(|s| s.page.media_busy()),
+        };
+        if due && self.media_work() {
+            self.request_redraw();
+        }
+        if let Some(t) = self.media_due {
+            wake = wake.min(t);
         }
         if let Some(t) = self.redraw_due {
             wake = wake.min(t);

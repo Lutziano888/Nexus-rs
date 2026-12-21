@@ -148,6 +148,8 @@ pub struct MediaTick {
     pub repaint: bool,
     /// Something is playing or loading: call again soon.
     pub busy: bool,
+    /// Until the next picture of a playing video is due, if one is decoded already.
+    pub next: Option<Duration>,
 }
 
 pub struct MediaHub {
@@ -395,6 +397,10 @@ impl MediaHub {
                 }
             }
             out.busy |= slot.player.busy();
+            if let Some(next) = poll.next.filter(|n| n.is_finite()) {
+                let next = Duration::from_secs_f64(next.clamp(0.0, 1.0));
+                out.next = Some(out.next.map_or(next, |d| d.min(next)));
+            }
         }
         if controls_painted {
             self.last_controls = Some(now);
