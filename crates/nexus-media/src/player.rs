@@ -694,13 +694,12 @@ impl Work {
         g.rebase();
         g.starved = dry;
         g.rebase();
-        if g.ready_state >= 3 {
-            if dry {
-                g.playing_sent = false;
-                g.emit("waiting");
-            } else {
-                g.emit("canplay");
-            }
+        // A seek into data that is not there yet waits too, even before the first picture was ready.
+        if dry && (g.ready_state >= 3 || g.seeking) {
+            g.playing_sent = false;
+            g.emit("waiting");
+        } else if !dry && g.ready_state >= 3 {
+            g.emit("canplay");
         }
     }
 
