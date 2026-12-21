@@ -285,8 +285,7 @@ impl Frame {
     /// The pixels as 0RGB words, row by row; copies `min(out.len(), width × height)` of them.
     pub fn copy_xrgb(&self, out: &mut [u32]) {
         for (o, p) in out.iter_mut().zip(self.shown_pixmap().data().chunks_exact(4)) {
-            // R, G, B, A in memory becomes 0x00RRGGBB (written so that it turns into vector instructions).
-            *o = u32::from_le_bytes([p[0], p[1], p[2], p[3]]).swap_bytes() >> 8;
+            *o = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
         }
     }
 
