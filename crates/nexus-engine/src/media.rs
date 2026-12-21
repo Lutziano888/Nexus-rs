@@ -58,15 +58,51 @@ struct MseData {
     bufs: Vec<(Arc<Live>, bool)>,
     ended: bool,
     closed: bool,
+    /// `MediaSource.duration`, also for buffers added after it was set.
+    duration: Option<f64>,
 }
 
 struct Mse {
     shared: Arc<(Mutex<MseData>, Condvar)>,
 }
 
+impl Mse {
+    fn new() -> Mse {
+        Mse { shared: Arc::new((Mutex::new(MseData::default()), Condvar::new())) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MseData> {
+        self.shared.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The stream of buffer number `bi`.
+    fn buf(&self, bi: &str) -> Option<Arc<Live>> {
+        bi.parse::<usize>().ok().and_then(|i| self.lock().bufs.get(i).map(|b| b.0.clone()))
+    }
+}
+
+/// The stretches every buffer covers.
+fn intersect(all: &[Vec<(f64, f64)>]) -> Vec<(f64, f64)> {
+    let Some((first, rest)) = all.split_first() else { return Vec::new() };
+    let mut out = first.clone();
+    for other in rest {
+        let mut next = Vec::new();
+        for a in &out {
+            for b in other {
+                let (s, e) = (a.0.max(b.0), a.1.min(b.1));
+                if e > s {
+                    next.push((s, e));
+                }
+            }
+        }
+        out = next;
+    }
+    out
+}
+
 impl Drop for Mse {
     fn drop(&mut self) {
-        let mut g = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         g.closed = true;
         g.bufs.iter().for_each(|(l, _)| l.close());
         self.shared.1.notify_all();
@@ -423,6 +459,91 @@ impl MediaHub {
     }
 }
 
+impl MediaHub {
+    /// The `MediaSource` calls: `arg` is the id, then (split by tabs) what `op` needs.
+    fn mse_call(&mut self, op: &str, arg: &str) -> String {
+        let mut p = arg.splitn(2, '\t');
+        let (Some(id), rest) = (p.next().and_then(|i| i.parse::<u32>().ok()), p.next().unwrap_or("")) else { return String::new() };
+        // Detached from its element: the buffers go; attaching it again starts empty.
+        if op == "mse_reset" {
+            if let Some(m) = self.mse.get_mut(&id) {
+                *m = Mse::new();
+            }
+            return String::new();
+        }
+        let Some(m) = self.mse.get(&id) else { return if op == "mse_buffered" { "0".to_owned() } else { String::new() } };
+        match op {
+            "mse_buf" => {
+                // The MIME type of a new `SourceBuffer`: its number.
+                let mut g = m.lock();
+                let live = Arc::new(Live::default());
+                if let Some(d) = g.duration {
+                    live.set_duration(d);
+                }
+                g.bufs.push((live, rest.trim_start().starts_with("video/")));
+                return (g.bufs.len() - 1).to_string();
+            }
+            "mse_append" => {
+                // The buffer number, a tab, the bytes as a string of code points 0 to 255.
+                let Some((bi, data)) = rest.split_once('\t') else { return String::new() };
+                if let Some(live) = m.buf(bi) {
+                    live.push(data.chars().map(|c| c as u32 as u8).collect::<Vec<_>>().into_iter());
+                }
+            }
+            "mse_abort" => {
+                if let Some(live) = m.buf(rest) {
+                    live.abort();
+                }
+            }
+            "mse_offset" => {
+                if let Some((bi, o)) = rest.split_once('\t')
+                    && let (Some(live), Ok(o)) = (m.buf(bi), o.parse::<f64>())
+                {
+                    live.set_offset(o);
+                }
+            }
+            "mse_remove" => {
+                let mut p = rest.split('\t');
+                if let (Some(live), Some(Ok(start)), Some(end)) = (p.next().and_then(|i| m.buf(i)), p.next().map(str::parse::<f64>), p.next()) {
+                    // `Infinity` as the scripts write it.
+                    let end = if end == "Infinity" { f64::INFINITY } else { end.parse().unwrap_or(start) };
+                    live.remove(start, end);
+                }
+            }
+            "mse_end" | "mse_reopen" => {
+                let ended = op == "mse_end";
+                let mut g = m.lock();
+                g.ended = ended;
+                g.bufs.iter().for_each(|(l, _)| if ended { l.end() } else { l.reopen() });
+            }
+            "mse_buffered" => {
+                // Seconds that every buffer reaches (0 before the first fragment).
+                let d = m.lock().bufs.iter().map(|(l, _)| l.buffered()).fold(f64::INFINITY, f64::min);
+                return if d.is_finite() { d.to_string() } else { "0".to_owned() };
+            }
+            "mse_ranges" => {
+                // Of buffer `rest`, or (without one) what all of them cover: `start:end`, split by commas.
+                let ranges = if rest.is_empty() {
+                    let lives: Vec<_> = m.lock().bufs.iter().map(|(l, _)| l.clone()).collect();
+                    intersect(&lives.iter().map(|l| l.ranges()).collect::<Vec<_>>())
+                } else {
+                    m.buf(rest).map(|l| l.ranges()).unwrap_or_default()
+                };
+                return ranges.iter().map(|(s, e)| format!("{s}:{e}")).collect::<Vec<_>>().join(",");
+            }
+            "mse_duration" => {
+                let Ok(d) = rest.parse::<f64>() else { return String::new() };
+                let mut g = m.lock();
+                g.duration = (d.is_finite() && d > 0.0).then_some(d);
+                g.bufs.iter().for_each(|(l, _)| l.set_duration(d));
+            }
+            _ => {}
+        }
+        m.shared.1.notify_all();
+        String::new()
+    }
+}
+
 impl MediaHost for MediaHub {
     fn call(&mut self, node: usize, op: &str, arg: &str) -> String {
         match op {
@@ -430,54 +551,10 @@ impl MediaHost for MediaHub {
             "mse_new" => {
                 let id = self.next_mse;
                 self.next_mse += 1;
-                self.mse.insert(id, Mse { shared: Arc::new((Mutex::new(MseData::default()), Condvar::new())) });
+                self.mse.insert(id, Mse::new());
                 return id.to_string();
             }
-            "mse_buf" => {
-                // `id`, a tab, the MIME type of a new `SourceBuffer`: its number.
-                let Some((id, mime)) = arg.split_once('\t') else { return String::new() };
-                let Some(m) = id.parse::<u32>().ok().and_then(|i| self.mse.get(&i)) else { return String::new() };
-                let mut g = m.shared.0.lock().unwrap_or_else(|e| e.into_inner());
-                g.bufs.push((Arc::new(Live::default()), mime.trim_start().starts_with("video/")));
-                return (g.bufs.len() - 1).to_string();
-            }
-            "mse_append" => {
-                // `id`, a tab, the buffer number, a tab, the bytes as a string of code points 0 to 255.
-                let mut p = arg.splitn(3, '\t');
-                let (Some(id), Some(bi), Some(data)) = (p.next(), p.next(), p.next()) else { return String::new() };
-                let Some(m) = id.parse::<u32>().ok().and_then(|i| self.mse.get(&i)) else { return String::new() };
-                let g = m.shared.0.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some((live, _)) = bi.parse::<usize>().ok().and_then(|i| g.bufs.get(i)) {
-                    let live = live.clone();
-                    drop(g);
-                    live.push(data.chars().map(|c| c as u32 as u8).collect::<Vec<_>>().into_iter());
-                }
-                m.shared.1.notify_all();
-                return String::new();
-            }
-            "mse_end" => {
-                if let Some(m) = arg.parse::<u32>().ok().and_then(|i| self.mse.get(&i)) {
-                    let mut g = m.shared.0.lock().unwrap_or_else(|e| e.into_inner());
-                    g.ended = true;
-                    g.bufs.iter().for_each(|(l, _)| l.end());
-                    drop(g);
-                    m.shared.1.notify_all();
-                }
-                return String::new();
-            }
-            "mse_buffered" => {
-                // Seconds that every buffer reaches (0 before the first fragment).
-                let Some(m) = arg.parse::<u32>().ok().and_then(|i| self.mse.get(&i)) else { return "0".to_owned() };
-                let g = m.shared.0.lock().unwrap_or_else(|e| e.into_inner());
-                let d = g.bufs.iter().map(|(l, _)| l.buffered()).fold(f64::INFINITY, f64::min);
-                return if d.is_finite() { d.to_string() } else { "0".to_owned() };
-            }
-            "mse_duration" => {
-                let Some((id, d)) = arg.split_once('\t') else { return String::new() };
-                let (Some(m), Ok(d)) = (id.parse::<u32>().ok().and_then(|i| self.mse.get(&i)), d.parse::<f64>()) else { return String::new() };
-                m.shared.0.lock().unwrap_or_else(|e| e.into_inner()).bufs.iter().for_each(|(l, _)| l.set_duration(d));
-                return String::new();
-            }
+            _ if op.starts_with("mse_") => return self.mse_call(op, arg),
             "state" => return self.state(node),
             "load" => {
                 let mut p = arg.split('\t');

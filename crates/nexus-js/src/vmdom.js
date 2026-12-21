@@ -611,6 +611,7 @@
   function mediaEnsure(el) {
     var url = mediaSrc(el);
     if (url === (el.__msrc || '')) return !!url;
+    if (el.__msrc !== url) mseDetach(el.__msrc);
     Object.defineProperty(el, '__msrc', { value: url, writable: true, configurable: true });
     if (!url) { __media(el, 'unload', ''); return false; }
     var vol = el.__m_vol === undefined ? 1 : el.__m_vol, muted = el.__m_muted === undefined ? el.hasAttribute('muted') : el.__m_muted;
@@ -625,9 +626,20 @@
     var p = s.split('|');
     return { paused: p[0] === '1', ended: p[1] === '1', seeking: p[2] === '1', time: +p[3], duration: +p[4], ready: +p[5], network: +p[6], vw: +p[7], vh: +p[8], volume: +p[9], muted: p[10] === '1', loop: p[11] === '1', rate: +p[12], errCode: +p[13], errMsg: p.slice(14).join('|') };
   }
+  function timeRanges(list) {
+    function at(i, k) { if (!(i >= 0 && i < list.length)) throw new g.DOMException('Index out of range', 'IndexSizeError'); return list[i][k]; }
+    return { length: list.length, start: function (i) { return at(i, 0); }, end: function (i) { return at(i, 1); } };
+  }
+  // What the host says of a `MediaSource` ("start:end,…"): of one buffer, or of all of them together.
+  function mseRanges(id, buffer) {
+    var s = __media(null, 'mse_ranges', buffer === undefined ? id : id + '\t' + buffer);
+    return timeRanges(s ? s.split(',').map(function (r) { var p = r.split(':'); return [+p[0], +p[1]]; }) : []);
+  }
+  function mseOf(url) { var m = /^blob:nexus-mse\/(\d+)$/.exec(url || ''); return (m && mseSources[m[1]]) || null; }
   function ranges(el) {
-    var st = mstate(el), n = st && st.ready >= 1 && st.duration === st.duration ? 1 : 0, end = n ? st.duration : 0;
-    return { length: n, start: function (i) { if (i >= n) throw new g.DOMException('Index out of range', 'IndexSizeError'); return 0; }, end: function (i) { if (i >= n) throw new g.DOMException('Index out of range', 'IndexSizeError'); return end; } };
+    var st = mstate(el), ms = mseOf(el.__msrc);
+    if (ms && st) return mseRanges(ms.__id);
+    return timeRanges(st && st.ready >= 1 && st.duration === st.duration ? [[0, st.duration]] : []);
   }
   var MEDIA = 'video audio';
   only('src', MEDIA, function () { return address.call(this, 'src'); }, function (v) { this.setAttribute('src', v); mediaEnsure(this); });
@@ -643,7 +655,8 @@
   only('videoHeight', MEDIA, function () { var s = mstate(this); return s ? s.vh : 0; });
   only('error', MEDIA, function () { var s = mstate(this); return s && s.errCode ? { code: s.errCode, message: s.errMsg, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 } : null; });
   only('buffered', MEDIA, function () { return ranges(this); });
-  only('seekable', MEDIA, function () { return ranges(this); });
+  // A `MediaSource` can be sought anywhere up to its duration (data comes when the page sees the seek).
+  only('seekable', MEDIA, function () { var st = mstate(this); return mseOf(this.__msrc) ? timeRanges(st && st.duration === st.duration ? [[0, st.duration]] : []) : ranges(this); });
   only('played', MEDIA, function () { return ranges(this); });
   only('textTracks', MEDIA, function () { return []; });
   only('currentTime', MEDIA, function () { var s = mstate(this); return s ? s.time : (this.__m_ct || 0); },
@@ -665,6 +678,8 @@
   only('playsInline', 'video', function () { return this.hasAttribute('playsinline'); }, function (v) { if (v) this.setAttribute('playsinline', ''); else this.removeAttribute('playsinline'); });
   NP.load = function () {
     if (!isMediaEl(this)) return;
+    // The same `MediaSource` again keeps its data (a page calls `load()` right after setting `src`).
+    if (this.__msrc && this.__msrc !== mediaSrc(this)) mseDetach(this.__msrc);
     Object.defineProperty(this, '__msrc', { value: null, writable: true, configurable: true });
     __media(this, 'unload', '');
     mediaEnsure(this);
@@ -680,8 +695,8 @@
   NP.addTextTrack = function () { return { mode: 'disabled', cues: [], addCue: function () {}, removeCue: function () {} }; };
   NP.fastSeek = function (t) { this.currentTime = t; };
   g.Audio = function (src) { var a = document.createElement('audio'); if (src !== undefined) { a.setAttribute('src', String(src)); mediaEnsure(a); } return a; };
-  // ---- MediaSource: the bytes a page appends are collected by the host; the player starts on them (and again when more
-  // comes after it ran to the end of the data). Segments of mp4 (H.264, AAC) and webm (VP8, Vorbis); no gaps, no remove(). ----
+  // ---- MediaSource: the bytes a page appends go to the host, which plays them as one growing stream. Segments of mp4
+  // (H.264, AAC) by their decode times; webm (VP8, Vorbis) only once the stream has ended. ----
   var mseSources = {};
   function emitter(o) {
     var ls = {};
@@ -709,7 +724,7 @@
   Object.defineProperty(MediaSource.prototype, 'sourceBuffers', { get: function () { return this.__sb; } });
   Object.defineProperty(MediaSource.prototype, 'activeSourceBuffers', { get: function () { return this.__sb; } });
   Object.defineProperty(MediaSource.prototype, 'duration', {
-    get: function () { if (this.__dur === this.__dur) return this.__dur; var b = +__media(null, 'mse_buffered', this.__id); return b > 0 ? b : NaN; },
+    get: function () { if (this.__rs === 'closed') return NaN; if (this.__dur === this.__dur) return this.__dur; var b = +__media(null, 'mse_buffered', this.__id); return b > 0 ? b : NaN; },
     set: function (v) { this.__dur = +v; __media(null, 'mse_duration', this.__id + '\t' + this.__dur); }
   });
   MediaSource.prototype.addSourceBuffer = function (type) {
@@ -731,28 +746,69 @@
     Object.defineProperty(this, '__bi', { value: index });
     Object.defineProperty(this, '__ms', { value: ms });
     Object.defineProperty(this, '__up', { value: false, writable: true });
-    this.mode = 'segments'; this.timestampOffset = 0; this.appendWindowStart = 0; this.appendWindowEnd = Infinity;
+    Object.defineProperty(this, '__off', { value: 0, writable: true });
+    // Counts the operations, so that the events of an aborted one do not come.
+    Object.defineProperty(this, '__op', { value: 0, writable: true });
+    this.mode = 'segments'; this.appendWindowStart = 0; this.appendWindowEnd = Infinity;
+  }
+  // Removed from its `MediaSource` (or that was detached), or already busy: no changes.
+  function sbCheck(sb) {
+    if (sb.__ms.__sb.indexOf(sb) < 0) throw new g.DOMException('This SourceBuffer has been removed from the parent media source.', 'InvalidStateError');
+    if (sb.__up) throw new g.DOMException('The SourceBuffer is still processing an append.', 'InvalidStateError');
+  }
+  // Appending to an ended `MediaSource` opens it again.
+  function sbReopen(sb) {
+    var ms = sb.__ms;
+    if (ms.__rs !== 'ended') return;
+    ms.__rs = 'open'; __media(null, 'mse_reopen', ms.__id);
+    setTimeout(function () { ms.__fire('sourceopen'); }, 0);
+  }
+  function sbRun(sb, events) {
+    sb.__up = true;
+    var op = ++sb.__op;
+    setTimeout(function () { if (sb.__op !== op) return; sb.__up = false; events.forEach(function (e) { sb.__fire(e); }); }, 0);
   }
   Object.defineProperty(SourceBuffer.prototype, 'updating', { get: function () { return this.__up; } });
-  Object.defineProperty(SourceBuffer.prototype, 'buffered', { get: function () {
-    var end = +__media(null, 'mse_buffered', this.__ms.__id), n = end > 0 ? 1 : 0;
-    return { length: n, start: function () { return 0; }, end: function () { return end; } };
-  } });
+  Object.defineProperty(SourceBuffer.prototype, 'buffered', { get: function () { return mseRanges(this.__ms.__id, this.__bi); } });
+  Object.defineProperty(SourceBuffer.prototype, 'timestampOffset', {
+    get: function () { return this.__off; },
+    set: function (v) { sbCheck(this); this.__off = +v; __media(null, 'mse_offset', this.__ms.__id + '\t' + this.__bi + '\t' + this.__off); }
+  });
   SourceBuffer.prototype.appendBuffer = function (data) {
-    if (this.__up) throw new g.DOMException('The SourceBuffer is still processing an append.', 'InvalidStateError');
-    this.__up = true;
+    sbCheck(this); sbReopen(this);
     __media(null, 'mse_append', this.__ms.__id + '\t' + this.__bi + '\t' + toBinary(data));
-    var self = this;
-    setTimeout(function () { self.__up = false; self.__fire('updatestart'); self.__fire('update'); self.__fire('updateend'); }, 0);
+    sbRun(this, ['updatestart', 'update', 'updateend']);
   };
-  SourceBuffer.prototype.abort = function () { this.__up = false; };
-  SourceBuffer.prototype.remove = function () { var self = this; self.__up = true; setTimeout(function () { self.__up = false; self.__fire('update'); self.__fire('updateend'); }, 0); };
+  SourceBuffer.prototype.abort = function () {
+    if (this.__ms.__sb.indexOf(this) < 0) throw new g.DOMException('This SourceBuffer has been removed from the parent media source.', 'InvalidStateError');
+    __media(null, 'mse_abort', this.__ms.__id + '\t' + this.__bi);
+    if (!this.__up) return;
+    this.__up = false; this.__op++;
+    var self = this; setTimeout(function () { self.__fire('abort'); self.__fire('updateend'); }, 0);
+  };
+  SourceBuffer.prototype.remove = function (start, end) {
+    sbCheck(this);
+    start = +start; end = +end;
+    if (!(start >= 0) || !(end > start)) throw new TypeError('Invalid range for remove().');
+    sbReopen(this);
+    __media(null, 'mse_remove', this.__ms.__id + '\t' + this.__bi + '\t' + start + '\t' + end);
+    sbRun(this, ['updatestart', 'update', 'updateend']);
+  };
+  SourceBuffer.prototype.changeType = function (t) { sbCheck(this); if (!MediaSource.isTypeSupported(t)) throw new g.DOMException('The type is unsupported.', 'NotSupportedError'); };
   g.MediaSource = MediaSource; g.SourceBuffer = SourceBuffer;
   URL.createObjectURL = function (o) { return o instanceof MediaSource ? 'blob:nexus-mse/' + o.__id : 'blob:nexus'; };
   // A `MediaSource` opens when an element starts playing its URL.
   function mseAttach(url) {
-    var m = /^blob:nexus-mse\/(\d+)$/.exec(url), ms = m && mseSources[m[1]];
+    var ms = mseOf(url);
     if (ms && ms.__rs === 'closed') { ms.__rs = 'open'; setTimeout(function () { ms.__fire('sourceopen'); }, 0); }
+  }
+  // And closes when the element lets go of it: its buffers are gone (the host frees their data).
+  function mseDetach(url) {
+    var ms = mseOf(url);
+    if (!ms || ms.__rs === 'closed') return;
+    ms.__rs = 'closed'; ms.__sb.length = 0; ms.__dur = NaN;
+    __media(null, 'mse_reset', ms.__id);
+    setTimeout(function () { ms.__fire('sourceclose'); }, 0);
   }
   Event.prototype.initEvent = function (t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; };
   g.CustomEvent.prototype.initCustomEvent = function (t, b, c, d) { this.initEvent(t, b, c); this.detail = d; };

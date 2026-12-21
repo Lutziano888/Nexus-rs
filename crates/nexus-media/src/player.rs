@@ -330,7 +330,8 @@ impl Player {
                 Load::Ready => 1,
                 Load::Failed => 3,
             },
-            ready_state: g.ready_state,
+            // (A growing stream that ran dry has the current picture only.)
+            ready_state: if g.starved && g.ready_state >= 3 { 2 } else { g.ready_state },
             paused: g.paused,
             ended: g.ended,
             seeking: g.seeking,
@@ -445,6 +446,10 @@ struct Work {
     bad: u32,
     /// The end of what was read so far.
     max_t: f64,
+    /// Growing streams: the time of the last picture queued and the end of the last sound, so that what a page
+    /// appends again is not played twice.
+    v_last: f64,
+    a_end: f64,
 }
 
 fn run(s: &Arc<Shared>, open: Open, mode: AudioMode) {
@@ -517,14 +522,32 @@ fn run(s: &Arc<Shared>, open: Open, mode: AudioMode) {
         a_eof: false,
         bad: 0,
         max_t: 0.0,
+        v_last: f64::NEG_INFINITY,
+        a_end: f64::NEG_INFINITY,
     };
     w.v_eof = w.vdec.is_none();
     w.a_eof = w.adec.is_none();
     loop {
+        let live = w.demux.is_live().then(|| (w.demux.live_duration(), w.demux.live_open()));
+        let mut resume = false;
         let (seek, need) = {
             let mut g = lock(s);
             if g.quit {
                 return;
+            }
+            if let Some((duration, open)) = live {
+                // Data after `endOfStream`: read on.
+                if g.eof && open {
+                    g.eof = false;
+                    g.ended = false;
+                    w.v_eof = w.vdec.is_none();
+                    w.a_eof = w.adec.is_none();
+                    resume = true;
+                }
+                if let Some(d) = duration.filter(|d| !g.eof && *d != g.info.duration) {
+                    g.info.duration = d;
+                    g.emit("durationchange");
+                }
             }
             let seek = g.seek_to.take();
             if seek.is_some() {
@@ -542,6 +565,9 @@ fn run(s: &Arc<Shared>, open: Open, mode: AudioMode) {
             }
             (seek, need)
         };
+        if resume {
+            w.demux.resume();
+        }
         if let Some(t) = seek {
             w.restart(s, t, 0.0);
             continue;
@@ -577,6 +603,8 @@ impl Work {
         self.v_until = Some(target);
         self.a_until = Some(target);
         self.v_pre = None;
+        self.v_last = f64::NEG_INFINITY;
+        self.a_end = f64::NEG_INFINITY;
         self.v_eof = self.vdec.is_none();
         self.a_eof = self.adec.is_none();
         self.active = true;
@@ -600,21 +628,16 @@ impl Work {
     fn step(&mut self, s: &Arc<Shared>) {
         let next = self.demux.next();
         if self.demux.is_live() {
-            let starved = matches!(next, Ok(Some(Packet::Wait)));
-            let duration = self.demux.live_duration();
-            let mut g = lock(s);
-            if let Some(d) = duration
-                && d != g.info.duration
-            {
-                g.info.duration = d;
-                g.emit("durationchange");
+            let waiting = matches!(next, Ok(Some(Packet::Wait)));
+            // Nothing more comes for now: what the decoder holds back for reordering is shown.
+            if waiting && self.demux.pictures_spent() {
+                let mut tail = Vec::new();
+                if let Some(v) = self.vdec.as_mut() {
+                    v.finish(&mut tail);
+                }
+                self.push_frames(s, tail);
             }
-            let dry = starved && g.vq.is_empty() && self.audio.as_ref().is_none_or(|a| a.queued_secs() <= 0.0);
-            if dry != g.starved && (dry || !starved) {
-                g.rebase();
-                g.starved = dry;
-                g.rebase();
-            }
+            self.starve(s, waiting);
         }
         match next {
             Ok(None) | Err(_) => self.finish(s),
@@ -627,13 +650,47 @@ impl Work {
                 self.audio(s, pts, &packet);
             }
             Ok(Some(Packet::Config(kind))) => {
-                if let Some(v) = self.vdec.as_mut() {
-                    v.reset(&kind);
+                if self.vdec.is_some() {
+                    // The pictures the old decoder still holds come first.
+                    let mut tail = Vec::new();
+                    if let Some(v) = self.vdec.as_mut() {
+                        v.finish(&mut tail);
+                        v.reset(&kind);
+                    }
+                    self.push_frames(s, tail);
                     self.need_key = true;
                     self.seek_t0 = 0.0;
                 }
             }
+            Ok(Some(Packet::AudioConfig)) => {
+                if let Some(a) = self.demux.audio_params().and_then(|p| AudioDecoder::new(&p).ok()) {
+                    self.adec = Some(a);
+                }
+            }
             Ok(Some(Packet::Wait)) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+
+    /// A growing stream that has nothing more: once all that was decoded is played, the clock stops (`waiting`),
+    /// and goes on when data comes.
+    fn starve(&mut self, s: &Arc<Shared>, waiting: bool) {
+        let mut g = lock(s);
+        // Sound without a device is read without regard to the clock: it runs dry when the clock gets there.
+        let played = self.vdec.is_some() || self.audio.is_some() || g.pos() >= self.max_t - 0.05;
+        let dry = waiting && played && g.vq.is_empty() && self.audio.as_ref().is_none_or(|a| a.queued_secs() <= 0.0);
+        if dry == g.starved || (!dry && waiting) {
+            return;
+        }
+        g.rebase();
+        g.starved = dry;
+        g.rebase();
+        if g.ready_state >= 3 {
+            if dry {
+                g.playing_sent = false;
+                g.emit("waiting");
+            } else {
+                g.emit("canplay");
+            }
         }
     }
 
@@ -737,7 +794,19 @@ impl Work {
             return;
         }
         let mut g = lock(s);
+        let live = self.demux.is_live();
         for (t, f) in frames {
+            if live {
+                if t <= self.v_last + 0.001 {
+                    continue;
+                }
+                self.v_last = t;
+                // Another quality: the picture has another size.
+                if (f.width, f.height) != (g.info.width, g.info.height) && g.info.width > 0 {
+                    (g.info.width, g.info.height) = (f.width, f.height);
+                    g.emit("resize");
+                }
+            }
             if let Some(until) = self.v_until {
                 if t < until - 0.0005 {
                     self.v_pre = Some((t, f));
@@ -770,10 +839,16 @@ impl Work {
         if frames == 0 || rate == 0 {
             return;
         }
+        let end = pts + frames as f64 / rate as f64;
+        if self.demux.is_live() {
+            if end <= self.a_end + 0.005 {
+                return;
+            }
+            self.a_end = end;
+        }
         let mut start = pts;
         let mut data = samples;
         if let Some(until) = self.a_until {
-            let end = pts + frames as f64 / rate as f64;
             if end <= until {
                 return;
             }

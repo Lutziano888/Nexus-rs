@@ -237,3 +237,45 @@ fn segments_appended_while_playing_go_on_without_a_restart() {
     let f: Vec<&str> = state.split('|').collect();
     assert!((f[3].parse::<f64>().unwrap() - 2.0).abs() < 0.3, "{state}");
 }
+
+#[test]
+fn a_seek_beyond_the_data_waits_and_buffered_says_what_is_there() {
+    let p = page("<video id=v></video>");
+    let v = p.doc.find_first("video").unwrap().index();
+    let call = |op: &str, node: usize, arg: &str| p.media.lock().unwrap().call_host(node, op, arg);
+    let id = call("mse_new", usize::MAX, "");
+    call("load", v, &format!("blob:nexus-mse/{id}\t1\t0\t0\t0"));
+    // The duration is set before there are buffers.
+    call("mse_duration", usize::MAX, &format!("{id}\t6"));
+    call("mse_buf", usize::MAX, &format!("{id}\taudio/mp4; codecs=\"mp4a.40.2\""));
+    call("mse_buf", usize::MAX, &format!("{id}\tvideo/mp4; codecs=\"avc1.42E01E\""));
+    let (a, vid) = (segments("test_long_a.mp4"), segments("test_long_v.mp4"));
+    let append = |buf: usize, s: &Vec<u8>| call("mse_append", usize::MAX, &format!("{id}\t{buf}\t{}", binary(s)));
+    append(0, &a[0]);
+    append(1, &vid[0]);
+    for k in 1..3 {
+        append(0, &a[k]);
+        append(1, &vid[k]);
+    }
+    let ranges = |buf: &str| call("mse_ranges", usize::MAX, &format!("{id}{buf}"));
+    assert_eq!(ranges("\t1"), "0:2");
+    assert!(ranges("").starts_with("0:1.9") || ranges("") == "0:2", "{}", ranges(""));
+    wait(&p, |t| t.events.iter().any(|(_, e)| *e == "loadedmetadata"));
+    assert_eq!(call("state", v, "").split('|').nth(4), Some("6"), "the page's duration");
+    call("play", v, "");
+    call("seek", v, "4.2");
+    wait(&p, |t| t.events.iter().any(|(_, e)| *e == "waiting"));
+    for k in 5..7 {
+        append(0, &a[k]);
+        append(1, &vid[k]);
+    }
+    call("mse_end", usize::MAX, &id);
+    let ticks = wait(&p, |t| t.events.iter().any(|(_, e)| *e == "ended"));
+    assert!(ticks.iter().flat_map(|t| t.events.iter()).any(|(_, e)| *e == "seeked"));
+    let state = call("state", v, "");
+    let time: f64 = state.split('|').nth(3).unwrap().parse().unwrap();
+    assert!((time - 6.0).abs() < 0.3, "{state}");
+    // Detached from its element the data goes.
+    call("mse_reset", usize::MAX, &id);
+    assert_eq!(ranges("\t1"), "");
+}

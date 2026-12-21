@@ -55,6 +55,8 @@ pub(crate) enum Packet {
     Audio { pts: f64, packet: symphonia::core::packet::Packet },
     /// The pictures that follow need a decoder set up anew (another quality).
     Config(VideoKind),
+    /// The same for the sound (read [`Demux::audio_params`] again).
+    AudioConfig,
     /// A growing stream has nothing more yet.
     Wait,
 }
@@ -62,8 +64,8 @@ pub(crate) enum Packet {
 /// Where a growing stream is read.
 struct Feed {
     live: Arc<Live>,
-    /// The next fragment, and the initialisation segment of the one before.
-    next: usize,
+    /// The time the reading has got to, and the initialisation segment of the fragment before.
+    until: f64,
     init: u32,
     /// What the times in the current fragment count from (the reader starts every fragment at 0).
     video_at: f64,
@@ -160,10 +162,10 @@ impl Demux {
         if let Some(bytes) = live.whole() {
             return Demux::open(bytes, None, None);
         }
-        let Next::Fragment(f) = live.fragment(0) else { return Err("nothing appended".into()) };
+        let Some(f) = live.first() else { return Err("nothing appended".into()) };
         let mut d = Demux::open(f.file.clone(), Some("mp4"), None)?;
         d.duration = live.duration();
-        d.live = Some(Feed { live, next: 1, init: f.init, video_at: f.video_start, audio_at: f.audio_start, spent: false });
+        d.live = Some(Feed { live, until: f.end, init: f.init, video_at: f.video_start, audio_at: f.audio_start, spent: false });
         Ok(d)
     }
 
@@ -182,27 +184,52 @@ impl Demux {
         self.live.is_some()
     }
 
-    /// Goes on in fragment `f`. The video setup comes back if it is another one.
-    fn enter(&mut self, f: &Fragment) -> Result<Option<VideoKind>, String> {
-        let mut changed = None;
+    /// For a growing stream: the fragment of the pictures has been read to its end, so no later picture can come
+    /// before the ones the decoder still holds.
+    pub fn pictures_spent(&self) -> bool {
+        self.live.as_ref().is_some_and(|f| f.spent)
+    }
+
+    /// Data came after an end: both files are read on.
+    pub fn resume(&mut self) {
+        self.done = [false; 2];
+    }
+
+    /// For a growing stream: data may still come (again) after an end.
+    pub fn live_open(&self) -> bool {
+        let open = |d: &Demux| d.live.as_ref().is_some_and(|f| !f.live.is_ended());
+        open(self) || self.companion.as_deref().is_some_and(open)
+    }
+
+    /// Goes on in fragment `f`. The new picture setup, and whether the sound's changed, if another initialisation
+    /// segment came with another one.
+    fn enter(&mut self, f: &Fragment) -> Result<(Option<VideoKind>, bool), String> {
+        let (mut video, mut sound) = (None, false);
         let init = self.live.as_ref().map_or(0, |l| l.init);
         if f.init != init {
+            let before = self.sound_setup();
             let new = Demux::open(f.file.clone(), Some("mp4"), None)?;
             if let (Some(a), Some(b)) = (&self.video, &new.video)
                 && a.kind != b.kind
             {
-                changed = Some(b.kind.clone());
+                video = Some(b.kind.clone());
             }
             self.format = new.format;
             self.video = self.video.take().and(new.video);
             self.audio = self.audio.take().and(new.audio);
+            sound = self.audio.is_some() && self.sound_setup() != before;
         } else {
             self.format = probe(f.file.clone(), Some("mp4"), None)?;
         }
         if let Some(l) = self.live.as_mut() {
-            (l.init, l.video_at, l.audio_at, l.spent) = (f.init, f.video_start, f.audio_start, false);
+            (l.init, l.until, l.video_at, l.audio_at, l.spent) = (f.init, l.until.max(f.end), f.video_start, f.audio_start, false);
         }
-        Ok(changed)
+        Ok((video, sound))
+    }
+
+    /// What the sound decoder depends on.
+    fn sound_setup(&self) -> Option<(Option<u32>, usize, Option<Box<[u8]>>)> {
+        self.own_audio_params().map(|a| (a.sample_rate, a.channels.map_or(0, |c| c.count()), a.extra_data))
     }
 
     /// The picture of `video` and the sound of `audio`, two files (the buffers of a `MediaSource`). Whatever sound
@@ -250,6 +277,10 @@ impl Demux {
         if let Some(c) = &self.companion {
             return c.audio_params();
         }
+        self.own_audio_params()
+    }
+
+    fn own_audio_params(&self) -> Option<symphonia::core::codecs::audio::AudioCodecParameters> {
         let id = self.audio.as_ref()?.id;
         match self.format.tracks().iter().find(|t| t.id == id)?.codec_params.as_ref()? {
             CodecParameters::Audio(a) => Some(a.clone()),
@@ -276,14 +307,15 @@ impl Demux {
     fn next_pair(&mut self) -> Result<Option<Packet>, String> {
         if self.ahead[0].is_none() && !self.done[0] {
             match self.next_single()? {
-                Some(p @ (Packet::Wait | Packet::Config(_))) => return Ok(Some(p)),
+                Some(p @ (Packet::Wait | Packet::Config(_) | Packet::AudioConfig)) => return Ok(Some(p)),
                 Some(p) => self.ahead[0] = Some(p),
                 None => self.done[0] = true,
             }
         }
         if self.ahead[1].is_none() && !self.done[1] {
             match self.companion.as_mut().map_or(Ok(None), |c| c.next_single())? {
-                Some(Packet::Wait) => return Ok(Some(Packet::Wait)),
+                Some(p @ (Packet::Wait | Packet::AudioConfig)) => return Ok(Some(p)),
+                // The second file is the sound: a picture setup in it does not matter.
                 Some(Packet::Config(_)) => return Ok(Some(Packet::Wait)),
                 Some(p) => self.ahead[1] = Some(p),
                 None => self.done[1] = true,
@@ -306,11 +338,17 @@ impl Demux {
         loop {
             if self.live.as_ref().is_some_and(|f| f.spent) {
                 let Some(feed) = self.live.as_mut() else { return Ok(None) };
-                match feed.live.fragment(feed.next) {
+                match feed.live.at(feed.until) {
                     Next::Fragment(f) => {
-                        feed.next += 1;
-                        if let Some(kind) = self.enter(&f)? {
+                        let (video, sound) = self.enter(&f)?;
+                        if sound {
+                            self.stash = Some(Packet::AudioConfig);
+                        }
+                        if let Some(kind) = video {
                             return Ok(Some(Packet::Config(kind)));
+                        }
+                        if let Some(p) = self.stash.take() {
+                            return Ok(Some(p));
                         }
                     }
                     Next::Wait => return Ok(Some(Packet::Wait)),
@@ -392,18 +430,16 @@ impl Demux {
         Ok(from)
     }
 
-    /// Fragments start with a keyframe: going to the one that holds `t` is all there is to do.
+    /// Fragments start with a keyframe: reading goes on with the one that holds `t`, once it is there. The time
+    /// reading starts from is 0 so that the player never looks further back.
     fn seek_live(&mut self, t: f64) -> Result<f64, String> {
-        let video = self.video.is_some();
         self.stash = None;
-        let Some(feed) = self.live.as_mut() else { return Ok(t) };
-        let (i, from) = feed.live.find(t, video);
-        if let Next::Fragment(f) = feed.live.fragment(i) {
-            feed.next = i + 1;
-            // The decoder is reset by the caller anyway.
-            self.enter(&f)?;
-        }
-        Ok(from.min(t))
+        let Some(feed) = self.live.as_mut() else { return Ok(0.0) };
+        let end = feed.live.buffered();
+        // Past the end of an ended stream: the last fragment.
+        feed.until = if feed.live.is_ended() && t >= end - 0.05 { (end - 0.05).max(0.0) } else { t.max(0.0) };
+        feed.spent = true;
+        Ok(0.0)
     }
 }
 

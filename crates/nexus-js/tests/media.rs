@@ -17,6 +17,9 @@ impl MediaHost for Fake {
         match op {
             "can" => if arg.contains("mp4") { "probably".into() } else { String::new() },
             "state" => if node == usize::MAX { String::new() } else { self.state.clone() },
+            "mse_new" => "7".into(),
+            "mse_buf" => "0".into(),
+            "mse_ranges" => "0:2,4:5.5".into(),
             _ => String::new(),
         }
     }
@@ -33,6 +36,11 @@ fn run(html: &str, script: &str, state: &str) -> (Vec<String>, Vec<String>) {
         panic!("{e}");
     }
     js.finish_loading(&mut doc);
+    // The `MediaSource` events come in timers.
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        js.run_due_timers(&mut doc);
+    }
     set_media_host(None);
     let calls = log.lock().unwrap().clone();
     (js.take_console(), calls)
@@ -108,4 +116,70 @@ fn without_a_host_nothing_breaks() {
     let mut js = VmScripting::new();
     js.run(&mut doc, "var v = document.getElementById('v'); v.play(); v.pause(); console.log(v.paused, v.canPlayType('video/mp4') === '');").unwrap();
     assert_eq!(js.take_console(), vec!["true true"]);
+}
+
+#[test]
+fn a_media_source_reports_ranges_and_hands_on_abort_remove_and_offset() {
+    let (out, calls) = run(
+        "<video id=v></video>",
+        "var v = document.getElementById('v'), ms = new MediaSource(), log = [];
+         ms.addEventListener('sourceopen', function () {
+           var sb = ms.addSourceBuffer('video/mp4');
+           var r = sb.buffered; log.push(r.length, r.start(1), r.end(1), v.buffered.length);
+           sb.timestampOffset = 10;
+           sb.appendBuffer(new Uint8Array([1, 2]));
+           try { sb.appendBuffer(new Uint8Array([3])); } catch (e) { log.push(e.name); }
+           sb.abort();
+           log.push(sb.updating);
+           sb.addEventListener('updateend', function () { console.log(log.join(' ') + ' ' + sb.updating); });
+           sb.remove(1, Infinity);
+           ms.endOfStream();
+           log.push(ms.readyState);
+           sb.addEventListener('update', function () {});
+         });
+         v.src = URL.createObjectURL(ms);",
+        "0|0|0|0|10|4|1|0|0|1|0|0|1|0|",
+    );
+    assert!(out.iter().any(|l| l.starts_with("2 4 5.5 2 InvalidStateError false ended")), "{out:?}");
+    for want in ["mse_offset(7\t0\t10)", "mse_abort(7\t0)", "mse_remove(7\t0\t1\tInfinity)", "mse_end(7)"] {
+        assert!(calls.iter().any(|c| c == want), "{want} missing in {calls:?}");
+    }
+}
+
+#[test]
+fn appending_after_end_of_stream_opens_the_media_source_again() {
+    let (out, calls) = run(
+        "<video id=v></video>",
+        "var v = document.getElementById('v'), ms = new MediaSource(), opened = 0, sb;
+         ms.addEventListener('sourceopen', function () {
+           opened++;
+           if (opened > 1) { console.log('open again', ms.readyState); return; }
+           sb = ms.addSourceBuffer('video/mp4');
+           ms.endOfStream();
+           sb.appendBuffer(new Uint8Array([1]));
+         });
+         v.src = URL.createObjectURL(ms);",
+        "0|0|0|0|10|4|1|0|0|1|0|0|1|0|",
+    );
+    assert!(out.contains(&"open again open".to_string()), "{out:?}");
+    assert!(calls.iter().any(|c| c == "mse_reopen(7)"), "{calls:?}");
+}
+
+#[test]
+fn a_new_source_closes_the_old_media_source_but_load_keeps_it() {
+    let (out, calls) = run(
+        "<video id=v></video>",
+        "var v = document.getElementById('v'), ms = new MediaSource(), sb, opens = 0;
+         ms.addEventListener('sourceopen', function () { opens++; sb = ms.addSourceBuffer('video/mp4'); });
+         ms.addEventListener('sourceclose', function () {
+           console.log('closed', ms.readyState, ms.sourceBuffers.length, opens);
+           try { sb.appendBuffer(new Uint8Array([1])); } catch (e) { console.log(e.name); }
+         });
+         v.src = URL.createObjectURL(ms);
+         v.load();
+         setTimeout(function () { v.src = 'other.mp4'; }, 5);",
+        "0|0|0|0|10|4|1|0|0|1|0|0|1|0|",
+    );
+    assert_eq!(out, vec!["closed closed 0 1", "InvalidStateError"], "{calls:?}");
+    assert_eq!(calls.iter().filter(|c| c.as_str() == "mse_reset(7)").count(), 1, "{calls:?}");
 }
