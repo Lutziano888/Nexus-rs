@@ -73,7 +73,11 @@ fn a_video_gets_its_size_and_pictures() {
     let r = rect_of(&p, "video");
     assert_eq!((r[2], r[3]), (320.0, 180.0));
     // The picture comes to the cache under the key the display list paints.
-    let frames: Vec<_> = got.into_iter().flat_map(|t| t.frames).chain(wait(&p, |t| !t.frames.is_empty()).into_iter().flat_map(|t| t.frames)).collect();
+    let mut frames: Vec<_> = got.into_iter().flat_map(|t| t.frames).collect();
+    // (A paused video hands out its first picture once: wait only if it has not come yet.)
+    if frames.is_empty() {
+        frames = wait(&p, |t| !t.frames.is_empty()).into_iter().flat_map(|t| t.frames).collect();
+    }
     let (key, bitmap) = frames.first().expect("a picture");
     assert_eq!((bitmap.width(), bitmap.height()), (320, 180));
     let list = p.display.as_ref().unwrap();
