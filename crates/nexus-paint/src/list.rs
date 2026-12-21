@@ -199,6 +199,47 @@ pub struct Overlay {
     pub until: usize,
 }
 
+impl DisplayList {
+    /// The rows (document px, from and to) in which the page paints differently than `before` did: `Some(None)` when
+    /// the items of the page are the same, `None` when that cannot be told apart from everything (another canvas or
+    /// number of items, another kind of item in a place). Overlays are not looked at: a frame paints them every time.
+    pub fn changed_rows(&self, before: &DisplayList) -> Option<Option<(f32, f32)>> {
+        if self.canvas != before.canvas || self.items.len() != before.items.len() {
+            return None;
+        }
+        fn glyphs<'a>(l: &'a DisplayList, r: &std::ops::Range<u32>) -> Option<&'a [PlacedGlyph]> {
+            l.glyphs.get(r.start as usize..r.end as usize)
+        }
+        let mut rows: Option<(f32, f32)> = None;
+        // The transformed groups around the current item: (its push, its end). What changes inside one may show
+        // anywhere in the group's box.
+        let mut moved: Vec<(usize, usize)> = Vec::new();
+        for (i, (a, b)) in before.items.iter().zip(&self.items).enumerate() {
+            if std::mem::discriminant(a) != std::mem::discriminant(b) {
+                return None;
+            }
+            moved.retain(|&(_, end)| i < end);
+            let same = a == b
+                && before.bounds.get(i) == self.bounds.get(i)
+                && match b {
+                    Item::Text { glyphs: r, .. } | Item::TextShadow { glyphs: r, .. } => glyphs(before, r) == glyphs(self, r),
+                    _ => true,
+                };
+            if let Item::PushTransform { end, .. } = b {
+                moved.push((i, *end as usize));
+            }
+            if same {
+                continue;
+            }
+            let at = moved.first().map_or(i, |&(push, _)| push);
+            for r in [before.bounds.get(at)?, self.bounds.get(at)?] {
+                rows = Some(rows.map_or((r.y, r.y + r.height), |(y0, y1)| (y0.min(r.y), y1.max(r.y + r.height))));
+            }
+        }
+        Some(rows)
+    }
+}
+
 impl Default for DisplayList {
     fn default() -> DisplayList {
         DisplayList::new()

@@ -69,6 +69,8 @@ struct Shown {
     js: Option<Js>,
     scroll: Scroll,
     frame: Option<Frame>,
+    /// The page's layout count when the scripts' changes were last painted.
+    painted_layout: u32,
 }
 
 struct Gfx {
@@ -300,10 +302,19 @@ fn apply_image_event(
 
 /// Lays out and paints the page again as `pending` says, once for all headers since the last frame, and resets it.
 /// The scroll position stays in CSS px, only clamped to the new height in the viewport `device`.
+/// Paints the page again with the boxes as they are; the frame keeps the rows that look the same.
+fn repaint(shown: &mut Shown, fonts: &Fonts) {
+    let before = shown.page.display.take();
+    shown.page.paint(fonts);
+    if let (Some(frame), Some(before), Some(list)) = (&mut shown.frame, before, &shown.page.display) {
+        frame.list_changed(list, &before);
+    }
+}
+
 fn apply_pending(shown: &mut Shown, pending: &mut Update, device: Device, fonts: &mut Fonts) {
     match std::mem::replace(pending, Update::None) {
         Update::None => return,
-        Update::Repaint => shown.page.paint(fonts),
+        Update::Repaint => repaint(shown, fonts),
         Update::Relayout => {
             shown.page.layout(fonts);
             shown.page.paint(fonts);
@@ -629,7 +640,7 @@ impl App {
         self.pending = Update::None;
         self.script_dirty = false;
         self.decoding.clear();
-        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame }));
+        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame, painted_layout: 0 }));
         self.pump_net();
         // Scroll and anchor first: the images due depend on the position.
         self.run(actions);
@@ -943,7 +954,7 @@ impl App {
         let Some(s) = &mut self.shown else { return };
         match update {
             Update::None => {}
-            Update::Repaint => s.page.paint(&self.fonts),
+            Update::Repaint => repaint(s, &self.fonts),
             Update::Relayout => {
                 s.page.layout(&mut self.fonts);
                 s.page.paint(&self.fonts);
@@ -1195,12 +1206,23 @@ impl App {
         }
         let Some(s) = &mut self.shown else { return };
         let started = Instant::now();
-        // A measurement by the scripts may have laid this very document out a moment ago.
-        if !s.js.as_ref().is_some_and(Js::measured_layout_is_current) {
-            s.page.restyle();
-            s.page.layout(&mut self.fonts);
+        // A measurement by the scripts may have laid this very document out a moment ago (if it did not need a new
+        // layout for it, the frame can keep what looks the same).
+        let update = if s.js.as_ref().is_some_and(Js::measured_layout_is_current) {
+            if s.page.layout_count == s.painted_layout { Update::Repaint } else { Update::Relayout }
+        } else {
+            let update = s.page.restyle_changes();
+            if update == Update::Relayout {
+                s.page.layout(&mut self.fonts);
+            }
+            update
+        };
+        s.painted_layout = s.page.layout_count;
+        match update {
+            Update::None => {}
+            Update::Repaint => repaint(s, &self.fonts),
+            Update::Relayout => s.page.paint(&self.fonts),
         }
-        s.page.paint(&self.fonts);
         let handover = Instant::now();
         if let Some(j) = &mut s.js {
             j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
@@ -1210,10 +1232,13 @@ impl App {
         }
         nexus_engine::perf(handover, format_args!("boxes and styles for the scripts"));
         nexus_engine::perf(started, format_args!("update after scripts (all of it)"));
-        s.scroll.set_extent(s.page.content_height(), self.device.height);
-        s.frame = None;
-        self.request_images();
-        self.update_cursor();
+        // Without a new layout the last frame stays: only the rows that change are drawn again.
+        if update == Update::Relayout {
+            s.scroll.set_extent(s.page.content_height(), self.device.height);
+            s.frame = None;
+            self.request_images();
+            self.update_cursor();
+        }
     }
 
     /// Runs `f` on the script realm of the shown page with its document. While `f` runs, a measurement the scripts
@@ -1231,8 +1256,9 @@ impl App {
         let page = &mut s.page;
         let mut layouter = |d: &mut nexus_engine::Document| {
             std::mem::swap(&mut page.doc, d);
-            page.restyle();
-            page.layout(fonts);
+            if page.restyle_changes() == Update::Relayout {
+                page.layout(fonts);
+            }
             // A script batch can last hundreds of ms: the images it just revealed load meanwhile.
             images.request(generation, page.image_requests(scroll_y));
             let out = (page.node_rects(), viewport);
@@ -2468,7 +2494,7 @@ mod tests {
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), Device::DESKTOP.height);
         let _ = page.image_requests(scroll.y());
-        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, js: None, scroll, frame: None }
+        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, js: None, scroll, frame: None, painted_layout: 0 }
     }
 
     fn probed(generation: u64, key: &str, width: u32, height: u32) -> ImageEvent {

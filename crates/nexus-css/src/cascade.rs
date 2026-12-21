@@ -83,6 +83,7 @@ fn apply_counters(
 }
 
 /// Computed styles of one document, indexed by node.
+#[derive(Clone)]
 pub struct StyleMap {
     styles: Vec<Option<ComputedStyle>>,
     before: HashMap<NodeId, ComputedStyle>,
@@ -113,6 +114,11 @@ impl StyleMap {
     }
 
     /// `::before` style, only present when it generates content.
+    /// Whether the styles of all pseudo-elements (`::before`, `::after`, `::placeholder`, `::selection`) are the same.
+    pub fn same_pseudos(&self, other: &StyleMap) -> bool {
+        self.before == other.before && self.after == other.after && self.placeholder == other.placeholder && self.selection == other.selection
+    }
+
     pub fn before(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.before.get(&id)
     }

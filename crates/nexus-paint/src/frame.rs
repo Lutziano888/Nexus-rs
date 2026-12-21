@@ -104,6 +104,21 @@ impl Frame {
         }
     }
 
+    /// `list` replaces `before`, which the content shows: the next render paints only the rows that changed. Where
+    /// that cannot be told, nothing happens and the render paints everything, as for any other list.
+    pub fn list_changed(&mut self, list: &DisplayList, before: &DisplayList) {
+        if self.shown != Some((before.generation(), before.canvas)) {
+            return;
+        }
+        let Some(rows) = list.changed_rows(before) else { return };
+        if let Some((y0, y1)) = rows {
+            // Two pixels more on each side for soft edges; the casts saturate.
+            let (y0, y1) = (snap(y0, self.scale).saturating_sub(2), snap(y1, self.scale).saturating_add(2));
+            self.damage = Some(self.damage.map_or((y0, y1), |(a, z)| (a.min(y0), z.max(y1))));
+        }
+        self.shown = Some((list.generation(), list.canvas));
+    }
+
     /// Paints `list` scrolled by `scroll` px. `fonts` and `glyphs` must be the [`Fonts`] the list was built with and
     /// a [`GlyphCache`] used with only those (a `FaceId` indexes one `Fonts`). A list that is not the one the
     /// content shows (another list, or changed by its methods since: see [`DisplayList::generation`]) is painted

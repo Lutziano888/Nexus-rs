@@ -12,7 +12,7 @@ use nexus_css::{
 };
 pub use nexus_dom::Document;
 use nexus_dom::parse_html_bytes;
-use nexus_layout::{build_box_tree_with, layout, layout_with, BoxKind, BoxTree, Rect};
+use nexus_layout::{build_box_tree_with, layout, layout_with, BoxKind, BoxTree, Level, Rect};
 use nexus_paint::{build_display_list_with, element_top, hit_test, hit_test_scrolled, DisplayList, ImageLookup, Item, Radii};
 use nexus_text::Fonts;
 pub use url::Url;
@@ -205,6 +205,8 @@ pub struct Page {
     pub display: Option<DisplayList>,
     /// How often [`Page::layout`] has run.
     pub layout_count: u32,
+    /// The boxes are those of the current styles (a restyle that did not say otherwise has been laid out).
+    boxes_current: bool,
     /// The document base URL (the first `<base href>`, else the page URL), for resolving links.
     pub base: Option<Url>,
     /// The page's images: chosen sources, requests and what their headers said.
@@ -309,6 +311,7 @@ impl Page {
             device: *device,
             display: None,
             layout_count: 0,
+            boxes_current: false,
             base,
             images,
             media: Arc::new(Mutex::new(MediaHub::new(id))),
@@ -362,6 +365,7 @@ impl Page {
         self.boxes = Some(tree);
         self.display = None;
         self.layout_count += 1;
+        self.boxes_current = true;
         self.images.invalidate();
         // The caret, the selection and the open select list follow the text and the boxes.
         self.caret_paint = self.caret_position(fonts);
@@ -613,6 +617,13 @@ impl Page {
         self.restyle_at(Instant::now());
     }
 
+    /// Like [`Page::restyle`] after scripts changed the document, saying what is left to do. `Relayout`: call
+    /// [`Page::layout`], then [`Page::paint`]. `Repaint`: only colors, transforms and the like differ, the boxes
+    /// have them already: call [`Page::paint`]. `None`: the picture is as before (attributes such as `aria-*`).
+    pub fn restyle_changes(&mut self) -> Update {
+        self.restyle_with(Instant::now(), true)
+    }
+
     /// Like [`Page::restyle`] at `now`; a changed value with a `transition` starts moving.
     pub fn restyle_at(&mut self, now: Instant) {
         self.restyle_with(now, true);
@@ -623,9 +634,10 @@ impl Page {
         self.restyle_with(Instant::now(), false);
     }
 
-    fn restyle_with(&mut self, now: Instant, transitions: bool) {
+    fn restyle_with(&mut self, now: Instant, transitions: bool) -> Update {
         let t = Instant::now();
-        self.refresh_stylesheets();
+        let boxes_current = std::mem::replace(&mut self.boxes_current, false);
+        let new_sheets = self.refresh_stylesheets();
         let ix = self.interaction();
         // What the document changed since the styles were computed, if that is known (see `Document::take_changes`).
         let changes = self.doc.take_changes();
@@ -633,15 +645,19 @@ impl Page {
         let same_state = self.styled_ix == Some(ix);
         let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
         let mut partial = None;
+        let mut quiet = false;
         if let Some(changes) = changes.filter(|_| same_rules && same_state && !self.styles.is_empty() && !uses_counters(&self.styles) && !forced_full_restyle()) {
+            quiet = boxes_current && !new_sheets && self.caret.is_none() && self.select_node.is_none() && changes.iter().all(|c| only_styles_change(&self.doc, c));
             let mut dirty = dirty_for_changes(&self.doc, &changes, index.reach());
             // What moves holds its animated value in the old styles; the animator wants the cascade's.
             dirty.extend(self.anim.nodes());
             partial = Some((changes.len(), dirty));
         }
+        let mut old = None;
         match &partial {
             Some((_, dirty)) => {
-                self.styles = recompute_styles(&self.doc, index, &self.device, ix, &self.styles, dirty);
+                let new = recompute_styles(&self.doc, index, &self.device, ix, &self.styles, dirty);
+                old = Some(std::mem::replace(&mut self.styles, new)).filter(|_| quiet);
                 if restyle_check() {
                     let full = compute_styles_indexed(&self.doc, index, &self.device, ix);
                     let wrong = (0..self.doc.len())
@@ -663,11 +679,72 @@ impl Page {
         self.doc.track_changes();
         self.anim.update(&mut self.styles, now, transitions, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
-        self.images.select(&self.doc, &self.device, &self.styles);
+        // Boxes that only need other paint (or to move) take it now; no box tree and layout again.
+        let update = match old.and_then(|old| self.patch_changed(&old, false)) {
+            Some(update) => update,
+            None => {
+                self.images.select(&self.doc, &self.device, &self.styles);
+                Update::Relayout
+            }
+        };
+        self.boxes_current = update != Update::Relayout;
         match &partial {
-            Some((changes, dirty)) => perf(t, format_args!("restyle (partial: {changes} changes, {} elements)", dirty.len())),
+            Some((changes, dirty)) => perf(t, format_args!("restyle (partial: {changes} changes, {} elements, {update:?})", dirty.len())),
             None => perf(t, format_args!("restyle")),
         }
+        update
+    }
+
+    /// Brings the boxes up to the styles, which were `old` when they were laid out, if paint and `translate` are all
+    /// that differ; `None` (and the boxes are to be built again) if more does. With `colors`, another text color is
+    /// paint too (not after scripts: inline `<svg>` pictures carry it).
+    fn patch_changed(&mut self, old: &StyleMap, colors: bool) -> Option<Update> {
+        if !old.same_pseudos(&self.styles) {
+            return None;
+        }
+        let tree = self.boxes.as_ref()?;
+        let (mut changed, mut moved) = (Vec::new(), Vec::new());
+        for i in 0..self.doc.len() {
+            let node = NodeId::from_index(i);
+            let (was, now) = (old.get(node), self.styles.get(node));
+            if was == now {
+                continue;
+            }
+            let (Some(was), Some(now)) = (was, now) else { return None };
+            let mut probe = now.clone();
+            copy_paint(&mut probe, was);
+            // `translate` is applied by the layout: `copy_paint` hides it, so it is compared by itself.
+            let (a, b) = (&was.reset, &now.reset);
+            if probe != *was || a.transformed != b.transformed || (!colors && (was.inherited.color != now.inherited.color)) {
+                return None;
+            }
+            changed.push(node);
+            if a.translate != b.translate
+                && let Some(id) = tree.box_of(node)
+            {
+                let bx = tree.get(id);
+                if matches!(bx.level, Level::Block | Level::Atomic | Level::Float | Level::OutOfFlow) {
+                    let size = bx.geo.border_box();
+                    let dx = b.translate[0].resolve(size.width) - a.translate[0].resolve(size.width);
+                    let dy = b.translate[1].resolve(size.height) - a.translate[1].resolve(size.height);
+                    if !(dx.is_finite() && dy.is_finite()) {
+                        return None;
+                    }
+                    moved.push((id, dx, dy));
+                }
+            }
+        }
+        if changed.is_empty() {
+            return Some(Update::None);
+        }
+        let tree = self.boxes.as_mut()?;
+        for (id, dx, dy) in moved {
+            if !tree.shift_subtree(id, dx, dy) {
+                return None;
+            }
+        }
+        self.patch_boxes(&changed);
+        Some(Update::Repaint)
     }
 
     /// Picks up `<style>` elements a script added, changed or removed (linked sheets are kept as loaded); `true` if
@@ -849,8 +926,7 @@ impl Page {
         }
         let uses_counters = uses_counters(&self.styles);
         let step = Instant::now();
-        let old: Vec<Option<ComputedStyle>> =
-            (0..self.styles.len()).map(|i| self.styles.get(NodeId::from_index(i)).cloned()).collect();
+        let old = self.styles.clone();
         if uses_counters {
             let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
             self.styles = compute_styles_indexed(&self.doc, index, &self.device, after);
@@ -863,24 +939,10 @@ impl Page {
         self.anim.update(&mut self.styles, Instant::now(), true, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
-        let mut changed = Vec::new();
-        for (i, was) in old.iter().enumerate() {
-            let node = NodeId::from_index(i);
-            let now = self.styles.get(node);
-            if was.as_ref() == now {
-                continue;
-            }
-            let (Some(was), Some(now)) = (was, now) else { return Update::Relayout };
-            let mut probe = now.clone();
-            copy_paint(&mut probe, was);
-            if probe != *was {
-                return Update::Relayout;
-            }
-            changed.push(node);
-        }
-        self.patch_boxes(&changed);
-        perf(step, format_args!("hover: compare and patch ({})", changed.len()));
-        if changed.is_empty() { Update::None } else { Update::Repaint }
+        let update = self.patch_changed(&old, true).unwrap_or(Update::Relayout);
+        self.boxes_current = update != Update::Relayout;
+        perf(step, format_args!("hover: compare and patch"));
+        update
     }
 
     /// The caret's byte offset in the value of text control `node` for a click at (`x`, `y`) in document px.
@@ -1195,6 +1257,15 @@ fn restyle_check() -> bool {
 
 fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device, ix: Interaction) -> StyleMap {
     compute_styles_in(doc, &sheets_of(doc, author), device, ix)
+}
+
+/// Whether `change` can alter the picture only through styles: an attribute that neither layout nor paint read
+/// themselves, outside of inline `<svg>` (whose markup is its picture).
+fn only_styles_change(doc: &Document, change: &nexus_dom::Change) -> bool {
+    let nexus_dom::Change::Attr(node, name) = change else { return false };
+    let name: &str = name;
+    let styles_only = matches!(name, "class" | "style" | "id" | "role" | "tabindex" | "title") || name.starts_with("data-") || name.starts_with("aria-");
+    styles_only && std::iter::successors(Some(*node), |&n| doc.node(n).parent).all(|n| doc.local_name(n) != Some("svg"))
 }
 
 /// Copies the values that only change the picture (colors, opacity, transform) from `src` to `dst`.

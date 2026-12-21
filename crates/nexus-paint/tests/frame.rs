@@ -281,3 +281,45 @@ fn an_arriving_image_repaints_only_its_rows() {
         assert_eq!(max_diff(f.rgba(), fresh.rgba()), 0, "scale {scale}, scrolled");
     }
 }
+
+#[test]
+fn a_changed_list_paints_only_its_rows_and_looks_like_a_full_frame() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    // A progress bar in a moved group at y = 40, a rect at y = 100, text at y = 150; canvas white.
+    let scene = |scale: f32, color: Rgba, text_x: f32| {
+        let (_, face) = loaded_fonts();
+        let mut l = DisplayList::new();
+        l.push(Item::Rect { rect: rect(0.0, 0.0, 200.0, 20.0), color: GREEN, radii: Radii::default() });
+        let t = l.push_transform([scale, 0.0, 0.0, 1.0, 0.0, 30.0]);
+        l.push(Item::Rect { rect: rect(0.0, 10.0, 100.0, 6.0), color: RED, radii: Radii::default() });
+        l.pop_transform(t);
+        l.push(Item::Rect { rect: rect(10.0, 100.0, 30.0, 10.0), color, radii: Radii::default() });
+        l.push_text(text_x, 150.0, face, 13.0, BLACK, &[glyph(66, 0.0), glyph(67, 14.0)]);
+        l
+    };
+    let first = scene(0.2, BLUE, 10.0);
+    for (next, rows) in [
+        (scene(0.7, BLUE, 10.0), 1..60),
+        (scene(0.2, ORANGE, 10.0), 1..20),
+        (scene(0.2, BLUE, 40.0), 1..60),
+        (scene(0.7, ORANGE, 40.0), 80..180),
+        (scene(0.2, BLUE, 10.0), 0..1),
+    ] {
+        let mut frame = Frame::new(200, 200, 1.0).unwrap();
+        frame.render(&first, 0.0, &fonts, &mut glyphs);
+        frame.list_changed(&next, &first);
+        let stats = frame.render(&next, 0.0, &fonts, &mut glyphs);
+        assert!(!stats.full && rows.contains(&stats.rows), "{} rows, full {}", stats.rows, stats.full);
+        let mut fresh = Frame::new(200, 200, 1.0).unwrap();
+        fresh.render(&next, 0.0, &fonts, &mut glyphs);
+        assert!(frame.rgba() == fresh.rgba());
+    }
+    // Another number of items, or a list the frame does not show: everything again.
+    let mut longer = scene(0.2, BLUE, 10.0);
+    longer.push(Item::Rect { rect: rect(0.0, 180.0, 5.0, 5.0), color: RED, radii: Radii::default() });
+    let mut frame = Frame::new(200, 200, 1.0).unwrap();
+    frame.render(&first, 0.0, &fonts, &mut glyphs);
+    frame.list_changed(&longer, &first);
+    assert!(frame.render(&longer, 0.0, &fonts, &mut glyphs).full);
+}

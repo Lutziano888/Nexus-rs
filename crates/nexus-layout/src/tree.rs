@@ -32,6 +32,36 @@ impl BoxTree {
         self.by_node.get(&node).copied()
     }
 
+    /// Moves box `id` with everything in it by (`dx`, `dy`), as a changed `transform: translate` does (fragments and
+    /// lines are relative to their box, so only boxes move). False, and nothing moved, if something in it is held
+    /// against the window (`fixed`, `sticky`): that needs a layout.
+    pub fn shift_subtree(&mut self, id: BoxId, dx: f32, dy: f32) -> bool {
+        let mut all = Vec::new();
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            let b = &self.boxes[id.0 as usize];
+            if b.anchor.is_some() {
+                return false;
+            }
+            all.push(id);
+            stack.extend(b.marker);
+            match &b.children {
+                Children::Empty => {}
+                Children::Blocks(list) => stack.extend(list.iter().copied()),
+                Children::Inline(i) => stack.extend(self.inlines[*i as usize].items.iter().filter_map(|item| match item.kind {
+                    ItemKind::Atomic(k) | ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(k),
+                    _ => None,
+                })),
+            }
+        }
+        for id in all {
+            let geo = &mut self.boxes[id.0 as usize].geo;
+            geo.x = (geo.x + dx).clamp(-1e9, 1e9);
+            geo.y = (geo.y + dy).clamp(-1e9, 1e9);
+        }
+        true
+    }
+
     /// Whether `node` generates a box or an inline box: it is rendered (not `display: none` and not inside such an
     /// element).
     pub fn is_rendered(&self, node: NodeId) -> bool {
