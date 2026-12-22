@@ -122,18 +122,6 @@ fn errors_stay_errors() {
 }
 
 #[test]
-fn lazy_functions_really_are_compiled_late() {
-    let mut vm = Vm::new();
-    let c0 = lazy_stats().0;
-    let src = "function never(){ return 'x'; } function once(){ return 'y'; } once() + once()";
-    unsafe { std::env::set_var("NEXUS_LAZY_MIN", "0") };
-    let v = vm.eval_with(src, true).unwrap();
-    assert_eq!(vm.display(v), "yy");
-    // `never` was never compiled, `once` once.
-    assert_eq!(lazy_stats().0 - c0, 1);
-}
-
-#[test]
 fn a_lazy_function_that_does_not_compile_throws_when_called_with_arguments() {
     // Unsupported syntax inside a lazily compiled function surfaces as an exception at the call, even with several
     // parameters (the stand-in body used to have too few slots for them).

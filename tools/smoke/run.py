@@ -68,6 +68,7 @@ def quantile(values, f):
 def report(name, result):
     code, wall, cpu, log = result
     pictures, draws, frames, loads, other, slow, copies, presents = [], [], [], [], [], [], [], []
+    shown = []
     recent = []
     for line in log.splitlines():
         m = re.match(r'perf:\s+([\d.]+) s\s+([\d.]+) ms\s+(.*)', line)
@@ -83,10 +84,15 @@ def report(name, result):
         picture = re.match(r'media: picture ([\d.]+) late ([\d.]+) ms skipped (\d+)', what)
         if picture:
             pictures.append((at, float(picture[1]), float(picture[2]), int(picture[3])))
+        elif what == 'window bar' and ms > 100:
+            other.append(f'window bar took {ms:.0f} ms')
         elif what.startswith('copy page'):
             copies.append(ms)
         elif what == 'present':
             presents.append(ms)
+        elif what.startswith('video on screen'):
+            s = re.match(r'video on screen at ([\d.]+) refresh ([\d.]+)', what)
+            shown.append((float(s[1]), float(s[2])))
         elif what.startswith('display refresh'):
             other.append(what)
         elif what.startswith('frame'):
@@ -105,6 +111,17 @@ def report(name, result):
                      f'late med={quantile([p[2] for p in steady], .5):.1f} p95={quantile([p[2] for p in steady], .95):.1f} ms')
         lines.append(f'pace: frame={frame:.1f} ms gap med={quantile(gaps, .5):.1f} p95={quantile(gaps, .95):.1f} max={max(gaps, default=0):.0f} ms '
                      f'stutters={sum(g > frame * 1.5 for g in gaps)}/{len(gaps)}')
+    if pictures and len(shown) > 40:
+        # How many refreshes of the display each picture stays on the screen, after the first second. 0: replaced
+        # before it was ever seen. A display shows an even video as a mix of two neighbouring counts only.
+        period = shown[-1][1]
+        times = [t for t, _ in shown if t - shown[0][0] >= 1000]
+        counts = [round((b - a) / period) for a, b in zip(times, times[1:])]
+        fit = frame / period
+        low, high = int(fit + 0.02), int(fit + 0.98)
+        odd = sum(c < low or c > high for c in counts)
+        histogram = ' '.join(f'{c}x{counts.count(c)}' for c in sorted(set(counts)))
+        lines.append(f'on screen: refresh={period:.2f} ms, ideal {low} or {high} refreshes a picture, odd={odd}/{len(counts)} ({histogram})')
     lines.append(f'window: frames={len(frames)} total={sum(frames):.0f} ms med={quantile(frames, .5):.1f} p95={quantile(frames, .95):.1f} '
                  f'max={max(frames, default=0):.0f} | page draw med={quantile(draws, .5):.1f} p95={quantile(draws, .95):.1f} ms')
     if presents:
@@ -129,9 +146,12 @@ notice('watch', report('watch', run('watch', f'12 shot {shot}\n13 quit\n')))
 notice('watch with sound', report('watch_sound', run('watch_sound', '13 quit\n')))
 notice('watch 60 pictures a second', report('watch_60', run('watch_60', '13 quit\n')))
 notice('watch 1080p', report('watch_1080', run('watch_1080', '13 quit\n')))
-notice('watch 1080p, Windows decoder', report('watch_1080-windows', run('watch_1080-windows', '13 quit\n', extra={'NEXUS_WINDOWS_VIDEO': '1'})))
+notice('watch 1080p (Windows decoder)', report('watch_1080-windows', run('watch_1080-windows', '13 quit\n', extra={'NEXUS_WINDOWS_VIDEO': '1'})))
+# The same without keeping step with the display.
+notice('watch with sound (no vsync)', report('watch_sound-novsync', run('watch_sound-novsync', '13 quit\n', extra={'NEXUS_VSYNC': '0'})))
+notice('watch 60 pictures a second (no vsync)', report('watch_60-novsync', run('watch_60-novsync', '13 quit\n', extra={'NEXUS_VSYNC': '0'})))
 notice('scroll while playing', report('watch-scroll', run('watch-scroll', scroll + '9 quit\n')))
 notice('start page scroll', report('home', run('home', scroll + '8 quit\n')))
-notice('start page, own engine', report('home-own', run('home-own', scroll + '8 quit\n', engine='')))
+notice('start page (own engine)', report('home-own', run('home-own', scroll + '8 quit\n', engine='')))
 notice('media source', report('mse', run('mse', '8 quit\n')))
 server.shutdown()

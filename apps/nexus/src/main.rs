@@ -53,6 +53,16 @@ fn after_refresh(due: Instant, refreshed: Instant, period: Duration) -> Instant 
     start + period * u32::try_from(periods).unwrap_or(0)
 }
 
+/// `NEXUS_PERF`: at which refresh of the display the picture just drawn gets on the screen.
+fn on_screen(start: Instant) {
+    let Some((refreshed, period)) = nexus_sys::display_refresh() else { return };
+    let since = Instant::now().saturating_duration_since(refreshed);
+    let periods = since.as_nanos() / period.as_nanos().max(1) + 1;
+    let shown = refreshed + period * u32::try_from(periods).unwrap_or(1);
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    nexus_engine::perf(Instant::now(), format_args!("video on screen at {:.2} refresh {:.3}", ms(shown.saturating_duration_since(start)), ms(period)));
+}
+
 /// Shown when no thread can be started for a load.
 const NO_THREAD: &str = "Der Ladevorgang kann nicht gestartet werden.";
 /// Shown when a load thread panics.
@@ -151,6 +161,8 @@ struct App {
     redraw_due: Option<Instant>,
     /// When the players are asked again for pictures and events (while one plays or loads).
     media_due: Option<Instant>,
+    /// A player gave a new picture that is not in the window yet (for `NEXUS_PERF`).
+    new_video: bool,
     /// Diagnostics: `NEXUS_DRIVE`.
     drive: drive::Drive,
 }
@@ -419,6 +431,7 @@ impl App {
             last_redraw: None,
             redraw_due: None,
             media_due: None,
+            new_video: false,
             drive: drive::Drive::from_env(start),
         }
     }
@@ -877,6 +890,7 @@ impl App {
         if !self.bar_list.as_ref().is_some_and(|old| same_list(old, &list)) {
             self.bar_list = Some(list);
         }
+        let t = Instant::now();
         let ready = fit(&mut self.bar_frame, w, bar_h, scale);
         if let (true, Some(frame), Some(list)) = (ready, &mut self.bar_frame, &self.bar_list) {
             ms += frame.render(list, 0.0, &self.fonts, &mut self.glyphs).ms;
@@ -884,6 +898,8 @@ impl App {
         } else {
             bar_buf.fill(BACKGROUND);
         }
+        // Waits for the font scan on the very first draw.
+        nexus_engine::perf(t, format_args!("window bar"));
 
         let mut painted = false;
         if let Some(s) = &mut self.shown
@@ -906,6 +922,9 @@ impl App {
         let t = Instant::now();
         let _ = buf.present();
         nexus_engine::perf(t, format_args!("present"));
+        if std::mem::take(&mut self.new_video) && std::env::var_os("NEXUS_PERF").is_some() {
+            on_screen(self.start);
+        }
         if self.shown.as_ref().is_some_and(|s| s.scroll.gliding() || s.page.animating()) {
             gfx.window.request_redraw();
         }
@@ -929,6 +948,7 @@ impl App {
         s.page.media_scan(false);
         let tick = s.page.media_tick();
         let draw = !tick.frames.is_empty() || tick.relayout || tick.repaint;
+        self.new_video |= !tick.frames.is_empty();
         for (key, bitmap) in tick.frames {
             if let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display) {
                 frame.image_arrived(list, &key);
@@ -944,7 +964,9 @@ impl App {
             let wait = tick.next.map_or(MEDIA_EVERY, |n| n.clamp(Duration::from_millis(2), MEDIA_EVERY));
             let mut due = Instant::now() + wait;
             // A wake that is for a picture is put in step with the display.
+            // (`NEXUS_VSYNC=0`: not, to compare.)
             if tick.next.is_some_and(|n| n <= MEDIA_EVERY)
+                && std::env::var_os("NEXUS_VSYNC").is_none_or(|v| v != "0")
                 && let Some((refreshed, period)) = nexus_sys::display_refresh()
             {
                 due = after_refresh(due, refreshed, period);
