@@ -344,3 +344,26 @@ fn a_suspended_session_resumes_its_entry_with_the_scroll_position() {
     assert!(s.resume().is_empty(), "page on display");
     assert!(Session::new().resume().is_empty());
 }
+
+#[test]
+fn a_page_that_moves_on_by_itself_gives_its_place_in_the_history() {
+    let mut s = Session::new();
+    let mut show = |s: &mut Session, actions: Vec<Action>, at: &str| {
+        s.loaded(gen_of(&actions), url(at), url(at)).expect("current load");
+    };
+    let first = s.open(target("https://a.de/1"), None, 0.0);
+    show(&mut s, first, "https://a.de/1");
+    let wait = s.open(target("https://a.de/wait"), None, 0.0);
+    show(&mut s, wait, "https://a.de/wait");
+    let on = s.refresh(Some(&url("https://a.de/done#k")), 40.0);
+    assert!(matches!(&on[..], [Action::Load { target: t, .. }] if *t == target("https://a.de/done")));
+    show(&mut s, on, "https://a.de/done");
+    assert_eq!(s.bar_text(), "https://a.de/done#k");
+    let back = s.back(0.0);
+    assert!(matches!(&back[..], [Action::Load { target: t, .. }] if *t == target("https://a.de/1")));
+    show(&mut s, back, "https://a.de/1");
+    // Without an address the page itself is loaded again; a web page cannot send the window to a local file.
+    let again = s.refresh(None, 0.0);
+    assert!(matches!(&again[..], [Action::Load { target: t, .. }] if *t == target("https://a.de/1")));
+    assert!(s.refresh(Some(&url("file:///C:/x.html")), 0.0).is_empty());
+}

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use nexus_css::{SvgFill, ComputedStyle, Device, SizeC, StyleMap};
+use nexus_css::{ComputedStyle, Device, Display, Position, SizeC, StyleMap, SvgFill};
 use nexus_dom::{Document, NodeId};
 use nexus_layout::{BoxTree, Children, FragKind, ImageState, ImageStates, Source};
 use nexus_paint::{DisplayList, ImageLookup, Item};
@@ -13,7 +13,7 @@ use url::Url;
 use crate::select_image;
 
 /// At most this many distinct image keys are requested per page.
-pub const MAX_IMAGES: usize = 512;
+pub const MAX_IMAGES: usize = 20_000;
 
 /// An image to fetch: `url` without fragment, `key` the same as a string.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +110,10 @@ pub struct PageImages {
     skipped: HashSet<Arc<str>>,
     /// Background URLs as written in the styles and their keys (`None`: not allowed).
     backgrounds: HashMap<Arc<str>, Option<(Url, Arc<str>)>>,
+    /// The source of each `<img>` its scripts were told about, and whether it loaded.
+    told: HashMap<NodeId, (Arc<str>, bool)>,
+    /// Whether there may be something to tell.
+    news: bool,
     /// Position of each node in document order.
     order: HashMap<NodeId, u32>,
     /// The uses in the current box tree; `None` after a new layout.
@@ -167,6 +171,26 @@ impl PageImages {
             self.svgs.insert(n, svg);
         }
         self.uses = None;
+        self.news = true;
+    }
+
+    /// Chooses the source of the `<img>` `n` again after its `src` changed. `false` if its box may change with it: the
+    /// size depends on the picture, or a broken one shows its `alt` text.
+    pub(crate) fn reselect(&mut self, doc: &Document, device: &Device, n: NodeId, styles: &StyleMap) -> bool {
+        if !fixed_size(doc, styles, n) {
+            return false;
+        }
+        let sel = select_image(doc, n, device).and_then(|(written, density)| {
+            let (url, key) = self.resolve(&written)?;
+            Some(Selected { url, key, density })
+        });
+        if sel.as_ref().is_some_and(|s| self.entries.get(&s.key) == Some(&State::Broken)) {
+            return false;
+        }
+        self.selected.insert(n, sel);
+        self.uses = None;
+        self.news = true;
+        true
     }
 
     /// The box tree changed: the uses are collected again.
@@ -305,13 +329,32 @@ impl PageImages {
         out
     }
 
-    /// Records `probe` for `key`; returns what the page must do, and the `<img>`s whose box only needs the image
-    /// (both sizes fixed) for [`crate::Page::image_probed`] to update in place.
-    /// The nodes whose selected image is `key`.
-    pub(crate) fn nodes_for(&self, key: &str) -> Vec<NodeId> {
-        self.selected.iter().filter(|(_, sel)| sel.as_ref().is_some_and(|s| &*s.key == key)).map(|(&n, _)| n).collect()
+    /// The `<img>`s whose picture loaded (`true`) or failed since the last call. One that gets a picture the page has
+    /// already is among them: pages show it only after its `load` event.
+    pub(crate) fn take_loaded(&mut self) -> Vec<(NodeId, bool)> {
+        if !std::mem::take(&mut self.news) {
+            return Vec::new();
+        }
+        self.told.retain(|n, _| self.selected.get(n).is_some_and(Option::is_some));
+        let mut out = Vec::new();
+        for (&n, sel) in &self.selected {
+            let Some(sel) = sel.as_ref().filter(|_| !self.svgs.contains_key(&n)) else { continue };
+            let ok = match self.entries.get(&sel.key) {
+                Some(State::Ready { .. }) => true,
+                Some(State::Broken) => false,
+                _ => continue,
+            };
+            if self.told.get(&n).is_none_or(|(key, was)| *key != sel.key || *was != ok) {
+                self.told.insert(n, (sel.key.clone(), ok));
+                out.push((n, ok));
+            }
+        }
+        out.sort_by_key(|(n, _)| n.index());
+        out
     }
 
+    /// Records `probe` for `key`; returns what the page must do, and the `<img>`s whose box only needs the image
+    /// (both sizes fixed) for [`crate::Page::image_probed`] to update in place.
     pub(crate) fn probed(
         &mut self,
         doc: &Document,
@@ -329,15 +372,18 @@ impl PageImages {
         }
         let was_ready = matches!(*state, State::Ready { .. });
         *state = new;
+        self.news = true;
         let mut update = Update::None;
         let mut fixed = Vec::new();
         for (&n, sel) in &self.selected {
             if sel.as_ref().is_none_or(|s| &*s.key != key) {
                 continue;
             }
-            let Some(style) = styles.get(n) else { continue };
+            if styles.get(n).is_none() {
+                continue;
+            }
             let this = match probe {
-                Probe::Ready { .. } if fixed_size(style) => {
+                Probe::Ready { .. } if fixed_size(doc, styles, n) => {
                     fixed.push(n);
                     Update::Repaint
                 }
@@ -438,13 +484,44 @@ impl ImageLookup for PageImages {
     }
 }
 
-/// Whether the content width and height of an `<img>` with `style` do not depend on its image: neither is
-/// `auto` (nor a percentage height, which can behave as `auto`).
-fn fixed_size(style: &ComputedStyle) -> bool {
-    let r = &style.reset;
-    matches!(r.width, SizeC::Lp(_)) && matches!(r.height, SizeC::Lp(lp) if lp.pct.0 == 0.0)
+/// Whether the content width and height of the picture `n` do not depend on its image: neither is `auto`, and a
+/// percentage height has something to refer to (pictures often fill a box of a fixed size: `height: 100%`).
+fn fixed_size(doc: &Document, styles: &StyleMap, n: NodeId) -> bool {
+    // The size of an inline `<svg>` comes from its attributes, never from the picture made of it.
+    if doc.local_name(n) == Some("svg") {
+        return true;
+    }
+    let Some(style) = styles.get(n) else { return false };
+    let (SizeC::Lp(_), SizeC::Lp(height)) = (&style.reset.width, &style.reset.height) else { return false };
+    height.pct.0 == 0.0 || (known_side(doc, styles, n, |s| s.reset.width) && known_side(doc, styles, n, |s| s.reset.height))
 }
 
+/// Whether one side of the box of `n` is known without looking at any content: a length, or a percentage of a box for
+/// which that holds.
+fn known_side(doc: &Document, styles: &StyleMap, n: NodeId, side: fn(&ComputedStyle) -> SizeC) -> bool {
+    let mut at = n;
+    loop {
+        let Some(style) = styles.get(at) else { return false };
+        match side(style) {
+            SizeC::Lp(lp) if lp.pct.0 == 0.0 => return true,
+            SizeC::Lp(_) => {}
+            SizeC::Auto => return false,
+        }
+        // The box that a positioned one refers to does not depend on it.
+        if matches!(style.reset.position, Position::Absolute | Position::Fixed) {
+            return true;
+        }
+        // An inline parent is not what the percentage refers to, and the cells of a table grow with their content.
+        let Some(parent) = doc.parent_element(at) else { return false };
+        let boxed = styles.get(parent).is_some_and(|s| {
+            matches!(s.reset.display, Display::Block | Display::InlineBlock | Display::Flex | Display::InlineFlex)
+        });
+        if !boxed {
+            return false;
+        }
+        at = parent;
+    }
+}
 
 /// An `<svg>` element that is not inside another one.
 fn is_outer_svg(doc: &Document, n: NodeId) -> bool {

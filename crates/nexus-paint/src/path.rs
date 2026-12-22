@@ -9,7 +9,7 @@
 
 use nexus_css::Rgba;
 use nexus_text::PathCmd;
-use tiny_skia::{Paint, PixmapMut, Rect as SkRect, Transform};
+use tiny_skia::PixmapMut;
 
 /// κ: control point distance of a quarter ellipse as a cubic, relative to the radius.
 const KAPPA: f64 = 0.5523;
@@ -152,13 +152,6 @@ pub(crate) fn intersect(p1: Pt, p2: Pt, p3: Pt, p4: Pt) -> Option<Pt> {
     (p.0.is_finite() && p.1.is_finite()).then_some(p)
 }
 
-fn paint(c: Rgba) -> Paint<'static> {
-    let mut p = Paint::default();
-    p.set_color_rgba8(c.r, c.g, c.b, c.a);
-    p.anti_alias = false;
-    p
-}
-
 /// Fills the target pixels x0..x1 × y0..y1 (clipped to the target) without anti-aliasing.
 pub(crate) fn fill_irect(pm: &mut PixmapMut<'_>, e: [i64; 4], c: Rgba) {
     let (w, h) = (pm.width() as i64, pm.height() as i64);
@@ -166,9 +159,26 @@ pub(crate) fn fill_irect(pm: &mut PixmapMut<'_>, e: [i64; 4], c: Rgba) {
     if x1 <= x0 || y1 <= y0 || c.a == 0 {
         return;
     }
-    if let Some(r) = SkRect::from_ltrb(x0 as f32, y0 as f32, x1 as f32, y1 as f32) {
-        pm.fill_rect(r, &paint(c), Transform::identity(), None);
+    let (w, x0, x1) = (w as usize * 4, x0 as usize * 4, x1 as usize * 4);
+    let color = [c.r, c.g, c.b, 255];
+    let (a, ia) = (c.a as u16, 255 - c.a as u16);
+    for row in pm.data_mut()[y0 as usize * w..y1 as usize * w].chunks_exact_mut(w) {
+        for p in row[x0..x1].chunks_exact_mut(4) {
+            if a == 255 {
+                p.copy_from_slice(&color);
+                continue;
+            }
+            // Like [`blend`], in 16 bits, which the compiler turns into vector code.
+            for (p, s) in p.iter_mut().zip(color) {
+                *p = div255(s as u16 * a + *p as u16 * ia + 127);
+            }
+        }
     }
+}
+
+/// `v / 255` for v up to 65 279.
+fn div255(v: u16) -> u8 {
+    ((v + 1 + (v >> 8)) >> 8) as u8
 }
 
 /// Closed contours as line segments. Coverage is the absolute winding sum, at most 1: a contour
@@ -587,6 +597,27 @@ mod tests {
         assert_eq!(seen, (2, 3, 25, 22));
         let diff = pms[0].data().iter().zip(pms[1].data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         assert!(diff <= 1, "{diff}");
+    }
+
+    #[test]
+    fn filled_boxes_blend_like_single_pixels() {
+        assert!((0..=65_279u16).all(|v| div255(v) as u16 == v / 255));
+        for a in [1u8, 60, 127, 200, 254, 255] {
+            let c = Rgba { r: 3, g: 128, b: 255, a };
+            let mut pm = Pixmap::new(16, 17).unwrap();
+            for (i, v) in pm.data_mut().iter_mut().enumerate() {
+                *v = if i % 4 == 3 { 255 } else { (i / 4) as u8 };
+            }
+            let before = pm.clone();
+            fill_irect(&mut pm.as_mut(), [2, -5, 90, 16], c);
+            for (i, (p, old)) in pm.data().chunks_exact(4).zip(before.data().chunks_exact(4)).enumerate() {
+                let mut expected = old.to_vec();
+                if i % 16 >= 2 && i / 16 < 16 {
+                    blend(&mut expected, c, a as u32);
+                }
+                assert_eq!(p, expected, "alpha {a} pixel {i}");
+            }
+        }
     }
 
     #[test]

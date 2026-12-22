@@ -1009,3 +1009,18 @@ Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Clo
 1. YouTube-Video ansehen (am besten 1080p60): ruckelt es, stimmt Ton zu Bild? Bei Problemen mit `NEXUS_PERF=1` starten und die Ausgabe schicken.
 2. Lange Skripte von YouTube halten weiter auch das Video an (alles in einem Faden). Abhilfe wäre, das Video aus einem eigenen Faden anzuzeigen: großer Umbau.
 3. Erster Start nach dem Hochfahren kann beim ersten Fensterbild 1–4 s hängen (auf dem Testrechner gesehen; Ursache noch nicht eingegrenzt).
+
+## Nachtrag 84 – Test auf dem Windows-PC, YouTube-Bilder, Speedometer (22.12.)
+
+- **Bilder:** bis zu 24 gleichzeitig über HTTP/2, Neuestes zuerst; Grenze je Seite 20.000. Bilder mit fester Größe kommen ohne neues Layout ins Bild. Jedes `<img>` hört jetzt `load`/`error`, auch wenn das Bild schon bekannt war. `IntersectionObserver` schaut nach jedem Layout und vor den Zeitgebern der Seite. Watch-Seite: 60 statt 9 von 81 Profilbildern geladen.
+- **Module auf V8** (`crates/nexus-js/src/v8modules.rs`): statische und dynamische Importe, eingefügte Modul-Skripte.
+- **Behoben:** Maß ein Skript die Seite aus, wurden seine Änderungen angeordnet, aber nie gemalt (`Page::unpainted`). Suchte ein Klick das Element unter der Maus, galten veraltete Kästen als aktuell.
+- **Speedometer 3.1** startet jetzt sichtbar und bleibt dann stehen: `<iframe>` hat keine eigene Seite und keine Skripte.
+- **Windows-Lauf auf GitHub** startet jetzt auch bei Pushes auf `claude/**`.
+
+### Offen: andere Webseiten (mit V8 auf dem PC gesehen)
+1. `duckduckgo.com/?q=…` bleibt weiß: `TypeError: Cannot set property code of Error which has only a getter` in `new DOMException` (`vmdom.js`, `this.code = 0`; das Hilfsskript der Seite legt `code` als Getter auf den Prototyp). Danach fehlt `syncWithLegacyHistory`. Der Klick auf einen Treffer (weiße Seite laut Nutzer) ist noch nicht nachgestellt.
+2. heise.de: `Cannot read properties of null (reading 'consent')`, `… undefined (reading 'duration')`.
+3. de.wikipedia.org: `ext.math.mathjax failed to load`, `… undefined (reading 'includes')`.
+4. github.com: `… undefined (reading 'aborted')`, `tool-tip.connectedCallback: … undefined (reading 'call')`.
+5. YouTube: `KeyframeEffect`, `CSS` und canvas `getContext` fehlen.

@@ -37,6 +37,34 @@ pub fn link_allowed(load_url: &Url, target: &Url) -> bool {
     }
 }
 
+/// The `content` of a `<meta http-equiv="refresh">`: seconds, then perhaps `;` or `,` and an address with or without
+/// `url=` and quotes. `None` when it does not start with a number or the address cannot be resolved.
+pub(crate) fn parse_refresh(content: &str, base: Option<&Url>) -> Option<(std::time::Duration, Option<Url>)> {
+    /// Longer waits are cut to this: a month.
+    const LONGEST: u64 = 30 * 24 * 3600;
+    let text = content.trim_start();
+    let digits = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    if digits == 0 && !text.starts_with('.') {
+        return None;
+    }
+    let seconds = if digits == 0 { 0 } else { text[..digits].parse().unwrap_or(LONGEST) };
+    let after = std::time::Duration::from_secs(seconds.min(LONGEST));
+    let rest = text[digits..].trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let mut address = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ';' || c == ',').trim_end();
+    if address.get(..3).is_some_and(|u| u.eq_ignore_ascii_case("url"))
+        && let Some(value) = address[3..].trim_start().strip_prefix('=')
+    {
+        address = value.trim_start();
+    }
+    if let Some(quote) = address.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+        address = address[1..].split(quote).next().unwrap_or("");
+    }
+    if address.is_empty() {
+        return Some((after, None));
+    }
+    Some((after, Some(base?.join(address).ok()?)))
+}
+
 /// A `file:` URL as a file target, other URLs (without fragment) as URL targets; `None` for a `file:` URL that
 /// is no local path.
 fn target_of(url: Url) -> Option<Target> {
@@ -283,6 +311,21 @@ impl Session {
         }
     }
 
+    /// The displayed page moves on by itself (`<meta http-equiv="refresh">`): to `url`, or `None` to load it again. The
+    /// new page takes its place in the history, so going back does not lead to a page that moves on at once.
+    pub fn refresh(&mut self, url: Option<&Url>, scroll_y: f32) -> Vec<Action> {
+        let Some(shown) = &self.shown else { return Vec::new() };
+        let url = url.unwrap_or(&shown.load_url);
+        if !link_allowed(&shown.load_url, url) {
+            return Vec::new();
+        }
+        let (bare, fragment) = split_fragment(url);
+        let same = bare == shown.load_url;
+        let Some(target) = target_of(bare) else { return Vec::new() };
+        self.history.set_scroll(if same { scroll_y } else { 0.0 });
+        self.start_load(Pending { target, fragment, slot: Slot::Index(self.history.index) })
+    }
+
     /// One step back from the entry being loaded, else from the shown one.
     pub fn back(&mut self, scroll_y: f32) -> Vec<Action> {
         match self.can_back() {
@@ -331,7 +374,9 @@ impl Session {
             }
             Slot::Index(i) => {
                 self.history.go(i);
-                self.history.entries.get_mut(i)?.target = target;
+                let entry = self.history.entries.get_mut(i)?;
+                entry.target = target;
+                entry.fragment = pending.fragment;
                 true
             }
         };

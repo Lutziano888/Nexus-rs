@@ -215,6 +215,14 @@ impl H2Pool {
         });
     }
 
+    /// Whether there is an HTTP/2 connection to the origin of `url` now: many requests at once cost nothing there.
+    pub(crate) fn connected(&self, url: &url::Url) -> bool {
+        let Some(host) = url.host_str() else { return false };
+        let key = format!("{host}:{}", url.port_or_known_default().unwrap_or(443));
+        let map = self.origins.lock().unwrap_or_else(|e| e.into_inner());
+        url.scheme() == "https" && map.get(&key).is_some_and(|cell| matches!(cell.get(), Some(Some(_))))
+    }
+
     fn forget(&self, key: &str, cell: &Origin) {
         let mut map = self.origins.lock().unwrap_or_else(|e| e.into_inner());
         if map.get(key).is_some_and(|c| Arc::ptr_eq(c, cell)) {

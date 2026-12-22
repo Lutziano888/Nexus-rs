@@ -575,3 +575,42 @@ fn class_list_reads_like_an_array() {
     );
     assert_eq!(out, vec!["x|style-scope|yt-formatted-string yt-formatted-string 3 1"]);
 }
+
+/// What an `IntersectionObserver` watches is looked at before the page's timers, however many are waiting: a comment's
+/// profile picture came seconds late when the look queued behind them. A layout that moves things counts as well.
+#[test]
+fn observers_look_before_waiting_timers_and_after_every_layout() {
+    let mut doc = parse_html("<div id=a></div><div id=b></div>");
+    let mut js = VmScripting::new();
+    js.run(
+        &mut doc,
+        "function slow() { var t = Date.now(); while (Date.now() - t < 3) {} }
+         for (var i = 0; i < 50; i++) setTimeout(slow, 0);
+         var o = new IntersectionObserver(function (es) { console.log(es.map(function (e) { return e.target.id + ':' + e.isIntersecting; }).join()); });
+         o.observe(document.getElementById('a')); o.observe(document.getElementById('b'));",
+    )
+    .unwrap();
+    let ids: Vec<usize> = doc.descendants(doc.root()).filter(|&n| doc.attr(n, "id").is_some()).map(|n| n.index()).collect();
+    let one_ms = Some(std::time::Duration::from_millis(1));
+    js.set_layout(vec![(ids[0], [0.0, 0.0, 9.0, 9.0]), (ids[1], [0.0, 3000.0, 9.0, 9.0])], (800.0, 600.0));
+    js.run_due_timers_within(&mut doc, one_ms);
+    assert_eq!(js.take_console(), vec!["a:true,b:false".to_string()], "both at once, ahead of the slow timers");
+    // Nothing scrolls, but `b` moves up.
+    js.set_layout(vec![(ids[0], [0.0, 0.0, 9.0, 9.0]), (ids[1], [0.0, 100.0, 9.0, 9.0])], (800.0, 600.0));
+    js.run_due_timers_within(&mut doc, one_ms);
+    assert_eq!(js.take_console(), vec!["b:true".to_string()]);
+    // A scroll step tells at once: while the page glides the timers wait.
+    std::thread::sleep(std::time::Duration::from_millis(130));
+    js.set_scroll(1000.0);
+    js.dispatch(&mut doc, None, "scroll", false);
+    assert_eq!(js.take_console(), vec!["a:false,b:false".to_string()]);
+}
+
+#[test]
+fn search_params_can_be_walked_through() {
+    let out = run(
+        "<p></p>",
+        "var p = new URLSearchParams('a=1&b=2'); console.log(Array.from(p.entries()).join('&'), Array.from(p.keys()).join(), Array.from(p.values()).join(), p.size, new URLSearchParams(p).toString(), new URLSearchParams([['x', 1]]).toString());",
+    );
+    assert_eq!(out, vec!["a,1&b,2 a,b 1,2 2 a=1&b=2 x=1"]);
+}

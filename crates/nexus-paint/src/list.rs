@@ -88,6 +88,11 @@ impl Effects {
         }
         if r.is_finite() { r.min(2000.0) } else { 0.0 }
     }
+
+    /// How far around `border_box` the backdrop filters read, in px.
+    pub(crate) fn backdrop_reach(&self) -> f64 {
+        self.backdrop.iter().map(|f| if let FilterOpC::Blur(v) = f { 3.0 * v.0.max(0.0) as f64 } else { 0.0 }).sum()
+    }
 }
 
 /// A `clip-path` shape in document px.
@@ -205,6 +210,33 @@ impl DisplayList {
         self.items.iter().any(|i| matches!(i, Item::PushTransform { fx: Some(fx), .. } if !fx.backdrop.is_empty()))
     }
 
+    /// The stretches of rows (from, end; counted from document device row `top`) that must be painted in one piece: what
+    /// the groups with a `backdrop-filter` cover and read.
+    pub(crate) fn whole_rows(&self, top: i32, scale: f32) -> Vec<(i64, i64)> {
+        let mut out = Vec::new();
+        // The outermost transformed group around the current item: its end, its push and whether it is in `out`.
+        // Inside one only its own bounds say where on the page something is.
+        let mut outer: Option<(usize, usize)> = None;
+        for (i, item) in self.items.iter().enumerate() {
+            if outer.is_some_and(|(end, _)| i >= end) {
+                outer = None;
+            }
+            let Item::PushTransform { fx, end, .. } = item else { continue };
+            let (_, push) = *outer.get_or_insert((*end as usize, i));
+            let Some(fx) = fx.as_ref().filter(|fx| !fx.backdrop.is_empty()) else { continue };
+            let Some(b) = self.bounds.get(push).filter(|b| b.height.is_finite()) else { return vec![(-(1 << 40), 1 << 40)] };
+            // The blur reads around the border box where the element would be without its own transform.
+            let (mut y0, mut y1) = (b.y, b.y + b.height);
+            if push == i {
+                (y0, y1) = (y0.min(fx.border_box.y), y1.max(fx.border_box.y + fx.border_box.height));
+            }
+            let pad = (fx.backdrop_reach() * scale as f64).ceil() + 4.0;
+            let row = |y: f32| y as f64 * scale as f64 - top as f64;
+            out.push(((row(y0) - pad).floor() as i64, (row(y1) + pad).ceil() as i64));
+        }
+        out
+    }
+
     /// The rows (document px, from and to) in which the page paints differently than `before` did: `Some(None)` when
     /// the items of the page are the same, `None` when that cannot be told apart from everything (another canvas or
     /// number of items, another kind of item in a place). Overlays are not looked at: a frame paints them every time.
@@ -262,6 +294,10 @@ fn clamp_rect(r: Rect) -> Rect {
 /// The rect from (x0, y0) to (x1, y1).
 fn ltrb(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
     Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+}
+
+fn is_empty(r: Rect) -> bool {
+    r.width <= 0.0 || r.height <= 0.0
 }
 
 fn union(a: Rect, b: Rect) -> Rect {
@@ -554,7 +590,10 @@ impl DisplayList {
         let mut b: Option<Rect> = None;
         let mut i = push + 1;
         while i < end {
-            b = Some(b.map_or(self.bounds[i], |b| union(b, self.bounds[i])));
+            // What paints nothing (an empty group) has no place: its zero rect must not stretch this one to the corner.
+            if !is_empty(self.bounds[i]) {
+                b = Some(b.map_or(self.bounds[i], |b| union(b, self.bounds[i])));
+            }
             i = match self.items[i] {
                 Item::PushOpacity { end: e, .. } | Item::PushClip { end: e, .. } | Item::PushTransform { end: e, .. }
                     if e as usize > i && (e as usize) < end => {
@@ -563,8 +602,8 @@ impl DisplayList {
                 _ => i + 1,
             };
         }
-        let b = b.unwrap_or(Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 });
-        let mut b = b;
+        let empty = b.is_none();
+        let mut b = b.unwrap_or(Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 });
         let pop = match &mut self.items[push] {
             Item::PushOpacity { end, .. } => {
                 *end = end32;
@@ -572,17 +611,19 @@ impl DisplayList {
             }
             Item::PushTransform { m, src, fx, end } => {
                 *end = end32;
-                if let Some(fx) = fx {
+                if let Some(fx) = fx.as_ref().filter(|fx| !empty || !fx.backdrop.is_empty()) {
                     // Blur and shadows paint around the items; a backdrop filter paints over the whole border box.
                     let r = fx.reach();
                     b = ltrb(b.x - r, b.y - r, b.x + b.width + r, b.y + b.height + r);
                     if !fx.backdrop.is_empty() {
-                        b = union(b, fx.border_box);
+                        b = if empty { fx.border_box } else { union(b, fx.border_box) };
                     }
                     b = clamp_rect(b);
                 }
                 *src = b;
-                b = transformed_bounds(m, b);
+                if !is_empty(b) {
+                    b = transformed_bounds(m, b);
+                }
                 Item::PopTransform
             }
             Item::PushClip { end, .. } => {

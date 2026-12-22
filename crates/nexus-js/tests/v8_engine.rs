@@ -95,3 +95,86 @@ fn queries_by_id_and_by_position_give_what_matching_gives() {
     let p = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("out")).unwrap();
     assert_eq!(doc.text_content(p), "1 13  13 13 14  13 3");
 }
+
+/// Runs the module scripts `entries` of a page at `https://ex.test/dir/` with these files; what they logged.
+fn run_modules(entries: &[&str], files: &[(&str, &str)], import_map: Option<&str>) -> Vec<String> {
+    let mut doc = nexus_dom::parse_html("<html><body><p id=a>x</p></body></html>");
+    let mut set = nexus_js::ModuleSet {
+        entries: entries.iter().map(|s| s.to_string()).collect(),
+        sources: files.iter().map(|(u, t)| (u.to_string(), t.to_string())).collect(),
+        import_map: import_map.map(str::to_string),
+    };
+    let mut js = VmScripting::new();
+    js.set_modules(&mut set, url::Url::parse("https://ex.test/dir/page.html").ok());
+    js.run(&mut doc, "addEventListener('DOMContentLoaded', function () { console.log('ready'); })").unwrap();
+    let mut out = Vec::new();
+    for key in &set.entries {
+        if let Err(e) = js.run_module(&mut doc, key) {
+            out.push(format!("error: {e}"));
+        }
+    }
+    js.finish_loading(&mut doc);
+    for _ in 0..20 {
+        js.run_due_timers(&mut doc);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    out.extend(js.take_console());
+    out
+}
+
+#[test]
+fn module_scripts_import_each_other() {
+    if !VmScripting::runs_modules() {
+        return;
+    }
+    let out = run_modules(
+        &["https://ex.test/dir/app.js", "https://ex.test/dir/second.js"],
+        &[
+            ("https://ex.test/dir/app.js", "import { add, count } from './lib/math.js'; import def from 'pkg/d.js'; import data from './data.json' with { type: 'json' };
+               console.log(add(2, 3), def, data.k, this === undefined, import.meta.url, import.meta.resolve('./x.js'), document.getElementById('a').textContent, count.n);"),
+            ("https://ex.test/dir/second.js", "import { count } from './lib/math.js'; await Promise.resolve(); console.log('second', count.n)"),
+            ("https://ex.test/dir/lib/math.js", "export const count = { n: 0 }; count.n++; export const add = (a, b) => a + b;"),
+            ("https://ex.test/p/d.js", "export default 'dflt'"),
+            ("https://ex.test/dir/data.json", "{\"k\": \"v \\u2028\"}"),
+        ],
+        Some("{\"imports\": {\"pkg/\": \"/p/\"}}"),
+    );
+    assert_eq!(out, ["5 dflt v \u{2028} true https://ex.test/dir/app.js https://ex.test/dir/x.js x 1", "second 1", "ready"]);
+}
+
+#[test]
+fn modules_are_imported_at_run_time_and_failures_are_told() {
+    if !VmScripting::runs_modules() {
+        return;
+    }
+    let out = run_modules(
+        &["https://ex.test/dir/app.js", "https://ex.test/dir/broken.js", "https://ex.test/dir/missing.js", "https://ex.test/dir/throws.js"],
+        &[
+            ("https://ex.test/dir/app.js", "import('./d.js').then(m => console.log('dyn', m.v)); import('./nope').catch(e => console.log('caught', e.name));
+               import('./throws.js').catch(e => console.log('threw', e.message));
+               const s = document.createElement('script'); s.type = 'module'; s.textContent = \"import { v } from './d.js'; console.log('inserted', v)\"; document.body.appendChild(s);"),
+            ("https://ex.test/dir/d.js", "export const v = 7"),
+            ("https://ex.test/dir/broken.js", "let let = 1"),
+            ("https://ex.test/dir/missing.js", "import './gone.js'"),
+            ("https://ex.test/dir/throws.js", "throw new Error('no')"),
+        ],
+        None,
+    );
+    assert!(out[0].starts_with("error: SyntaxError"), "{out:?}");
+    assert!(out[1].starts_with("error: TypeError") && out[1].contains("gone.js"), "{out:?}");
+    assert_eq!(out[2], "error: Error: no");
+    for line in ["dyn 7", "caught TypeError", "threw no", "inserted 7", "ready"] {
+        assert!(out.iter().any(|l| l == line), "{line} missing in {out:?}");
+    }
+}
+
+#[test]
+fn search_params_are_iterable_like_a_map() {
+    if !VmScripting::runs_modules() {
+        return;
+    }
+    let mut doc = nexus_dom::parse_html("<p></p>");
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "const p = new URLSearchParams('a=1&b=2'); let c = []; for (const [k, v] of p) c.push(k + v); console.log(c.join(), new Set(p.keys()).size, `${new URLSearchParams(p)}`)").unwrap();
+    assert_eq!(js.take_console(), ["a1,b2 2 a=1&b=2"]);
+}

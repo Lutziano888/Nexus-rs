@@ -41,7 +41,7 @@
     C.prototype = Object.create(Event.prototype); C.prototype.constructor = C; g[name] = C; return C;
   }
   g.Event = Event;
-  ['CustomEvent', 'UIEvent', 'MouseEvent', 'KeyboardEvent', 'FocusEvent', 'PointerEvent', 'TouchEvent', 'WheelEvent', 'InputEvent', 'ErrorEvent', 'MessageEvent', 'ProgressEvent', 'PopStateEvent', 'HashChangeEvent', 'AnimationEvent', 'TransitionEvent', 'ClipboardEvent', 'DragEvent', 'StorageEvent'].forEach(sub);
+  ['CustomEvent', 'UIEvent', 'MouseEvent', 'KeyboardEvent', 'FocusEvent', 'PointerEvent', 'TouchEvent', 'WheelEvent', 'InputEvent', 'ErrorEvent', 'MessageEvent', 'ProgressEvent', 'PopStateEvent', 'HashChangeEvent', 'AnimationEvent', 'TransitionEvent', 'ClipboardEvent', 'DragEvent', 'StorageEvent', 'SubmitEvent'].forEach(sub);
   function fire(t, ev, phase) {
     var l = t.__l && t.__l[ev.type];
     if (!l) return;
@@ -107,15 +107,17 @@
   })();
   // The host reports an arrived (failed) picture by `load` (`error`) on the <img>; `complete` and the natural size follow.
   function imgEvent(t, type) { if ((type === 'load' || type === 'error') && t && t.localName === 'img') { t.__imgSrc = t.getAttribute('src'); t.__imgOk = type === 'load'; } }
-  // Scroll and resize move what an `IntersectionObserver` watches: it looks again, once for all steps until then. The
-  // scroll event of the page is sent to the document and bubbles (true here), so `window` hears it.
-  var lookDue = false;
+  // Scroll and resize move what an `IntersectionObserver` watches. The scroll event of the page is sent to the document
+  // and bubbles (true here), so `window` hears it.
   function viewportEvent(t, type) {
     if (type !== 'scroll' && type !== 'resize') return false;
-    if (!lookDue) { lookDue = true; setTimeout(function () { lookDue = false; g.__ioAll(); }, 0); }
+    lookSoon();
     return type === 'scroll' && t === document;
   }
-  g.__dispatchEx = function (t, type, bubbles, cls, props) { bubbles = viewportEvent(t, type) || bubbles; imgEvent(t, type); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; return dispatch(t, ev); };
+  // While the page glides its timers wait, so what scrolls into view is looked for right here, as often as
+  // the host takes changes over during a glide.
+  function viewportMoved(type) { if (lookDue && (type === 'scroll' || type === 'resize') && Date.now() - lastLook >= 120) look(); }
+  g.__dispatchEx = function (t, type, bubbles, cls, props) { bubbles = viewportEvent(t, type) || bubbles; imgEvent(t, type); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; var r = dispatch(t, ev); viewportMoved(type); return r; };
   // Diagnostics: the listeners on a node and its ancestors, e.g. `button#a: click×1 | ytd-app: yt-action×2`.
   g.__listenerReport = function (t) {
     var out = [], n = t;
@@ -128,7 +130,7 @@
     return out.join(' | ');
   };
   g.__hasListener = function (t, type) { var l = t.__l && t.__l[type]; return !!(l && l.length); };
-  g.__dispatch = function (t, type, bubbles) { bubbles = viewportEvent(t, type) || bubbles; imgEvent(t, type); var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; return dispatch(t, ev); };
+  g.__dispatch = function (t, type, bubbles) { bubbles = viewportEvent(t, type) || bubbles; imgEvent(t, type); var ev = new Event(type, { bubbles: bubbles, cancelable: true }); ev.isTrusted = true; var r = dispatch(t, ev); viewportMoved(type); return r; };
 
   // ---- classList, style, dataset ----
   function classList(el) {
@@ -282,7 +284,56 @@
   NP.getBoundingClientRect = function () { var b = boxOf(this), sy = g.scrollY || 0, sx = g.scrollX || 0; /* the layout is in page coordinates, the rectangle is relative to the viewport */ return { left: b.x - sx, top: b.y - sy, right: b.x - sx + b.w, bottom: b.y - sy + b.h, width: b.w, height: b.h, x: b.x - sx, y: b.y - sy, toJSON: function () { return this; } }; };
   NP.getClientRects = function () { return this.nodeType === 1 && __rect(this) ? [this.getBoundingClientRect()] : []; };
   NP.getClientRects = function () { return []; };
-  NP.focus = NP.blur = NP.click = NP.scrollIntoView = NP.scrollTo = NP.scroll = NP.setAttributeNS = function () {};
+  NP.focus = NP.blur = NP.scrollIntoView = NP.scrollTo = NP.scroll = NP.setAttributeNS = function () {};
+  // What a form sends is put together at once: pages often take the form out of the document right after `submit()`.
+  (function () {
+    var F = typeProto('form');
+    function method(name, f) { Object.defineProperty(F, name, { value: f, configurable: true, writable: true }); }
+    method('submit', function () { if (this.isConnected) __submitForm(this, null); });
+    method('requestSubmit', function (button) {
+      if (!this.isConnected) return;
+      var ev = new g.SubmitEvent('submit', { bubbles: true, cancelable: true });
+      ev.submitter = button || null;
+      if (dispatch(this, ev)) __submitForm(this, button || null);
+    });
+    only('action', 'form', function () { return address.call(this, 'action') || String(g.__location.href); }, function (v) { this.setAttribute('action', v); });
+    only('method', 'form', function () { return /^post$/i.test(this.getAttribute('method') || '') ? 'post' : 'get'; }, function (v) { this.setAttribute('method', v); });
+  })();
+  // `click()` is a click with what it does by default: it toggles a box, sends a form or follows a link. A listener that
+  // clicks the same element again does nothing (the "click in progress" of the HTML standard), or it would never end.
+  var clicking = [];
+  NP.click = function () {
+    var n = this, tag = n.localName, kind = (n.getAttribute && n.getAttribute('type') || '').toLowerCase();
+    if (n.nodeType !== 1 || (/^(button|input|select|textarea)$/.test(tag) && n.hasAttribute('disabled')) || clicking.indexOf(n) >= 0) return;
+    var box = tag === 'input' && (kind === 'checkbox' || kind === 'radio'), was = [];
+    if (box) {
+      was.push([n, n.checked]);
+      if (kind === 'radio' && n.getAttribute('name')) [].forEach.call((n.form || document).querySelectorAll('input'), function (o) {
+        if (o !== n && o.checked && (o.getAttribute('type') || '').toLowerCase() === 'radio' && o.getAttribute('name') === n.getAttribute('name') && o.form === n.form) { was.push([o, true]); o.checked = false; }
+      });
+      n.checked = kind === 'radio' || !was[0][1];
+    }
+    var go = true;
+    clicking.push(n);
+    try { go = dispatch(n, new g.MouseEvent('click', { bubbles: true, cancelable: true })); } finally { clicking.pop(); }
+    if (box) {
+      if (!go) was.forEach(function (w) { w[0].checked = w[1]; });
+      else if (n.checked !== was[0][1]) { dispatch(n, new Event('input', { bubbles: true })); dispatch(n, new Event('change', { bubbles: true })); }
+      return;
+    }
+    for (; go && n && n.nodeType === 1; n = n.parentNode) {
+      kind = (n.getAttribute('type') || '').toLowerCase();
+      if (n.localName === 'button' || n.localName === 'input') {
+        var sends = n.localName === 'button' ? kind !== 'button' && kind !== 'reset' : kind === 'submit' || kind === 'image';
+        if (sends && n.form && !n.hasAttribute('disabled')) n.form.requestSubmit(n);
+        return;
+      }
+      if (n.localName === 'a' && n.hasAttribute('href')) {
+        if (!n.hasAttribute('download') && /^https?:/.test(n.href)) g.__navigate(n.href);
+        return;
+      }
+    }
+  };
   NP.append = function () { for (var i = 0; i < arguments.length; i++) this.appendChild(typeof arguments[i] === 'object' ? arguments[i] : document.createTextNode(String(arguments[i]))); };
   NP.prepend = function () { var f = this.firstChild; for (var i = 0; i < arguments.length; i++) this.insertBefore(typeof arguments[i] === 'object' ? arguments[i] : document.createTextNode(String(arguments[i])), f); };
   NP.hasChildNodes = function () { return !!this.firstChild; };
@@ -383,6 +434,9 @@
     d.readyState = 'interactive'; dispatch(d, new Event('readystatechange'));
     dispatch(d, new Event('DOMContentLoaded', { bubbles: true }));
     d.readyState = 'complete'; dispatch(d, new Event('readystatechange'));
+    // `<body onload="…">` is the window's handler: pages that only pass a form on to the next one send it there.
+    var code = d.body && d.body.getAttribute('onload');
+    if (code && !g.onload) try { g.onload = (0, g.eval)('(function (event) {' + code + '\n})'); } catch (e) { g.__reportError(e); }
     dispatch(g, new Event('load'));
   };
   g.navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', language: 'en-US', languages: ['en-US', 'en'], platform: 'Linux x86_64', onLine: true, cookieEnabled: true, hardwareConcurrency: 4, deviceMemory: 8, maxTouchPoints: 0, vendor: 'Google Inc.', webdriver: false, sendBeacon: function () { return true; }, mediaDevices: {}, serviceWorker: undefined, clipboard: {}, userAgentData: undefined };
@@ -447,6 +501,8 @@
     this._l = [];
     var s = typeof init === 'string' ? init.replace(/^\?/, '') : '';
     if (s) { var parts = s.split('&'); for (var i = 0; i < parts.length; i++) { if (!parts[i]) continue; var kv = parts[i].split('='); this._l.push([decodeURIComponent((kv[0] || '').replace(/\+/g, ' ')), decodeURIComponent((kv.slice(1).join('=') || '').replace(/\+/g, ' '))]); } }
+    else if (init instanceof URLSearchParams) this._l = init._l.map(function (p) { return [p[0], p[1]]; });
+    else if (Array.isArray(init)) this._l = init.map(function (p) { return [String(p[0]), String(p[1])]; });
     else if (init && typeof init === 'object') { for (var k in init) this._l.push([k, String(init[k])]); }
   }
   URLSearchParams.prototype.get = function (k) { for (var i = 0; i < this._l.length; i++) if (this._l[i][0] === k) return this._l[i][1]; return null; };
@@ -456,6 +512,10 @@
   URLSearchParams.prototype.append = function (k, v) { this._l.push([k, String(v)]); };
   URLSearchParams.prototype['delete'] = function (k) { this._l = this._l.filter(function (p) { return p[0] !== k; }); };
   URLSearchParams.prototype.forEach = function (f) { this._l.forEach(function (p) { f(p[1], p[0]); }); };
+  URLSearchParams.prototype.keys = function () { return this._l.map(function (p) { return p[0]; })[Symbol.iterator](); };
+  URLSearchParams.prototype.values = function () { return this._l.map(function (p) { return p[1]; })[Symbol.iterator](); };
+  URLSearchParams.prototype.entries = URLSearchParams.prototype[Symbol.iterator] = function () { return this._l.map(function (p) { return [p[0], p[1]]; })[Symbol.iterator](); };
+  Object.defineProperty(URLSearchParams.prototype, 'size', { get: function () { return this._l.length; }, configurable: true });
   URLSearchParams.prototype.toString = function () { return this._l.map(function (p) { return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]); }).join('&'); };
   g.URLSearchParams = URLSearchParams;
   function URL(u, base) {
@@ -839,6 +899,15 @@
     list.forEach(function (n) {
       if (!n || n.__ran || !n.isConnected) return;
       var type = String(n.getAttribute('type') || '').toLowerCase();
+      if (type === 'module' && g.__importModule) {
+        Object.defineProperty(n, '__ran', { value: true });
+        var from = n.getAttribute('src'), told = function (t) { return function (e) { if (t === 'error') g.__reportError(e); if (from) dispatch(n, new Event(t)); }; };
+        from = from ? abs(from) : null;
+        var key = from || __addModule(n.textContent);
+        // Like every module script it runs later, not inside the call that inserted it.
+        g.setTimeout(function () { g.__importModule(key).then(told('load'), told('error')); }, 0);
+        return;
+      }
       if (type && !/^(text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript)$/.test(type)) return;
       Object.defineProperty(n, '__ran', { value: true });
       var src = n.getAttribute('src');
@@ -899,31 +968,52 @@
     var C = function (cb) { this.cb = cb; }; ['observe', 'unobserve', 'disconnect', 'takeRecords'].forEach(function (m) { C.prototype[m] = function () { return []; }; }); g[n] = C;
   });
   function rectOf(el) { var r = el.getBoundingClientRect(); return r; }
-  // Every observed target is looked at again when the page scrolls or resizes (`__ioAll`, called by the host's events),
-  // and a few times after it was added (layout changes without a scroll); `isIntersecting` follows the real position.
-  var ioList = [];
+  // Every observed target is looked at once after a scroll, a resize, a new layout or a new observation, before any
+  // timer of the page gets its turn: pages load their pictures from here. An observer hears of all its targets at once.
+  var ioList = [], lookDue = false, lastLook = 0;
   g.IntersectionObserver = function (cb, o) {
     this.cb = cb; this.root = (o && o.root) || null; this.rootMargin = (o && o.rootMargin) || '0px'; this.thresholds = [0];
     var m = parseFloat(String(this.rootMargin).split(' ')[0]); this._m = isNaN(m) ? 0 : m;
   };
-  function ioCheck(e) {
-    var self = e.obs, el = e.el, r = rectOf(el), vh = g.innerHeight || 800, vw = g.innerWidth || 1280, m = self._m;
-    var on = r.width > 0 && r.height > 0 && r.bottom > -m && r.top < vh + m && r.right > -m && r.left < vw + m;
-    if (on !== e.last) { e.last = on; self.cb([{ target: el, isIntersecting: on, intersectionRatio: on ? 1 : 0, boundingClientRect: r, intersectionRect: on ? r : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, rootBounds: null, time: Date.now() }], self); }
+  function look() {
+    lookDue = false;
+    var l = ioList.slice(), told = [], vh = g.innerHeight || 800, vw = g.innerWidth || 1280, i;
+    for (i = 0; i < l.length; i++) {
+      var e = l[i], self = e.obs, el = e.el, r = rectOf(el), m = self._m;
+      var on = r.width > 0 && r.height > 0 && r.bottom > -m && r.top < vh + m && r.right > -m && r.left < vw + m;
+      if (on === e.last) continue;
+      e.last = on;
+      if (!self._new) { self._new = []; told.push(self); }
+      self._new.push({ target: el, isIntersecting: on, intersectionRatio: on ? 1 : 0, boundingClientRect: r, intersectionRect: on ? r : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, rootBounds: null, time: Date.now() });
+    }
+    for (i = 0; i < told.length; i++) {
+      var o = told[i], entries = o._new; o._new = null;
+      if (!entries || !entries.length) continue;
+      try { o.cb(entries, o); } catch (err) { g.__reportError(err); }
+      g.__runJobs();
+    }
+    lastLook = Date.now();
   }
-  g.__ioAll = function () {
-    var l = ioList.slice();
-    for (var i = 0; i < l.length; i++) { if (ioList.indexOf(l[i]) >= 0) { try { ioCheck(l[i]); } catch (err) { g.__reportError(err); } } }
-  };
+  function lookSoon() {
+    if (lookDue || !ioList.length) return;
+    lookDue = true;
+    setTimeout(function () { if (lookDue) look(); }, 0);
+  }
+  // The host has laid the page out anew: things moved without a scroll.
+  g.__layoutDone = lookSoon;
+  var runTimers = g.__runTimers;
+  g.__runTimers = function (now, limit) { if (lookDue) look(); return runTimers(now, limit); };
   g.IntersectionObserver.prototype.observe = function (el) {
     for (var i = 0; i < ioList.length; i++) if (ioList[i].obs === this && ioList[i].el === el) return;
-    var e = { obs: this, el: el, last: null, n: 0 };
-    ioList.push(e);
-    function again() { if (ioList.indexOf(e) < 0) return; ioCheck(e); if (e.n++ < 3) setTimeout(again, e.n * 700); }
-    setTimeout(again, 0);
+    ioList.push({ obs: this, el: el, last: null });
+    lookSoon();
   };
-  g.IntersectionObserver.prototype.unobserve = function (el) { var self = this; ioList = ioList.filter(function (e) { return !(e.obs === self && e.el === el); }); };
-  g.IntersectionObserver.prototype.disconnect = function () { var self = this; ioList = ioList.filter(function (e) { return e.obs !== self; }); };
+  function forget(o, el) {
+    ioList = ioList.filter(function (e) { return e.obs !== o || (el && e.el !== el); });
+    if (o._new) o._new = o._new.filter(function (e) { return el && e.target !== el; });
+  }
+  g.IntersectionObserver.prototype.unobserve = function (el) { if (el) forget(this, el); };
+  g.IntersectionObserver.prototype.disconnect = function () { forget(this, null); };
   g.IntersectionObserver.prototype.takeRecords = function () { return []; };
   // Pages feature-detect `intersectionRatio` on the entry prototype before installing their own polyfill.
   g.IntersectionObserverEntry = function () {};

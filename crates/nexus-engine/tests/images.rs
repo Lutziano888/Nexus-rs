@@ -180,13 +180,15 @@ fn broken_images_with_alt_relayout() {
 }
 
 #[test]
-fn at_most_512_urls() {
-    let html: String = (0..600).map(|i| format!("<img src=i{i}.png>")).collect();
+fn a_page_has_a_limit_of_urls_that_long_scrolling_does_not_reach() {
+    let n = MAX_IMAGES + 88;
+    let html: String = (0..n).map(|i| format!("<img src=i{i}.png>")).collect();
     let mut p = page(&html);
-    assert_eq!(p.image_requests(0.0).len(), 512);
+    assert_eq!(p.image_requests(0.0).len(), MAX_IMAGES);
+    const { assert!(MAX_IMAGES >= 10_000) };
     assert!(p.image_requests(0.0).is_empty());
     let stats = p.image_stats();
-    assert_eq!((stats.requested, stats.skipped), (512, 88));
+    assert_eq!((stats.requested, stats.skipped), (MAX_IMAGES as u32, 88));
 }
 
 #[test]
@@ -206,4 +208,68 @@ fn update_max_is_the_stronger() {
     {
         assert_eq!(a.max(b), want, "{a:?} {b:?}");
     }
+}
+
+/// Profile pictures and thumbnails fill a box of a fixed size (`height: 100%`): they show without a new layout, and the
+/// page looks as after one. Where the box follows the picture it is laid out.
+#[test]
+fn a_picture_that_fills_a_box_of_fixed_size_needs_no_layout() {
+    let fill = "style='display:block;width:100%;height:100%'";
+    for (html, want) in [
+        (format!("<div style='width:36px;height:36px'><img src=a.png {fill}></div>"), Update::Repaint),
+        (format!("<div style='display:inline-flex'><div style='width:36px;height:36px'><img src=a.png {fill}></div></div>"), Update::Repaint),
+        (format!("<div style='position:relative;width:90px;padding-top:50px'><div style='position:absolute;top:0;width:100%;height:100%'><img src=a.png {fill}></div></div>"), Update::Repaint),
+        (format!("<div style='width:36px;height:36px'><div style='width:100%;height:100%'><img src=a.png {fill}></div></div>"), Update::Repaint),
+        (format!("<div style='width:36px'><img src=a.png {fill}></div>"), Update::Relayout),
+        (format!("<div style='display:inline-block;height:36px'><img src=a.png {fill}></div>"), Update::Relayout),
+        (format!("<div style='width:36px;height:36px'><span><img src=a.png {fill}></span></div>"), Update::Relayout),
+        ("<div style='width:36px;height:36px'><img src=a.png></div>".to_string(), Update::Relayout),
+    ] {
+        let mut p = page(&html);
+        p.image_requests(0.0);
+        assert_eq!(p.image_probed("https://h/a.png", Probe::Ready { width: 88, height: 44 }), want, "{html}");
+        if want == Update::Relayout {
+            continue;
+        }
+        let look = |p: &mut Page| {
+            p.paint(&test_fonts());
+            let mut rects = p.node_rects();
+            rects.sort_by_key(|r| r.0);
+            format!("{:?} {:?}", p.display.as_ref().unwrap().items, rects)
+        };
+        let short = look(&mut p);
+        assert!(short.contains("a.png"), "{html}");
+        relayout(&mut p);
+        assert_eq!(short, look(&mut p), "{html}");
+    }
+}
+
+/// Every `<img>` hears once that its picture is there, also one that gets a picture the page has already: YouTube keeps
+/// an emoji hidden until its `load`, and the second comment with the same one never showed it.
+#[test]
+fn an_image_that_gets_a_known_picture_is_told_too() {
+    let mut p = page("<img id=a src=a.png width=9 height=9><img id=b width=9 height=9><svg width=9 height=9></svg>");
+    let node = |p: &Page, id: &str| p.doc.descendants(p.doc.root()).find(|&n| p.doc.attr(n, "id") == Some(id)).unwrap();
+    let (a, b) = (node(&p, "a"), node(&p, "b"));
+    p.image_requests(0.0);
+    assert!(p.take_loaded_images().is_empty());
+    p.image_probed("https://h/a.png", Probe::Ready { width: 30, height: 20 });
+    assert_eq!(p.take_loaded_images(), [(a, true)]);
+    assert!(p.take_loaded_images().is_empty());
+    let mut fonts = test_fonts();
+    p.doc.set_attr(b, "src", "a.png");
+    p.restyle_changes(&mut fonts);
+    assert_eq!(p.take_loaded_images(), [(b, true)]);
+    p.doc.set_attr(b, "class", "loaded");
+    p.restyle_changes(&mut fonts);
+    assert!(p.take_loaded_images().is_empty());
+    // Taken away and set again it loads again; one that fails later says so.
+    p.doc.remove_attr(b, "src");
+    p.restyle_changes(&mut fonts);
+    assert!(p.take_loaded_images().is_empty());
+    p.doc.set_attr(b, "src", "a.png");
+    p.restyle_changes(&mut fonts);
+    assert_eq!(p.take_loaded_images(), [(b, true)]);
+    p.image_probed("https://h/a.png", Probe::Broken);
+    assert_eq!(p.take_loaded_images(), [(a, false), (b, false)]);
 }

@@ -5,11 +5,12 @@
 //! and every scroll (it returns nothing before the first layout), each `Probed` to [`crate::Page::image_probed`]
 //! and asks for the sizes of [`crate::Page::wanted_sizes`] with [`ImageService::decode`].
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 use nexus_image::{Bitmap, PackedCache, MAX_FILE, PACKED_BUDGET};
 use nexus_net::{Client, Kind};
@@ -17,8 +18,9 @@ use url::Url;
 
 use crate::{CorpusLoader, ImageRequest, Probe};
 
-/// Fetch workers: as many as fetches may run at the same time.
-const FETCH_WORKERS: usize = nexus_net::MAX_PARALLEL;
+/// Fetch workers: as many as fetches may run at the same time. How many of them one server gets depends on it: see
+/// [`Client::parallel_to`].
+const FETCH_WORKERS: usize = nexus_net::MAX_PARALLEL_H2;
 /// Most decode workers; there are `cores - 1` within 1 and this.
 const MAX_DECODE_WORKERS: usize = 4;
 /// Sources of more pixels than this are decoded one at a time: each needs its full size in RGBA (up to 400 MB at
@@ -50,6 +52,8 @@ struct FetchJob {
     url: Url,
     key: Arc<str>,
     then: Option<(u32, u32)>,
+    /// When it was asked for, for `NEXUS_PERF`.
+    asked: Instant,
 }
 
 /// Decode `key` at `width` x `height`, from `bytes` or else from the packed cache.
@@ -58,6 +62,7 @@ struct DecodeJob {
     width: u32,
     height: u32,
     bytes: Option<Arc<[u8]>>,
+    asked: Instant,
 }
 
 /// The work of the current generation; jobs of older generations are dropped when a new one starts.
@@ -66,6 +71,8 @@ struct Queues {
     source: ImageSource,
     fetch: VecDeque<FetchJob>,
     decode: VecDeque<DecodeJob>,
+    /// Fetches running now, by server.
+    running: HashMap<String, usize>,
     stop: bool,
 }
 
@@ -79,7 +86,7 @@ struct Shared {
     notify: Box<dyn Fn(ImageEvent) + Send + Sync>,
 }
 
-/// Fetches and decodes images on worker threads: 6 fetch workers and `cores - 1` (1 to 4) decode workers, of which
+/// Fetches and decodes images on worker threads: 24 fetch workers (at most 6 for a server without HTTP/2) and `cores - 1` (1 to 4) decode workers, of which
 /// only one at a time decodes a source over 16 million pixels. The still-encoded bytes stay in a [`PackedCache`]
 /// across pages, so a decode at a new size needs no new fetch.
 ///
@@ -103,6 +110,7 @@ impl ImageService {
             source: ImageSource::default(),
             fetch: VecDeque::new(),
             decode: VecDeque::new(),
+            running: HashMap::new(),
             stop: false,
         };
         let shared = Arc::new(Shared {
@@ -137,18 +145,19 @@ impl ImageService {
         q.decode.clear();
     }
 
-    /// Fetches `requests` and reports their headers as `Probed`. Ignored unless `generation` is the current one;
-    /// keys already waiting are not queued again.
+    /// Fetches `requests` and reports their headers as `Probed`, in their order and before what still waits from
+    /// earlier calls: the page asks for what it shows now, while the others may have been scrolled past. Ignored
+    /// unless `generation` is the current one; keys already waiting are not queued again.
     pub fn request(&self, generation: u64, requests: Vec<ImageRequest>) {
         let mut q = self.shared.queues();
         if q.generation != generation || requests.is_empty() {
             return;
         }
         let mut queued: HashSet<Arc<str>> = q.fetch.iter().map(|j| j.key.clone()).collect();
-        for r in requests {
-            if queued.insert(r.key.clone()) {
-                q.fetch.push_back(FetchJob { url: r.url, key: r.key, then: None });
-            }
+        let asked = Instant::now();
+        let new: Vec<_> = requests.into_iter().filter(|r| queued.insert(r.key.clone())).collect();
+        for r in new.into_iter().rev() {
+            q.fetch.push_front(FetchJob { url: r.url, key: r.key, then: None, asked });
         }
         self.shared.fetch_ready.notify_all();
     }
@@ -165,7 +174,7 @@ impl ImageService {
             (job.width, job.height) = (width, height);
             return;
         }
-        q.decode.push_back(DecodeJob { key, width, height, bytes: None });
+        q.decode.push_back(DecodeJob { key, width, height, bytes: None, asked: Instant::now() });
         self.shared.decode_ready.notify_one();
     }
 }
@@ -205,6 +214,7 @@ impl Shared {
     /// Fetches the bytes of `job` (or takes them from the packed cache), keeps them there and reports the header,
     /// or for a refetch queues the decode.
     fn fetch(&self, generation: u64, job: FetchJob, source: &ImageSource) {
+        let (waited, started) = (job.asked.elapsed(), Instant::now());
         let cached = self.packed().get(&job.key);
         let from_cache = cached.is_some();
         let bytes = cached.or_else(|| fetch_bytes(&job.url, source).map(Arc::from));
@@ -214,6 +224,7 @@ impl Shared {
         }) else {
             return self.broken(generation, job.key);
         };
+        crate::perf(started, format_args!("picture fetched: {} bytes, had waited {:.1} ms", bytes.len(), waited.as_secs_f64() * 1000.0));
         if !from_cache {
             self.packed().insert(job.key.clone(), bytes.clone());
         }
@@ -225,7 +236,7 @@ impl Shared {
             Some((width, height)) => {
                 let mut q = self.queues();
                 if !q.stop && q.generation == generation {
-                    q.decode.push_back(DecodeJob { key: job.key, width, height, bytes: Some(bytes) });
+                    q.decode.push_back(DecodeJob { key: job.key, width, height, bytes: Some(bytes), asked: Instant::now() });
                     self.decode_ready.notify_one();
                 }
             }
@@ -238,7 +249,8 @@ impl Shared {
             let Ok(url) = Url::parse(&job.key) else { return self.broken(generation, job.key) };
             let mut q = self.queues();
             if !q.stop && q.generation == generation {
-                q.fetch.push_back(FetchJob { url, key: job.key, then: Some((job.width, job.height)) });
+                // It is on the page now: before anything else.
+                q.fetch.push_front(FetchJob { url, key: job.key, then: Some((job.width, job.height)), asked: Instant::now() });
                 self.fetch_ready.notify_one();
             }
             return;
@@ -246,13 +258,20 @@ impl Shared {
         let large = nexus_image::probe(&bytes).is_some_and(|(_, w, h)| w as u64 * h as u64 > LARGE_SOURCE);
         // Small decodes run in parallel, large ones one after the other (see `LARGE_SOURCE`).
         let gate = large.then(|| self.large.lock().unwrap_or_else(|e| e.into_inner()));
+        let (waited, started) = (job.asked.elapsed(), Instant::now());
         let bitmap = nexus_image::decode(&bytes, job.width, job.height);
+        crate::perf(started, format_args!("picture decoded: {}x{}, had waited {:.1} ms", job.width, job.height, waited.as_secs_f64() * 1000.0));
         drop(gate);
         match bitmap {
             Some(bitmap) => self.send(generation, ImageEvent::Decoded { generation, key: job.key, bitmap }),
             None => self.broken(generation, job.key),
         }
     }
+}
+
+/// What counts as one server for the number of fetches at the same time.
+fn server_of(url: &Url) -> &str {
+    url.host_str().unwrap_or("")
 }
 
 /// Waits for the next fetch job of the current generation with the source to fetch it from; `None` once the
@@ -263,7 +282,13 @@ fn next_fetch(shared: &Shared) -> Option<(u64, FetchJob, ImageSource)> {
         if q.stop {
             return None;
         }
-        if let Some(job) = q.fetch.pop_front() {
+        // The first whose server takes another request now.
+        let at = q.fetch.iter().position(|job| {
+            let limit = q.source.client.as_ref().map_or(usize::MAX, |c| c.parallel_to(&job.url));
+            q.running.get(server_of(&job.url)).is_none_or(|&n| n < limit)
+        });
+        if let Some(job) = at.and_then(|at| q.fetch.remove(at)) {
+            *q.running.entry(server_of(&job.url).to_owned()).or_default() += 1;
             return Some((q.generation, job, q.source.clone()));
         }
         q = shared.fetch_ready.wait(q).unwrap_or_else(|e| e.into_inner());
@@ -293,7 +318,19 @@ fn guarded(shared: &Shared, generation: u64, key: Arc<str>, work: impl FnOnce())
 fn fetch_worker(shared: &Shared) {
     while let Some((generation, job, source)) = next_fetch(shared) {
         let key = job.key.clone();
+        let server = server_of(&job.url).to_owned();
         guarded(shared, generation, key, || shared.fetch(generation, job, &source));
+        let mut q = shared.queues();
+        if let Some(n) = q.running.get_mut(&server) {
+            *n -= 1;
+            if *n == 0 {
+                q.running.remove(&server);
+            }
+        }
+        // Workers may have been waiting for this server, more than one if it turned out to speak HTTP/2.
+        if !q.fetch.is_empty() {
+            shared.fetch_ready.notify_all();
+        }
     }
 }
 

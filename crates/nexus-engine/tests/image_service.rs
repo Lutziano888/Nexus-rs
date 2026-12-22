@@ -274,3 +274,43 @@ fn loads_name_their_image_source() {
     assert!(corpus.client.is_none() && corpus.corpus.is_some() && !corpus.files);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// After a scroll the page asks for what it shows now: that comes before what still waits, and a server without HTTP/2
+/// gets no more than six requests at a time.
+#[test]
+fn the_latest_requests_come_first_and_a_server_is_not_flooded() {
+    let open = Arc::new((Mutex::new(false), Condvar::new()));
+    let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let (gate, now, max, seen, body) = (open.clone(), running.clone(), most.clone(), order.clone(), png(2, 2));
+    let server = TestServer::start(move |r| {
+        max.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        seen.lock().unwrap().push(r.path.clone());
+        let mut free = gate.0.lock().unwrap();
+        while !*free {
+            free = gate.1.wait(free).unwrap();
+        }
+        now.fetch_sub(1, Ordering::SeqCst);
+        reply(200, &body)
+    });
+    let (svc, rx) = service();
+    svc.start_page(1, net());
+    svc.request(1, (0..20).map(|i| req(server.url(&format!("/old{i}.png")))).collect());
+    let start = std::time::Instant::now();
+    while order.lock().unwrap().len() < nexus_net::MAX_PARALLEL && start.elapsed() < WAIT {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The rest of the workers had time to ask for more, too.
+    std::thread::sleep(Duration::from_millis(100));
+    svc.request(1, (0..4).map(|i| req(server.url(&format!("/new{i}.png")))).collect());
+    *open.0.lock().unwrap() = true;
+    open.1.notify_all();
+    for _ in 0..24 {
+        assert!(matches!(probed(&rx).2, Probe::Ready { .. }));
+    }
+    assert_eq!(most.load(Ordering::SeqCst), nexus_net::MAX_PARALLEL);
+    let order = order.lock().unwrap();
+    // Six were on their way; the new ones are among the next (six run side by side, so their order may vary a little).
+    let last_new = order.iter().rposition(|p| p.starts_with("/new")).unwrap();
+    assert!(last_new < 6 + 4 + 5, "{order:?}");
+}

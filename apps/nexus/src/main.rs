@@ -13,7 +13,7 @@ use nexus_engine::{
     control_value, error_page, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
-use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Probe, Js, Target, Update, Url};
+use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Js, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
 use nexus_paint::{DisplayList, Frame};
@@ -37,6 +37,68 @@ use field::{classify_key, FieldKey, TextField};
 use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, Step};
 
 const BACKGROUND: u32 = 0x00FF_FFFF;
+
+/// While a wheel glide runs, the page's timers get a turn at most this often, and a short one. Without any, someone who
+/// keeps scrolling sees no new pictures; each turn costs a hitch.
+const GLIDE_TIMER_GAP: Duration = Duration::from_millis(250);
+/// A turn that was expensive is followed by a pause this many times as long, so the glide keeps most of the time.
+const GLIDE_TIMER_PAUSE: u32 = 12;
+
+/// When timers due at `due` may run, after a turn that ended at `ran.0` and took `ran.1`: during a glide not at once.
+/// They must not wait for the page to rest: someone who keeps scrolling would never see the pictures the scripts load.
+fn timer_time(due: Instant, gliding: bool, ran: Option<(Instant, Duration)>) -> Instant {
+    match ran {
+        Some((end, cost)) if gliding => due.max(end + GLIDE_TIMER_GAP.max(cost * GLIDE_TIMER_PAUSE)),
+        _ => due,
+    }
+}
+/// While a wheel glide runs, what the scripts changed is laid out and painted at most this often: such a frame takes
+/// twice as long as one that only moves the page, and pages change something on most steps.
+const GLIDE_UPDATE_GAP: Duration = Duration::from_millis(120);
+
+/// Whether a frame takes over what the scripts changed; `last`: when a frame did so before.
+fn update_now(gliding: bool, last: Option<Instant>, now: Instant) -> bool {
+    !gliding || last.is_none_or(|t| now.duration_since(t) >= GLIDE_UPDATE_GAP)
+}
+
+/// Scripts may leave the page this often within [`SCRIPT_NAV_SPAN`]: a sign-in passes through several pages quickly, a
+/// page that reloads itself for ever is stopped.
+const SCRIPT_NAVS: usize = 5;
+const SCRIPT_NAV_SPAN: Duration = Duration::from_secs(10);
+/// Whether a script may leave the page at `now`, after having done so at the times in `navs` (which gets this one).
+fn may_navigate(navs: &mut Vec<Instant>, now: Instant) -> bool {
+    navs.retain(|&t| now.saturating_duration_since(t) < SCRIPT_NAV_SPAN);
+    let may = navs.len() < SCRIPT_NAVS;
+    if may {
+        navs.push(now);
+    }
+    may
+}
+/// A page that loads itself again waits at least this long, whatever it says.
+const SHORTEST_REFRESH: Duration = Duration::from_secs(1);
+/// What the window's thread is busy with and since when, for [`watch_for_hangs`]; `None` while it waits for events.
+static BUSY: Mutex<Option<(Instant, &'static str)>> = Mutex::new(None);
+
+/// Notes that the window's thread starts on `what` (`None`: it is done).
+fn busy(what: Option<&'static str>) {
+    *BUSY.lock().unwrap_or_else(|e| e.into_inner()) = what.map(|w| (Instant::now(), w));
+}
+
+/// Diagnostics (`NEXUS_PERF`): when the window does not answer for seconds, says what it is busy with and in which
+/// script function.
+fn watch_for_hangs() {
+    if std::env::var_os("NEXUS_PERF").is_none() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("hang-watch".into()).spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(3));
+        let now = *BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((since, what)) = now.filter(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
+            eprintln!("hang: {:.0} s in: {what}", since.elapsed().as_secs_f64());
+            nexus_js::report_stuck_script();
+        }
+    });
+}
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
 /// How often players are asked for pictures and events at least.
 const MEDIA_EVERY: Duration = Duration::from_millis(16);
@@ -74,8 +136,8 @@ struct Shown {
     js: Option<Js>,
     scroll: Scroll,
     frame: Option<Frame>,
-    /// The page's layout count when the scripts' changes were last painted.
-    painted_layout: u32,
+    /// When the page wants to move on by itself and where to (`None`: load it again); see [`Page::refresh`].
+    refresh: Option<(Instant, Option<Url>)>,
 }
 
 struct Gfx {
@@ -132,10 +194,14 @@ struct App {
     frame_ms: f64,
     /// When the wheel glide last advanced.
     last_glide: Option<Instant>,
+    /// When a frame last took over the changes of the scripts.
+    last_flush: Option<Instant>,
+    /// When the page's timers ran last, and how long that took with the update it caused.
+    timers_ran: Option<(Instant, Duration)>,
     /// A script changed the document since the last frame: restyle and layout happen once, before the next frame.
     script_dirty: bool,
     /// When a script last navigated (`location.reload()`): one navigation per few seconds stops reload loops.
-    last_script_nav: Option<Instant>,
+    script_navs: Vec<Instant>,
     /// When the last redraw ended and how long it took: a script that keeps changing the page redraws at a pace that
     /// leaves the script most of the time.
     last_redraw: Option<(Instant, Duration)>,
@@ -270,6 +336,17 @@ fn fit(frame: &mut Option<Frame>, width: u32, height: u32, scale: f32) -> bool {
     }
 }
 
+/// Sends the `<img>`s whose picture is there (or failed) their `load` (or `error`) event: pages reveal a picture from
+/// it. True if there were any.
+fn tell_loaded_images(shown: &mut Shown) -> bool {
+    let Some(js) = &mut shown.js else { return false };
+    let loaded = shown.page.take_loaded_images();
+    for &(n, ok) in &loaded {
+        js.dispatch(&mut shown.page.doc, Some(n), if ok { "load" } else { "error" }, false, "Event", &[]);
+    }
+    !loaded.is_empty()
+}
+
 /// An event of the image service for the page `generation` shown in `shown`: a header goes to the page and raises
 /// `pending` (applied once before the next frame), a bitmap goes into `bitmaps` and makes the frame paint in full.
 /// Events of other generations change nothing. True if the window must draw again.
@@ -284,15 +361,7 @@ fn apply_image_event(
         ImageEvent::Probed { generation: g, key, probe } if g == generation => {
             let update = shown.page.image_probed(&key, probe);
             *pending = pending.max(update);
-            // Pages reveal an image from its `load` (or `error`) event.
-            if let Some(js) = &mut shown.js {
-                let ty = if matches!(probe, Probe::Ready { .. }) { "load" } else { "error" };
-                for n in shown.page.image_nodes(&key) {
-                    if shown.page.doc.local_name(n) == Some("img") {
-                        js.dispatch(&mut shown.page.doc, Some(n), ty, false, "Event", &[]);
-                    }
-                }
-            }
+            tell_loaded_images(shown);
             update != Update::None
         }
         ImageEvent::Decoded { generation: g, key, bitmap } if g == generation => {
@@ -408,8 +477,10 @@ impl App {
             first_frame_ms: None,
             frame_ms: 0.0,
             last_glide: None,
+            last_flush: None,
+            timers_ran: None,
             script_dirty: false,
-            last_script_nav: None,
+            script_navs: Vec::new(),
             last_redraw: None,
             redraw_due: None,
             media_due: None,
@@ -648,7 +719,11 @@ impl App {
         self.pending = Update::None;
         self.script_dirty = false;
         self.decoding.clear();
-        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame, painted_layout: 0 }));
+        let refresh = page.refresh().filter(|_| error.is_none()).map(|(after, url)| {
+            let after = if url.is_none() { after.max(SHORTEST_REFRESH) } else { after };
+            (Instant::now() + after, url)
+        });
+        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame, refresh }));
         self.pump_net();
         // Scroll and anchor first: the images due depend on the position.
         self.run(actions);
@@ -656,6 +731,7 @@ impl App {
         show_address(&mut self.field, self.focused, &self.session.bar_text());
         self.refresh_title();
         self.update_cursor();
+        self.script_navigation();
     }
 
     /// Asks the image service for the images of the shown page that are due at its scroll position and not asked
@@ -674,6 +750,10 @@ impl App {
         let relayout = self.pending == Update::Relayout;
         apply_pending(s, &mut self.pending, self.device, &mut self.fonts);
         self.request_images();
+        // An `<img>` may have got a picture that arrived long ago.
+        if self.shown.as_mut().is_some_and(|s| tell_loaded_images(s)) {
+            self.after_script();
+        }
         let Some(s) = &self.shown else { return };
         // Only the images near the view (the lazy range): all of a long page might not fit the cache.
         let (top, view) = (s.scroll.y(), self.device.height);
@@ -829,6 +909,7 @@ impl App {
     /// Draws the bar into the top rows and the page below it. The bar is rastered again only when its display list
     /// changes.
     fn redraw(&mut self) {
+        busy(Some("drawing"));
         let started = Instant::now();
         self.redraw_due = None;
         self.redraw_frame();
@@ -841,7 +922,11 @@ impl App {
         self.glide();
         self.animate();
         self.media_work();
-        self.flush_script();
+        // The frames of a glide follow each other, so what waits here is not forgotten.
+        let gliding = self.shown.as_ref().is_some_and(|s| s.scroll.gliding());
+        if update_now(gliding, self.last_flush, Instant::now()) {
+            self.flush_script();
+        }
         self.image_work();
         let labels = self.tab_labels();
         let Some(gfx) = &mut self.gfx else { return };
@@ -942,6 +1027,7 @@ impl App {
     /// runs, it is asked again when its next picture is due (at least every 16 ms). True if there is something new to
     /// draw.
     fn media_work(&mut self) -> bool {
+        busy(Some("media"));
         self.media_due = None;
         let Some(s) = &mut self.shown else { return false };
         s.page.media_scan(false);
@@ -963,6 +1049,7 @@ impl App {
             self.media_due = Some(Instant::now() + wait);
         }
         if !tick.events.is_empty() {
+            busy(Some("media events"));
             let events = tick.events;
             self.with_js(|js, doc| {
                 for (index, name) in events {
@@ -1168,24 +1255,56 @@ impl App {
         }
     }
 
+    /// Goes where a script asked to: it sent a form (`form.submit()`) or set an address (`location.reload()` after a
+    /// consent choice, `location.href = …`). True when the page is being left.
+    fn script_navigation(&mut self) -> bool {
+        let Some(js) = self.shown.as_mut().and_then(|s| s.js.as_mut()) else { return false };
+        let (form, address) = (js.take_form(), js.take_navigation());
+        let (raw, body) = match (form, address) {
+            (Some(form), _) => (form.url, form.body),
+            (None, Some(address)) => (address, None),
+            (None, None) => return false,
+        };
+        let Ok(url) = Url::parse(&raw) else { return false };
+        if !matches!(url.scheme(), "http" | "https") || !may_navigate(&mut self.script_navs, Instant::now()) {
+            return false;
+        }
+        if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+            eprintln!("script navigates to {url}");
+        }
+        match body {
+            Some(body) => {
+                let scroll = self.scroll_y();
+                let actions = self.session.open(nexus_engine::Target::Post { url, body }, None, scroll);
+                self.run(actions);
+                show_address(&mut self.field, self.focused, &self.session.bar_text());
+                self.request_redraw();
+            }
+            None => self.follow(&url),
+        }
+        true
+    }
+
+    /// Lets the page move on by itself when its time has come (see [`Page::refresh`]).
+    fn refresh_page(&mut self) {
+        let due = self.shown.as_mut().and_then(|s| s.refresh.take_if(|(at, _)| *at <= Instant::now()));
+        let Some((_, url)) = due else { return };
+        // Already on the way to another page.
+        if self.session.loading() {
+            return;
+        }
+        let actions = self.session.refresh(url.as_ref(), self.scroll_y());
+        self.run(actions);
+        show_address(&mut self.field, self.focused, &self.session.bar_text());
+        self.request_redraw();
+    }
+
     /// After a script ran: when it changed the document, styles, layout and paint are made again; a selection the
     /// script asked for goes to the caret.
     fn after_script(&mut self) {
         self.pump_net();
-        // A script asked to navigate (`location.reload()` after a consent choice, `location.href = …`).
-        let nav = self.shown.as_mut().and_then(|s| s.js.as_mut()).and_then(Js::take_navigation);
-        if let Some(raw) = nav {
-            let recent = self.last_script_nav.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
-            if let (false, Ok(url)) = (recent, Url::parse(&raw)) {
-                if matches!(url.scheme(), "http" | "https") {
-                    if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
-                        eprintln!("script navigates to {url}");
-                    }
-                    self.last_script_nav = Some(Instant::now());
-                    self.follow(&url);
-                    return;
-                }
-            }
+        if self.script_navigation() {
+            return;
         }
         let selected = self.take_pending_selection();
         let Some(s) = &mut self.shown else { return };
@@ -1238,20 +1357,21 @@ impl App {
         if !std::mem::take(&mut self.script_dirty) {
             return;
         }
+        self.last_flush = Some(Instant::now());
         let Some(s) = &mut self.shown else { return };
         let started = Instant::now();
         // A measurement by the scripts may have laid this very document out a moment ago (if it did not need a new
         // layout for it, the frame can keep what looks the same).
         let update = if s.js.as_ref().is_some_and(Js::measured_layout_is_current) {
-            if s.page.layout_count == s.painted_layout { Update::Repaint } else { Update::Relayout }
+            s.page.unpainted().max(Update::Repaint)
         } else {
             let update = s.page.restyle_changes(&mut self.fonts);
             if update == Update::Relayout {
                 s.page.layout(&mut self.fonts);
             }
-            update
+            // A measurement may have taken the changes over already, without painting them.
+            update.max(s.page.unpainted())
         };
-        s.painted_layout = s.page.layout_count;
         if update != Update::None {
             repaint(s, &self.fonts);
         }
@@ -1304,22 +1424,23 @@ impl App {
     fn run_timers(&mut self) {
         let now = Instant::now();
         // Long batches freeze the window: a page like YouTube has callbacks of 100 ms and more.
-        self.with_js(|js, doc| js.run_due_timers_within(doc, now, Some(Duration::from_millis(12))));
+        let gliding = self.shown.as_ref().is_some_and(|s| s.scroll.gliding());
+        let budget = Duration::from_millis(if gliding { 4 } else { 12 });
+        self.with_js(|js, doc| js.run_due_timers_within(doc, now, Some(budget)));
         if now.elapsed() > Duration::from_millis(5) {
             nexus_engine::perf(now, format_args!("timers"));
         }
         self.after_script();
+        self.timers_ran = Some((Instant::now(), now.elapsed()));
     }
 
-    /// When the next timer of the shown page is due. None during a wheel glide: a page's callbacks can take 100 ms and
-    /// more (YouTube fills in each picture that came into view), so they wait until the page rests. A browser scrolls on
-    /// a thread of its own; here scripts and scrolling share one.
+    /// When the next timer of the shown page is due. During a wheel glide they are held back (see [`timer_time`]): a
+    /// page's callbacks can take 100 ms and more, and a browser scrolls on a thread of its own, while here scripts and
+    /// scrolling share one.
     fn next_timer(&self) -> Option<Instant> {
         let s = self.shown.as_ref()?;
-        if s.scroll.gliding() {
-            return None;
-        }
-        s.js.as_ref()?.next_wakeup()
+        let due = s.js.as_ref()?.next_wakeup()?;
+        Some(timer_time(due, s.scroll.gliding(), self.timers_ran))
     }
 
     /// A click on the page while a select list is open: a row chooses its option, a click on the select itself only
@@ -2108,7 +2229,16 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        busy(None);
+    }
+
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        busy(Some(match event {
+            UserEvent::Loaded { .. } => "showing a page",
+            UserEvent::ImageReady => "pictures",
+            UserEvent::Net { .. } => "an answer from the network",
+        }));
         match event {
             UserEvent::Loaded { generation, result } => {
                 self.loaded(generation, result);
@@ -2122,7 +2252,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        busy(Some("events"));
         if self.next_timer().is_some_and(|t| t <= Instant::now()) {
+            busy(Some("timers"));
             // Images that came in while the last batch ran are drawn before the next batch starts.
             if self.take_images() {
                 self.redraw();
@@ -2136,7 +2268,12 @@ impl ApplicationHandler<UserEvent> for App {
             self.redraw_due = None;
             self.request_redraw();
         }
+        busy(Some("events"));
+        self.refresh_page();
         let mut wake = Instant::now() + TITLE_REFRESH;
+        if let Some((t, _)) = self.shown.as_ref().and_then(|s| s.refresh.as_ref()) {
+            wake = wake.min(*t);
+        }
         if let Some(t) = self.next_timer() {
             wake = wake.min(t);
         }
@@ -2168,6 +2305,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        busy(Some("window input"));
         let input = matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) | WindowEvent::CursorMoved { .. });
         if self.drive.on && input {
             return;
@@ -2371,6 +2509,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    watch_for_hangs();
     let mut app = App::new(start, event_loop.create_proxy());
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("error: {e}");
@@ -2499,6 +2638,37 @@ mod tests {
     }
 
     #[test]
+    fn scripts_may_pass_through_a_few_pages_but_not_reload_for_ever() {
+        let (t, mut navs) = (Instant::now(), Vec::new());
+        let at = |ms| t + Duration::from_millis(ms);
+        assert!((0..SCRIPT_NAVS as u64).all(|i| may_navigate(&mut navs, at(i * 100))));
+        assert!(!may_navigate(&mut navs, at(900)));
+        assert!(may_navigate(&mut navs, t + SCRIPT_NAV_SPAN));
+    }
+
+    #[test]
+    fn script_changes_wait_a_moment_only_while_the_page_glides() {
+        let t = Instant::now();
+        assert!(update_now(false, Some(t), t));
+        assert!(update_now(true, None, t));
+        assert!(!update_now(true, Some(t), t + GLIDE_UPDATE_GAP / 2));
+        assert!(update_now(true, Some(t), t + GLIDE_UPDATE_GAP));
+    }
+
+    #[test]
+    fn timers_still_run_now_and_then_while_the_page_glides() {
+        let now = Instant::now();
+        let (due, end) = (now, now - Duration::from_millis(50));
+        let (cheap, dear) = (Duration::from_millis(2), Duration::from_millis(100));
+        assert_eq!(timer_time(due, false, Some((end, dear))), due);
+        assert_eq!(timer_time(due, true, Some((end, cheap))), end + GLIDE_TIMER_GAP);
+        assert_eq!(timer_time(due, true, Some((end, dear))), end + dear * GLIDE_TIMER_PAUSE);
+        assert_eq!(timer_time(due, true, None), due);
+        let later = now + Duration::from_secs(5);
+        assert_eq!(timer_time(later, true, Some((end, cheap))), later);
+    }
+
+    #[test]
     fn a_panicking_load_becomes_an_error() {
         let target = Target::Url(Url::parse("https://x.test/a").unwrap());
         let err = guarded(&target, || panic!("broken page")).err().unwrap();
@@ -2524,7 +2694,7 @@ mod tests {
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), Device::DESKTOP.height);
         let _ = page.image_requests(scroll.y());
-        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, js: None, scroll, frame: None, painted_layout: 0 }
+        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, js: None, scroll, frame: None, refresh: None }
     }
 
     fn probed(generation: u64, key: &str, width: u32, height: u32) -> ImageEvent {

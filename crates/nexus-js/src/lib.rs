@@ -14,10 +14,16 @@ mod vmhost;
 
 pub use events::timer_profile;
 pub use nexus_vm::{CodeCacheStats, code_cache_stats, jit_totals, lazy_stats, set_code_cache_dir};
-pub use modules::{set_http_fetch, set_module_fetch, HttpFetch};
+pub use modules::{set_form_encoder, set_http_fetch, set_module_fetch, FormData, HttpFetch};
 pub use bridge::{set_cookie_hooks, set_storage_dir, Scripting};
 pub use modules::{import_specifiers, ImportMap, ModuleSet};
 pub use js::Js;
 pub use media_host::{set_media_host, MediaHost};
 pub use vmhost::{install_layouter, LayoutOut, LayouterGuard, VmScripting};
 pub use net::{NetReply, NetRequest};
+
+/// Asks a script that runs for too long, from another thread, to print where it is (V8 only; diagnostics).
+pub fn report_stuck_script() {
+    #[cfg(feature = "v8")]
+    vmhost::v8host::report_stuck_script();
+}

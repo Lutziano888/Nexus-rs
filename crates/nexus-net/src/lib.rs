@@ -26,6 +26,8 @@ pub fn user_agent() -> &'static str {
 pub const ACCEPT_LANGUAGE: &str = "de,en;q=0.8";
 /// Most fetches `fetch_many` runs at the same time.
 pub const MAX_PARALLEL: usize = 6;
+/// Requests at the same time to a server that speaks HTTP/2.
+pub const MAX_PARALLEL_H2: usize = 24;
 
 /// Limits of one fetch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -630,6 +632,12 @@ impl Client {
             return Err(NetError { kind: NetErrorKind::Protocol, detail: "media file too large".to_owned() });
         }
         Ok((body, content_type))
+    }
+
+    /// How many requests to the server of `url` may run at the same time: over HTTP/2 they share one connection,
+    /// otherwise each needs its own and a server gets at most [`MAX_PARALLEL`].
+    pub fn parallel_to(&self, url: &Url) -> usize {
+        if self.h2.as_ref().is_some_and(|pool| pool.connected(url)) { MAX_PARALLEL_H2 } else { MAX_PARALLEL }
     }
 
     /// Fetches all `urls` with at most [`MAX_PARALLEL`] at a time; results in input order.

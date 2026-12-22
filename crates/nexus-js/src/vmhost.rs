@@ -29,6 +29,8 @@ struct St {
     live: bool,
     /// The address a script asked to go to; the browser takes it with [`VmScripting::take_navigation`].
     nav: Option<String>,
+    /// The form a script sent; the browser takes it with [`VmScripting::take_form`].
+    form: Option<crate::modules::FormData>,
     /// Layouts the scripts may still ask for in this call (see [`VmScripting::with_layouter`]).
     on_demand: u32,
     /// Computed values for `getComputedStyle` (see [`VmScripting::set_styles`]) and whether a script asked for them.
@@ -38,7 +40,7 @@ struct St {
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, form: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
     static LAYOUTER: Cell<Option<*mut (dyn FnMut(&mut Document) -> LayoutOut + 'static)>> = const { Cell::new(None) };
 }
 
@@ -678,6 +680,17 @@ fn navigate_native(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     Ok(Value::Undefined)
 }
 
+/// `__submitForm(form, button)`: a script sends `form`. Unlike an address it also counts while the page loads: pages
+/// that only pass data on to the next one send their form at once.
+fn submit_form(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
+    let form = arg_node(vm, a, 0)?;
+    let pressed = node_of(vm, arg(a, 1));
+    let location = ST.with(|s| s.borrow().location.clone());
+    let sent = with_doc(vm, |d| crate::modules::encode_form(d, &location, form, pressed))?;
+    ST.with(|s| s.borrow_mut().form = sent);
+    Ok(Value::Undefined)
+}
+
 fn fetch_text(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let url = arg_str(vm, a, 0);
     Ok(match crate::modules::fetch_text(&url) {
@@ -1002,7 +1015,7 @@ impl Drop for Lend {
 impl VmRealm {
     pub fn new() -> VmRealm {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, form: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
@@ -1087,6 +1100,7 @@ impl VmRealm {
         vm.def_fn(gl, "__cookieSet", cookie_set_native);
         vm.def_fn(gl, "__tagProto", tag_proto_native);
         vm.def_fn(gl, "__navigate", navigate_native);
+        vm.def_fn(gl, "__submitForm", submit_form);
         vm.def_fn(gl, "__viewport", viewport);
         vm.def_fn(gl, "__media", media);
         vm.def_fn(gl, "__resolveUrl", resolve_url);
@@ -1188,6 +1202,13 @@ impl VmRealm {
         self.vm.run_jobs();
         self.refresh_due();
         n
+    }
+
+    /// Layout moved things: what observers watch is looked at again.
+    pub fn layout_done(&mut self) {
+        let f = self.vm.get_global("__layoutDone");
+        let _ = self.vm.call(f, Value::Undefined, &[]);
+        self.refresh_due();
     }
 
     fn refresh_due(&mut self) {
@@ -1357,6 +1378,11 @@ impl VmRealm {
         ST.with(|s| s.borrow_mut().nav.take())
     }
 
+    /// The form a script sent since the last call.
+    pub fn take_form(&mut self) -> Option<crate::modules::FormData> {
+        ST.with(|s| s.borrow_mut().form.take())
+    }
+
     pub fn take_console(&mut self) -> Vec<String> {
         std::mem::take(&mut self.vm.output)
     }
@@ -1366,7 +1392,7 @@ fn _unused(_: Throw) {}
 
 #[cfg(feature = "v8")]
 #[path = "v8host.rs"]
-mod v8host;
+pub(crate) mod v8host;
 
 enum Inner {
     Nexus(Box<VmRealm>),
@@ -1408,6 +1434,31 @@ impl VmScripting {
             }
         }
         VmScripting { inner: Inner::Nexus(Box::new(VmRealm::new())) }
+    }
+
+    /// Whether pages' module scripts run: on V8, the engine of our own has no modules.
+    pub fn runs_modules() -> bool {
+        cfg!(feature = "v8") && std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "v8")
+    }
+
+    /// The modules of the page and what `import` resolves against; before the first script runs.
+    #[allow(unused_variables)]
+    pub fn set_modules(&mut self, set: &mut crate::ModuleSet, base: Option<url::Url>) {
+        match &mut self.inner {
+            Inner::Nexus(_) => {}
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.set_modules(set, base),
+        }
+    }
+
+    /// Runs the module script `key` (an entry of [`crate::ModuleSet`]).
+    #[allow(unused_variables)]
+    pub fn run_module(&mut self, doc: &mut Document, key: &str) -> Result<(), String> {
+        match &mut self.inner {
+            Inner::Nexus(_) => Err("modules need V8".into()),
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.run_module(doc, key),
+        }
     }
 
     /// Which engine runs the page's scripts.
@@ -1531,6 +1582,7 @@ impl VmScripting {
             s.viewport = viewport;
             s.stale = false;
         });
+        each!(self, r => r.layout_done());
     }
 
     pub fn take_dirty(&mut self) -> bool {
@@ -1540,6 +1592,11 @@ impl VmScripting {
     /// The address a script asked to navigate to since the last call.
     pub fn take_navigation(&mut self) -> Option<String> {
         ST.with(|s| s.borrow_mut().nav.take())
+    }
+
+    /// The form a script sent since the last call.
+    pub fn take_form(&mut self) -> Option<crate::modules::FormData> {
+        ST.with(|s| s.borrow_mut().form.take())
     }
 
     pub fn take_console(&mut self) -> Vec<String> {

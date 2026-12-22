@@ -19,12 +19,14 @@ body { margin: 0; font: 10px Test; }
 #dim.wide { width: 300px; }
 #card.red { color: #f00; }
 #dim.note::after { content: 'x'; }
+#pic { width: 36px; height: 36px; visibility: hidden; }
+x-shadow[loaded] #pic { visibility: visible; }
 </style>
 <div id=player><div id=bar></div><div id=scrub></div></div>
 <div id=card>Text <span id=s>in a span</span> <div style='display:inline-block;width:20px;height:8px;background:#f0f'></div><div id=inner></div></div>
 <div id=dim>dim</div>
 <div id=last>after</div>
-<div style='display:inline-block'><span id=time>0:07</span> / 3:32</div><div id=gone style='display:none'>x</div>";
+<div style='display:inline-block'><span id=time>0:07</span> / 3:32</div><div id=gone style='display:none'>x</div><x-shadow id=shadow><img id=pic></x-shadow><img id=free>";
 
 fn test_fonts() -> nexus_text::Fonts {
     nexus_text::Fonts::from_static(
@@ -94,6 +96,40 @@ fn transforms_translations_and_opacity_need_no_layout() {
         ("s", "style", "background-color: #ff0", Update::Repaint),
         ("scrub", "style", "transform: translateX(2px)", Update::Repaint),
     ]);
+}
+
+/// A profile picture on YouTube: the source comes when it scrolls into view, then its element is marked as loaded.
+#[test]
+fn a_picture_of_fixed_size_gets_its_source_without_a_layout() {
+    both_ways(&[
+        ("pic", "src", "https://ex.test/a.png", Update::None),
+        ("shadow", "loaded", "", Update::Repaint),
+        ("pic", "src", "https://ex.test/b.png", Update::None),
+        ("free", "src", "https://ex.test/a.png", Update::Relayout),
+        ("pic", "width", "40", Update::Relayout),
+    ]);
+    let (mut p, mut fonts) = load();
+    let (pic, shadow) = (node(&p, "pic"), node(&p, "shadow"));
+    p.doc.set_attr(shadow, "loaded", "");
+    p.doc.set_attr(pic, "src", "https://ex.test/a.png");
+    assert_eq!(p.restyle_changes(&mut fonts), Update::Repaint);
+    let asked = p.image_requests(0.0);
+    assert_eq!(asked.iter().map(|r| &*r.key).collect::<Vec<_>>(), ["https://ex.test/a.png"], "the new source is asked for");
+    assert_eq!(p.image_probed("https://ex.test/a.png", Probe::Ready { width: 88, height: 88 }), Update::Repaint);
+    p.paint(&fonts);
+    let short = picture(&p);
+    assert!(short.contains("a.png"));
+    p.restyle();
+    p.layout(&mut fonts);
+    p.paint(&fonts);
+    assert_eq!(short, picture(&p));
+    // A known picture shows at once, and goes with its source.
+    p.doc.set_attr(pic, "src", "https://ex.test/none.png");
+    assert_eq!(p.restyle_changes(&mut fonts), Update::Repaint);
+    p.doc.set_attr(pic, "src", "https://ex.test/a.png");
+    assert_eq!(p.restyle_changes(&mut fonts), Update::Repaint);
+    p.paint(&fonts);
+    assert_eq!(short, picture(&p));
 }
 
 #[test]
@@ -224,4 +260,39 @@ fn other_digits_of_the_same_width_need_no_layout() {
     full.layout(&mut full_fonts);
     full.paint(&full_fonts);
     assert_eq!(picture(&short), picture(&full));
+}
+
+/// A script that measures the page has the changes styled and laid out before the frame: the frame then finds nothing
+/// new, but has to paint (Speedometer's start page stayed on screen after "Start Test").
+#[test]
+fn what_a_measurement_took_over_is_still_to_be_painted() {
+    let (mut p, mut fonts) = load();
+    assert_eq!(p.unpainted(), Update::None);
+    let gone = node(&p, "gone");
+    p.doc.set_attr(gone, "style", "display:block");
+    assert_eq!(p.restyle_changes(&mut fonts), Update::Relayout);
+    p.layout(&mut fonts);
+    // The frame.
+    assert_eq!(p.restyle_changes(&mut fonts), Update::None);
+    assert_eq!(p.unpainted(), Update::Relayout);
+    p.paint(&fonts);
+    assert_eq!(p.unpainted(), Update::None);
+    let bar = node(&p, "bar");
+    p.doc.set_attr(bar, "style", "transform: scaleX(0.7)");
+    assert_eq!(p.restyle_changes(&mut fonts), Update::Repaint);
+    assert_eq!(p.restyle_changes(&mut fonts), Update::None);
+    assert_eq!(p.unpainted(), Update::Repaint);
+}
+
+/// A click restyles the page for what its script changed, then looks which element is under the mouse: that must not
+/// make the old boxes count as current.
+#[test]
+fn hover_does_not_hide_that_a_layout_is_due() {
+    let (mut p, mut fonts) = load();
+    let gone = node(&p, "gone");
+    p.doc.set_attr(gone, "style", "display:block");
+    p.restyle();
+    let card = node(&p, "card");
+    assert_eq!(p.set_hover(Some(card)), Update::Relayout);
+    assert_eq!(p.restyle_changes(&mut fonts), Update::Relayout);
 }

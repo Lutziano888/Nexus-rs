@@ -345,3 +345,26 @@ fn a_list_with_backdrop_filter_is_painted_again_in_full() {
     frame.list_changed(&next, &first);
     assert!(frame.render(&next, 0.0, &fonts, &mut glyphs).full);
 }
+
+#[test]
+fn an_empty_group_inside_a_group_does_not_stretch_it_to_the_page_corner() {
+    // A small button far down the page, with a blur behind it and empty groups inside (an icon that draws nothing).
+    let mut l = DisplayList::new();
+    let mut fx = Effects::new(rect(900.0, 5000.0, 40.0, 40.0));
+    fx.backdrop = vec![FilterOpC::Blur(F32(8.0))];
+    let button = l.push_group([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], Some(fx));
+    boxed_at(&mut l, 900.0, 5000.0);
+    let t = l.push_transform([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    l.pop_transform(t);
+    let c = l.push_clip(rect(900.0, 5000.0, 40.0, 40.0), Radii::default());
+    l.pop_clip(c);
+    let o = l.push_opacity(0.5);
+    l.pop_opacity(o);
+    l.pop_transform(button);
+    let b = l.bounds[button];
+    assert!(b.x > 800.0 && b.y > 4900.0 && b.width < 100.0 && b.height < 100.0, "{b:?}");
+}
+
+fn boxed_at(l: &mut DisplayList, x: f32, y: f32) {
+    l.push(Item::Rect { rect: rect(x, y, 40.0, 40.0), color: RED, radii: Radii::default() });
+}

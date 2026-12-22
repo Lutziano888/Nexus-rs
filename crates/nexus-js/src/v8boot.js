@@ -20,6 +20,9 @@
   g.__runJobs = N.runJobs;
   g.queueMicrotask = function (f) { Promise.resolve().then(f); };
 
+  // Module scripts the page inserts (the Nexus engine has no modules, so vmdom.js asks whether this exists).
+  g.__importModule = function (address) { return import(address); };
+
   // ---- timers (the host runs `__runTimers(now)`; the same code as the Nexus engine's prelude) ----
   var timers = [], tid = 0, tmap = {}, oneN = 0, deadN = 0;
   function addTimer(t) {

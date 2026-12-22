@@ -13,6 +13,9 @@ use nexus_v8::v8;
 
 use super::{dirty, dirty_if, kind_of, query, relayout_if_stale, VmRealm, DOC, ST};
 
+#[path = "v8modules.rs"]
+mod modules;
+
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
 type Ret<'s> = v8::ReturnValue<'s, v8::Value>;
 
@@ -30,6 +33,7 @@ struct V8St {
     /// Prototypes of the element types with properties of their own (`__tagProto`), by local name.
     tags: HashMap<String, v8::Global<v8::Object>>,
     output: Vec<String>,
+    modules: modules::Modules,
     owner: u64,
 }
 
@@ -659,6 +663,14 @@ fn navigate(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     });
 }
 
+fn submit_form(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let Some(form) = arg_node(scope, &a, 0) else { return };
+    let pressed = node_of(scope, a.get(1));
+    let location = ST.with(|s| s.borrow().location.clone());
+    let sent = dd!(scope, |d| crate::modules::encode_form(d, &location, form, pressed));
+    ST.with(|s| s.borrow_mut().form = sent);
+}
+
 fn fetch_text(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let url = arg_str(scope, &a, 0);
     match crate::modules::fetch_text(&url) {
@@ -942,6 +954,41 @@ thread_local! {
     static ISOLATE: std::cell::Cell<*mut v8::OwnedIsolate> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
+thread_local! {
+    /// The context whose scripts run now, for [`print_stack`].
+    static RUNNING: RefCell<Option<v8::Global<v8::Context>>> = const { RefCell::new(None) };
+}
+
+/// The isolate of the window's thread, for [`report_stuck_script`].
+static STUCK: std::sync::OnceLock<v8::IsolateHandle> = std::sync::OnceLock::new();
+
+/// Asks the running script, from another thread, to print where it is (stderr, `hang:` lines) and go on. Nothing is
+/// printed while no script runs.
+pub(crate) fn report_stuck_script() {
+    if let Some(isolate) = STUCK.get() {
+        isolate.request_interrupt(print_stack, std::ptr::null_mut());
+    }
+}
+
+unsafe extern "C" fn print_stack(isolate: v8::UnsafeRawIsolatePtr, _data: *mut std::ffi::c_void) {
+    // V8 calls this on the isolate's thread between two instructions of the script.
+    let mut isolate = unsafe { v8::Isolate::from_raw_isolate_ptr(isolate) };
+    v8::callback_scope!(unsafe scope, &mut isolate);
+    v8::scope!(let hs, scope);
+    let Some(context) = RUNNING.with(|r| r.borrow().as_ref().map(|c| v8::Local::new(hs, c))) else { return };
+    let scope = &mut v8::ContextScope::new(hs, context);
+    let Some(stack) = v8::StackTrace::current_stack_trace(scope, 25) else { return };
+    for i in 0..stack.get_frame_count() {
+        let Some(frame) = stack.get_frame(scope, i) else { continue };
+        let name = |s: Option<v8::Local<v8::String>>, scope: &mut v8::PinScope| s.map(|s| s.to_rust_string_lossy(scope)).unwrap_or_default();
+        let function = name(frame.get_function_name(scope), scope);
+        let script = name(frame.get_script_name(scope), scope);
+        // Addresses without their query: it can hold data of the user.
+        let script = script.split(['?', '#']).next().unwrap_or("");
+        eprintln!("hang:   {function} ({script}:{}:{})", frame.get_line_number(), frame.get_column());
+    }
+}
+
 /// One isolate per thread, shared by all realms (contexts) of the thread. V8 enters an isolate when it is created and
 /// wants isolates dropped in reverse order of creation; realms come and go in any order (a new page is built before
 /// the old one is dropped), so the isolate is created once and lives as long as the process.
@@ -952,6 +999,8 @@ fn thread_isolate() -> *mut v8::OwnedIsolate {
             let mut isolate = v8::Isolate::new(v8::CreateParams::default());
             isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
             isolate.set_promise_reject_callback(promise_rejected);
+            modules::install(&mut isolate);
+            let _ = STUCK.set(isolate.thread_safe_handle());
             c.set(Box::into_raw(Box::new(isolate)));
         }
         c.get()
@@ -983,6 +1032,7 @@ impl V8Realm {
                 measured: false,
                 live: false,
                 nav: None,
+                form: None,
                 on_demand: 0,
                 styles: Default::default(),
                 wants_styles: false,
@@ -997,8 +1047,11 @@ impl V8Realm {
     fn scoped<R>(&mut self, f: impl FnOnce(&mut v8::PinScope) -> R) -> R {
         v8::scope!(let hs, unsafe { &mut *self.isolate });
         let ctx = v8::Local::new(hs, &self.context);
+        let before = RUNNING.with(|r| r.replace(Some(self.context.clone())));
         let scope = &mut v8::ContextScope::new(hs, ctx);
-        f(scope)
+        let out = f(scope);
+        RUNNING.with(|r| r.replace(before));
+        out
     }
 
     fn boot(&mut self) {
@@ -1088,12 +1141,14 @@ impl V8Realm {
             def(scope, g, "__httpStart", http_start);
             def(scope, g, "__httpTake", http_take);
             def(scope, g, "__runScript", run_script);
+            def(scope, g, "__addModule", modules::add_module);
             def(scope, g, "__rect", node_rect);
             def(scope, g, "__computedAll", computed_all);
             def(scope, g, "__cookieGet", cookie_get);
             def(scope, g, "__cookieSet", cookie_set);
             def(scope, g, "__tagProto", tag_proto);
             def(scope, g, "__navigate", navigate);
+            def(scope, g, "__submitForm", submit_form);
             def(scope, g, "__viewport", viewport);
             def(scope, g, "__media", media);
             def(scope, g, "__mediaBytes", media_bytes);
@@ -1137,6 +1192,14 @@ impl V8Realm {
 
     fn checkpoint(scope: &mut v8::PinScope) {
         scope.perform_microtask_checkpoint();
+    }
+
+    /// Layout moved things: what observers watch is looked at again.
+    pub(crate) fn layout_done(&mut self) {
+        self.scoped(|scope| {
+            Self::call(scope, "__layoutDone", &[]);
+        });
+        self.refresh_due();
     }
 
     fn refresh_due(&mut self) {

@@ -53,6 +53,14 @@ impl Js {
         }
     }
 
+    /// The form a script sent (`form.submit()`, a `click()` on its button), if any.
+    pub fn take_form(&mut self) -> Option<crate::modules::FormData> {
+        match self {
+            Js::Boa(_) => None,
+            Js::Vm(j) => j.take_form(),
+        }
+    }
+
     pub fn take_dirty(&mut self) -> bool {
         match self {
             Js::Boa(j) => j.take_dirty(),

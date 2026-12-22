@@ -130,7 +130,8 @@ fn h2_multiplexes_decodes_and_keeps_cookies() {
     let early = Client::new();
     let before = srv.connections.load(Ordering::SeqCst);
     early.preconnect(&Url::parse(&base).unwrap());
-    for _ in 0..100 {
+    // `localhost` is `::1` first, where nobody listens: Windows takes two seconds to say so.
+    for _ in 0..500 {
         if srv.connections.load(Ordering::SeqCst) > before {
             break;
         }

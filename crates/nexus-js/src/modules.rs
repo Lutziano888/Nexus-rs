@@ -165,6 +165,26 @@ pub(crate) fn http_fetch(method: &str, url: &str, headers: &[(String, String)], 
     HTTP_FETCH.get().and_then(|f| f(method, url, headers, body))
 }
 
+/// What the form `form` sends when the button `pressed` (if any) submits it, for a document at `location`.
+pub type FormEncoder = fn(doc: &nexus_dom::Document, location: &str, form: nexus_dom::NodeId, pressed: Option<nexus_dom::NodeId>) -> Option<FormData>;
+
+/// A form a script sent: where it goes, and the body of a `POST` (`None` for a `GET`, whose data is in the address).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormData {
+    pub url: String,
+    pub body: Option<Vec<u8>>,
+}
+static FORM_ENCODER: std::sync::OnceLock<FormEncoder> = std::sync::OnceLock::new();
+
+/// Installs the host's encoding of forms, for `form.submit()`.
+pub fn set_form_encoder(encode: FormEncoder) {
+    let _ = FORM_ENCODER.set(encode);
+}
+
+pub(crate) fn encode_form(doc: &nexus_dom::Document, location: &str, form: nexus_dom::NodeId, pressed: Option<nexus_dom::NodeId>) -> Option<FormData> {
+    FORM_ENCODER.get().and_then(|f| f(doc, location, form, pressed))
+}
+
 /// The text at `url` through the host's blocking fetch, when one is installed.
 pub(crate) fn fetch_text(url: &str) -> Option<String> {
     MODULE_FETCH.get().and_then(|f| f(url))

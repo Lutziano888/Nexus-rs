@@ -207,6 +207,8 @@ pub struct Page {
     outdated: Option<DisplayList>,
     /// How often [`Page::layout`] has run.
     pub layout_count: u32,
+    /// What changed in the boxes since [`Page::paint`]: see [`Page::unpainted`].
+    unpainted: Update,
     /// The boxes are those of the current styles (a restyle that did not say otherwise has been laid out).
     boxes_current: bool,
     /// The document base URL (the first `<base href>`, else the page URL), for resolving links.
@@ -314,6 +316,7 @@ impl Page {
             display: None,
             outdated: None,
             layout_count: 0,
+            unpainted: Update::None,
             boxes_current: false,
             base,
             images,
@@ -379,6 +382,7 @@ impl Page {
         self.boxes = Some(tree);
         self.outdated = self.display.take().or(self.outdated.take());
         self.layout_count += 1;
+        self.unpainted = Update::Relayout;
         self.boxes_current = true;
         self.images.invalidate();
         // The caret, the selection and the open select list follow the text and the boxes.
@@ -448,6 +452,7 @@ impl Page {
     /// Builds the display list from the laid-out boxes; does nothing before [`Page::layout`].
     pub fn paint(&mut self, fonts: &Fonts) {
         let Some(tree) = &self.boxes else { return };
+        self.unpainted = Update::None;
         let t = Instant::now();
         let mut list = {
             let media = self.media.lock().unwrap_or_else(|e| e.into_inner());
@@ -524,16 +529,21 @@ impl Page {
     fn run_vm(&mut self, fonts: &mut Fonts, live: bool) -> Option<nexus_js::VmScripting> {
         let sources = std::mem::take(&mut self.scripts);
         let nodes = std::mem::take(&mut self.script_nodes);
-        let _ = std::mem::take(&mut self.modules);
-        if sources.is_empty() {
+        let mut modules = std::mem::take(&mut self.modules);
+        if !nexus_js::VmScripting::runs_modules() {
+            modules = nexus_js::ModuleSet::default();
+        }
+        if sources.is_empty() && modules.is_empty() {
             return None;
         }
         let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
         let started = Instant::now();
+        nexus_js::set_form_encoder(form::encode_for_script);
         let mut js = nexus_js::VmScripting::new();
         if let Some(l) = self.base.as_ref() {
             js.set_location(l.as_str());
         }
+        js.set_modules(&mut modules, self.base.clone());
         self.restyle_quiet();
         self.layout(fonts);
         js.set_layout(self.node_rects(), self.viewport);
@@ -551,6 +561,25 @@ impl Page {
                 match r {
                     Ok(()) => eprintln!("run[vm]: #{i} ok {:.0} ms  {head}", ms_since(t)),
                     Err(e) => eprintln!("run[vm]: #{i} ERROR {e}  [{head}]"),
+                }
+                for line in js.take_console() {
+                    eprintln!("js: {line}");
+                }
+            }
+            if js.take_dirty() {
+                self.restyle_quiet();
+                self.layout(fonts);
+                js.set_layout(self.node_rects(), self.viewport);
+            }
+        }
+        // Module scripts are deferred: they run once the page is parsed, before `DOMContentLoaded`.
+        for key in &modules.entries {
+            let t = Instant::now();
+            let r = js.run_module(&mut self.doc, key);
+            if report {
+                match r {
+                    Ok(()) => eprintln!("run[vm]: module {key} ok {:.0} ms", ms_since(t)),
+                    Err(e) => eprintln!("run[vm]: module {key} ERROR {e}"),
                 }
                 for line in js.take_console() {
                     eprintln!("js: {line}");
@@ -662,9 +691,14 @@ impl Page {
         let mut partial = None;
         let mut quiet = false;
         let mut texts = Vec::new();
+        let mut pictures = Vec::new();
         if let Some(changes) = changes.filter(|_| same_rules && same_state && !self.styles.is_empty() && !uses_counters(&self.styles) && !forced_full_restyle()) {
             quiet = boxes_current && !new_sheets && self.caret.is_none() && self.select_node.is_none() && changes.iter().all(|c| {
                 if only_styles_change(&self.doc, c) {
+                    return true;
+                }
+                if let Some(img) = picture_swap(&self.doc, c) {
+                    pictures.push(img);
                     return true;
                 }
                 let Some(element) = text_swap(&self.doc, c).filter(|_| fonts.is_some()) else { return false };
@@ -707,6 +741,7 @@ impl Page {
             Some(fonts) if !texts.is_empty() => Some(if self.retext(&texts, fonts)? { Update::Repaint } else { update }),
             _ => Some(update),
         });
+        let patched = patched.and_then(|update| Some(update.max(self.swap_pictures(&pictures)?)));
         let update = match patched {
             Some(update) => update,
             None => {
@@ -715,11 +750,54 @@ impl Page {
             }
         };
         self.boxes_current = update != Update::Relayout;
+        if update == Update::Repaint {
+            self.unpainted = self.unpainted.max(update);
+        }
         match &partial {
             Some((changes, dirty)) => perf(t, format_args!("restyle (partial: {changes} changes, {} elements, {update:?})", dirty.len())),
             None => perf(t, format_args!("restyle")),
         }
         update
+    }
+
+    /// Gives the boxes of the `<img>`s `nodes`, whose `src` changed, their new pictures; `None` if a layout is needed
+    /// for one of them.
+    fn swap_pictures(&mut self, nodes: &[NodeId]) -> Option<Update> {
+        let mut update = Update::None;
+        for &n in nodes {
+            let id = self.boxes.as_ref()?.box_of(n)?;
+            let before = match &self.boxes.as_ref()?.get(id).kind {
+                BoxKind::Replaced { image, .. } => image.clone(),
+                _ => return None,
+            };
+            if !self.images.reselect(&self.doc, &self.device, n, &self.styles) {
+                return None;
+            }
+            self.show_picture(n);
+            if let Some(BoxKind::Replaced { image, .. }) = self.boxes.as_ref().map(|t| &t.get(id).kind)
+                && *image != before
+            {
+                update = Update::Repaint;
+            }
+        }
+        Some(update)
+    }
+
+    /// Puts the picture of the `<img>` `n`, as far as it is known, into its box, whose size does not depend on it.
+    fn show_picture(&mut self, n: NodeId) {
+        let Some(tree) = self.boxes.as_mut() else { return };
+        let Some(id) = tree.box_of(n) else { return };
+        let BoxKind::Replaced { natural_w, natural_h, ratio, image } = &mut tree.boxes[id.0 as usize].kind else { return };
+        if self.doc.local_name(n) == Some("svg") {
+            *image = self.images.ready_img(n).map(|(key, ..)| key);
+            return;
+        }
+        (*natural_w, *natural_h, *ratio, *image) = (0.0, 0.0, None, None);
+        let Some((key, w, h, density)) = self.images.ready_img(n).filter(|&(_, w, h, _)| w > 0 && h > 0) else { return };
+        let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+        (*natural_w, *natural_h) = (w as f32 / d, h as f32 / d);
+        *ratio = Some(w as f32 / h as f32);
+        *image = Some(key);
     }
 
     /// Exchanges the digits of the text of `elements` in the boxes. Whether any box changed; `None` if a layout is
@@ -761,6 +839,13 @@ impl Page {
             let (Some(was), Some(now)) = (was, now) else { return None };
             let mut probe = now.clone();
             copy_paint(&mut probe, was);
+            // Pages show a picture (`visibility`) once it has a source; its box has no content that inherits it.
+            if self.doc.local_name(node) == Some("img")
+                && tree.box_of(node).is_some_and(|id| matches!(tree.get(id).kind, BoxKind::Replaced { .. }))
+                && probe.inherited.visibility != was.inherited.visibility
+            {
+                Arc::make_mut(&mut probe.inherited).visibility = was.inherited.visibility;
+            }
             // `translate` is applied by the layout: `copy_paint` hides it, so it is compared by itself.
             let (a, b) = (&was.reset, &now.reset);
             if probe != *was || a.transformed != b.transformed || !self.can_patch(node, was, now) {
@@ -893,7 +978,11 @@ impl Page {
         for &n in nodes {
             let Some(src) = self.styles.get(n) else { continue };
             if let Some(id) = tree.box_of(n) {
-                patch(&mut tree.boxes[id.0 as usize].style, src);
+                let b = &mut tree.boxes[id.0 as usize];
+                patch(&mut b.style, src);
+                if matches!(b.kind, BoxKind::Replaced { .. }) {
+                    Arc::make_mut(&mut b.style.inherited).visibility = src.inherited.visibility;
+                }
             }
             for ib in tree.inline_boxes.iter_mut().filter(|b| b.source == nexus_layout::Source::Element(n)) {
                 patch(&mut ib.style, src);
@@ -1010,8 +1099,12 @@ impl Page {
         self.anim.update(&mut self.styles, Instant::now(), true, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
-        let update = self.patch_changed(&old).unwrap_or(Update::Relayout);
+        // Boxes that wait for a layout already (a script changed the page) cannot be patched into being current.
+        let update = if self.boxes_current { self.patch_changed(&old).unwrap_or(Update::Relayout) } else { Update::Relayout };
         self.boxes_current = update != Update::Relayout;
+        if update == Update::Repaint {
+            self.unpainted = self.unpainted.max(update);
+        }
         perf(step, format_args!("hover: compare and patch"));
         update
     }
@@ -1152,24 +1245,33 @@ impl Page {
         self.images.requests(&self.doc, self.boxes.as_ref(), scroll_y, self.viewport.1)
     }
 
-    /// The `<img>` nodes (and other users) that show the image `key`; scripts get their `load` event.
-    pub fn image_nodes(&self, key: &str) -> Vec<NodeId> {
-        self.images.nodes_for(key)
+    /// What the page's `<meta http-equiv="refresh">` asks for: after that time go to that address, `None` for the
+    /// page itself again. The first one that can be read counts.
+    pub fn refresh(&self) -> Option<(std::time::Duration, Option<Url>)> {
+        let doc = &self.doc;
+        doc.descendants(doc.root())
+            .filter(|&n| doc.local_name(n) == Some("meta"))
+            .filter(|&n| doc.attr(n, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")))
+            .find_map(|n| nav::parse_refresh(doc.attr(n, "content")?, self.base.as_ref()))
+    }
+
+    /// What the display list lacks: a script that measures the page has it styled and laid out in between, and the
+    /// next [`Page::restyle_changes`] finds nothing new. `Relayout`: laid out since the last [`Page::paint`].
+    pub fn unpainted(&self) -> Update {
+        self.unpainted
+    }
+
+    /// The `<img>`s whose picture loaded (`true`) or failed since the last call: scripts get their `load` or `error`.
+    pub fn take_loaded_images(&mut self) -> Vec<(NodeId, bool)> {
+        self.images.take_loaded()
     }
 
     /// Records the header result of `key`; what the page must do so it shows. An `<img>` whose size does not
     /// depend on the image gets it in its box at once (a repaint is enough).
     pub fn image_probed(&mut self, key: &str, probe: Probe) -> Update {
         let (update, fixed) = self.images.probed(&self.doc, &self.styles, key, probe);
-        let Some(tree) = self.boxes.as_mut() else { return update };
         for n in fixed {
-            let (Some(id), Some((key, w, h, density))) = (tree.box_of(n), self.images.ready_img(n)) else { continue };
-            let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
-            if let BoxKind::Replaced { natural_w, natural_h, ratio, image } = &mut tree.boxes[id.0 as usize].kind {
-                (*natural_w, *natural_h) = (w as f32 / d, h as f32 / d);
-                *ratio = (w > 0 && h > 0).then(|| w as f32 / h as f32);
-                *image = (w > 0 && h > 0).then_some(key);
-            }
+            self.show_picture(n);
         }
         update
     }
@@ -1336,7 +1438,17 @@ fn only_styles_change(doc: &Document, change: &nexus_dom::Change) -> bool {
     let nexus_dom::Change::Attr(node, name) = change else { return false };
     let name: &str = name;
     let styles_only = matches!(name, "class" | "style" | "id" | "role" | "tabindex" | "title") || name.starts_with("data-") || name.starts_with("aria-");
-    styles_only && std::iter::successors(Some(*node), |&n| doc.node(n).parent).all(|n| doc.local_name(n) != Some("svg"))
+    // Nothing but style sheets reads the attributes of a custom element (`<my-picture loaded>`).
+    let custom = !matches!(name, "dir" | "lang") && doc.local_name(*node).is_some_and(|n| n.contains('-'));
+    (styles_only || custom) && std::iter::successors(Some(*node), |&n| doc.node(n).parent).all(|n| doc.local_name(n) != Some("svg"))
+}
+
+/// The `<img>` whose `src` alone decides its picture, if `change` is that `src`.
+fn picture_swap(doc: &Document, change: &nexus_dom::Change) -> Option<NodeId> {
+    let nexus_dom::Change::Attr(node, name) = change else { return None };
+    let name: &str = name;
+    let picture = doc.parent_element(*node).is_some_and(|p| doc.local_name(p) == Some("picture"));
+    (name == "src" && doc.local_name(*node) == Some("img") && doc.attr(*node, "srcset").is_none() && !picture).then_some(*node)
 }
 
 /// The element whose only text a change of a text node may have exchanged; `Some(None)` for a text node that is gone

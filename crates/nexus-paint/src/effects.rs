@@ -81,63 +81,73 @@ fn box_sizes(sigma: f32) -> [usize; 3] {
     out
 }
 
-/// One horizontal box blur of radius `r` of `w` × `h` premultiplied pixels (outside is transparent).
-fn box_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
-    let div = (2 * r + 1) as u32;
+/// One vertical box blur of radius `r` of `h` rows of `stride` bytes (outside is 0): every byte becomes the mean of the
+/// `2 * r + 1` bytes above and below it, rounded. A whole row at a time, which the compiler turns into vector code.
+fn box_v(src: &[u8], dst: &mut [u8], stride: usize, h: usize, r: usize, acc: &mut Vec<i32>) {
+    // Adding 2^23 leaves the rounded value in the low bits. The divisor is odd, so no mean lies halfway between two
+    // values, and up to a radius of 1000 the nearest one is further from halfway than `f32` is inexact.
+    const ROUND: f32 = 8_388_608.0;
+    let inv = 1.0 / (2 * r + 1) as f32;
+    let row = |y: usize| &src[y * stride..(y + 1) * stride];
+    acc.clear();
+    acc.resize(stride, 0);
+    for y in 0..=r.min(h.saturating_sub(1)) {
+        for (a, v) in acc.iter_mut().zip(row(y)) {
+            *a += *v as i32;
+        }
+    }
     for y in 0..h {
-        let row = &src[y * w * 4..(y + 1) * w * 4];
-        let out = &mut dst[y * w * 4..(y + 1) * w * 4];
-        let mut acc = [0u32; 4];
-        for x in 0..=r.min(w.saturating_sub(1)) {
-            for c in 0..4 {
-                acc[c] += row[x * 4 + c] as u32;
+        for (o, a) in dst[y * stride..(y + 1) * stride].iter_mut().zip(acc.iter()) {
+            *o = (*a as f32 * inv + ROUND).to_bits() as u8;
+        }
+        if y + r + 1 < h {
+            for (a, v) in acc.iter_mut().zip(row(y + r + 1)) {
+                *a += *v as i32;
             }
         }
-        for x in 0..w {
-            for c in 0..4 {
-                out[x * 4 + c] = ((acc[c] + div / 2) / div) as u8;
-            }
-            let add = x + r + 1;
-            if add < w {
-                for c in 0..4 {
-                    acc[c] += row[add * 4 + c] as u32;
-                }
-            }
-            if x >= r {
-                let sub = x - r;
-                for c in 0..4 {
-                    acc[c] -= row[sub * 4 + c] as u32;
-                }
+        if y >= r {
+            for (a, v) in acc.iter_mut().zip(row(y - r)) {
+                *a -= *v as i32;
             }
         }
     }
 }
 
 fn transpose(src: &[u8], dst: &mut [u8], w: usize, h: usize) {
-    for y in 0..h {
-        for x in 0..w {
-            let (a, b) = ((y * w + x) * 4, (x * h + y) * 4);
-            dst[b..b + 4].copy_from_slice(&src[a..a + 4]);
+    // In blocks: walking down a column of a large picture misses the cache at every pixel.
+    const BLOCK: usize = 16;
+    for y0 in (0..h).step_by(BLOCK) {
+        for x0 in (0..w).step_by(BLOCK) {
+            for y in y0..(y0 + BLOCK).min(h) {
+                for x in x0..(x0 + BLOCK).min(w) {
+                    let (a, b) = ((y * w + x) * 4, (x * h + y) * 4);
+                    dst[b..b + 4].copy_from_slice(&src[a..a + 4]);
+                }
+            }
         }
     }
 }
 
-/// Blurs premultiplied RGBA8 `data` (`w` × `h`) with a Gaussian of standard deviation `sigma` device px.
+/// Blurs premultiplied RGBA8 `data` (`w` × `h`) with a Gaussian of standard deviation `sigma` device px: three box
+/// blurs along x, then three along y.
 pub(crate) fn blur(data: &mut [u8], w: usize, h: usize, sigma: f32) {
     if !(sigma.is_finite() && sigma > 0.05) || w == 0 || h == 0 || data.len() != w * h * 4 {
         return;
     }
     let sizes = box_sizes(sigma.min(500.0));
     let mut tmp = vec![0u8; data.len()];
-    for pass in 0..2 {
-        let (rw, rh) = if pass == 0 { (w, h) } else { (h, w) };
-        for size in sizes {
-            box_h(data, &mut tmp, rw, rh, (size - 1) / 2);
-            data.copy_from_slice(&tmp);
-        }
-        transpose(data, &mut tmp, rw, rh);
-        data.copy_from_slice(&tmp);
-    }
+    let mut acc = Vec::new();
+    // Three passes take the picture from one buffer to the other.
+    let mut three = |from: &mut [u8], to: &mut [u8], w: usize, h: usize| {
+        box_v(from, to, w * 4, h, (sizes[0] - 1) / 2, &mut acc);
+        box_v(to, from, w * 4, h, (sizes[1] - 1) / 2, &mut acc);
+        box_v(from, to, w * 4, h, (sizes[2] - 1) / 2, &mut acc);
+    };
+    // Along x: the picture lies on its side.
+    transpose(data, &mut tmp, w, h);
+    three(&mut tmp, data, h, w);
+    transpose(data, &mut tmp, h, w);
+    three(&mut tmp, data, w, h);
 }
 
 /// Applies `ops` in order to the premultiplied RGBA8 pixels `data` (`w` × `h`); lengths are scaled by `scale`
@@ -304,5 +314,61 @@ pub(crate) fn composite(mode: BlendMode, src: [f32; 4], dst: &mut [u8]) {
     out[3] = a_r;
     for c in 0..4 {
         dst[c] = (out[c] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A box blur along x written down plainly, in whole numbers.
+    fn plain_h(src: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
+        let div = (2 * r + 1) as u32;
+        let mut out = vec![0; src.len()];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let sum: u32 = (x.saturating_sub(r)..(x + r + 1).min(w)).map(|i| src[(y * w + i) * 4 + c] as u32).sum();
+                    out[(y * w + x) * 4 + c] = ((sum + div / 2) / div) as u8;
+                }
+            }
+        }
+        out
+    }
+
+    fn plain_turn(src: &[u8], w: usize, h: usize) -> Vec<u8> {
+        (0..w * h * 4).map(|i| src[((i / 4 % h) * w + i / 4 / h) * 4 + i % 4]).collect()
+    }
+
+    #[test]
+    fn blur_gives_the_pixels_of_the_plain_one() {
+        let mut seed = 7u32;
+        for (w, h, sigma) in [(1usize, 1usize, 3.0f32), (40, 23, 0.6), (37, 61, 2.0), (90, 17, 24.0), (3, 200, 9.5), (260, 5, 333.0)] {
+            let picture: Vec<u8> = (0..w * h * 4)
+                .map(|i| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    // Runs of full white too: the largest sums.
+                    if i / 4 % w > w / 2 { 255 } else { (seed >> 16) as u8 }
+                })
+                .collect();
+            let sizes = box_sizes(sigma);
+            let along = |p: Vec<u8>, w: usize, h: usize| sizes.iter().fold(p, |p, s| plain_h(&p, w, h, (s - 1) / 2));
+            let turned = plain_turn(&along(picture.clone(), w, h), w, h);
+            let expected = plain_turn(&along(turned, h, w), h, w);
+            let mut got = picture;
+            blur(&mut got, w, h, sigma);
+            assert!(got == expected, "{w}x{h} sigma {sigma}");
+        }
+    }
+
+    #[test]
+    fn every_mean_is_rounded_like_whole_numbers() {
+        for r in [1usize, 2, 7, 71, 143, 333, 500, 501] {
+            let div = 2 * r as i32 + 1;
+            let inv = 1.0 / div as f32;
+            for sum in 0..=255 * div {
+                assert_eq!((sum as f32 * inv + 8_388_608.0).to_bits() as u8 as i32, (sum + div / 2) / div, "{sum} / {div}");
+            }
+        }
     }
 }

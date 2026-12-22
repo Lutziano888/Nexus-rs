@@ -1,6 +1,6 @@
 //! The rasterizer: paints a display list into a band of device rows of the document.
 
-use nexus_css::{BlendMode, FilterOpC, Rgba};
+use nexus_css::{BlendMode, Rgba};
 use nexus_image::Bitmap;
 use nexus_layout::Rect;
 use nexus_text::{FaceId, Fonts, GlyphCache, GlyphImage, PathCmd, MAX_MASK_SIZE};
@@ -99,6 +99,10 @@ pub(crate) fn render_range(
                 let rect = group_rect(list.bounds.get(i), top, s, sf.base.width(), sf.base.height());
                 if e > i && e < n && (!visible || !shown || rect[2] <= rect[0] || rect[3] <= rect[1]) {
                     i = e;
+                } else if e == i + 2 && matches!(list.items[i + 1], Item::Rect { .. } | Item::Gradient { .. } | Item::Image { .. }) {
+                    // One item has nothing to overlap in its group: it is painted with the alpha, without a layer.
+                    sf.groups.push(Group::Mul(sf.mul));
+                    sf.mul *= if shown { alpha.min(1.0) } else { 0.0 };
                 } else {
                     sf.push(if shown { alpha.min(1.0) } else { 0.0 }, rect);
                     stats.max_layers = stats.max_layers.max(sf.layers.len() as u32);
@@ -382,12 +386,7 @@ fn transformed(
 /// is device row `top`) behind the border box of the element; the edge pixels are read from outside the box.
 fn backdrop_filter(td: &mut [u8], tw: usize, th: usize, fx: &Effects, s: f64, top: i32) {
     let b = fx.border_box;
-    let reach = fx
-        .backdrop
-        .iter()
-        .map(|f| if let FilterOpC::Blur(v) = f { 3.0 * v.0.max(0.0) as f64 } else { 0.0 })
-        .sum::<f64>();
-    let pad = (reach * s).ceil() as i64;
+    let pad = (fx.backdrop_reach() * s).ceil() as i64;
     let (ix0, iy0) = ((b.x as f64 * s).floor() as i64, (b.y as f64 * s).floor() as i64 - top as i64);
     let (ix1, iy1) = (((b.x + b.width) as f64 * s).ceil() as i64, ((b.y + b.height) as f64 * s).ceil() as i64 - top as i64);
     let (ix0, iy0, ix1, iy1) = (ix0.clamp(0, tw as i64), iy0.clamp(0, th as i64), ix1.clamp(0, tw as i64), iy1.clamp(0, th as i64));
@@ -593,6 +592,38 @@ fn boxes_for_gauss(sigma: f64, n: usize) -> Vec<i64> {
     let lo = lo.max(1);
     let m = ((12.0 * sigma * sigma - (n as i64 * lo * lo) as f64 - 4.0 * (n as i64 * lo) as f64 - 3.0 * n as f64) / (-4.0 * lo as f64 - 4.0)).round().max(0.0) as usize;
     (0..n).map(|i| if i < m { lo } else { lo + 2 }).collect()
+}
+
+/// A long box is blurred with most of its middle left out: there every column (or row) is like the next, before the
+/// blur and after it. The buffer has one of them, which stands for all.
+#[derive(Clone, Copy)]
+struct Fold {
+    /// The column of the buffer that stands for those left out as well.
+    middle: i64,
+    /// How many were left out.
+    left_out: i64,
+}
+
+impl Default for Fold {
+    /// Nothing is left out.
+    fn default() -> Fold {
+        Fold { middle: i64::MAX, left_out: 0 }
+    }
+}
+
+impl Fold {
+    /// For a box `len` long whose corners take `corner` at each end, blurred over `reach`, in a buffer with a margin of
+    /// `reach` around it.
+    fn of(len: i64, corner: i64, reach: i64) -> Fold {
+        let end = corner + reach;
+        if len > 2 * end + 1 { Fold { middle: reach + end, left_out: len - 2 * end - 1 } } else { Fold::default() }
+    }
+
+    /// The column of a buffer `len` wide with the pixel `i` of the whole picture; `None` past its edges.
+    fn at(&self, i: i64, len: usize) -> Option<usize> {
+        let i = if i <= self.middle { i } else { (i - self.left_out).max(self.middle) };
+        usize::try_from(i).ok().filter(|&i| i < len)
+    }
 }
 
 /// A line of `len` pixels, opaque in `from..to`, blurred as the shadows are.
@@ -925,7 +956,31 @@ impl Raster {
         }
         self.scratch.shape.clear();
         self.scratch.shape.rounded_rect(r, &c, false);
-        self.scratch.fill_shape(pm, color, false);
+        self.fill_rounded(pm, e, &c, color);
+    }
+
+    /// Fills the shape of the scratch, the box `e` (as [`Raster::local`] gives it) rounded by `c`. The rows between the
+    /// corners are whole pixels from edge to edge and need no coverage.
+    fn fill_rounded(&mut self, pm: &mut PixmapMut<'_>, e: [i64; 4], c: &[[f64; 2]; 4], color: Rgba) {
+        let above = e[1] + c[0][1].max(c[1][1]).ceil() as i64;
+        let below = e[3] - c[2][1].max(c[3][1]).ceil() as i64;
+        if below - above < 8 {
+            return self.scratch.fill_shape(pm, color, false);
+        }
+        self.scratch.irect(pm, [e[0], above, e[2], below], color);
+        let (w, h, oy) = (pm.width(), pm.height() as i64, self.scratch.oy);
+        let stride = w as usize * 4;
+        for (y0, y1) in [(e[1], above), (below, e[3])] {
+            let (from, to) = (y0.saturating_add(oy).clamp(0, h), y1.saturating_add(oy).clamp(0, h));
+            if from >= to {
+                continue;
+            }
+            let rows = &mut pm.data_mut()[from as usize * stride..to as usize * stride];
+            let Some(mut part) = PixmapMut::from_bytes(rows, w, (to - from) as u32) else { continue };
+            self.scratch.oy = oy - from;
+            self.scratch.fill_shape(&mut part, color, false);
+        }
+        self.scratch.oy = oy;
     }
 
     /// Fills polygon `points` (document px).
@@ -964,13 +1019,15 @@ impl Raster {
         if vis[2] <= vis[0] || vis[3] <= vis[1] {
             return;
         }
-        let (bx, by) = (vis[0] - pad, vis[1] - pad);
-        let (bw, bh) = ((vis[2] - vis[0] + 2 * pad) as usize, (vis[3] - vis[1] + 2 * pad) as usize);
+        let (mut bx, mut by) = (vis[0] - pad, vis[1] - pad);
+        let (mut bw, mut bh) = ((vis[2] - vis[0] + 2 * pad) as usize, (vis[3] - vis[1] + 2 * pad) as usize);
         if bw.saturating_mul(bh) > 16_000_000 {
             return;
         }
         let corners = device_radii(&radii.0, s, w as f64, h as f64);
         let grown = corners.map(|[rx, ry]| if rx > 0.0 && ry > 0.0 { [(rx + sp as f64).max(0.0), (ry + sp as f64).max(0.0)] } else { [0.0; 2] });
+        // The columns (rows) left out of the middle of the buffer, where all are the same: see `Fold`.
+        let (mut fold_x, mut fold_y) = (Fold::default(), Fold::default());
         // A shadow blurred much wider than its corners are round is, to the eye, the product of its blurred
         // horizontal and vertical extent: two lines to blur instead of the whole area, on every frame.
         let separable = bl > 0.0 && grown.iter().all(|c| c[0].max(c[1]) <= bl / 2.0);
@@ -979,9 +1036,19 @@ impl Raster {
             across = blurred_span(bw, sh[0] - bx, sh[2] - bx, bl);
             down = blurred_span(bh, sh[1] - by, sh[3] - by, bl);
         } else {
-            a = vec![0u8; bw * bh];
             let rr = grown.iter().fold([0.0f64; 2], |m, c| [m[0].max(c[0]), m[1].max(c[1])]);
             let (rrx, rry) = (rr[0].ceil() as i64 + 1, rr[1].ceil() as i64 + 1);
+            let radii: Vec<i64> = if bl > 0.0 { boxes_for_gauss(bl / 2.0, 3).into_iter().map(|size| ((size - 1) / 2).max(0)).collect() } else { Vec::new() };
+            let reach: i64 = radii.iter().sum();
+            let mut sh = sh;
+            let (fx, fy) = (Fold::of(sh[2] - sh[0], rrx, reach), Fold::of(sh[3] - sh[1], rry, reach));
+            let small = ((sh[2] - sh[0] - fx.left_out + 2 * reach) as usize, (sh[3] - sh[1] - fy.left_out + 2 * reach) as usize);
+            if small.0.saturating_mul(small.1) < bw * bh {
+                (fold_x, fold_y) = (fx, fy);
+                (bx, by, bw, bh) = (sh[0] - reach, sh[1] - reach, small.0, small.1);
+                (sh[2], sh[3]) = (sh[2] - fx.left_out, sh[3] - fy.left_out);
+            }
+            a = vec![0u8; bw * bh];
             for y in sh[1].max(by)..sh[3].min(by + bh as i64) {
                 let row = (y - by) as usize * bw;
                 let (x0, x1) = (sh[0].max(bx), sh[2].min(bx + bw as i64));
@@ -993,15 +1060,16 @@ impl Raster {
             }
             if bl > 0.0 {
                 let mut tmp = vec![0u8; a.len()];
-                for size in boxes_for_gauss(bl / 2.0, 3) {
-                    let r = ((size - 1) / 2).max(0) as usize;
-                    box_pass(&a, &mut tmp, bw, bh, r, true);
-                    box_pass(&tmp, &mut a, bw, bh, r, false);
+                for r in radii {
+                    box_pass(&a, &mut tmp, bw, bh, r as usize, true);
+                    box_pass(&tmp, &mut a, bw, bh, r as usize, false);
                 }
             }
         }
         let round = corners.iter().fold(0.0f64, |m, c| m.max(c[1])).ceil() as i64 + 1;
         for y in vis[1]..vis[3] {
+            // Past the buffer there is no shadow.
+            let Some(j) = fold_y.at(y - by, bh) else { continue };
             let prow = (oy + y) as usize * pm.width() as usize;
             // Beside the box only what is left and right of it is visited: nothing is painted under it.
             let spans = if y >= e[1] + round && y < e[3] - round {
@@ -1010,7 +1078,7 @@ impl Raster {
                 [(vis[0], vis[2]), (0, 0)]
             };
             for x in spans.into_iter().flat_map(|(from, to)| from..to) {
-                let (i, j) = ((x - bx) as usize, (y - by) as usize);
+                let Some(i) = fold_x.at(x - bx, bw) else { continue };
                 let mut cover = if separable { (across[i] as u32 * down[j] as u32 + 127) / 255 } else { a[j * bw + i] as u32 };
                 if cover == 0 {
                     continue;
@@ -1570,6 +1638,60 @@ fn blit(pm: &mut PixmapMut<'_>, img: &GlyphImage, x0: i64, y0: i64, color: Rgba,
 mod tests {
     use super::*;
     use tiny_skia::Color;
+
+    /// A long box blurred without its middle is the long box blurred: compared with the whole buffer, blurred plainly.
+    #[test]
+    fn shadows_of_large_boxes_leave_out_only_what_is_alike() {
+        let (w, h) = (190i64, 150i64);
+        for (blur, radius, spread) in [(10.0f64, 14.0f64, 0i64), (24.0, 13.0, 3), (0.0, 9.0, 0), (6.0, 30.0, -4)] {
+            let mut pm = Pixmap::new(300, 260).unwrap();
+            let mut r = Raster { top: 0, scale: 1.0, scratch: Scratch::default(), cmds: Vec::new(), cols: Vec::new(), rows: Default::default() };
+            let black = Rgba { r: 0, g: 0, b: 0, a: 255 };
+            let rect = Rect { x: 50.0, y: 55.0, width: w as f32, height: h as f32 };
+            r.shadow(&mut pm.as_mut(), &rect, &Radii([[radius as f32; 2]; 4]), (0.0, 0.0), blur as f32, spread as f32, black);
+            let grown = [[radius + spread as f64; 2]; 4];
+            let sh = [50 - spread, 55 - spread, 50 + w + spread, 55 + h + spread];
+            let inside = |x: i64, y: i64| x >= sh[0] && x < sh[2] && y >= sh[1] && y < sh[3];
+            let mut a: Vec<u8> = (0..300 * 260i64).map(|i| (i % 300, i / 300)).map(|(x, y)| if inside(x, y) { corner_cover(x, y, sh, &grown) as u8 } else { 0 }).collect();
+            if blur > 0.0 {
+                let mut tmp = a.clone();
+                for size in boxes_for_gauss(blur / 2.0, 3) {
+                    box_pass(&a, &mut tmp, 300, 260, (size as usize - 1) / 2, true);
+                    box_pass(&tmp, &mut a, 300, 260, (size as usize - 1) / 2, false);
+                }
+            }
+            for y in 0..260i64 {
+                for x in 0..300i64 {
+                    // Under the box itself nothing is painted.
+                    if x >= 50 && x < 50 + w && y >= 55 && y < 55 + h {
+                        continue;
+                    }
+                    let i = (y * 300 + x) as usize;
+                    assert_eq!(pm.data()[i * 4 + 3], a[i], "blur {blur} radius {radius} spread {spread} at {x},{y}");
+                }
+            }
+        }
+    }
+
+    /// The quick way for tall rounded boxes gives the pixels of the exact coverage, wherever the target cuts the box.
+    #[test]
+    fn tall_rounded_boxes_are_filled_exactly() {
+        let corners = [[9.0, 7.5], [3.0, 12.0], [0.0, 0.0], [20.0, 16.4]];
+        for (a, y) in [(255u8, 5i64), (120, 5), (255, -6), (255, -40), (90, 60), (255, -70)] {
+            let (e, color) = ([4i64, 0, 53, 71], Rgba { r: 30, g: 160, b: 250, a });
+            let paint = |quick: bool| {
+                let mut pm = Pixmap::new(60, 80).unwrap();
+                pm.fill(Color::from_rgba8(200, 90, 10, 255));
+                let mut r = Raster { top: 0, scale: 1.0, scratch: Scratch::default(), cmds: Vec::new(), cols: Vec::new(), rows: Default::default() };
+                r.scratch.oy = y;
+                r.scratch.shape.rounded_rect(DRect::from_edges(e), &corners, false);
+                if quick { r.fill_rounded(&mut pm.as_mut(), e, &corners, color) } else { r.scratch.fill_shape(&mut pm.as_mut(), color, false) }
+                assert_eq!(r.scratch.oy, y);
+                pm.take()
+            };
+            assert!(paint(true) == paint(false), "alpha {a} at {y}");
+        }
+    }
 
     const RED: [u8; 4] = [255, 0, 0, 255];
 

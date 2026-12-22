@@ -4,7 +4,7 @@
 use nexus_dom::{Document, NodeId};
 
 use crate::load::Target;
-use crate::{control_value, Page};
+use crate::{control_value, Page, Url};
 
 /// The form `control` is in.
 fn form_of(doc: &Document, control: NodeId) -> Option<NodeId> {
@@ -138,10 +138,21 @@ pub fn invalid_control(page: &Page, control: NodeId) -> Option<NodeId> {
 /// query of the form's action, `POST` into the body. `None` outside a form or without a document URL to resolve the
 /// action against. The action's own query is replaced, as HTML says.
 pub fn submission(page: &Page, control: NodeId, pressed: Option<NodeId>) -> Option<Target> {
-    let doc = &page.doc;
-    let form = form_of(doc, control)?;
+    encode(&page.doc, page.base.as_ref()?, form_of(&page.doc, control)?, pressed)
+}
+
+/// [`submission`] for a form a script sends (see [`nexus_js::set_form_encoder`]).
+pub(crate) fn encode_for_script(doc: &Document, location: &str, form: NodeId, pressed: Option<NodeId>) -> Option<nexus_js::FormData> {
+    let base = crate::document_base(doc, Url::parse(location).ok().as_ref())?;
+    match encode(doc, &base, form, pressed)? {
+        Target::Url(url) => Some(nexus_js::FormData { url: url.into(), body: None }),
+        Target::Post { url, body } => Some(nexus_js::FormData { url: url.into(), body: Some(body) }),
+        Target::File(_) => None,
+    }
+}
+
+fn encode(doc: &Document, base: &Url, form: NodeId, pressed: Option<NodeId>) -> Option<Target> {
     let action = doc.attr(form, "action").unwrap_or("").trim();
-    let base = page.base.as_ref()?;
     let mut url = if action.is_empty() { base.clone() } else { base.join(action).ok()? };
     url.set_fragment(None);
     let pairs = successful(doc, form, pressed);

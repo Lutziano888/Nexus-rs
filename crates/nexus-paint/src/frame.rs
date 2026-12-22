@@ -227,6 +227,8 @@ impl Frame {
         if let Some(changed) = &mut self.changed {
             changed.extend(before);
         }
+        // What `out` still shows of the render before; a new one shows nothing yet.
+        let mut stale = self.changed.clone();
         if list.overlays.is_empty() {
             self.out = None;
             return;
@@ -235,13 +237,20 @@ impl Frame {
         let out = match &mut self.out {
             Some(out) if (out.width(), out.height()) == (w, h) => out,
             slot => match Pixmap::new(w, h) {
-                Some(p) => slot.insert(p),
+                Some(p) => {
+                    stale = None;
+                    slot.insert(p)
+                }
                 None => return,
             },
         };
-        out.data_mut().copy_from_slice(self.pixmap.data());
         let view_h = h as f32 / self.scale;
         let stride = w as usize * 4;
+        // Only the rows where the page or an overlay changed: the whole window is several megabytes.
+        for (first, last) in stale.unwrap_or_else(|| vec![(0, h)]) {
+            let rows = first.min(h) as usize * stride..last.min(h) as usize * stride;
+            out.data_mut()[rows.clone()].copy_from_slice(&self.pixmap.data()[rows]);
+        }
         for ov in &list.overlays {
             let moved = snap(ov.anchor.offset(scroll, view_h), self.scale);
             // Only the rows the overlay can touch are painted (over the page again, too): most overlays are bars
@@ -258,14 +267,23 @@ impl Frame {
             }
             let data = out.data_mut();
             let slice = &mut data[first as usize * stride..last as usize * stride];
-            let Some(mut target) = PixmapMut::from_bytes(slice, w, last - first) else { continue };
-            let first = first as i32;
-            stats.items += render_with(&ov.list, &mut target, top - moved + first, self.scale, fonts, glyphs, images).items;
+            let (first, scale) = (first as i32, self.scale);
             // What the page painted after it in its stacking context goes over it.
-            if ov.at < ov.until {
-                let range = ov.at..ov.until;
-                stats.items += render_range(list, range, &mut target, top + first, self.scale, fonts, glyphs, images).items;
+            let over = ov.at.min(list.items.len())..ov.until.min(list.items.len());
+            let mut whole = ov.list.whole_rows(top - moved + first, scale);
+            if !over.is_empty() {
+                whole.extend(list.whole_rows(top + first, scale));
             }
+            let paint = |target: &mut PixmapMut<'_>, row: u32, glyphs: &mut GlyphCache, images: &dyn Bitmaps| {
+                let first = first + row as i32;
+                let mut items = render_with(&ov.list, target, top - moved + first, scale, fonts, glyphs, images).items;
+                if !over.is_empty() {
+                    items += render_range(list, over.clone(), target, top + first, scale, fonts, glyphs, images).items;
+                }
+                items
+            };
+            let items = ov.list.items.iter().chain(list.items.get(over.clone()).unwrap_or_default());
+            stats.items += self.painter.split(slice, w, &whole, items, glyphs, images, &paint);
         }
         stats.rows = h;
     }
