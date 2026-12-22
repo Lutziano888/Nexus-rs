@@ -40,6 +40,19 @@ const BACKGROUND: u32 = 0x00FF_FFFF;
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
 /// How often players are asked for pictures and events at least.
 const MEDIA_EVERY: Duration = Duration::from_millis(16);
+/// When to fetch a picture due at `due`, on a display that refreshes every `period` and did so at `refreshed`: just
+/// after the first refresh from then on, so that drawing it is done well before the one after. Else a picture that is
+/// due about when the display refreshes is seen one time for one refresh and the next time for three.
+fn after_refresh(due: Instant, refreshed: Instant, period: Duration) -> Instant {
+    // At 90 refreshes a second and more, one more or less is not seen.
+    if period < Duration::from_millis(12) {
+        return due;
+    }
+    let start = refreshed + Duration::from_millis(1);
+    let periods = due.saturating_duration_since(start).as_nanos().div_ceil(period.as_nanos().max(1));
+    start + period * u32::try_from(periods).unwrap_or(0)
+}
+
 /// Shown when no thread can be started for a load.
 const NO_THREAD: &str = "Der Ladevorgang kann nicht gestartet werden.";
 /// Shown when a load thread panics.
@@ -881,14 +894,18 @@ impl App {
             let stats = frame.render_with(list, s.scroll.y(), &self.fonts, &mut self.glyphs, &self.bitmaps);
             nexus_engine::perf(t, format_args!("draw page: full={} rows={} items={} overlays={}", stats.full, stats.rows, stats.items, list.overlays.len()));
             ms += stats.ms;
+            let t = Instant::now();
             frame.copy_xrgb(page_buf);
+            nexus_engine::perf(t, format_args!("copy page to the window"));
             painted = true;
         }
         if !painted {
             page_buf.fill(BACKGROUND);
         }
         self.frame_ms = ms;
+        let t = Instant::now();
         let _ = buf.present();
+        nexus_engine::perf(t, format_args!("present"));
         if self.shown.as_ref().is_some_and(|s| s.scroll.gliding() || s.page.animating()) {
             gfx.window.request_redraw();
         }
@@ -925,7 +942,16 @@ impl App {
         }
         if tick.busy {
             let wait = tick.next.map_or(MEDIA_EVERY, |n| n.clamp(Duration::from_millis(2), MEDIA_EVERY));
-            self.media_due = Some(Instant::now() + wait);
+            let mut due = Instant::now() + wait;
+            // A wake that is for a picture is put in step with the display.
+            if tick.next.is_some_and(|n| n <= MEDIA_EVERY)
+                && let Some((refreshed, period)) = nexus_sys::display_refresh()
+            {
+                due = after_refresh(due, refreshed, period);
+                static TOLD: std::sync::Once = std::sync::Once::new();
+                TOLD.call_once(|| nexus_engine::perf(Instant::now(), format_args!("display refresh every {:.2} ms", period.as_secs_f64() * 1000.0)));
+            }
+            self.media_due = Some(due);
         }
         if !tick.events.is_empty() {
             let events = tick.events;
@@ -2620,5 +2646,19 @@ mod tests {
         // Scrolled on: A is out of range, so C fits.
         let later = vec![(Arc::<str>::from(B), 10, 10), (Arc::<str>::from(C), 10, 10)];
         assert_eq!(decodes_wanted(later, &bitmaps, &mut decoding, budget), vec![(Arc::from(C), 10, 10)]);
+    }
+
+    #[test]
+    fn pictures_are_fetched_just_after_the_display_refreshes() {
+        let start = Instant::now();
+        let ms = Duration::from_micros;
+        let period = ms(16_667);
+        for due in [2_000, 9_000, 16_000] {
+            assert_eq!(after_refresh(start + ms(due), start, period), start + ms(1_000) + period, "{due}");
+        }
+        assert_eq!(after_refresh(start + ms(18_000), start, period), start + ms(1_000) + period * 2);
+        // Before the first refresh known, and on fast displays.
+        assert_eq!(after_refresh(start, start + ms(5_000), period), start + ms(6_000));
+        assert_eq!(after_refresh(start + ms(2_000), start, ms(6_944)), start + ms(2_000));
     }
 }

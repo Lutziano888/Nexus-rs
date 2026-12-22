@@ -67,7 +67,7 @@ def quantile(values, f):
 
 def report(name, result):
     code, wall, cpu, log = result
-    pictures, draws, frames, loads, other, slow = [], [], [], [], [], []
+    pictures, draws, frames, loads, other, slow, copies, presents = [], [], [], [], [], [], [], []
     recent = []
     for line in log.splitlines():
         m = re.match(r'perf:\s+([\d.]+) s\s+([\d.]+) ms\s+(.*)', line)
@@ -83,6 +83,12 @@ def report(name, result):
         picture = re.match(r'media: picture ([\d.]+) late ([\d.]+) ms skipped (\d+)', what)
         if picture:
             pictures.append((at, float(picture[1]), float(picture[2]), int(picture[3])))
+        elif what.startswith('copy page'):
+            copies.append(ms)
+        elif what == 'present':
+            presents.append(ms)
+        elif what.startswith('display refresh'):
+            other.append(what)
         elif what.startswith('frame'):
             frames.append(ms)
         elif what.startswith('draw page') and 'rows=0 ' not in what:
@@ -101,6 +107,8 @@ def report(name, result):
                      f'stutters={sum(g > frame * 1.5 for g in gaps)}/{len(gaps)}')
     lines.append(f'window: frames={len(frames)} total={sum(frames):.0f} ms med={quantile(frames, .5):.1f} p95={quantile(frames, .95):.1f} '
                  f'max={max(frames, default=0):.0f} | page draw med={quantile(draws, .5):.1f} p95={quantile(draws, .95):.1f} ms')
+    if presents:
+        lines.append(f'screen: copy med={quantile(copies, .5):.1f} present med={quantile(presents, .5):.1f} p95={quantile(presents, .95):.1f} ms')
     if loads:
         lines.append('load: ' + ', '.join(loads))
     lines += [x.replace('perf: ', 'slow: ')[:160] for x in slow]

@@ -20,6 +20,43 @@ pub fn working_set_bytes() -> Option<u64> {
     None
 }
 
+/// When the display last refreshed and the time between two refreshes, as the desktop compositor counts them; `None`
+/// where that is not known.
+#[cfg(windows)]
+pub fn display_refresh() -> Option<(std::time::Instant, std::time::Duration)> {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+    use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+    // SAFETY: a zeroed `DWM_TIMING_INFO` is valid (plain integers).
+    let mut info: DWM_TIMING_INFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<DWM_TIMING_INFO>() as u32;
+    let (mut now, mut per_second) = (0i64, 0i64);
+    // SAFETY: a null window asks about the whole desktop; the other pointers are valid out-values.
+    let known = unsafe {
+        DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut info) >= 0
+            && QueryPerformanceFrequency(&mut per_second) != 0
+            && QueryPerformanceCounter(&mut now) != 0
+    };
+    let at = Instant::now();
+    // The struct is packed: take the fields by value.
+    let (refreshed, period) = (info.qpcVBlank, info.qpcRefreshPeriod);
+    if !known || per_second <= 0 {
+        return None;
+    }
+    let period = period as f64 / per_second as f64;
+    if !(0.002..=0.1).contains(&period) {
+        return None;
+    }
+    let since = ((now - refreshed as i64) as f64 / per_second as f64).rem_euclid(period);
+    Some((at.checked_sub(Duration::from_secs_f64(since))?, Duration::from_secs_f64(period)))
+}
+
+#[cfg(not(windows))]
+pub fn display_refresh() -> Option<(std::time::Instant, std::time::Duration)> {
+    None
+}
+
 /// Closes the clipboard when dropped, so every exit path releases it.
 #[cfg(windows)]
 struct ClipboardGuard;
