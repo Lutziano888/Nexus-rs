@@ -990,15 +990,20 @@ Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Clo
 
 ## Nachtrag 83 – Windows-Test auf GitHub, Video und Seite flüssiger (22.12.)
 
-**Windows wird jetzt wirklich getestet.** `.github/workflows/windows.yml` (nur Branch `main-m5rm6p-wmbmvh-ym60l2`) baut mit V8 auf einem Windows-Rechner von GitHub, spielt lokale Videoseiten im echten Fenster (`tools/smoke/`, Full HD, kein Netz) und lässt alle Tests laufen. Ergebnis: in GitHub unter „Actions“ → Lauf → Hinweise (`pace:` = Bildabstände, `stutters` = Bilder, die mehr als 1,5 Bildlängen auf sich warten ließen). Kein Grafikchip und kein echter Monitor dort: Takt und Tempo auf deinem PC können abweichen.
+**Windows wird jetzt wirklich getestet.** `.github/workflows/windows.yml` (nur Branch `main-m5rm6p-wmbmvh-ym60l2`) baut mit V8 auf einem Windows-Rechner von GitHub, spielt lokale Videoseiten im echten Fenster (`tools/smoke/`, Full HD, kein Netz) und lässt alle Tests laufen. Ergebnis: in GitHub unter „Actions“ → Lauf → Hinweise (`pace:` = Bildabstände, `stutters` = Bilder, die mehr als 1,5 Bildlängen auf sich warten ließen). Dort gibt es keinen Grafikchip und keinen echten Monitor, und die Rechner schwanken von Lauf zu Lauf bis zum Doppelten.
 
-- **Fehler behoben, älter als diese Woche:** Textfarbe unter der Maus (`:hover` bei Links) wurde nicht gezeichnet. Gefunden vom neuen Zufallstest `crates/nexus-engine/tests/restyle_fuzz.rs` (`NEXUS_FUZZ_SEEDS=3000` für lange Läufe): zufällige Änderungen, kurzer Weg gegen frisch geladene Seite, Bild für Bild gleich.
+- **Fehler behoben:** Textfarbe unter der Maus (`:hover` bei Links) wurde nicht gezeichnet (älter als diese Woche). Gefunden vom Zufallstest `crates/nexus-engine/tests/restyle_fuzz.rs` (`NEXUS_FUZZ_SEEDS=3000` für lange Läufe).
+- **Fehler behoben:** Hängte eine Seite nach dem Videoende Daten an und beendete sofort wieder, wurden sie nie gelesen.
 - **Zeitanzeige ohne Seitenaufbau:** Ändern sich nur Ziffern gleicher Breite, werden nur die Zeichen getauscht. Testseite: Seitenaufbauten beim Abspielen 16 → 5.
-- **Tonuhr geglättet:** Windows holt den Ton in ~10-ms-Blöcken, die Bilduhr sprang genauso. Jetzt läuft sie dazwischen weiter (`audio.rs`).
-- **Bilder im Takt des Monitors** (`after_refresh` in `main.rs`, `display_refresh` in `nexus-sys`): kurz nach dem Bildwechsel holen; bei 90 Hz und mehr unverändert.
-- **H.264 mit dem Windows-Dekoder** (`crates/nexus-media/src/mf.rs`), eigener als Ausweichlösung, `NEXUS_SOFTWARE_VIDEO=1` erzwingt ihn. Test vergleicht beide bitgenau (nur unter Windows).
+- **Tonuhr geglättet:** Windows holt den Ton in ~10-ms-Blöcken, die Bilduhr sprang genauso (`audio.rs`).
+- **Fenster kopiert nur noch geänderte Zeilen.** Linux, je 3 Läufe abwechselnd: Fensterfaden 12 % weniger Rechenzeit bei 60 Bildern, 16 % bei 30 Bildern mit Ton.
+- **Windows-Messwerte (ohne Grafikchip):** 30 Bilder/s ohne Ruckler (720p und 1080p); 1080p mit 60 Bildern lässt etwa 5 % der Bilder aus.
+
+### Ausprobiert und wieder entfernt
+- **H.264-Dekoder von Windows (Media Foundation):** nur beim reinen Dekodieren schneller (8 statt 14 ms je 1080p-Bild); im Programm bei 1080p60 105 statt 35 Bilder ausgelassen und mehr Rechenzeit. Steht in der Historie (Commit `06790bf`).
+- **Bilder im Takt des Monitors holen:** mal weniger, mal mehr unruhige Bilder, also kein Beleg (Commit `a253a4b`). Die scheinbar dreimal kleinere Rechenzeit war ein Zählfehler von Windows.
 
 ### Offen / was du auf deinem PC prüfen kannst
-1. YouTube-Video ansehen: ruckelt es noch, stimmt Ton zu Bild, stimmen die Farben? Vergleich: einmal mit `NEXUS_SOFTWARE_VIDEO=1`.
+1. YouTube-Video ansehen (am besten 1080p60): ruckelt es, stimmt Ton zu Bild? Bei Problemen mit `NEXUS_PERF=1` starten und die Ausgabe schicken.
 2. Lange Skripte von YouTube halten weiter auch das Video an (alles in einem Faden). Abhilfe wäre, das Video aus einem eigenen Faden anzuzeigen: großer Umbau.
-3. Erster Start nach dem Hochfahren: erstes Bild kann 1–4 s dauern (Schriften werden eingelesen).
+3. Erster Start nach dem Hochfahren kann beim ersten Fensterbild 1–4 s hängen (auf dem Testrechner gesehen; Ursache noch nicht eingegrenzt).
