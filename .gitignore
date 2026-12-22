@@ -2,3 +2,4 @@
 /.superpowers
 /corpus/shots/
 /corpus/*/chrome.html
+__pycache__/
