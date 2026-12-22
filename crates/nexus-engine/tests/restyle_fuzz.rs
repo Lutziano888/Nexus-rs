@@ -43,7 +43,7 @@ const BODY: &str = "<div class=fix id=n0>fix</div>
 <div id=n19 style='height:700px'>lang</div><div id=n20 class=card>ganz unten</div>";
 
 const IDS: usize = 21;
-const WORDS: [&str; 6] = ["a", "mehr Text hier", "0:07 / 3:32", "ein sehr langer Satz der \u{fc}ber die Zeile hinaus l\u{e4}uft", "x y", ""];
+const WORDS: [&str; 9] = ["a", "0:07", "0:08", "1:11", "mehr Text hier", "0:07 / 3:32", "ein sehr langer Satz der \u{fc}ber die Zeile hinaus l\u{e4}uft", "x y", ""];
 
 struct Rng(u64);
 
@@ -210,7 +210,7 @@ fn the_short_ways_show_what_a_fresh_page_shows() {
                     log.push(format!("{step}: {did}"));
                 }
             }
-            let update = p.restyle_changes();
+            let update = p.restyle_changes(&mut fonts);
             log.push(format!("{step}: restyle -> {update:?}"));
             if update == Update::Relayout {
                 p.layout(&mut fonts);

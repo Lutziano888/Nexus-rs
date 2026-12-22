@@ -8,7 +8,7 @@ use nexus_css::{ComputedStyle, FontFamily, FontStyle, GenericFamily, InheritedSt
 use nexus_dom::NodeId;
 use nexus_text::{Family, Fonts, GroupId, ShapeStyle, MAX_FONT_SIZE};
 
-use crate::tree::{BoxId, InlineContent, InlineItem, ItemKind, LineMetrics};
+use crate::tree::{BoxId, BoxTree, InlineContent, InlineItem, ItemKind, LineMetrics};
 
 /// Largest length layout uses, in px (Blink's `LayoutUnit` range).
 pub(crate) const MAX_LEN: f32 = 33_554_428.0;
@@ -66,6 +66,55 @@ fn font_of(fonts: &mut Fonts, s: &InheritedStyle) -> (GroupId, LineMetrics) {
     };
     let metrics = LineMetrics { ascent, descent, line_height: line_height.max(0.0), x_height: m.x_height, font_size: size };
     (group, metrics)
+}
+
+impl BoxTree {
+    /// Gives the text of element `node` (its only child) the characters of `text` without a new layout, when that
+    /// cannot move anything: as long as before, different only in digits, and every glyph as wide. False, with the
+    /// tree as it was, otherwise.
+    pub fn retext(&mut self, node: NodeId, text: &str, fonts: &mut Fonts) -> bool {
+        let mut found = None;
+        for (c, content) in self.inlines.iter().enumerate() {
+            for (i, item) in content.items.iter().enumerate() {
+                if matches!(item.kind, ItemKind::Text { node: n, .. } if n == Some(node)) && item.end > item.start {
+                    if found.replace((c, i)).is_some() {
+                        return false;
+                    }
+                }
+            }
+        }
+        let Some((c, i)) = found else { return false };
+        let content = &mut self.inlines[c];
+        let item = &content.items[i];
+        let ItemKind::Text { style, runs: range, .. } = &item.kind else { return false };
+        let span = item.start as usize..item.end as usize;
+        let Some(old) = content.text.get(span.clone()) else { return false };
+        // What may differ in digits only breaks into lines as before, and needs no white-space processing.
+        let alike = |(a, b): (u8, u8)| a == b || (a.is_ascii_digit() && b.is_ascii_digit());
+        if old.len() != text.len() || !old.bytes().zip(text.bytes()).all(alike) {
+            return false;
+        }
+        let (group, _) = font_of(fonts, &style.inherited);
+        let shape = shape_style(&style.inherited, group);
+        let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
+        fonts.shape(text, item.start, &shape, &mut runs, &mut glyphs);
+        let was = &content.runs[range.start as usize..range.end as usize];
+        let fits = runs.len() == was.len()
+            && runs.iter().zip(was).all(|(new, old)| {
+                let (a, b) = (&glyphs[new.glyphs.start as usize..new.glyphs.end as usize], &content.glyphs[old.glyphs.start as usize..old.glyphs.end as usize]);
+                (new.face, new.rtl, new.start, new.end) == (old.face, old.rtl, old.start, old.end)
+                    && a.len() == b.len()
+                    && a.iter().zip(b).all(|(a, b)| a.cluster == b.cluster && a.advance == b.advance)
+            });
+        if !fits {
+            return false;
+        }
+        for (new, old) in runs.iter().zip(was) {
+            content.glyphs[old.glyphs.start as usize..old.glyphs.end as usize].copy_from_slice(&glyphs[new.glyphs.start as usize..new.glyphs.end as usize]);
+        }
+        content.text.replace_range(span, text);
+        true
+    }
 }
 
 /// What text of `style` is shaped with: font group, size, spacing and OpenType features.

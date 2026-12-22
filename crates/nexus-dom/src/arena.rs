@@ -73,8 +73,8 @@ pub enum Change {
     Attr(NodeId, LocalName),
     /// This node (with what is below it) was put into the document.
     Added(NodeId),
-    /// A node was taken out of the children of `parent`; `next` was the sibling after it then.
-    Removed { parent: NodeId, next: Option<NodeId> },
+    /// `node` was taken out of the children of `parent`; `next` was the sibling after it then.
+    Removed { parent: NodeId, next: Option<NodeId>, node: NodeId },
     /// The text of this text node (or comment) changed.
     Text(NodeId),
 }
@@ -300,7 +300,7 @@ impl Document {
             if let Some(p) = self.nodes[id.index()].parent {
                 if self.is_connected(p) {
                     let next = self.nodes[id.index()].next_sibling;
-                    self.note(Change::Removed { parent: p, next });
+                    self.note(Change::Removed { parent: p, next, node: id });
                 }
             }
         }

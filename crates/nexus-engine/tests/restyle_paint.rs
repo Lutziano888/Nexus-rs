@@ -23,7 +23,8 @@ body { margin: 0; font: 10px Test; }
 <div id=player><div id=bar></div><div id=scrub></div></div>
 <div id=card>Text <span id=s>in a span</span> <div style='display:inline-block;width:20px;height:8px;background:#f0f'></div><div id=inner></div></div>
 <div id=dim>dim</div>
-<div id=last>after</div>";
+<div id=last>after</div>
+<div style='display:inline-block'><span id=time>0:07</span> / 3:32</div><div id=gone style='display:none'>x</div>";
 
 fn test_fonts() -> nexus_text::Fonts {
     nexus_text::Fonts::from_static(
@@ -62,7 +63,7 @@ fn both_ways(changes: &[(&str, &str, &str, Update)]) {
     for &(id, name, value, want) in changes {
         let n = node(&short, id);
         short.doc.set_attr(n, name, value);
-        let update = short.restyle_changes();
+        let update = short.restyle_changes(&mut fonts);
         assert_eq!(update, want, "{id} {name}={value}");
         if update == Update::Relayout {
             short.layout(&mut fonts);
@@ -108,15 +109,15 @@ fn everything_else_is_laid_out_again() {
 
 #[test]
 fn a_text_change_is_laid_out_again() {
-    let (mut p, _) = load();
+    let (mut p, mut fonts) = load();
     let n = node(&p, "last");
     let text = p.doc.node(n).first_child.unwrap();
     p.doc.set_text_data(text, "changed");
-    assert_eq!(p.restyle_changes(), Update::Relayout);
+    assert_eq!(p.restyle_changes(&mut fonts), Update::Relayout);
     // A restyle that was not laid out leaves the boxes behind: the next one may not patch them.
     let bar = node(&p, "bar");
     p.doc.set_attr(bar, "aria-valuenow", "1");
-    assert_eq!(p.restyle_changes(), Update::Relayout);
+    assert_eq!(p.restyle_changes(&mut fonts), Update::Relayout);
 }
 
 #[test]
@@ -189,4 +190,38 @@ fn a_hovered_text_color_is_painted() {
             assert_eq!(picture(&short), picture(&full), "hover {target:?} after {id}");
         }
     }
+}
+
+/// A clock that counts, a view counter: only digits change, every width stays, so only the glyphs are exchanged.
+#[test]
+fn other_digits_of_the_same_width_need_no_layout() {
+    let (mut short, mut fonts) = load();
+    let (mut full, mut full_fonts) = load();
+    let steps = [("time", "0:08", Update::Repaint), ("time", "1:59", Update::Repaint), ("gone", "other words", Update::None),
+        ("time", "10:00", Update::Relayout), ("time", "1 :00", Update::Relayout), ("dim", "dom", Update::Relayout)];
+    for (id, text, want) in steps {
+        let n = node(&short, id);
+        short.doc.set_text_content(n, text);
+        let update = short.restyle_changes(&mut fonts);
+        assert_eq!(update, want, "{id} {text}");
+        if update == Update::Relayout {
+            short.layout(&mut fonts);
+        }
+        short.paint(&fonts);
+        full.doc.set_text_content(node(&full, id), text);
+        full.restyle();
+        full.layout(&mut full_fonts);
+        full.paint(&full_fonts);
+        assert_eq!(picture(&short), picture(&full), "{id} {text}");
+    }
+    // The text node itself changed, as `firstChild.nodeValue = …` does.
+    let n = short.doc.node(node(&short, "time")).first_child.unwrap();
+    short.doc.set_text_data(n, "2 :01");
+    assert_eq!(short.restyle_changes(&mut fonts), Update::Repaint);
+    short.paint(&fonts);
+    full.doc.set_text_content(node(&full, "time"), "2 :01");
+    full.restyle();
+    full.layout(&mut full_fonts);
+    full.paint(&full_fonts);
+    assert_eq!(picture(&short), picture(&full));
 }

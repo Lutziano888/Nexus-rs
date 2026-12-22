@@ -341,7 +341,7 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
                     }
                 }
             }
-            Change::Removed { parent, next } => {
+            Change::Removed { parent, next, .. } => {
                 if !doc.is_connected(parent) {
                     continue;
                 }

@@ -1210,7 +1210,7 @@ impl App {
         let update = if s.js.as_ref().is_some_and(Js::measured_layout_is_current) {
             if s.page.layout_count == s.painted_layout { Update::Repaint } else { Update::Relayout }
         } else {
-            let update = s.page.restyle_changes();
+            let update = s.page.restyle_changes(&mut self.fonts);
             if update == Update::Relayout {
                 s.page.layout(&mut self.fonts);
             }
@@ -1251,7 +1251,7 @@ impl App {
         let page = &mut s.page;
         let mut layouter = |d: &mut nexus_engine::Document| {
             std::mem::swap(&mut page.doc, d);
-            if page.restyle_changes() == Update::Relayout {
+            if page.restyle_changes(fonts) == Update::Relayout {
                 page.layout(fonts);
             }
             // A script batch can last hundreds of ms: the images it just revealed load meanwhile.

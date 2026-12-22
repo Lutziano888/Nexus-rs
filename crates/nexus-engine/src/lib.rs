@@ -341,14 +341,19 @@ impl Page {
         self.display.take().or_else(|| self.outdated.take())
     }
 
-    /// Builds the box tree with `fonts` and lays it out in the viewport. The display list no longer matches
-    /// the boxes and is dropped: call [`Page::paint`] next.
-    pub fn layout(&mut self, fonts: &mut Fonts) {
+    /// Has `fonts` hold the faces the page brought along.
+    fn use_fonts(&self, fonts: &mut Fonts) {
         if fonts.begin_page(self.id) {
             for f in &self.page_fonts {
                 fonts.add_face(&f.family, f.weight, f.italic, f.ranges.clone(), f.data.clone());
             }
         }
+    }
+
+    /// Builds the box tree with `fonts` and lays it out in the viewport. The display list no longer matches
+    /// the boxes and is dropped: call [`Page::paint`] next.
+    pub fn layout(&mut self, fonts: &mut Fonts) {
+        self.use_fonts(fonts);
         let t = Instant::now();
         let mut tree = build_box_tree_with(&self.doc, &self.styles, fonts, &self.layout_states());
         self.timings.box_ms = ms_since(t);
@@ -629,21 +634,22 @@ impl Page {
     /// Like [`Page::restyle`] after scripts changed the document, saying what is left to do. `Relayout`: call
     /// [`Page::layout`], then [`Page::paint`]. `Repaint`: only colors, transforms and the like differ, the boxes
     /// have them already: call [`Page::paint`]. `None`: the picture is as before (attributes such as `aria-*`).
-    pub fn restyle_changes(&mut self) -> Update {
-        self.restyle_with(Instant::now(), true)
+    pub fn restyle_changes(&mut self, fonts: &mut Fonts) -> Update {
+        self.restyle_with(Instant::now(), true, Some(fonts))
     }
 
     /// Like [`Page::restyle`] at `now`; a changed value with a `transition` starts moving.
     pub fn restyle_at(&mut self, now: Instant) {
-        self.restyle_with(now, true);
+        self.restyle_with(now, true, None);
     }
 
     /// Restyles without transitions: for changes the page made while loading.
     pub fn restyle_quiet(&mut self) {
-        self.restyle_with(Instant::now(), false);
+        self.restyle_with(Instant::now(), false, None);
     }
 
-    fn restyle_with(&mut self, now: Instant, transitions: bool) -> Update {
+    /// With `fonts`, text that only changes its digits is exchanged in the boxes (see [`BoxTree::retext`]).
+    fn restyle_with(&mut self, now: Instant, transitions: bool, fonts: Option<&mut Fonts>) -> Update {
         let t = Instant::now();
         let boxes_current = std::mem::replace(&mut self.boxes_current, false);
         let new_sheets = self.refresh_stylesheets();
@@ -655,8 +661,16 @@ impl Page {
         let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
         let mut partial = None;
         let mut quiet = false;
+        let mut texts = Vec::new();
         if let Some(changes) = changes.filter(|_| same_rules && same_state && !self.styles.is_empty() && !uses_counters(&self.styles) && !forced_full_restyle()) {
-            quiet = boxes_current && !new_sheets && self.caret.is_none() && self.select_node.is_none() && changes.iter().all(|c| only_styles_change(&self.doc, c));
+            quiet = boxes_current && !new_sheets && self.caret.is_none() && self.select_node.is_none() && changes.iter().all(|c| {
+                if only_styles_change(&self.doc, c) {
+                    return true;
+                }
+                let Some(element) = text_swap(&self.doc, c).filter(|_| fonts.is_some()) else { return false };
+                texts.extend(element.filter(|e| !texts.contains(e)));
+                true
+            });
             let mut dirty = dirty_for_changes(&self.doc, &changes, index.reach());
             // What moves holds its animated value in the old styles; the animator wants the cascade's.
             dirty.extend(self.anim.nodes());
@@ -689,7 +703,11 @@ impl Page {
         self.anim.update(&mut self.styles, now, transitions, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         // Boxes that only need other paint (or to move) take it now; no box tree and layout again.
-        let update = match old.and_then(|old| self.patch_changed(&old)) {
+        let patched = old.and_then(|old| self.patch_changed(&old)).and_then(|update| match fonts {
+            Some(fonts) if !texts.is_empty() => Some(if self.retext(&texts, fonts)? { Update::Repaint } else { update }),
+            _ => Some(update),
+        });
+        let update = match patched {
             Some(update) => update,
             None => {
                 self.images.select(&self.doc, &self.device, &self.styles);
@@ -702,6 +720,27 @@ impl Page {
             None => perf(t, format_args!("restyle")),
         }
         update
+    }
+
+    /// Exchanges the digits of the text of `elements` in the boxes. Whether any box changed; `None` if a layout is
+    /// needed for one of them.
+    fn retext(&mut self, elements: &[NodeId], fonts: &mut Fonts) -> Option<bool> {
+        self.use_fonts(fonts);
+        let tree = self.boxes.as_mut()?;
+        let mut changed = false;
+        for &element in elements {
+            let mut up = std::iter::successors(Some(element), |&n| self.doc.parent_element(n));
+            if up.any(|n| self.styles.get(n).is_some_and(|s| s.reset.display == nexus_css::Display::None)) {
+                continue;
+            }
+            let text = self.doc.node(element).first_child.map(|c| &self.doc.node(c).data);
+            let Some(nexus_dom::NodeData::Text(text)) = text else { return None };
+            if !tree.retext(element, text, fonts) {
+                return None;
+            }
+            changed = true;
+        }
+        Some(changed)
     }
 
     /// Brings the boxes up to the styles, which were `old` when they were laid out, if paint and `translate` are all
@@ -1298,6 +1337,26 @@ fn only_styles_change(doc: &Document, change: &nexus_dom::Change) -> bool {
     let name: &str = name;
     let styles_only = matches!(name, "class" | "style" | "id" | "role" | "tabindex" | "title") || name.starts_with("data-") || name.starts_with("aria-");
     styles_only && std::iter::successors(Some(*node), |&n| doc.node(n).parent).all(|n| doc.local_name(n) != Some("svg"))
+}
+
+/// The element whose only text a change of a text node may have exchanged; `Some(None)` for a text node that is gone
+/// again, `None` for any other change.
+fn text_swap(doc: &Document, change: &nexus_dom::Change) -> Option<Option<NodeId>> {
+    use nexus_dom::Change;
+    let is_text = |n: NodeId| matches!(doc.node(n).data, nexus_dom::NodeData::Text(_));
+    let element = match *change {
+        Change::Text(t) | Change::Added(t) if is_text(t) => match doc.node(t).parent {
+            Some(parent) => parent,
+            None => return Some(None),
+        },
+        Change::Removed { parent, node, .. } if is_text(node) => parent,
+        _ => return None,
+    };
+    let alone = doc.node(element).first_child.is_some_and(|c| is_text(c) && doc.node(c).next_sibling.is_none());
+    // Not where the markup is drawn (inline `<svg>`) or read as a sheet.
+    let read = matches!(doc.local_name(element), Some("style" | "script"))
+        || std::iter::successors(Some(element), |&n| doc.node(n).parent).any(|n| doc.local_name(n) == Some("svg"));
+    (alone && !read).then_some(Some(element))
 }
 
 /// Copies the values that only change the picture (colors, opacity, transform) from `src` to `dst`.
