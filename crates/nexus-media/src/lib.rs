@@ -11,6 +11,8 @@ mod bench;
 mod codec;
 mod demux;
 mod live;
+#[cfg(windows)]
+mod mf;
 mod player;
 mod video;
 mod yuv;

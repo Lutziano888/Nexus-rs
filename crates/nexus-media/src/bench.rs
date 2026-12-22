@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::demux::{Demux, Packet, VideoKind};
-use crate::video::{parse_avcc, to_annex_b};
+use crate::video::{parse_avcc, to_annex_b, VideoDecoder};
 use crate::yuv::i420_to_frame;
 
 #[test]
@@ -52,4 +52,33 @@ fn video_path() {
     let convert = t.elapsed().as_secs_f64() * 1000.0 / (rounds * pictures.len()) as f64;
     let (w, h) = pictures.first().map_or((0, 0), |p| (p.0, p.1));
     eprintln!("BENCH {path}: {w}x{h}, {decoded} pictures; demux {:.2} ms/picture, decode {:.2} ms/picture, to RGBA {:.2} ms/picture", demux / decoded as f64, decode / decoded as f64, convert);
+}
+
+/// The whole way from a sample to RGBA, with the decoder the player takes (on Windows: the system's) and with our own.
+#[test]
+#[ignore]
+fn decoders() {
+    let Ok(path) = std::env::var("NEXUS_BENCH_VIDEO") else { return };
+    let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).unwrap());
+    let mut d = Demux::open(bytes, Some("mp4"), None).unwrap();
+    let kind = d.video.as_ref().unwrap().kind.clone();
+    let VideoKind::H264 { avcc } = kind.clone() else { panic!("not H.264") };
+    let mut samples = Vec::new();
+    while let Some(p) = d.next().unwrap() {
+        if let Packet::Video { pts, data, .. } = p {
+            samples.push((pts, data));
+        }
+    }
+    for (name, mut dec) in [("player", VideoDecoder::new(&kind).unwrap()), ("own", VideoDecoder::software(&avcc).unwrap())] {
+        let (mut out, mut n) = (Vec::new(), 0usize);
+        let t = Instant::now();
+        for (pts, data) in &samples {
+            dec.decode(*pts, data, &mut out).unwrap();
+            n += out.len();
+            out.clear();
+        }
+        dec.finish(&mut out);
+        n += out.len();
+        eprintln!("BENCH decoder {name}: {n} pictures, {:.2} ms/picture", t.elapsed().as_secs_f64() * 1000.0 / n.max(1) as f64);
+    }
 }

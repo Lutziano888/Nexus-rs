@@ -2330,6 +2330,7 @@ dependencies = [
  "rusty_h264-decoder",
  "symphonia",
  "vp8-decoder",
+ "windows",
 ]
 
 [[package]]
