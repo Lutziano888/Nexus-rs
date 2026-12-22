@@ -998,6 +998,7 @@ Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Clo
 - **Tonuhr geglättet:** Windows holt den Ton in ~10-ms-Blöcken, die Bilduhr sprang genauso (`audio.rs`).
 - **Fenster kopiert nur noch geänderte Zeilen.** Linux, je 3 Läufe abwechselnd: Fensterfaden 12 % weniger Rechenzeit bei 60 Bildern, 16 % bei 30 Bildern mit Ton.
 - **Geformter Text wird gemerkt** (`nexus-text/src/shape.rs`): Bei jedem neuen Layout wurde jeder Text neu geformt (~86 % des Kasten-Aufbaus). Testseite mit 2500 Kästen: Kasten-Aufbau 19 → 4 ms, ganzer Neuaufbau 34 → 21 ms; in der App beim Nachladen von Kommentaren 22 → 14 ms je Änderung.
+- **Seiten-Zugriffe aus Skripten (V8, Testseite mit 10 000 Knoten):** `contains` 47 → 0,2 µs (durchsuchte den Unterbaum), `children.length` 20 → 0,5 µs und `childNodes[i]` 19 → 0,2 µs (Liste wurde jedes Mal neu gebaut; jetzt bis zur nächsten Baum-Änderung dieselbe), `querySelector('#id')` 174 → 59 µs, andere `querySelector` ~20 % schneller.
 - **Windows-Messwerte (letzter Lauf, ohne Grafikchip):** 720p/1080p mit 30 und 60 Bildern/s ohne Ruckler (außer 1 Aussetzer beim allerersten Start); 1080p60: 0 ausgelassene Bilder auf einem schnellen Testrechner, etwa 5 % auf einem langsameren. Kopieren ins Fenster je Videobild 3,4 → 1,8 ms.
 
 ### Ausprobiert und wieder entfernt
