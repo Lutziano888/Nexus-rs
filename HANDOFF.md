@@ -50,6 +50,8 @@ Bitte prüfen (ging in der Cloud nicht):
 4. Laufen Fortschrittsbalken, Regler und Zeit mit?
 5. Hover-Effekte und Scrollen: bleiben keine alten Bildreste stehen?
 
+Sehen Teile des Bildes falsch oder verschoben aus: `$env:NEXUS_PAINT_THREADS="1"` setzen und sagen, ob es dann weg ist (Nachtrag 82).
+
 Wenn etwas ruckelt: vor dem Start `$env:NEXUS_PERF="1"` setzen und die Ausgabe mitschicken.
 
 ## Für jede Sitzung
@@ -966,7 +968,22 @@ Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Clo
 - Binärer XHR direkt als `ArrayBuffer`: die längste Pause ist ~12 ms je 2 MB; der Umbau lohnt vorerst nicht.
 
 ### Offen
-- `fetch(..).arrayBuffer()` liefert immer einen **leeren** Puffer (`Response.prototype.arrayBuffer` in `vmdom.js`). Seiten, die Videodaten so holen, bekommen nichts.
+- `fetch(..).arrayBuffer()` lieferte immer einen leeren Puffer (behoben, Nachtrag 82).
 - Boxbau wird bei echten Layout-Änderungen weiter komplett neu gemacht (Nachtrag 74).
 - `NEXUS_PLAYER=1` ist weiter nicht Standard; VP9/AV1/Opus fehlen; Ton nie gehört.
-- **Tests (ganzer Workspace, `--features nexus/v8,nexus-js/v8`):** 1267 grün, nur der bekannte `existing_relative_path_on_the_command_line_opens_the_file` rot.
+- **Tests (ganzer Workspace, `--features nexus/v8,nexus-js/v8`):** 1267 grün (nach Nachtrag 82: 1272), nur der bekannte `existing_relative_path_on_the_command_line_opens_the_file` rot.
+
+## Nachtrag 82 – Weitergemacht, während du weg warst (22.12.)
+
+- **Windows-Bau geprüft:** `cargo check --target x86_64-pc-windows-gnu -p nexus -p nexus-shot` läuft durch, samt Ton-Code (`cpal`), der unter Linux nie übersetzt wird. Ohne V8 (über Kreuz nicht baubar); der V8-Teil hat keine Windows-Sonderfälle. Kein Test unter echtem Windows.
+- **`fetch().arrayBuffer()`** liefert jetzt die Bytes (vorher immer leer); `new Response(bytes)` behält sie. Test: `crates/nexus-js/tests/vm_fetch_body.rs`. Es fehlen weiter `Response.body` (Streams) und `blob()`.
+- **Nach einem Layout bleibt das Fensterbild**, nur geänderte Zeilen werden gemalt. Pausierte Watch-Testseite: komplette Neuzeichnungen 10 → 1, Zeichenzeit ~100 → ~37 ms in 9 s.
+- **Große Flächen auf bis zu 4 Kerne** (`crates/nexus-paint/src/bands.rs`), pixelgleich geprüft (`tests/bands.rs`). Im Fenster 1920×1040: ganze Fläche Median 8,7–11 → 6,5–7,8 ms. Kleine Flächen (Scrollen) wie vorher. Abschalten: `NEXUS_PAINT_THREADS=1`.
+- **`backdrop-filter`:** wird wieder komplett und in einem Stück gezeichnet (Teilstücke geben Nähte). Beim Scrollen (nur neuer Streifen) besteht die Naht-Möglichkeit wie schon früher.
+- Für spätere Tests: fertige HTTP-Antworten liegen in einer Schlange für alle Skript-Umgebungen; parallele Tests nehmen sie sich gegenseitig weg (in der App läuft immer nur eine).
+
+### Was als Nächstes lohnen könnte
+1. **Ausgabe von deinem Windows-Rechner** (`NEXUS_PERF=1`, YouTube laden, Video ansehen, scrollen): ohne sie ist offen, was dort wirklich bremst.
+2. Boxbau nur für Geändertes (Nachtrag 74): größter eigener Posten beim Neu-Layout, aber großer Umbau mit Fehlerrisiko.
+3. `NEXUS_PLAYER=1` zum Standard machen, wenn dein Test gut ist (kostet ~2 s Ladezeit).
+4. `Response.body`/`blob()`, falls Seiten daran scheitern.
