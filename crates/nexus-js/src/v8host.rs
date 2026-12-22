@@ -660,10 +660,8 @@ fn http_start(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let spawned = std::thread::Builder::new().spawn(move || {
         let r = if method == "@script" {
             crate::modules::fetch_text(&url).map(|t| ("200\n".to_string(), t))
-        } else if bin {
-            super::encode_http_parts_bin(crate::modules::http_fetch(&method, &url, &headers, &body))
         } else {
-            super::encode_http_parts(crate::modules::http_fetch(&method, &url, &headers, &body))
+            super::encode_as(bin, crate::modules::http_fetch(&method, &url, &headers, &body))
         };
         if let Ok(mut d) = super::HTTP_DONE.lock() {
             d.push((id, r));

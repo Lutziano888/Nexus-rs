@@ -705,10 +705,10 @@ fn encode_http_parts(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option
 }
 
 /// Like [`encode_http_parts`], but the body is one char per byte (code points 0 to 255), so binary data (video
-/// segments) survives the trip into a script string.
+/// segments) survives the trip into a script string. The status line says so (`200\tbin`).
 fn encode_http_parts_bin(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option<(String, String)> {
     r.map(|(status, hs, b)| {
-        let mut out = format!("{status}\n");
+        let mut out = format!("{status}\tbin\n");
         for (k, v) in hs {
             out.push_str(&format!("{k}: {}\n", v.replace('\n', " ")));
         }
@@ -716,11 +716,39 @@ fn encode_http_parts_bin(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Op
     })
 }
 
-/// A method written `"POST#bin"` asks for a binary body: the method, and whether it does.
-fn split_bin(method: String) -> (String, bool) {
-    match method.strip_suffix("#bin") {
-        Some(m) => (m.to_owned(), true),
-        None => (method, false),
+/// For `fetch`, which learns only later what the page wants: text stays text (`arrayBuffer()` encodes it again),
+/// anything that neither is nor claims to be text goes as bytes.
+fn encode_http_parts_auto(r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option<(String, String)> {
+    let textual = r.as_ref().is_some_and(|(_, hs, b)| {
+        let kind = hs.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map_or("", |(_, v)| v.as_str()).to_ascii_lowercase();
+        ["text/", "json", "xml", "javascript", "x-www-form-urlencoded"].iter().any(|t| kind.contains(t)) || std::str::from_utf8(b).is_ok()
+    });
+    if textual { encode_http_parts(r) } else { encode_http_parts_bin(r) }
+}
+
+/// What the caller of an exchange reads the body as; written behind the method (`"POST#bin"`).
+#[derive(Clone, Copy, PartialEq)]
+enum BodyAs {
+    Text,
+    Bytes,
+    Either,
+}
+
+fn split_bin(method: String) -> (String, BodyAs) {
+    if let Some(m) = method.strip_suffix("#bin") {
+        (m.to_owned(), BodyAs::Bytes)
+    } else if let Some(m) = method.strip_suffix("#auto") {
+        (m.to_owned(), BodyAs::Either)
+    } else {
+        (method, BodyAs::Text)
+    }
+}
+
+fn encode_as(kind: BodyAs, r: Option<(u16, Vec<(String, String)>, Vec<u8>)>) -> Option<(String, String)> {
+    match kind {
+        BodyAs::Text => encode_http_parts(r),
+        BodyAs::Bytes => encode_http_parts_bin(r),
+        BodyAs::Either => encode_http_parts_auto(r),
     }
 }
 
@@ -776,10 +804,8 @@ fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
                 nexus_vm::preparse(&t);
                 ("200\n".to_string(), t)
             })
-        } else if bin {
-            encode_http_parts_bin(crate::modules::http_fetch(&method, &url, &headers, &body))
         } else {
-            encode_http_parts(crate::modules::http_fetch(&method, &url, &headers, &body))
+            encode_as(bin, crate::modules::http_fetch(&method, &url, &headers, &body))
         };
         if let Ok(mut d) = HTTP_DONE.lock() {
             d.push((id, r));

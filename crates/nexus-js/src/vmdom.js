@@ -474,11 +474,28 @@
   Headers.prototype.append = Headers.prototype.set; Headers.prototype.forEach = function (f) { for (var k in this._h) f(this._h[k], k); };
   g.Headers = Headers;
   function abs(u) { try { return new URL(String(u), g.location && g.location.href).href; } catch (e) { return String(u); } }
-  function Response(body, init) { init = init || {}; this._b = body === undefined || body === null ? '' : String(body); this.status = init.status === undefined ? 200 : init.status; this.ok = this.status >= 200 && this.status < 300; this.statusText = init.statusText || ''; this.headers = new Headers(init.headers); this.url = ''; this.bodyUsed = false; }
-  Response.prototype.text = function () { return Promise.resolve(this._b); };
-  Response.prototype.json = function () { var b = this._b; return new Promise(function (res, rej) { try { res(JSON.parse(b)); } catch (e) { rej(e); } }); };
-  Response.prototype.clone = function () { var r = new Response(this._b, { status: this.status }); r.url = this.url; return r; };
-  Response.prototype.arrayBuffer = function () { return Promise.resolve(new ArrayBuffer(0)); };
+  // The body is a string: text, or (`_bin`) one char per byte.
+  function Response(body, init) { init = init || {}; this._bin = false; if (body && typeof body === 'object' && (body instanceof ArrayBuffer || body.BYTES_PER_ELEMENT)) { this._b = toBinary(body); this._bin = true; } else this._b = body === undefined || body === null ? '' : String(body); this.status = init.status === undefined ? 200 : init.status; this.ok = this.status >= 200 && this.status < 300; this.statusText = init.statusText || ''; this.headers = new Headers(init.headers); this.url = ''; this.bodyUsed = false; }
+  function bodyText(r) { if (!r._bin) return r._b; try { return decodeURIComponent(escape(r._b)); } catch (e) { return r._b; } }
+  Response.prototype.text = function () { return Promise.resolve(bodyText(this)); };
+  Response.prototype.json = function () { var r = this; return new Promise(function (res, rej) { try { res(JSON.parse(bodyText(r))); } catch (e) { rej(e); } }); };
+  Response.prototype.clone = function () { var r = new Response(this._b, { status: this.status, headers: this.headers }); r._bin = this._bin; r.url = this.url; return r; };
+  // The UTF-8 bytes of `s` (a lone surrogate becomes U+FFFD); by hand, the Nexus VM's `encodeURIComponent` is not it.
+  function utf8Buffer(s) {
+    var n = 0, i, c, d, k = 0;
+    for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); if (c < 0x80) n += 1; else if (c < 0x800) n += 2; else if (c >= 0xd800 && c < 0xdc00 && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) { n += 4; i++; } else n += 3; }
+    var u = new Uint8Array(n);
+    for (i = 0; i < s.length; i++) {
+      c = s.charCodeAt(i);
+      if (c >= 0xd800 && c < 0xe000) { d = s.charCodeAt(i + 1); if (c < 0xdc00 && (d & 0xfc00) === 0xdc00) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; } else c = 0xfffd; }
+      if (c < 0x80) u[k++] = c;
+      else if (c < 0x800) { u[k++] = 0xc0 | (c >> 6); u[k++] = 0x80 | (c & 63); }
+      else if (c < 0x10000) { u[k++] = 0xe0 | (c >> 12); u[k++] = 0x80 | ((c >> 6) & 63); u[k++] = 0x80 | (c & 63); }
+      else { u[k++] = 0xf0 | (c >> 18); u[k++] = 0x80 | ((c >> 12) & 63); u[k++] = 0x80 | ((c >> 6) & 63); u[k++] = 0x80 | (c & 63); }
+    }
+    return u.buffer || u;
+  }
+  Response.prototype.arrayBuffer = function () { return Promise.resolve(this._bin ? toBuffer(this._b) : utf8Buffer(this._b)); };
   Response.error = function () { return new Response('', { status: 0 }); };
   g.Response = Response;
   if (!g.Animation) { g.Animation = function () { this.currentTime = 0; this.playState = 'finished'; this.finished = Promise.resolve(this); }; g.Animation.prototype = { play: function () {}, pause: function () {}, cancel: function () {}, finish: function () {}, reverse: function () {}, addEventListener: function () {}, removeEventListener: function () {} }; }
@@ -490,14 +507,14 @@
     if (raw === null || raw === '') return null;
     var i = raw.indexOf('\u0001'), head = raw.slice(0, i).split('\n'), h = {};
     for (var j = 1; j < head.length; j++) { var p = head[j].indexOf(':'); if (p > 0) h[head[j].slice(0, p).toLowerCase()] = head[j].slice(p + 1).trim(); }
-    return { status: +head[0], headers: h, text: raw.slice(i + 1) };
+    return { status: parseInt(head[0], 10), headers: h, text: raw.slice(i + 1) };
   }
   // The same, for an exchange whose head and body arrive apart (no 10 MB string to copy and slice).
   function parseParts(head, text) {
     if (head === '') return null;
     var lines = head.split('\n'), h = {};
     for (var j = 1; j < lines.length; j++) { var p = lines[j].indexOf(':'); if (p > 0) h[lines[j].slice(0, p).toLowerCase()] = lines[j].slice(p + 1).trim(); }
-    return { status: +lines[0], headers: h, text: text };
+    return { status: parseInt(lines[0], 10), bin: lines[0].indexOf('bin') > 0, headers: h, text: text };
   }
   function hlines(hdrs) { var lines = ''; for (var k in hdrs) lines += k + ': ' + hdrs[k] + '\n'; return lines; }
   function bstr(body) {
@@ -518,7 +535,8 @@
   function httpAsync(method, url, hdrs, body, cb, bin) {
     // Video data over an asynchronous request is fetched like anything else (a MediaSource can play it); a synchronous one would block the script thread.
     if (isMedia(url) && !/^https?:\/\/[^\/]*googlevideo\.com\/videoplayback\?/.test(url)) { setTimeout(function () { cb(null); }, 0); return; }
-    pend[__httpStart(bin ? method + '#bin' : method, url, hlines(hdrs), bstr(body))] = cb;
+    // `bin`: true for bytes, 'auto' for text unless the answer is none.
+    pend[__httpStart(bin ? method + (bin === 'auto' ? '#auto' : '#bin') : method, url, hlines(hdrs), bstr(body))] = cb;
   }
   g.__pumpHttp = function () {
     var n = 0, r;
@@ -556,8 +574,8 @@
     return new Promise(function (res, rej) {
       httpAsync(method, url, hd, body, function (r) {
         if (!r) return rej(new TypeError('Failed to fetch'));
-        var resp = new Response(r.text, { status: r.status, headers: r.headers }); resp.url = url; res(resp);
-      });
+        var resp = new Response(r.text, { status: r.status, headers: r.headers }); resp._bin = !!r.bin; resp.url = url; res(resp);
+      }, 'auto');
     });
   };
   g.XMLHttpRequest = function () { this.readyState = 0; this.status = 0; this.responseText = ''; this.response = ''; this._h = {}; this._rh = {}; };
