@@ -997,7 +997,7 @@ Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Clo
 - **Zeitanzeige ohne Seitenaufbau:** Ändern sich nur Ziffern gleicher Breite, werden nur die Zeichen getauscht. Testseite: Seitenaufbauten beim Abspielen 16 → 5.
 - **Tonuhr geglättet:** Windows holt den Ton in ~10-ms-Blöcken, die Bilduhr sprang genauso (`audio.rs`).
 - **Fenster kopiert nur noch geänderte Zeilen.** Linux, je 3 Läufe abwechselnd: Fensterfaden 12 % weniger Rechenzeit bei 60 Bildern, 16 % bei 30 Bildern mit Ton.
-- **Windows-Messwerte (ohne Grafikchip):** 30 Bilder/s ohne Ruckler (720p und 1080p); 1080p mit 60 Bildern lässt etwa 5 % der Bilder aus.
+- **Windows-Messwerte (letzter Lauf, ohne Grafikchip):** 720p/1080p mit 30 und 60 Bildern/s ohne Ruckler (außer 1 Aussetzer beim allerersten Start); 1080p60: 0 ausgelassene Bilder auf einem schnellen Testrechner, etwa 5 % auf einem langsameren. Kopieren ins Fenster je Videobild 3,4 → 1,8 ms.
 
 ### Ausprobiert und wieder entfernt
 - **H.264-Dekoder von Windows (Media Foundation):** nur beim reinen Dekodieren schneller (8 statt 14 ms je 1080p-Bild); im Programm bei 1080p60 105 statt 35 Bilder ausgelassen und mehr Rechenzeit. Steht in der Historie (Commit `06790bf`).
