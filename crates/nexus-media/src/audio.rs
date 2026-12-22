@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder as SymDecoder, AudioDecoderOptions};
 
@@ -29,8 +30,11 @@ pub(crate) struct Queue {
     samples: VecDeque<f32>,
     /// Media time of the first frame played since the last reset; `None` until the first samples arrive.
     origin: Option<f64>,
-    /// Frames played since the last reset.
+    /// Frames handed to the device since the last reset.
     consumed: u64,
+    /// While the device takes sound: when the clock was last set, its value then (seconds after `origin`) and how far
+    /// it may run without another block.
+    anchor: Option<(Instant, f64, f64)>,
     pub channels: usize,
     pub rate: u32,
 }
@@ -38,7 +42,7 @@ pub(crate) struct Queue {
 impl AudioShared {
     pub fn new(rate: u32, channels: usize) -> Arc<AudioShared> {
         Arc::new(AudioShared {
-            q: Mutex::new(Queue { samples: VecDeque::new(), origin: None, consumed: 0, channels: channels.max(1), rate: rate.max(1) }),
+            q: Mutex::new(Queue { samples: VecDeque::new(), origin: None, consumed: 0, anchor: None, channels: channels.max(1), rate: rate.max(1) }),
             playing: AtomicBool::new(false),
             gain: AtomicU32::new(1.0f32.to_bits()),
         })
@@ -80,16 +84,26 @@ impl AudioShared {
         q.samples.clear();
         q.origin = None;
         q.consumed = 0;
+        q.anchor = None;
     }
 
     /// The media time of what is being played now; `None` before the first samples arrived after a reset.
     pub fn clock(&self) -> Option<f64> {
+        self.clock_at(Instant::now())
+    }
+
+    fn clock_at(&self, now: Instant) -> Option<f64> {
         let q = self.lock();
-        q.origin.map(|o| o + q.consumed as f64 / q.rate as f64)
+        q.origin.map(|o| o + q.played(now))
     }
 
     /// Fills `out` from the queue (silence where it is empty or while not playing); counts what it took.
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
     fn fill(&self, out: &mut [f32]) {
+        self.fill_at(out, Instant::now());
+    }
+
+    fn fill_at(&self, out: &mut [f32], now: Instant) {
         let gain = f32::from_bits(self.gain.load(Ordering::Relaxed));
         let mut q = self.lock();
         let ch = q.channels;
@@ -99,9 +113,38 @@ impl AudioShared {
             for (o, s) in out.iter_mut().zip(q.samples.drain(..n)) {
                 *o = s * gain;
             }
-            q.consumed += (n / ch) as u64;
         }
+        q.took((n / ch) as u64, now);
         out[n..].fill(0.0);
+    }
+}
+
+impl Queue {
+    /// Seconds of sound after `origin` that are being heard at `now`.
+    fn played(&self, now: Instant) -> f64 {
+        let handed = self.consumed as f64 / self.rate as f64;
+        self.anchor.map_or(handed, |(at, value, limit)| (value + now.saturating_duration_since(at).as_secs_f64()).min(limit))
+    }
+
+    /// The device took `frames` at `now`. It asks in blocks (10 ms with Windows) and not quite on time, so the clock
+    /// runs by itself and is only nudged towards the start of the newest block.
+    fn took(&mut self, frames: u64, now: Instant) {
+        if frames == 0 {
+            self.anchor = None;
+            return;
+        }
+        let start = self.consumed as f64 / self.rate as f64;
+        let value = match self.anchor {
+            Some((at, value, limit)) => {
+                let ran = (value + now.saturating_duration_since(at).as_secs_f64()).min(limit);
+                if (start - ran).abs() > 0.05 { start } else { ran + (start - ran) * 0.1 }
+            }
+            None => start,
+        };
+        self.consumed += frames;
+        // The next block may be late: the clock runs on into it for a moment, and stops if none comes.
+        let limit = self.consumed as f64 / self.rate as f64 + (frames as f64 / self.rate as f64).min(0.02);
+        self.anchor = Some((now, value, limit));
     }
 }
 
@@ -291,6 +334,8 @@ impl Converter {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -324,13 +369,47 @@ mod tests {
         assert!((a.queued_secs() - 2.0).abs() < 1e-9);
         a.playing.store(true, Ordering::Relaxed);
         let mut out = [0.0f32; 100];
-        a.fill(&mut out);
-        assert!((a.clock().unwrap() - 5.5).abs() < 1e-9);
+        let t = Instant::now();
+        a.fill_at(&mut out, t);
+        // Half a second was handed to the device; it is heard during the next half second.
+        assert!((a.clock_at(t).unwrap() - 5.0).abs() < 1e-9);
+        assert!((a.clock_at(t + Duration::from_millis(200)).unwrap() - 5.2).abs() < 1e-9);
+        // Without another block it stops shortly after what was handed over.
+        assert!((a.clock_at(t + Duration::from_secs(3)).unwrap() - 5.52).abs() < 1e-9);
         a.playing.store(false, Ordering::Relaxed);
         a.fill(&mut out);
         assert!((a.clock().unwrap() - 5.5).abs() < 1e-9);
         assert!(out.iter().all(|&s| s == 0.0));
         a.reset();
         assert_eq!(a.clock(), None);
+    }
+
+    /// The device takes sound in blocks of 10 ms and not quite on time; the clock the pictures are shown by runs on
+    /// evenly between the blocks, or pictures would stay on the screen for unequal times.
+    #[test]
+    fn the_clock_runs_evenly_between_the_blocks_the_device_takes() {
+        let a = AudioShared::new(48_000, 2);
+        a.push(0.0, &vec![0.1; 48_000 * 2 * 3]);
+        a.playing.store(true, Ordering::Relaxed);
+        let mut out = vec![0.0f32; 480 * 2];
+        let start = Instant::now();
+        let late = [0.0, 2.5, 0.5, 3.0, 1.0, 0.0, 2.0];
+        let mut block = 0;
+        let mut last = None::<f64>;
+        for ms in 0..2000 {
+            let now = start + Duration::from_millis(ms);
+            while ms as f64 >= block as f64 * 10.0 + late[block % late.len()] {
+                a.fill_at(&mut out, now);
+                block += 1;
+            }
+            let t = a.clock_at(now).unwrap();
+            assert!(t <= (block + 1) as f64 * 0.010 + 1e-9, "ahead of the sound handed over at {ms} ms: {t}");
+            if let Some(last) = last.filter(|_| ms > 100) {
+                let step = (t - last) * 1000.0;
+                assert!((0.5..=1.6).contains(&step), "step of {step:.2} ms at {ms} ms");
+            }
+            assert!(ms <= 100 || (t - ms as f64 / 1000.0).abs() < 0.008, "drifted at {ms} ms: {t}");
+            last = Some(t);
+        }
     }
 }
