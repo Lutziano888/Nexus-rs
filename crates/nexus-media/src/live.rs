@@ -62,6 +62,7 @@ struct Data {
     /// Where the player reads: data behind it is let go first when the buffer is full.
     reading: f64,
     ended: bool,
+    pushes: u64,
     closed: bool,
     duration: Option<f64>,
 }
@@ -289,6 +290,7 @@ impl Live {
         if g.total + bytes.len() > MAX_FILE {
             return;
         }
+        g.pushes += 1;
         g.total += bytes.len();
         g.pending.extend(bytes);
         // EBML: webm.
@@ -333,6 +335,12 @@ impl Live {
             !inside
         });
         g.total = g.total.saturating_sub(gone);
+    }
+
+    /// How often bytes were appended: tells a reader at the end that there is more, however soon the end was said
+    /// again.
+    pub(crate) fn pushes(&self) -> u64 {
+        self.lock().pushes
     }
 
     /// No more bytes come.

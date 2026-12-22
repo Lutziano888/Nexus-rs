@@ -456,6 +456,8 @@ struct Work {
     bad: u32,
     /// The end of what was read so far.
     max_t: f64,
+    /// Appends to a growing stream when it was last read.
+    read_pushes: u64,
     /// Growing streams: the time of the last picture queued and the end of the last sound, so that what a page
     /// appends again is not played twice.
     v_last: f64,
@@ -532,6 +534,7 @@ fn run(s: &Arc<Shared>, open: Open, mode: AudioMode) {
         a_eof: false,
         bad: 0,
         max_t: 0.0,
+        read_pushes: 0,
         v_last: f64::NEG_INFINITY,
         a_end: f64::NEG_INFINITY,
     };
@@ -547,7 +550,7 @@ fn run(s: &Arc<Shared>, open: Open, mode: AudioMode) {
             }
             if let Some((duration, open)) = live {
                 // Data after `endOfStream`: read on.
-                if g.eof && open {
+                if g.eof && (open || w.demux.live_pushes() != w.read_pushes) {
                     g.eof = false;
                     g.ended = false;
                     w.v_eof = w.vdec.is_none();
@@ -636,6 +639,8 @@ impl Work {
 
     /// Reads and decodes one packet.
     fn step(&mut self, s: &Arc<Shared>) {
+        // What was appended before this read: more after it means the end it may find is not the end.
+        self.read_pushes = self.demux.live_pushes();
         let next = self.demux.next();
         if self.demux.is_live() {
             let waiting = matches!(next, Ok(Some(Packet::Wait)));

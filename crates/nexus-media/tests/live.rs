@@ -263,3 +263,22 @@ fn a_pair_goes_on_after_end_of_stream_too() {
     assert!((p.snapshot().current_time - 2.0).abs() < 0.2, "{:?}", p.snapshot());
     assert!(seen.frames.len() >= 45, "{} pictures", seen.frames.len());
 }
+
+#[test]
+fn data_appended_and_ended_again_at_once_after_the_end_is_read() {
+    let s = segments("test_long_v.mp4");
+    let live = Arc::new(Live::default());
+    push(&live, &s[0]);
+    push(&live, &s[1]);
+    live.end();
+    let p = player(&live);
+    let mut seen = Seen::default();
+    drive(&p, &mut seen, 10.0, |e| has(e, "canplay"));
+    p.play();
+    drive(&p, &mut seen, 10.0, |e| has(e, "ended"));
+    // Open and ended again before the player looks: it must notice all the same.
+    live.reopen();
+    push(&live, &s[2]);
+    live.end();
+    drive(&p, &mut Seen::default(), 5.0, |_| (p.snapshot().info.duration - 2.0).abs() < 0.2);
+}

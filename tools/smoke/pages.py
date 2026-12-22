@@ -20,6 +20,10 @@ for name, size, rate in [('v720.mp4', '1280x720', 30), ('v720p60.mp4', '1280x720
     ffmpeg('-f', 'lavfi', '-i', f'testsrc2=size={size}:rate={rate}', '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=44100',
            '-t', '14', '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-crf', '30', '-g', '60',
            '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', f'{out}/{name}')
+# The hard case: 1080p at 60 pictures a second with as much to decode as a video site sends.
+ffmpeg('-f', 'lavfi', '-i', 'mandelbrot=size=1920x1080:rate=60', '-t', '14', '-c:v', 'libx264', '-profile:v', 'high',
+       '-pix_fmt', 'yuv420p', '-b:v', '6000k', '-maxrate', '6000k', '-bufsize', '12000k', '-g', '120', '-movflags', '+faststart',
+       f'{out}/v1080p60.mp4')
 for name in ['test_long_v.mp4', 'test_long_a.mp4']:
     shutil.copy(os.path.join(data, name), f'{out}/{name}')
 
@@ -69,7 +73,7 @@ setInterval(() => {{
 </script></body></html>'''
 
 for name, video, muted in [('watch', 'v720.mp4', 'muted'), ('watch_sound', 'v720.mp4', ''), ('watch_60', 'v720p60.mp4', ''),
-                           ('watch_1080', 'v1080.mp4', '')]:
+                           ('watch_1080', 'v1080.mp4', ''), ('watch_1080p60', 'v1080p60.mp4', 'muted')]:
     with open(f'{out}/{name}.html', 'w', encoding='utf-8') as f:
         page = html.replace('src="VIDEO" autoplay MUTED', f'src="{video}" autoplay {muted}')
         # Sound never starts by itself: a script starts it, as a video site does after the click on the video.

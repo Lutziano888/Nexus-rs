@@ -147,6 +147,8 @@ notice('watch with sound', report('watch_sound', run('watch_sound', '13 quit\n')
 notice('watch 60 pictures a second', report('watch_60', run('watch_60', '13 quit\n')))
 notice('watch 1080p', report('watch_1080', run('watch_1080', '13 quit\n')))
 notice('watch 1080p (Windows decoder)', report('watch_1080-windows', run('watch_1080-windows', '13 quit\n', extra={'NEXUS_WINDOWS_VIDEO': '1'})))
+notice('watch 1080p60', report('watch_1080p60', run('watch_1080p60', '13 quit\n')))
+notice('watch 1080p60 (Windows decoder)', report('watch_1080p60-windows', run('watch_1080p60-windows', '13 quit\n', extra={'NEXUS_WINDOWS_VIDEO': '1'})))
 # The same without keeping step with the display.
 notice('watch with sound (no vsync)', report('watch_sound-novsync', run('watch_sound-novsync', '13 quit\n', extra={'NEXUS_VSYNC': '0'})))
 notice('watch 60 pictures a second (no vsync)', report('watch_60-novsync', run('watch_60-novsync', '13 quit\n', extra={'NEXUS_VSYNC': '0'})))

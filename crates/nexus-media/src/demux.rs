@@ -195,6 +195,12 @@ impl Demux {
         self.done = [false; 2];
     }
 
+    /// For a growing stream: how often data was appended so far.
+    pub fn live_pushes(&self) -> u64 {
+        let one = |d: &Demux| d.live.as_ref().map_or(0, |f| f.live.pushes());
+        one(self) + self.companion.as_deref().map_or(0, one)
+    }
+
     /// For a growing stream: data may still come (again) after an end.
     pub fn live_open(&self) -> bool {
         let open = |d: &Demux| d.live.as_ref().is_some_and(|f| !f.live.is_ended());
