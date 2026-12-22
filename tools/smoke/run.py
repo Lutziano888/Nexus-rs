@@ -67,7 +67,8 @@ def quantile(values, f):
 
 def report(name, result):
     code, wall, cpu, log = result
-    pictures, draws, frames, loads, other = [], [], [], [], []
+    pictures, draws, frames, loads, other, slow = [], [], [], [], [], []
+    recent = []
     for line in log.splitlines():
         m = re.match(r'perf:\s+([\d.]+) s\s+([\d.]+) ms\s+(.*)', line)
         if not m:
@@ -75,6 +76,10 @@ def report(name, result):
                 other.append(line[:200])
             continue
         at, ms, what = float(m[1]), float(m[2]), m[3]
+        # What a freeze of the window was made of: its line and the ones before it.
+        if ms > 500 and len(slow) < 12:
+            slow += [x for x in recent[-6:] + [line] if x not in slow]
+        recent.append(line)
         picture = re.match(r'media: picture ([\d.]+) late ([\d.]+) ms skipped (\d+)', what)
         if picture:
             pictures.append((at, float(picture[1]), float(picture[2]), int(picture[3])))
@@ -98,6 +103,7 @@ def report(name, result):
                  f'max={max(frames, default=0):.0f} | page draw med={quantile(draws, .5):.1f} p95={quantile(draws, .95):.1f} ms')
     if loads:
         lines.append('load: ' + ', '.join(loads))
+    lines += [x.replace('perf: ', 'slow: ')[:160] for x in slow]
     lines += other
     return lines
 

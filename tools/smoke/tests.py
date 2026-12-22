@@ -7,7 +7,7 @@ import sys
 with open(sys.argv[1], encoding='utf-8', errors='replace') as f:
     text = f.read()
 totals = [list(map(int, m)) for m in re.findall(r'test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored', text)]
-failed = re.findall(r'^test (\S+) \.\.\. FAILED', text, re.M) + re.findall(r'^    (\S+)$', text, re.M)
+failed = re.findall(r'^test (\S+) \.\.\. FAILED', text, re.M) + re.findall(r'^    ([A-Za-z_]\w*(?:::\w+)*)$', text, re.M)
 lines = [f'passed={sum(t[0] for t in totals)} failed={sum(t[1] for t in totals)} ignored={sum(t[2] for t in totals)}']
 lines += sorted(set(failed))[:40]
 for block in re.findall(r"^---- (\S+) stdout ----\n(.*?)(?=^---- |^failures:)", text, re.M | re.S)[:6]:
