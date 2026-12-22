@@ -62,6 +62,10 @@ pub struct Frame {
     damage: Option<(i32, i32)>,
     /// Paints large areas on several threads.
     painter: Painter,
+    /// Rows (first, end) the last render changed in the pixels shown; `None`: all of them.
+    changed: Option<Vec<(u32, u32)>>,
+    /// Rows the overlays of the last render covered.
+    covered: Vec<(u32, u32)>,
 }
 
 impl Frame {
@@ -70,7 +74,7 @@ impl Frame {
         if !valid(width, height, scale) {
             return None;
         }
-        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, scale, top: None, shown: None, damage: None, painter: Painter::default() })
+        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, scale, top: None, shown: None, damage: None, painter: Painter::default(), changed: None, covered: Vec::new() })
     }
 
     /// Changes size and scale; the content becomes invalid. False (and nothing changed) for a bad
@@ -182,6 +186,8 @@ impl Frame {
             let covered = band.is_some_and(|(b, rows, _)| b <= first && end <= b + rows);
             (first < end && !covered).then(|| (first, end - first, t + first as i32))
         });
+        // A band that is painted here moved the rows or covers them all.
+        self.changed = band.is_none().then(|| damaged.iter().map(|&(first, rows, _)| (first, first + rows)).collect());
         let mut painted = 0;
         for (first, rows, doc_top) in band.into_iter().chain(damaged) {
             let stride = w as usize * 4;
@@ -216,6 +222,11 @@ impl Frame {
         images: &dyn Bitmaps,
         stats: &mut FrameStats,
     ) {
+        // Where overlays were, the pixels may be others now, whether there are overlays still or not.
+        let before = std::mem::take(&mut self.covered);
+        if let Some(changed) = &mut self.changed {
+            changed.extend(before);
+        }
         if list.overlays.is_empty() {
             self.out = None;
             return;
@@ -240,6 +251,10 @@ impl Frame {
             let last = (snap(y1, self.scale) as i64 + 4 - (top as i64 - moved as i64)).clamp(0, h as i64) as u32;
             if last <= first {
                 continue;
+            }
+            self.covered.push((first, last));
+            if let Some(changed) = &mut self.changed {
+                changed.push((first, last));
             }
             let data = out.data_mut();
             let slice = &mut data[first as usize * stride..last as usize * stride];
@@ -282,9 +297,26 @@ impl Frame {
         self.shown_pixmap().data()
     }
 
+    /// The rows (first, end) whose pixels the last render changed, in no order and possibly overlapping; `None` if
+    /// it may have been all of them. Whoever copied the pixels after the render before needs to copy only these.
+    pub fn changed_rows(&self) -> Option<&[(u32, u32)]> {
+        self.changed.as_deref()
+    }
+
     /// The pixels as 0RGB words, row by row; copies `min(out.len(), width × height)` of them.
     pub fn copy_xrgb(&self, out: &mut [u32]) {
-        for (o, p) in out.iter_mut().zip(self.shown_pixmap().data().chunks_exact(4)) {
+        self.copy_xrgb_rows(out, 0, self.pixmap.height());
+    }
+
+    /// Like [`Frame::copy_xrgb`], only the rows from `first` to before `end`, each at its place in `out`.
+    pub fn copy_xrgb_rows(&self, out: &mut [u32], first: u32, end: u32) {
+        let width = self.pixmap.width() as usize;
+        let at = |row: u32| row.min(self.pixmap.height()) as usize * width;
+        let (from, to) = (at(first), at(end.max(first)).min(out.len()));
+        if from >= to {
+            return;
+        }
+        for (o, p) in out[from..to].iter_mut().zip(self.shown_pixmap().data()[from * 4..to * 4].chunks_exact(4)) {
             *o = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
         }
     }

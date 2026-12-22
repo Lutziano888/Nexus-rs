@@ -19,7 +19,7 @@ use nexus_net::Client;
 use nexus_paint::{DisplayList, Frame};
 use nexus_sys::{clipboard_text, set_clipboard_text};
 use nexus_text::{Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
-use softbuffer::{Context, Surface};
+use softbuffer::{Context, Rect, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
@@ -40,6 +40,11 @@ const BACKGROUND: u32 = 0x00FF_FFFF;
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
 /// How often players are asked for pictures and events at least.
 const MEDIA_EVERY: Duration = Duration::from_millis(16);
+/// The rows from `first` to before `end` of a window `width` px wide; `None` if there are none.
+fn window_rows(width: u32, first: u32, end: u32) -> Option<Rect> {
+    Some(Rect { x: 0, y: first, width: NonZeroU32::new(width)?, height: NonZeroU32::new(end.saturating_sub(first))? })
+}
+
 /// Shown when no thread can be started for a load.
 const NO_THREAD: &str = "Der Ladevorgang kann nicht gestartet werden.";
 /// Shown when a load thread panics.
@@ -138,6 +143,8 @@ struct App {
     redraw_due: Option<Instant>,
     /// When the players are asked again for pictures and events (while one plays or loads).
     media_due: Option<Instant>,
+    /// The page (its generation) and the window size whose pixels the window's buffer was last filled with.
+    copied: Option<(u64, u32, u32)>,
     /// Diagnostics: `NEXUS_DRIVE`.
     drive: drive::Drive,
 }
@@ -406,6 +413,7 @@ impl App {
             last_redraw: None,
             redraw_due: None,
             media_due: None,
+            copied: None,
             drive: drive::Drive::from_env(start),
         }
     }
@@ -849,6 +857,11 @@ impl App {
         let scale = sane_scale(gfx.window.scale_factor());
         let (w, h) = (w.get(), h.get());
         let bar_h = bar_px(scale).min(h);
+        // Whether the buffer still holds what was put there the last time.
+        let kept = buf.age() == 1;
+        let copied = self.copied.take();
+        // The rows of the window that change, if not all of them.
+        let mut damage = None;
         let (bar_buf, page_buf) = buf.split_at_mut(w as usize * bar_h as usize);
         let mut ms = 0.0;
 
@@ -885,7 +898,19 @@ impl App {
             nexus_engine::perf(t, format_args!("draw page: full={} rows={} items={} overlays={}", stats.full, stats.rows, stats.items, list.overlays.len()));
             ms += stats.ms;
             let t = Instant::now();
-            frame.copy_xrgb(page_buf);
+            let holds = (s.generation, w, h);
+            match frame.changed_rows().filter(|_| kept && copied == Some(holds)) {
+                Some(rows) => {
+                    let mut rects = vec![window_rows(w, 0, bar_h)];
+                    for &(first, end) in rows {
+                        frame.copy_xrgb_rows(page_buf, first, end);
+                        rects.push(window_rows(w, bar_h + first, bar_h + end));
+                    }
+                    damage = Some(rects.into_iter().flatten().collect::<Vec<_>>());
+                }
+                None => frame.copy_xrgb(page_buf),
+            }
+            self.copied = Some(holds);
             nexus_engine::perf(t, format_args!("copy page to the window"));
             painted = true;
         }
@@ -894,7 +919,10 @@ impl App {
         }
         self.frame_ms = ms;
         let t = Instant::now();
-        let _ = buf.present();
+        let _ = match &damage {
+            Some(rects) => buf.present_with_damage(rects),
+            None => buf.present(),
+        };
         nexus_engine::perf(t, format_args!("present"));
         if self.shown.as_ref().is_some_and(|s| s.scroll.gliding() || s.page.animating()) {
             gfx.window.request_redraw();

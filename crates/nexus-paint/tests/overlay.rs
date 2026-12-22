@@ -150,3 +150,54 @@ fn a_higher_z_index_goes_over_the_fixed_box_and_a_lower_one_does_not() {
     let frames = render(overlap, &[0.0]);
     assert_eq!(frame_px(&frames[0], 15, 15), RED, "z-index 1 under 5");
 }
+
+/// What a window keeps between renders: only the rows the frame names are copied into it again, and it must come out
+/// as a whole copy would.
+#[test]
+fn copying_only_the_changed_rows_gives_the_same_window() {
+    let page = |bar: &str, top: &str, height: &str| {
+        format!(
+            "<div style=\"height:40px\"></div><div style=\"height:10px;width:{bar};background:#0f0\"></div>\
+             <div style=\"position:sticky;top:0;height:8px;background:#00f\"></div><div style=\"height:2000px\"></div>\
+             <div style=\"position:fixed;top:{top};left:0;width:30px;height:{height};background:#f00\"></div>"
+        )
+    };
+    let pages = [
+        page("10px", "60px", "10px"),
+        page("50px", "60px", "10px"),
+        page("50px", "20px", "10px"),
+        page("50px", "20px", "30px"),
+        // No overlay at all, then one again.
+        "<div style=\"height:40px\"></div><div style=\"height:10px;width:50px;background:#0f0\"></div><div style=\"height:2000px\"></div>".to_owned(),
+        page("20px", "80px", "5px"),
+    ];
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut frame = Frame::new(100, 100, 1.0).unwrap();
+    let mut window = vec![0u32; 100 * 100];
+    let mut partial = 0;
+    let mut before: Option<nexus_paint::DisplayList> = None;
+    for (step, html) in pages.iter().enumerate() {
+        let (list, fonts) = build(html, 100.0, 100.0);
+        // The new list at the same position, then twice unmoved, then scrolled and back.
+        if let Some(before) = &before {
+            frame.list_changed(&list, before);
+        }
+        for (i, scroll) in [0.0, 0.0, 0.0, 30.0, 30.0, 0.0].into_iter().enumerate() {
+            frame.render(&list, scroll, &fonts, &mut glyphs);
+            match frame.changed_rows() {
+                Some(rows) => {
+                    partial += 1;
+                    for &(first, end) in rows {
+                        frame.copy_xrgb_rows(&mut window, first, end);
+                    }
+                }
+                None => frame.copy_xrgb(&mut window),
+            }
+            let mut whole = vec![0u32; 100 * 100];
+            frame.copy_xrgb(&mut whole);
+            assert!(window == whole, "page {step}, render {i}");
+        }
+        before = Some(list);
+    }
+    assert!(partial >= 18, "{partial}");
+}
