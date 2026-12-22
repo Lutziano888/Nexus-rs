@@ -47,6 +47,11 @@ jobs:
             echo "::error title=build::$(grep -A8 '^error' build.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' | cut -c1-3800)"
             exit "$status"
           fi
+      # A screen as large as a common one; the runner starts with 1024 x 768.
+      - name: Screen size
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+        continue-on-error: true
       - name: Play the test pages
         shell: bash
         run: python tools/smoke/run.py target/release/nexus.exe "$RUNNER_TEMP/smoke"

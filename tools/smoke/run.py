@@ -44,7 +44,7 @@ def run(name, drive, engine='v8', limit=90):
     with open(drive_file, 'w', encoding='utf-8') as f:
         f.write(drive)
     env = dict(os.environ, APPDATA=profile, LOCALAPPDATA=profile, XDG_CONFIG_HOME=profile, NEXUS_PERF='1',
-               NEXUS_ENGINE=engine, NEXUS_DRIVE=drive_file, NEXUS_JS_CONSOLE='1')
+               NEXUS_ENGINE=engine, NEXUS_DRIVE=drive_file, NEXUS_JS_CONSOLE='1', NEXUS_MAXIMIZED='1')
     log_path = os.path.join(work, f'{name}.log')
     began = time.time()
     with open(log_path, 'wb') as log:
