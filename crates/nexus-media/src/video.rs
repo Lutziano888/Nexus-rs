@@ -134,9 +134,9 @@ impl VideoDecoder {
     pub fn new(kind: &VideoKind) -> Result<VideoDecoder, String> {
         Ok(match kind {
             VideoKind::H264 { avcc } => {
-                // `NEXUS_SOFTWARE_VIDEO=1`: the decoder of our own, to compare.
+                // `NEXUS_WINDOWS_VIDEO=1`: the decoder of Windows, off until its pictures come out on time.
                 #[cfg(windows)]
-                if std::env::var_os("NEXUS_SOFTWARE_VIDEO").is_none()
+                if std::env::var_os("NEXUS_WINDOWS_VIDEO").is_some()
                     && let Ok(dec) = crate::mf::MfH264::new(avcc)
                 {
                     return Ok(VideoDecoder::Mf { dec: Box::new(dec), avcc: avcc.clone(), gave: false });

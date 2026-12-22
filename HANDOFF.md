@@ -987,3 +987,18 @@ Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Clo
 2. Boxbau nur für Geändertes (Nachtrag 74): größter eigener Posten beim Neu-Layout, aber großer Umbau mit Fehlerrisiko.
 3. `NEXUS_PLAYER=1` zum Standard machen, wenn dein Test gut ist (kostet ~2 s Ladezeit).
 4. `Response.body`/`blob()`, falls Seiten daran scheitern.
+
+## Nachtrag 83 – Windows-Test auf GitHub, Video und Seite flüssiger (22.12.)
+
+**Windows wird jetzt wirklich getestet.** `.github/workflows/windows.yml` (nur Branch `main-m5rm6p-wmbmvh-ym60l2`) baut mit V8 auf einem Windows-Rechner von GitHub, spielt lokale Videoseiten im echten Fenster (`tools/smoke/`, Full HD, kein Netz) und lässt alle Tests laufen. Ergebnis: in GitHub unter „Actions“ → Lauf → Hinweise (`pace:` = Bildabstände, `stutters` = Bilder, die mehr als 1,5 Bildlängen auf sich warten ließen). Kein Grafikchip und kein echter Monitor dort: Takt und Tempo auf deinem PC können abweichen.
+
+- **Fehler behoben, älter als diese Woche:** Textfarbe unter der Maus (`:hover` bei Links) wurde nicht gezeichnet. Gefunden vom neuen Zufallstest `crates/nexus-engine/tests/restyle_fuzz.rs` (`NEXUS_FUZZ_SEEDS=3000` für lange Läufe): zufällige Änderungen, kurzer Weg gegen frisch geladene Seite, Bild für Bild gleich.
+- **Zeitanzeige ohne Seitenaufbau:** Ändern sich nur Ziffern gleicher Breite, werden nur die Zeichen getauscht. Testseite: Seitenaufbauten beim Abspielen 16 → 5.
+- **Tonuhr geglättet:** Windows holt den Ton in ~10-ms-Blöcken, die Bilduhr sprang genauso. Jetzt läuft sie dazwischen weiter (`audio.rs`).
+- **Bilder im Takt des Monitors** (`after_refresh` in `main.rs`, `display_refresh` in `nexus-sys`): kurz nach dem Bildwechsel holen; bei 90 Hz und mehr unverändert.
+- **H.264 mit dem Windows-Dekoder** (`crates/nexus-media/src/mf.rs`), eigener als Ausweichlösung, `NEXUS_SOFTWARE_VIDEO=1` erzwingt ihn. Test vergleicht beide bitgenau (nur unter Windows).
+
+### Offen / was du auf deinem PC prüfen kannst
+1. YouTube-Video ansehen: ruckelt es noch, stimmt Ton zu Bild, stimmen die Farben? Vergleich: einmal mit `NEXUS_SOFTWARE_VIDEO=1`.
+2. Lange Skripte von YouTube halten weiter auch das Video an (alles in einem Faden). Abhilfe wäre, das Video aus einem eigenen Faden anzuzeigen: großer Umbau.
+3. Erster Start nach dem Hochfahren: erstes Bild kann 1–4 s dauern (Schriften werden eingelesen).

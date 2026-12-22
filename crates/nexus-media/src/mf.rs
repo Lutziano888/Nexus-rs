@@ -16,6 +16,9 @@ pub(crate) struct MfH264 {
     header: Vec<u8>,
     pub nal_len: usize,
     header_sent: bool,
+    /// Presentation times of the samples fed whose pictures are not out yet, ascending. The pictures come out in
+    /// display order, but the decoder stamps them with the times in the order the samples went in.
+    times: Vec<f64>,
     /// Bytes of an output buffer; 0 when the decoder brings its own.
     out_bytes: u32,
     layout: Layout,
@@ -52,7 +55,7 @@ impl MfH264 {
             input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(fail("type"))?;
             input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).map_err(fail("type"))?;
             decoder.SetInputType(0, &input, 0).map_err(fail("input"))?;
-            let mut this = MfH264 { decoder, header, nal_len, header_sent: false, out_bytes: 0, layout: Layout::default(), planes: Default::default() };
+            let mut this = MfH264 { decoder, header, nal_len, header_sent: false, times: Vec::new(), out_bytes: 0, layout: Layout::default(), planes: Default::default() };
             this.choose_output()?;
             this.decoder.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(fail("stream"))?;
             Ok(this)
@@ -122,6 +125,7 @@ impl MfH264 {
             taken = unsafe { self.decoder.ProcessInput(0, &input, 0) };
         }
         taken.map_err(fail("decode"))?;
+        self.times.insert(self.times.partition_point(|&t| t < pts), pts);
         self.take(out)
     }
 
@@ -162,8 +166,7 @@ impl MfH264 {
 
     fn picture(&mut self, sample: &IMFSample, out: &mut Vec<(f64, Frame)>) -> Result<(), String> {
         let l = self.layout;
-        // SAFETY: a call on a live sample.
-        let pts = unsafe { sample.GetSampleTime() }.map_err(fail("time"))? as f64 / 1e7;
+        let pts = if self.times.is_empty() { 0.0 } else { self.times.remove(0) };
         // SAFETY: the buffer is read only while locked, and only within the length it reports.
         unsafe {
             let buffer = sample.ConvertToContiguousBuffer().map_err(fail("buffer"))?;

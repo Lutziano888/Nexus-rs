@@ -37,14 +37,14 @@ def cpu_seconds(process):
     return 0.0
 
 
-def run(name, drive, engine='v8', limit=90):
+def run(name, drive, engine='v8', limit=90, extra=None):
     profile = os.path.join(work, 'profile', name)
     os.makedirs(profile, exist_ok=True)
     drive_file = os.path.join(work, f'{name}.drive')
     with open(drive_file, 'w', encoding='utf-8') as f:
         f.write(drive)
     env = dict(os.environ, APPDATA=profile, LOCALAPPDATA=profile, XDG_CONFIG_HOME=profile, NEXUS_PERF='1',
-               NEXUS_ENGINE=engine, NEXUS_DRIVE=drive_file, NEXUS_JS_CONSOLE='1', NEXUS_MAXIMIZED='1')
+               NEXUS_ENGINE=engine, NEXUS_DRIVE=drive_file, NEXUS_JS_CONSOLE='1', NEXUS_MAXIMIZED='1', **(extra or {}))
     log_path = os.path.join(work, f'{name}.log')
     began = time.time()
     with open(log_path, 'wb') as log:
@@ -129,6 +129,7 @@ notice('watch', report('watch', run('watch', f'12 shot {shot}\n13 quit\n')))
 notice('watch with sound', report('watch_sound', run('watch_sound', '13 quit\n')))
 notice('watch 60 pictures a second', report('watch_60', run('watch_60', '13 quit\n')))
 notice('watch 1080p', report('watch_1080', run('watch_1080', '13 quit\n')))
+notice('watch 1080p, Windows decoder', report('watch_1080-windows', run('watch_1080-windows', '13 quit\n', extra={'NEXUS_WINDOWS_VIDEO': '1'})))
 notice('scroll while playing', report('watch-scroll', run('watch-scroll', scroll + '9 quit\n')))
 notice('start page scroll', report('home', run('home', scroll + '8 quit\n')))
 notice('start page, own engine', report('home-own', run('home-own', scroll + '8 quit\n', engine='')))
