@@ -68,6 +68,7 @@ def quantile(values, f):
 def report(name, result):
     code, wall, cpu, log = result
     pictures, draws, frames, loads, other, slow, copies, presents = [], [], [], [], [], [], [], []
+    updates = []
     recent = []
     for line in log.splitlines():
         m = re.match(r'perf:\s+([\d.]+) s\s+([\d.]+) ms\s+(.*)', line)
@@ -89,6 +90,8 @@ def report(name, result):
             copies.append(ms)
         elif what == 'present':
             presents.append(ms)
+        elif what.startswith('update after scripts'):
+            updates.append(ms)
         elif what.startswith('frame'):
             frames.append(ms)
         elif what.startswith('draw page') and 'rows=0 ' not in what:
@@ -109,6 +112,8 @@ def report(name, result):
                  f'max={max(frames, default=0):.0f} | page draw med={quantile(draws, .5):.1f} p95={quantile(draws, .95):.1f} ms')
     if presents:
         lines.append(f'screen: copy med={quantile(copies, .5):.1f} present med={quantile(presents, .5):.1f} p95={quantile(presents, .95):.1f} ms')
+    if updates:
+        lines.append(f'page updates by scripts: {len(updates)} med={quantile(updates, .5):.1f} p95={quantile(updates, .95):.1f} max={max(updates):.0f} ms')
     if loads:
         lines.append('load: ' + ', '.join(loads))
     lines += [x.replace('perf: ', 'slow: ')[:160] for x in slow]
@@ -130,6 +135,8 @@ notice('watch with sound', report('watch_sound', run('watch_sound', '13 quit\n')
 notice('watch 60 pictures a second', report('watch_60', run('watch_60', '13 quit\n')))
 notice('watch 1080p', report('watch_1080', run('watch_1080', '13 quit\n')))
 notice('watch 1080p60', report('watch_1080p60', run('watch_1080p60', '13 quit\n')))
+grow = ''.join(f'{3 + i * 0.12:.2f} scroll 120\n' for i in range(70))
+notice('scroll while comments load', report('watch_grow', run('watch_grow', grow + '12 quit\n')))
 notice('scroll while playing', report('watch-scroll', run('watch-scroll', scroll + '9 quit\n')))
 notice('start page scroll', report('home', run('home', scroll + '8 quit\n')))
 notice('start page (own engine)', report('home-own', run('home-own', scroll + '8 quit\n', engine='')))

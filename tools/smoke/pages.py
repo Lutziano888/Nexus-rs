@@ -79,6 +79,17 @@ for name, video, muted in [('watch', 'v720.mp4', 'muted'), ('watch_sound', 'v720
         # Sound never starts by itself: a script starts it, as a video site does after the click on the video.
         f.write(page if muted else page.replace("let last = '';", "let last = '';\nvideo.play();"))
 
+# What a video site does while one scrolls: more comments come in, a few at a time.
+GROW = """<script>
+const list = document.getElementById('comments'), seed = Array.from(list.children).slice(0, 4).map(c => c.outerHTML).join('');
+let lots = 0;
+const more = setInterval(() => { const d = document.createElement('div'); d.innerHTML = seed; list.appendChild(d); if (++lots >= 14) clearInterval(more); }, 600);
+</script></body></html>"""
+with open(f'{out}/watch_sound.html', encoding='utf-8') as f:
+    page = f.read()
+with open(f'{out}/watch_grow.html', 'w', encoding='utf-8') as f:
+    f.write(page.replace('</body></html>', GROW))
+
 random.seed(7)
 words = 'video music live new best world official remix how to the of and you watch tutorial review 2026 full episode'.split()
 def text(n): return ' '.join(random.choice(words) for _ in range(n)).capitalize()
