@@ -1,0 +1,57 @@
+# Builds Nexus with V8 on Windows, runs the tests and plays the local test pages. Results are in the run's notices.
+name: windows
+
+on:
+  push:
+    branches: [main-m5rm6p-wmbmvh-ym60l2]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-v8-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-v8-
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: ffmpeg
+        shell: bash
+        run: command -v ffmpeg || choco install ffmpeg -y --no-progress
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release -p nexus --features v8 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" != 0 ]; then
+            echo "::error title=build::$(grep -A8 '^error' build.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' | cut -c1-3800)"
+            exit "$status"
+          fi
+      - name: Play the test pages
+        shell: bash
+        run: python tools/smoke/run.py target/release/nexus.exe "$RUNNER_TEMP/smoke"
+      - name: Tests
+        shell: bash
+        run: |
+          cargo test --release --no-fail-fast --workspace --features nexus/v8,nexus-js/v8 > test.log 2>&1 || true
+          python tools/smoke/tests.py test.log

@@ -366,9 +366,7 @@ impl MediaHub {
             if let Some(frame) = poll.frame
                 && let Some(bitmap) = Bitmap::new_opaque(frame.width, frame.height, frame.rgba.clone())
             {
-                if std::env::var_os("NEXUS_PERF").is_some() {
-                    eprintln!("media: picture {:.3} late {:.1} ms skipped {}", poll.frame_time, poll.late * 1000.0, poll.skipped);
-                }
+                crate::perf(now, format_args!("media: picture {:.3} late {:.1} ms skipped {}", poll.frame_time, poll.late * 1000.0, poll.skipped));
                 out.frames.push((slot.key.clone(), bitmap));
             }
             for e in poll.events {
