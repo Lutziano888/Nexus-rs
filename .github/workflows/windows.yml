@@ -55,17 +55,6 @@ jobs:
       - name: Play the test pages
         shell: bash
         run: python tools/smoke/run.py target/release/nexus.exe "$RUNNER_TEMP/smoke"
-      - name: Decoder speed
-        shell: bash
-        run: |
-          ffmpeg -loglevel error -y -f lavfi -i mandelbrot=size=1920x1080:rate=30 -t 6 -c:v libx264 -profile:v high -pix_fmt yuv420p -b:v 4500k -maxrate 4500k -bufsize 9000k -g 150 "$RUNNER_TEMP/hard1080.mp4"
-          NEXUS_WINDOWS_VIDEO=1 NEXUS_BENCH_VIDEO="$RUNNER_TEMP/hard1080.mp4" cargo test --release -p nexus-media --lib bench::decoders -- --ignored --nocapture > bench.log 2>&1 || true
-          echo "::notice title=decoder speed 1080p::$(grep -E '^BENCH|^error|panicked' bench.log | head -12 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
-      - name: Player tests with the Windows decoder
-        shell: bash
-        run: |
-          NEXUS_WINDOWS_VIDEO=1 cargo test --release --no-fail-fast -p nexus-media > mf.log 2>&1 || true
-          echo "::notice title=player tests, Windows decoder::$(grep -E '^test result|FAILED|panicked|^error|pictures$|^Snapshot' mf.log | head -30 | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
       - name: Tests
         shell: bash
         run: |

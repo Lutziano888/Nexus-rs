@@ -14,10 +14,6 @@ rusty_h264-common = { version = "0.19.0", default-features = false, features = [
 # VP8 video: MIT/Apache-2.0 (+ BSD-3-Clause tables), pure Rust.
 vp8-decoder = "0.1.3"
 
-# H.264 with the decoder of Windows: MIT/Apache-2.0.
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com"] }
-
 # Audio output: Apache-2.0. Only where the system library needs no extra packages; elsewhere the player runs silently.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 cpal = "0.18.2"

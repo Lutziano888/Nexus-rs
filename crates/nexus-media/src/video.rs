@@ -10,9 +10,6 @@ const REORDER: usize = 5;
 
 pub(crate) enum VideoDecoder {
     H264(Box<H264>),
-    /// H.264 with the decoder of Windows, `avcC` and whether it has given a picture yet.
-    #[cfg(windows)]
-    Mf { dec: Box<crate::mf::MfH264>, avcc: Vec<u8>, gave: bool },
     Vp8 { dec: Box<vp8_decoder::Decoder> },
 }
 
@@ -133,41 +130,15 @@ impl H264 {
 impl VideoDecoder {
     pub fn new(kind: &VideoKind) -> Result<VideoDecoder, String> {
         Ok(match kind {
-            VideoKind::H264 { avcc } => {
-                // `NEXUS_WINDOWS_VIDEO=1`: the decoder of Windows, off until its pictures come out on time.
-                #[cfg(windows)]
-                if std::env::var_os("NEXUS_WINDOWS_VIDEO").is_some()
-                    && let Ok(dec) = crate::mf::MfH264::new(avcc)
-                {
-                    return Ok(VideoDecoder::Mf { dec: Box::new(dec), avcc: avcc.clone(), gave: false });
-                }
-                VideoDecoder::software(avcc)?
-            }
+            VideoKind::H264 { avcc } => VideoDecoder::H264(Box::new(H264::new(avcc)?)),
             VideoKind::Vp8 => VideoDecoder::Vp8 { dec: Box::new(vp8_decoder::Decoder::new()) },
         })
-    }
-
-    /// The H.264 decoder of our own.
-    pub fn software(avcc: &[u8]) -> Result<VideoDecoder, String> {
-        Ok(VideoDecoder::H264(Box::new(H264::new(avcc)?)))
     }
 
     /// Feeds one sample; pictures that are ready (in display order) are appended to `out`.
     pub fn decode(&mut self, pts: f64, sample: &[u8], out: &mut Vec<(f64, Frame)>) -> Result<(), String> {
         match self {
             VideoDecoder::H264(h) => h.decode(pts, sample, out),
-            #[cfg(windows)]
-            VideoDecoder::Mf { dec, avcc, gave } => {
-                let before = out.len();
-                let result = dec.decode(pts, sample, out);
-                *gave |= out.len() > before;
-                // It never worked for this stream: our own takes over, from this keyframe.
-                if result.is_err() && !*gave && is_idr(sample, dec.nal_len) {
-                    *self = VideoDecoder::software(avcc)?;
-                    return self.decode(pts, sample, out);
-                }
-                result
-            }
             VideoDecoder::Vp8 { dec } => match dec.decode(sample) {
                 Ok(Some(p)) => {
                     let i420 = p.to_i420();
@@ -190,19 +161,14 @@ impl VideoDecoder {
     pub fn is_key(&self, sample: &[u8]) -> bool {
         match self {
             VideoDecoder::H264(h) => is_idr(sample, h.nal_len),
-            #[cfg(windows)]
-            VideoDecoder::Mf { dec, .. } => is_idr(sample, dec.nal_len),
             VideoDecoder::Vp8 { .. } => sample.first().is_some_and(|b| b & 1 == 0),
         }
     }
 
     /// The pictures still held back at the end of the stream.
     pub fn finish(&mut self, out: &mut Vec<(f64, Frame)>) {
-        match self {
-            VideoDecoder::H264(h) => h.emit(out, 0),
-            #[cfg(windows)]
-            VideoDecoder::Mf { dec, .. } => dec.finish(out),
-            VideoDecoder::Vp8 { .. } => {}
+        if let VideoDecoder::H264(h) = self {
+            h.emit(out, 0);
         }
     }
 
