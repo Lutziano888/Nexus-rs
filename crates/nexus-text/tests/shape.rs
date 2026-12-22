@@ -125,3 +125,46 @@ fn system_shaping_matches_chrome() {
     let (_, glyphs) = shape(&mut f, "中文✓", 0, &st);
     assert!(glyphs.iter().all(|g| g.id != 0), "fallback covers CJK and ✓: {glyphs:?}");
 }
+
+/// A text shaped before comes from memory: it must be what shaping it again would give, wherever in the whole text it
+/// starts and whatever is already in the vectors.
+#[test]
+fn shaping_again_gives_the_same_at_any_offset() {
+    let texts = ["abc", "hello world  again", "a\u{301}b", "ab אבג cd", "x\u{2764}\u{FE0F}y", ""];
+    let styles = [(10.0, 0.0, 0.0), (10.0, 2.0, 0.0), (10.0, 0.0, 3.0), (17.5, 0.0, 0.0)];
+    let mut warm = statics();
+    for round in 0..3 {
+        for text in texts {
+            for (size, letter, word) in styles {
+                let base = round * 7;
+                let st = style(&mut warm, &[Family::Name("Test")], size, letter, word);
+                let mut cold = statics();
+                let cold_st = style(&mut cold, &[Family::Name("Test")], size, letter, word);
+                // Something is in the vectors already.
+                let (mut runs, mut glyphs) = shape(&mut warm, "zz", 0, &st);
+                let (mut fresh_runs, mut fresh_glyphs) = shape(&mut cold, "zz", 0, &cold_st);
+                warm.shape(text, base, &st, &mut runs, &mut glyphs);
+                cold.shape(text, base, &cold_st, &mut fresh_runs, &mut fresh_glyphs);
+                assert_eq!(glyphs, fresh_glyphs, "{text:?} {size} {letter} {word} round {round}");
+                assert_eq!(runs, fresh_runs, "{text:?} {size} {letter} {word} round {round}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_font_of_the_page_is_used_for_texts_shaped_before() {
+    let mut f = statics();
+    f.begin_page(1);
+    let before = style(&mut f, &[Family::Name("Web"), Family::Name("Test")], 10.0, 0.0, 0.0);
+    let (first, _) = shape(&mut f, "abc", 0, &before);
+    assert!(f.add_face("Web", 400, false, Vec::new(), testfont::test_bold().to_vec()));
+    let after = style(&mut f, &[Family::Name("Web"), Family::Name("Test")], 10.0, 0.0, 0.0);
+    let (second, _) = shape(&mut f, "abc", 0, &after);
+    assert_ne!(first[0].face, second[0].face);
+    // The next page does not have it.
+    f.begin_page(2);
+    let last = style(&mut f, &[Family::Name("Web"), Family::Name("Test")], 10.0, 0.0, 0.0);
+    let (third, _) = shape(&mut f, "abc", 0, &last);
+    assert_eq!(first[0].face, third[0].face);
+}

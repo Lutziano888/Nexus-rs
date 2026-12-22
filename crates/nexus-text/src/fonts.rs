@@ -375,6 +375,7 @@ impl Fonts {
             self.page_ranges.clear();
             self.group_cache.clear();
             self.char_cache.clear();
+            self.shaper.forget();
         }
         true
     }
@@ -398,6 +399,7 @@ impl Fonts {
         if !faces.is_empty() {
             self.group_cache.clear();
             self.char_cache.clear();
+            self.shaper.forget();
         }
         !faces.is_empty()
     }

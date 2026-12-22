@@ -47,11 +47,47 @@ pub struct ShapedRun {
     pub rtl: bool,
 }
 
-/// Reusable shaping state: plans per (face, script, direction) and a buffer.
+/// Reusable shaping state: plans per (face, script, direction), a buffer, and what was shaped before.
 #[derive(Default)]
 pub(crate) struct Shaper {
     plans: HashMap<(FaceId, Script, Direction, u64), ShapePlan>,
     buffer: Option<UnicodeBuffer>,
+    cache: ShapeCache,
+}
+
+impl Shaper {
+    /// Which face a character gets may be another now.
+    pub(crate) fn forget(&mut self) {
+        self.cache = ShapeCache::default();
+    }
+}
+
+/// Glyphs kept at most (about 4 MiB); when there are more, all are dropped.
+const CACHE_GLYPHS: usize = 200_000;
+/// Longer texts are not kept: they are rare and would push out everything else.
+const CACHE_TEXT: usize = 4_000;
+
+/// Everything besides the text that the glyphs depend on (numbers as their bits).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StyleKey {
+    group: GroupId,
+    size: u32,
+    letter: u32,
+    word: u32,
+    features: [u32; 16],
+}
+
+/// A shaped text with offsets and glyph indices counted from its own start.
+struct Shaped {
+    runs: Box<[ShapedRun]>,
+    glyphs: Box<[Glyph]>,
+}
+
+/// The same texts are shaped at every layout of a page, and shaping is most of building its boxes.
+#[derive(Default)]
+struct ShapeCache {
+    texts: HashMap<StyleKey, HashMap<Box<str>, Shaped>>,
+    glyphs: usize,
 }
 
 /// Characters that never pick a font of their own: they stay with the previous character.
@@ -96,6 +132,22 @@ impl Fonts {
         let size = sanitize_size(style.size);
         let letter = clamp_spacing(style.letter_spacing);
         let word = clamp_spacing(style.word_spacing);
+        let n = usize::from(style.n_features.min(8));
+        let mut features = [0; 16];
+        features[..2 * n].copy_from_slice(&style.features[..2 * n]);
+        let key = StyleKey { group: style.group, size: size.to_bits(), letter: letter.to_bits(), word: word.to_bits(), features };
+
+        let (first_run, first_glyph) = (runs.len(), glyphs.len() as u32);
+        if let Some(known) = self.shaper.cache.texts.get(&key).and_then(|t| t.get(text)) {
+            glyphs.extend(known.glyphs.iter().map(|g| Glyph { cluster: g.cluster + base, ..*g }));
+            runs.extend(known.runs.iter().map(|r| ShapedRun {
+                start: r.start + base,
+                end: r.end + base,
+                glyphs: r.glyphs.start + first_glyph..r.glyphs.end + first_glyph,
+                ..r.clone()
+            }));
+            return;
+        }
 
         // Itemize by face and script.
         let mut items: Vec<Item> = Vec::new();
@@ -141,6 +193,28 @@ impl Fonts {
                 rtl,
             });
         }
+
+        if text.len() > CACHE_TEXT {
+            return;
+        }
+        let shaped = Shaped {
+            runs: runs[first_run..]
+                .iter()
+                .map(|r| ShapedRun {
+                    start: r.start - base,
+                    end: r.end - base,
+                    glyphs: r.glyphs.start - first_glyph..r.glyphs.end - first_glyph,
+                    ..r.clone()
+                })
+                .collect(),
+            glyphs: glyphs[first_glyph as usize..].iter().map(|g| Glyph { cluster: g.cluster - base, ..*g }).collect(),
+        };
+        let cache = &mut self.shaper.cache;
+        if cache.glyphs + shaped.glyphs.len() > CACHE_GLYPHS {
+            *cache = ShapeCache::default();
+        }
+        cache.glyphs += shaped.glyphs.len();
+        cache.texts.entry(key).or_default().insert(text.into(), shaped);
     }
 
     /// Shapes one run; returns whether it is right-to-left.
