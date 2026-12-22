@@ -689,7 +689,7 @@ impl Page {
         self.anim.update(&mut self.styles, now, transitions, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         // Boxes that only need other paint (or to move) take it now; no box tree and layout again.
-        let update = match old.and_then(|old| self.patch_changed(&old, false)) {
+        let update = match old.and_then(|old| self.patch_changed(&old)) {
             Some(update) => update,
             None => {
                 self.images.select(&self.doc, &self.device, &self.styles);
@@ -705,14 +705,14 @@ impl Page {
     }
 
     /// Brings the boxes up to the styles, which were `old` when they were laid out, if paint and `translate` are all
-    /// that differ; `None` (and the boxes are to be built again) if more does. With `colors`, another text color is
-    /// paint too (not after scripts: inline `<svg>` pictures carry it).
-    fn patch_changed(&mut self, old: &StyleMap, colors: bool) -> Option<Update> {
+    /// that differ; `None` (and the boxes are to be built again) if more does.
+    fn patch_changed(&mut self, old: &StyleMap) -> Option<Update> {
         if !old.same_pseudos(&self.styles) {
             return None;
         }
         let tree = self.boxes.as_ref()?;
         let (mut changed, mut moved) = (Vec::new(), Vec::new());
+        let mut recolored = std::collections::HashMap::new();
         for i in 0..self.doc.len() {
             let node = NodeId::from_index(i);
             let (was, now) = (old.get(node), self.styles.get(node));
@@ -724,8 +724,11 @@ impl Page {
             copy_paint(&mut probe, was);
             // `translate` is applied by the layout: `copy_paint` hides it, so it is compared by itself.
             let (a, b) = (&was.reset, &now.reset);
-            if probe != *was || a.transformed != b.transformed || (!colors && (was.inherited.color != now.inherited.color)) {
+            if probe != *was || a.transformed != b.transformed || !self.can_patch(node, was, now) {
                 return None;
+            }
+            if was.inherited.color != now.inherited.color {
+                recolored.insert(node, now.inherited.color);
             }
             changed.push(node);
             if a.translate != b.translate
@@ -752,8 +755,28 @@ impl Page {
                 return None;
             }
         }
+        tree.recolor_text(&recolored);
         self.patch_boxes(&changed);
         Some(Update::Repaint)
+    }
+
+    /// Whether the boxes can take the new paint of `node`, or need to be built again for it.
+    fn can_patch(&self, node: NodeId, was: &ComputedStyle, now: &ComputedStyle) -> bool {
+        let Some(tree) = self.boxes.as_ref() else { return false };
+        if was.inherited.color != now.inherited.color {
+            // A picture or a control may be drawn in the text color, and a list marker has a box of its own.
+            let drawn = matches!(
+                self.doc.local_name(node),
+                Some("input" | "textarea" | "select" | "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "object" | "embed" | "meter" | "progress")
+            );
+            let mut up = std::iter::successors(self.doc.parent_element(node), |&p| self.doc.parent_element(p));
+            if drawn || up.any(|p| self.doc.local_name(p) == Some("svg")) || tree.box_of(node).is_some_and(|b| tree.get(b).marker.is_some()) {
+                return false;
+            }
+        }
+        // An inline box without a background may have no fragment on the lines it continues through.
+        let clear = |s: &ComputedStyle| s.reset.background_color == nexus_css::Rgba::TRANSPARENT;
+        !clear(was) || clear(now) || tree.inline_fragments_complete(node)
     }
 
     /// Picks up `<style>` elements a script added, changed or removed (linked sheets are kept as loaded); `true` if
@@ -948,7 +971,7 @@ impl Page {
         self.anim.update(&mut self.styles, Instant::now(), true, &self.stylesheets, &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
-        let update = self.patch_changed(&old, true).unwrap_or(Update::Relayout);
+        let update = self.patch_changed(&old).unwrap_or(Update::Relayout);
         self.boxes_current = update != Update::Relayout;
         perf(step, format_args!("hover: compare and patch"));
         update

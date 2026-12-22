@@ -99,7 +99,7 @@ fn transforms_translations_and_opacity_need_no_layout() {
 fn everything_else_is_laid_out_again() {
     both_ways(&[
         ("dim", "class", "wide", Update::Relayout),
-        ("card", "class", "red", Update::Relayout),
+        ("card", "class", "red", Update::Repaint),
         ("dim", "class", "note", Update::Relayout),
         ("last", "hidden", "", Update::Relayout),
         ("card", "style", "transform: none", Update::Relayout),
@@ -154,4 +154,39 @@ fn inline_svg_pictures_follow_their_markup_and_color() {
     let path = node(&page, "p");
     page.doc.set_attr(path, "d", "M0 0h5v5z");
     assert!(asked(&mut page).expect("new shape").contains("h5v5z"));
+}
+
+/// Another text color under the mouse is painted without a new layout: the text carries the color itself.
+#[test]
+fn a_hovered_text_color_is_painted() {
+    let html = "<style>body { margin: 0; font: 10px Test } a:hover { color: #090 } div:hover { color: #00c }
+        li:hover { color: #c00 }
+        #w:hover, #o:hover { background: #ff0 }</style>
+        <div id=d>plain <a id=a href=x>link <b>bold</b></a> <span style='display:contents'>contents</span></div>
+        <ul><li id=li>item</li></ul><div style='width:60px'><span id=w>a link that goes over several lines</span></div>
+        <p><span id=o>one</span></p>";
+    let base = Url::parse("https://ex.test/page.html").unwrap();
+    let load = || {
+        let mut p = Page::load(html.as_bytes(), None, Some(&base), &MapLoader(HashMap::new()), &Device::DESKTOP);
+        let mut fonts = test_fonts();
+        p.restyle();
+        p.layout(&mut fonts);
+        p.paint(&fonts);
+        (p, fonts)
+    };
+    for id in ["d", "a", "li", "w", "o"] {
+        let (mut short, mut fonts) = load();
+        for target in [Some(id), None] {
+            let n = target.map(|t| node(&short, t));
+            if short.set_hover(n) == Update::Relayout {
+                short.layout(&mut fonts);
+            }
+            short.paint(&fonts);
+            let (mut full, mut full_fonts) = load();
+            full.set_hover(target.map(|t| node(&full, t)));
+            full.layout(&mut full_fonts);
+            full.paint(&full_fonts);
+            assert_eq!(picture(&short), picture(&full), "hover {target:?} after {id}");
+        }
+    }
 }

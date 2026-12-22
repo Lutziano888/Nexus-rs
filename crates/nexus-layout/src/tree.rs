@@ -26,6 +26,36 @@ pub struct BoxTree {
 }
 
 impl BoxTree {
+    /// Whether every line `node`'s inline boxes are on has a fragment of them, so a background painted from now on
+    /// shows everywhere. A culled box has one only on the lines where it starts and ends.
+    pub fn inline_fragments_complete(&self, node: NodeId) -> bool {
+        self.inline_boxes.iter().enumerate().filter(|(_, b)| b.culled && b.source == Source::Element(node)).all(|(i, _)| {
+            let whole = |f: &Fragment| matches!(f.kind, FragKind::Box { ib, start: true, end: true } if ib as usize == i);
+            self.inlines.iter().any(|c| c.frags.iter().any(whole))
+        })
+    }
+
+    /// Gives the text of `node` another color, as a new layout would; the glyphs stay as they are.
+    pub fn recolor_text(&mut self, changed: &HashMap<NodeId, nexus_css::Rgba>) {
+        let recolor = |style: &mut ComputedStyle, node: Option<NodeId>| {
+            if let Some(&color) = node.and_then(|n| changed.get(&n))
+                && style.inherited.color != color
+            {
+                std::sync::Arc::make_mut(&mut style.inherited).color = color;
+            }
+        };
+        for content in &mut self.inlines {
+            for item in &mut content.items {
+                if let ItemKind::Text { style, node, .. } = &mut item.kind {
+                    recolor(style, *node);
+                }
+            }
+            if let Some(e) = &mut content.ellipsis {
+                recolor(&mut e.style, e.node);
+            }
+        }
+    }
+
     /// The main box of an element (not its pseudo-elements); `None` for elements without
     /// one (inline elements, `display: none` or `contents`).
     pub fn box_of(&self, node: NodeId) -> Option<BoxId> {
@@ -297,6 +327,7 @@ pub(crate) struct Ellipsis {
     pub width: f32,
     /// Items, runs and glyphs of the content without the ellipsis.
     pub counts: (usize, usize, usize),
+    pub(crate) node: Option<NodeId>,
 }
 
 /// A piece of inline content covering the bytes `start..end` of the text.
@@ -309,8 +340,9 @@ pub struct InlineItem {
 
 #[derive(Clone, Debug)]
 pub enum ItemKind {
-    /// Text with one style; `runs` indexes [`InlineContent::runs`].
-    Text { style: ComputedStyle, metrics: LineMetrics, runs: Range<u32> },
+    /// Text with one style; `runs` indexes [`InlineContent::runs`]. `node` is the element whose style it has (`None`
+    /// for generated text), so another color of that element can be painted without a new layout.
+    Text { style: ComputedStyle, metrics: LineMetrics, runs: Range<u32>, node: Option<NodeId> },
     /// Start of inline box `.0` (an index into [`BoxTree::inline_boxes`]).
     Open(u32),
     /// End of inline box `.0`. Boxes still open at the end of the content continue after a

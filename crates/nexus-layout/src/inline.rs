@@ -370,7 +370,7 @@ fn ellipsize_line(content: &mut InlineContent, index: usize, avail: f32, always:
     content.runs.push(run);
     let at = content.text.len() as u32;
     content.items.push(InlineItem {
-        kind: ItemKind::Text { style: e.style.clone(), metrics: e.metrics, runs: r..r + 1 },
+        kind: ItemKind::Text { style: e.style.clone(), metrics: e.metrics, runs: r..r + 1, node: e.node },
         start: at,
         end: at,
     });

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nexus_css::{ComputedStyle, FontFamily, FontStyle, GenericFamily, InheritedStyle, LineHeightC, TextTransform, WhiteSpace};
+use nexus_dom::NodeId;
 use nexus_text::{Family, Fonts, GroupId, ShapeStyle, MAX_FONT_SIZE};
 
 use crate::tree::{BoxId, InlineContent, InlineItem, ItemKind, LineMetrics};
@@ -105,6 +106,8 @@ fn same_style(a: &ComputedStyle, b: &ComputedStyle) -> bool {
 
 /// Collects the text and items of one inline formatting context.
 pub(crate) struct IfcBuilder {
+    /// The element whose style the next text has (see [`ItemKind::Text`]).
+    pub(crate) node: Option<NodeId>,
     /// The innermost inline box that continues into it from before a block.
     carried: Option<u32>,
     text: String,
@@ -126,7 +129,7 @@ impl IfcBuilder {
 
     /// Inline content after a block inside inline box `carried` (and the boxes it is in).
     pub(crate) fn continuing(carried: Option<u32>) -> IfcBuilder {
-        IfcBuilder { carried, text: String::new(), items: Vec::new(), collapse: true, trim: None, col: 0, prev: None }
+        IfcBuilder { node: None, carried, text: String::new(), items: Vec::new(), collapse: true, trim: None, col: 0, prev: None }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -223,10 +226,10 @@ impl IfcBuilder {
         let pos = self.pos();
         let extend = matches!(
             self.items.last(),
-            Some(InlineItem { kind: ItemKind::Text { style: s, .. }, end, .. }) if *end == pos && same_style(s, style)
+            Some(InlineItem { kind: ItemKind::Text { style: s, node, .. }, end, .. }) if *end == pos && *node == self.node && same_style(s, style)
         );
         if !extend {
-            let kind = ItemKind::Text { style: style.clone(), metrics, runs: 0..0 };
+            let kind = ItemKind::Text { style: style.clone(), metrics, runs: 0..0, node: self.node };
             self.items.push(InlineItem { kind, start: pos, end: pos });
         }
         self.text.push(c);

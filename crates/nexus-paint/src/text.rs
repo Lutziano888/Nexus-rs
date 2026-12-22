@@ -201,7 +201,7 @@ impl TextPainter {
         let (x, top) = (clamp_len(origin.x + f.x), clamp_len(origin.y + f.y));
         let mut bottom = clamp_len(top + f.height);
         let FragKind::Text { item, ref glyphs, spacing } = f.kind else { return bottom };
-        let Some(ItemKind::Text { style, metrics, runs }) = content.items.get(item as usize).map(|i| &i.kind) else {
+        let Some(ItemKind::Text { style, metrics, runs, .. }) = content.items.get(item as usize).map(|i| &i.kind) else {
             return bottom;
         };
         let size = font_size(style.inherited.font_size.0);

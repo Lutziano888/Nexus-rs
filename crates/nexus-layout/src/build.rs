@@ -215,7 +215,7 @@ impl<'a> Builder<'a, '_> {
                 Step::Pseudo(source, style) => self.pseudo(source, style),
                 Step::Text(text) => {
                     if let Some(style) = self.frames.last().map(|f| f.style) {
-                        self.text(&text, style);
+                        self.text(&text, style, None);
                     }
                 }
                 Step::End => self.end(),
@@ -227,8 +227,8 @@ impl<'a> Builder<'a, '_> {
         let doc = self.doc;
         match &doc.node(n).data {
             NodeData::Text(t) => {
-                if let Some(style) = self.frames.last().map(|f| f.style) {
-                    self.text(t, style);
+                if let Some((node, style)) = self.frames.last().map(|f| (f.node, f.style)) {
+                    self.text(t, style, Some(node));
                 }
             }
             NodeData::Element(_) => self.element(n),
@@ -259,7 +259,7 @@ impl<'a> Builder<'a, '_> {
                     c.ifc.line_break(metrics);
                 }
             }
-            _ if name == "wbr" => self.text("\u{200B}", style),
+            _ if name == "wbr" => self.text("\u{200B}", style, Some(n)),
             // A broken image with `alt` text is its text, in a box of its own if it has a size.
             role if replaced && broken_alt(doc, self.images, n).is_some() => {
                 let text = broken_alt(doc, self.images, n).unwrap_or_default();
@@ -441,6 +441,7 @@ impl<'a> Builder<'a, '_> {
         let Some(text) = marker_text(style.inherited.list_style_type, value) else { return };
         let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
         if style.inherited.list_style_position == ListStylePosition::Inside {
+            ifc.node = Some(n);
             ifc.marker(&text, style, metrics);
             return;
         }
@@ -455,9 +456,10 @@ impl<'a> Builder<'a, '_> {
         self.tree.get_mut(id).marker = Some(marker);
     }
 
-    fn text(&mut self, s: &str, style: &ComputedStyle) {
+    fn text(&mut self, s: &str, style: &ComputedStyle, node: Option<NodeId>) {
         let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
         if let Some(c) = self.containers.last_mut() {
+            c.ifc.node = node;
             c.ifc.text(s, style, metrics);
         }
     }
@@ -500,6 +502,10 @@ impl<'a> Builder<'a, '_> {
     /// Shapes the formatting context of box `owner`; its index in `tree.inlines`.
     fn finish_ifc(&mut self, ifc: IfcBuilder, owner: BoxId) -> Option<u32> {
         let inherited = self.tree.get(owner).style.inherited.clone();
+        let node = match self.tree.get(owner).source {
+            Source::Element(n) => Some(n),
+            _ => None,
+        };
         let (_, strut) = self.cache.get(self.fonts, &inherited);
         let mut content = ifc.finish(self.fonts, &mut self.cache, strut)?;
         let owner_style = &self.tree.get(owner).style;
@@ -519,7 +525,7 @@ impl<'a> Builder<'a, '_> {
                 let at = content.text.len() as u32;
                 let item = content.items.len() as u32;
                 content.items.push(InlineItem {
-                    kind: ItemKind::Text { style: owner_style.clone(), metrics: strut, runs: ri..ri + 1 },
+                    kind: ItemKind::Text { style: owner_style.clone(), metrics: strut, runs: ri..ri + 1, node },
                     start: at,
                     end: at,
                 });
@@ -540,7 +546,7 @@ impl<'a> Builder<'a, '_> {
             if let Some(run) = runs.pop() {
                 let width = clamp_len(glyphs.iter().map(|g| g.advance).sum());
                 let counts = (content.items.len(), content.runs.len(), content.glyphs.len());
-                content.ellipsis = Some(crate::tree::Ellipsis { run, glyphs, style: owner_style.clone(), metrics: strut, width, counts });
+                content.ellipsis = Some(crate::tree::Ellipsis { run, glyphs, node, style: owner_style.clone(), metrics: strut, width, counts });
             }
         }
         self.tree.inlines.push(content);
