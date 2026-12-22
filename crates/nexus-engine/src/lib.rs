@@ -203,6 +203,8 @@ pub struct Page {
     pub device: Device,
     /// The display list; `None` before [`Page::paint`].
     pub display: Option<DisplayList>,
+    /// The list of before the latest layout, for [`Page::take_painted`].
+    outdated: Option<DisplayList>,
     /// How often [`Page::layout`] has run.
     pub layout_count: u32,
     /// The boxes are those of the current styles (a restyle that did not say otherwise has been laid out).
@@ -310,6 +312,7 @@ impl Page {
             boxes: None,
             device: *device,
             display: None,
+            outdated: None,
             layout_count: 0,
             boxes_current: false,
             base,
@@ -330,6 +333,12 @@ impl Page {
             anim,
             id,
         }
+    }
+
+    /// The display list painted last, also if a layout has dropped it since: a frame that shows it can be compared
+    /// with the next one.
+    pub fn take_painted(&mut self) -> Option<DisplayList> {
+        self.display.take().or_else(|| self.outdated.take())
     }
 
     /// Builds the box tree with `fonts` and lays it out in the viewport. The display list no longer matches
@@ -363,7 +372,7 @@ impl Page {
             }
         }
         self.boxes = Some(tree);
-        self.display = None;
+        self.outdated = self.display.take().or(self.outdated.take());
         self.layout_count += 1;
         self.boxes_current = true;
         self.images.invalidate();

@@ -304,7 +304,7 @@ fn apply_image_event(
 /// The scroll position stays in CSS px, only clamped to the new height in the viewport `device`.
 /// Paints the page again with the boxes as they are; the frame keeps the rows that look the same.
 fn repaint(shown: &mut Shown, fonts: &Fonts) {
-    let before = shown.page.display.take();
+    let before = shown.page.take_painted();
     shown.page.paint(fonts);
     if let (Some(frame), Some(before), Some(list)) = (&mut shown.frame, before, &shown.page.display) {
         frame.list_changed(list, &before);
@@ -957,7 +957,7 @@ impl App {
             Update::Repaint => repaint(s, &self.fonts),
             Update::Relayout => {
                 s.page.layout(&mut self.fonts);
-                s.page.paint(&self.fonts);
+                repaint(s, &self.fonts);
                 s.scroll.set_extent(s.page.content_height(), self.device.height);
                 if let Some(j) = &mut s.js {
                     j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
@@ -1098,7 +1098,7 @@ impl App {
         self.take_pending_selection();
         let Some(s) = &mut self.shown else { return };
         s.page.layout(&mut self.fonts);
-        s.page.paint(&self.fonts);
+        repaint(s, &self.fonts);
         if let Some(j) = &mut s.js {
             j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
             if j.wants_styles() {
@@ -1106,7 +1106,6 @@ impl App {
             }
         }
         s.scroll.set_extent(s.page.content_height(), self.device.height);
-        s.frame = None;
         self.sync_selection();
         self.request_images();
         self.request_redraw();
@@ -1218,10 +1217,8 @@ impl App {
             update
         };
         s.painted_layout = s.page.layout_count;
-        match update {
-            Update::None => {}
-            Update::Repaint => repaint(s, &self.fonts),
-            Update::Relayout => s.page.paint(&self.fonts),
+        if update != Update::None {
+            repaint(s, &self.fonts);
         }
         let handover = Instant::now();
         if let Some(j) = &mut s.js {
@@ -1232,10 +1229,8 @@ impl App {
         }
         nexus_engine::perf(handover, format_args!("boxes and styles for the scripts"));
         nexus_engine::perf(started, format_args!("update after scripts (all of it)"));
-        // Without a new layout the last frame stays: only the rows that change are drawn again.
         if update == Update::Relayout {
             s.scroll.set_extent(s.page.content_height(), self.device.height);
-            s.frame = None;
             self.request_images();
             self.update_cursor();
         }

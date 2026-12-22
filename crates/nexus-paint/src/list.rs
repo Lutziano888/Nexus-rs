@@ -200,11 +200,17 @@ pub struct Overlay {
 }
 
 impl DisplayList {
+    /// A group reads what is on the page around it (`backdrop-filter`): parts of the page cannot be painted alone.
+    pub(crate) fn reads_back(&self) -> bool {
+        self.items.iter().any(|i| matches!(i, Item::PushTransform { fx: Some(fx), .. } if !fx.backdrop.is_empty()))
+    }
+
     /// The rows (document px, from and to) in which the page paints differently than `before` did: `Some(None)` when
     /// the items of the page are the same, `None` when that cannot be told apart from everything (another canvas or
     /// number of items, another kind of item in a place). Overlays are not looked at: a frame paints them every time.
     pub fn changed_rows(&self, before: &DisplayList) -> Option<Option<(f32, f32)>> {
-        if self.canvas != before.canvas || self.items.len() != before.items.len() {
+        // What `backdrop-filter` blurs changes beyond the rows of what changed below it.
+        if self.canvas != before.canvas || self.items.len() != before.items.len() || self.reads_back() || before.reads_back() {
             return None;
         }
         fn glyphs<'a>(l: &'a DisplayList, r: &std::ops::Range<u32>) -> Option<&'a [PlacedGlyph]> {

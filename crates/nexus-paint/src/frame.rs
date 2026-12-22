@@ -7,6 +7,7 @@ use nexus_css::Rgba;
 use nexus_text::{Fonts, GlyphCache};
 use tiny_skia::{Color, Pixmap, PixmapMut};
 
+use crate::bands::Painter;
 use crate::image::{Bitmaps, NoImages};
 use crate::list::{DisplayList, Item};
 use crate::raster::{render_range, render_with, snap};
@@ -59,6 +60,8 @@ pub struct Frame {
     shown: Option<(u64, Rgba)>,
     /// Document device rows (first, end) to paint again: an image arrived there.
     damage: Option<(i32, i32)>,
+    /// Paints large areas on several threads.
+    painter: Painter,
 }
 
 impl Frame {
@@ -67,7 +70,7 @@ impl Frame {
         if !valid(width, height, scale) {
             return None;
         }
-        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, scale, top: None, shown: None, damage: None })
+        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, scale, top: None, shown: None, damage: None, painter: Painter::default() })
     }
 
     /// Changes size and scale; the content becomes invalid. False (and nothing changed) for a bad
@@ -184,17 +187,14 @@ impl Frame {
             let stride = w as usize * 4;
             let data = self.pixmap.data_mut();
             let slice = &mut data[first as usize * stride..(first + rows) as usize * stride];
-            if let Some(mut target) = PixmapMut::from_bytes(slice, w, rows) {
-                target.fill(base);
-                if canvas.a > 0 {
-                    let a = canvas.a as u32;
-                    let mix = |v: u8| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
-                    target.fill(Color::from_rgba8(mix(canvas.r), mix(canvas.g), mix(canvas.b), 255));
-                }
-                stats.items += render_with(list, &mut target, doc_top, scale, fonts, glyphs, images).items;
-                painted += rows;
-                stats.rows = painted;
-            }
+            let canvas = (canvas.a > 0).then(|| {
+                let a = canvas.a as u32;
+                let mix = |v: u8| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+                Color::from_rgba8(mix(canvas.r), mix(canvas.g), mix(canvas.b), 255)
+            });
+            stats.items += self.painter.paint(list, slice, w, doc_top, scale, fonts, glyphs, images, base, canvas);
+            painted += rows;
+            stats.rows = painted;
         }
         self.top = Some(t);
         self.shown = Some(key);

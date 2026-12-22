@@ -1,8 +1,8 @@
 mod common;
 
 use common::*;
-use nexus_css::{BorderStyle, Rgba};
-use nexus_paint::{device_scroll, snap, DisplayList, Frame, Item, PlacedGlyph, Radii};
+use nexus_css::{BorderStyle, FilterOpC, Rgba, F32};
+use nexus_paint::{device_scroll, snap, DisplayList, Effects, Frame, Item, PlacedGlyph, Radii};
 use nexus_text::{GlyphCache, DEFAULT_GLYPH_BUDGET};
 
 fn glyph(id: u16, x: f32) -> PlacedGlyph {
@@ -322,4 +322,26 @@ fn a_changed_list_paints_only_its_rows_and_looks_like_a_full_frame() {
     frame.render(&first, 0.0, &fonts, &mut glyphs);
     frame.list_changed(&longer, &first);
     assert!(frame.render(&longer, 0.0, &fonts, &mut glyphs).full);
+}
+
+#[test]
+fn a_list_with_backdrop_filter_is_painted_again_in_full() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let scene = |color: Rgba| {
+        let mut l = DisplayList::new();
+        l.push(Item::Rect { rect: rect(0.0, 0.0, 200.0, 40.0), color, radii: Radii::default() });
+        let mut fx = Effects::new(rect(0.0, 30.0, 200.0, 40.0));
+        fx.backdrop = vec![FilterOpC::Blur(F32(8.0))];
+        let g = l.push_group([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], Some(fx));
+        l.push(Item::Rect { rect: rect(0.0, 30.0, 200.0, 40.0), color: Rgba { r: 255, g: 255, b: 255, a: 60 }, radii: Radii::default() });
+        l.pop_transform(g);
+        l
+    };
+    let (first, next) = (scene(BLUE), scene(ORANGE));
+    assert_eq!(next.changed_rows(&first), None);
+    let mut frame = Frame::new(200, 100, 1.0).unwrap();
+    frame.render(&first, 0.0, &fonts, &mut glyphs);
+    frame.list_changed(&next, &first);
+    assert!(frame.render(&next, 0.0, &fonts, &mut glyphs).full);
 }
