@@ -16,7 +16,10 @@
     var l = listenersOf(this == null ? g : this, true), arr = l[type] || (l[type] = []);
     var cap = opts === true || (opts && opts.capture) ? 1 : 0;
     for (var i = 0; i < arr.length; i++) if (arr[i].f === f && arr[i].c === cap) return;
+    var sig = opts && typeof opts === 'object' ? opts.signal : null;
+    if (sig && sig.aborted) return;
     arr.push({ f: f, c: cap, once: !!(opts && opts.once) });
+    if (sig && sig.addEventListener) { var self = this; sig.addEventListener('abort', function () { removeL.call(self, type, f, opts); }); }
   }
   function removeL(type, f, opts) {
     var l = listenersOf(this == null ? g : this, false), arr = l && l[type];
@@ -57,13 +60,18 @@
     }
   }
   g.__reportError = function (e) { console.error('Uncaught ' + (e && e.stack ? e.stack : e)); };
+  // `onclick="…"` of the page's HTML (webstd.js); asked for each node an event passes.
+  var inline = null;
+  g.__setInline = function (f) { inline = f; };
+  g.__fireAt = dispatch;
   function dispatch(target, ev) {
     if (typeof ev === 'string') ev = new Event(ev);
     ev.target = target;
     var path = [], n = target;
-    while (n) { path.push(n); n = n.parentNode || (n === document ? g : null); }
-    if (path[path.length - 1] !== g) path.push(g);
+    // Only what hangs in the document reaches the window; a load event of an element does not (its own never leaves the page).
+    while (n) { path.push(n); n = n.parentNode || (n === document && ev.type !== 'load' ? g : null); }
     ev._path = path;
+    if (inline) for (var q = 0; q < path.length; q++) if (path[q].nodeType === 1 && (q === 0 || ev.bubbles)) inline(path[q], ev.type);
     ev.eventPhase = 1;
     for (var i = path.length - 1; i > 0 && !ev._stop; i--) fire(path[i], ev, 1);
     ev.eventPhase = 2;
@@ -123,7 +131,7 @@
     var out = [], n = t;
     while (n) {
       var l = n.__l, ks = [];
-      if (l) for (var k in l) if (l[k] && l[k].length) ks.push(k + '\u00d7' + l[k].length);
+      if (l) for (var k in l) { var c = l[k] ? l[k].filter(function (x) { return !(x.f && x.f.__own); }).length : 0; if (c) ks.push(k + '\u00d7' + c); }
       if (ks.length) out.push((n === g ? 'window' : n === document ? 'document' : (n.localName || '?') + (n.id ? '#' + n.id : '')) + ': ' + ks.join(','));
       n = n.parentNode || (n === document ? g : null);
     }
@@ -157,7 +165,7 @@
     if (typeof Proxy !== 'function') { list.__sync = function () { var a = cur(), n = a.length; for (var i = 0; i < n; i++) list[i] = a[i]; for (var j = n; list.hasOwnProperty(j); j++) delete list[j]; return list; }; return list; }
     return new Proxy(list, { get: function (t, k, r) { if (typeof k === 'string') { var c = k.charCodeAt(0); if (c >= 48 && c <= 57) { var v = cur()[+k]; return v; } } return Reflect.get(t, k, r); } });
   }
-  function define(name, get, set) { Object.defineProperty(NP, name, { get: get, set: set }); }
+  function define(name, get, set) { Object.defineProperty(NP, name, { get: get, set: set, configurable: true }); }
   function cache(el, key, make) { var v = el['__' + key]; if (!v) { v = make(el); Object.defineProperty(el, '__' + key, { value: v }); } return v; }
   define('classList', function () { var l = cache(this, 'cl', classList); return l.__sync ? l.__sync() : l; });
   // `el.style`: a declaration block that writes through to the `style` attribute, which is what styling reads.
@@ -204,10 +212,12 @@
   define('style', function () { return cache(this, 'st', styleObj); }, function (v) { cache(this, 'st', styleObj).cssText = v; });
   // Prototypes of the element types with properties of their own; the host gives each element its type's prototype.
   var typed = Object.create(null);
+  g.__typeProto = typeProto;
   function typeProto(tag) { var p = typed[tag]; if (!p) { p = typed[tag] = Object.create(NP); __tagProto(tag, p); } return p; }
   // A property only some elements have in a browser lives on their prototypes alone. On every other element the name is
   // free: web components keep data under `content`, `text` or `value`, and YouTube's sanitizer throws away a binding
   // to a name the element already has (it became `zClosurez`).
+  g.__only = only;
   function only(name, tags, get, set) {
     tags.split(' ').forEach(function (tag) { Object.defineProperty(typeProto(tag), name, { configurable: true, enumerable: false, get: get, set: set || function () {} }); });
   }
@@ -429,15 +439,22 @@
     loc.reload = function () { g.__navigate(String(loc.href)); };
     loc.toString = function () { return loc.href; };
   };
+  function stage() { if (g.__loadStage) g.__loadStage.apply(null, arguments); }
+  // The page is parsed: before the deferred scripts, which may ask for it.
+  g.__parsed = function () {
+    var d = g.document;
+    if (d.readyState !== 'loading') return;
+    stage('domInteractive'); d.readyState = 'interactive'; dispatch(d, new Event('readystatechange'));
+  };
   g.__finishLoading = function () {
     var d = g.document;
-    d.readyState = 'interactive'; dispatch(d, new Event('readystatechange'));
-    dispatch(d, new Event('DOMContentLoaded', { bubbles: true }));
+    g.__parsed();
+    stage('domContentLoadedEventStart'); dispatch(d, new Event('DOMContentLoaded', { bubbles: true })); stage('domContentLoadedEventEnd', 'domComplete');
     d.readyState = 'complete'; dispatch(d, new Event('readystatechange'));
     // `<body onload="…">` is the window's handler: pages that only pass a form on to the next one send it there.
     var code = d.body && d.body.getAttribute('onload');
     if (code && !g.onload) try { g.onload = (0, g.eval)('(function (event) {' + code + '\n})'); } catch (e) { g.__reportError(e); }
-    dispatch(g, new Event('load'));
+    stage('loadEventStart'); dispatch(g, new Event('load')); stage('loadEventEnd');
   };
   g.navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', language: 'en-US', languages: ['en-US', 'en'], platform: 'Linux x86_64', onLine: true, cookieEnabled: true, hardwareConcurrency: 4, deviceMemory: 8, maxTouchPoints: 0, vendor: 'Google Inc.', webdriver: false, sendBeacon: function () { return true; }, mediaDevices: {}, serviceWorker: undefined, clipboard: {}, userAgentData: undefined };
   g.screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary', angle: 0, onchange: null, addEventListener: function () {}, removeEventListener: function () {}, dispatchEvent: function () { return true; }, lock: function () { return Promise.reject(new Error('NotSupportedError')); }, unlock: function () {} }, availLeft: 0, availTop: 0, isExtended: false };
@@ -586,17 +603,19 @@
     return String(body);
   }
   // Blocking exchange (synchronous XMLHttpRequest).
-  function http(method, url, hdrs, body) {
+  g.__httpAsync = httpAsync; g.__httpSync = http;
+  function reach(how) { return how ? how.mode + ' ' + how.credentials : 'cors same-origin'; }
+  function http(method, url, hdrs, body, how) {
     if (isMedia(url)) return null;
-    return parseHttp(__http(method, url, hlines(hdrs), bstr(body)));
+    return parseHttp(__http(method, url, hlines(hdrs), bstr(body), reach(how)));
   }
   // Exchanges run on their own threads; the host hands the results back through __pumpHttp, so requests overlap.
   var pend = {};
-  function httpAsync(method, url, hdrs, body, cb, bin) {
+  function httpAsync(method, url, hdrs, body, cb, bin, how) {
     // Video data over an asynchronous request is fetched like anything else (a MediaSource can play it); a synchronous one would block the script thread.
     if (isMedia(url) && !/^https?:\/\/[^\/]*googlevideo\.com\/videoplayback\?/.test(url)) { setTimeout(function () { cb(null); }, 0); return; }
     // `bin`: true for bytes, 'auto' for text unless the answer is none.
-    pend[__httpStart(bin ? method + (bin === 'auto' ? '#auto' : '#bin') : method, url, hlines(hdrs), bstr(body))] = cb;
+    pend[__httpStart(bin ? method + (bin === 'auto' ? '#auto' : '#bin') : method, url, hlines(hdrs), bstr(body), reach(how))] = cb;
   }
   g.__pumpHttp = function () {
     var n = 0, r;
@@ -664,8 +683,28 @@
     }, self.responseType === 'arraybuffer');
   };
   g.AbortController = function () { var l = []; this.signal = { aborted: false, reason: undefined, addEventListener: function (t, f) { l.push(f); }, removeEventListener: function () {}, throwIfAborted: function () {} }; this.abort = function (r) { this.signal.aborted = true; this.signal.reason = r; l.forEach(function (f) { f({}); }); }; };
-  function DOMException(m, n) { this.message = m === undefined ? '' : String(m); this.name = n || 'Error'; this.code = 0; this.stack = this.name + ': ' + this.message; }
-  DOMException.prototype = Object.create(Error.prototype); DOMException.prototype.constructor = DOMException; g.DOMException = DOMException;
+  // `name`, `message` and `code` are getters of the prototype (Web IDL); the values lie in the object. A page may put
+  // its own `code` on `Error.prototype`: nothing here is an assignment that would meet it.
+  (function () {
+    var codes = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
+    function put(o, k, v, open) { Object.defineProperty(o, k, { value: v, configurable: true, writable: !!open, enumerable: false }); }
+    function DOMException(m, n) {
+      var name = 'Error', stack;
+      if (n !== null && typeof n === 'object') { name = n.name === undefined ? 'Error' : String(n.name); if ('cause' in n) put(this, 'cause', n.cause, true); } else if (n !== undefined) name = String(n);
+      put(this, '__m', m === undefined ? '' : String(m)); put(this, '__n', name);
+      stack = String(new Error(this.__m).stack || '').replace(/^Error(: )?/, name + '$1');
+      put(this, 'stack', stack || name + ': ' + this.__m, true);
+    }
+    var P = DOMException.prototype = Object.create(Error.prototype);
+    put(P, 'constructor', DOMException, true);
+    function field(k, get) { Object.defineProperty(P, k, { get: get, set: undefined, configurable: true, enumerable: true }); }
+    field('name', function () { return this.__n === undefined ? 'Error' : this.__n; });
+    field('message', function () { return this.__m === undefined ? '' : this.__m; });
+    field('code', function () { return codes.hasOwnProperty(this.__n) ? codes[this.__n] : 0; });
+    P.toString = function () { return this.name + (this.message ? ': ' + this.message : ''); }; put(P, 'toString', P.toString, true);
+    [['INDEX_SIZE_ERR', 1], ['DOMSTRING_SIZE_ERR', 2], ['HIERARCHY_REQUEST_ERR', 3], ['WRONG_DOCUMENT_ERR', 4], ['INVALID_CHARACTER_ERR', 5], ['NO_DATA_ALLOWED_ERR', 6], ['NO_MODIFICATION_ALLOWED_ERR', 7], ['NOT_FOUND_ERR', 8], ['NOT_SUPPORTED_ERR', 9], ['INUSE_ATTRIBUTE_ERR', 10], ['INVALID_STATE_ERR', 11], ['SYNTAX_ERR', 12], ['INVALID_MODIFICATION_ERR', 13], ['NAMESPACE_ERR', 14], ['INVALID_ACCESS_ERR', 15], ['VALIDATION_ERR', 16], ['TYPE_MISMATCH_ERR', 17], ['SECURITY_ERR', 18], ['NETWORK_ERR', 19], ['ABORT_ERR', 20], ['URL_MISMATCH_ERR', 21], ['QUOTA_EXCEEDED_ERR', 22], ['TIMEOUT_ERR', 23], ['INVALID_NODE_TYPE_ERR', 24], ['DATA_CLONE_ERR', 25]].forEach(function (c) { [DOMException, P].forEach(function (o) { Object.defineProperty(o, c[0], { value: c[1], enumerable: true }); }); });
+    g.DOMException = DOMException;
+  })();
   g.NodeFilter = { SHOW_ALL: 4294967295, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
   g.AbortSignal = function () { this.aborted = false; }; g.AbortSignal.abort = function () { var s = new g.AbortSignal(); s.aborted = true; return s; }; g.AbortSignal.timeout = function () { return new g.AbortSignal(); };
   g.Image = function (w, h) { var i = document.createElement('img'); if (w !== undefined) i.setAttribute('width', w); if (h !== undefined) i.setAttribute('height', h); return i; };
@@ -876,6 +915,7 @@
   };
   SourceBuffer.prototype.changeType = function (t) { sbCheck(this); if (!MediaSource.isTypeSupported(t)) throw new g.DOMException('The type is unsupported.', 'NotSupportedError'); };
   g.MediaSource = MediaSource; g.SourceBuffer = SourceBuffer;
+  g.__mseUrl = function (o) { return 'blob:nexus-mse/' + o.__id; };
   URL.createObjectURL = function (o) { return o instanceof MediaSource ? 'blob:nexus-mse/' + o.__id : 'blob:nexus'; };
   // A `MediaSource` opens when an element starts playing its URL.
   function mseAttach(url) {
@@ -914,7 +954,7 @@
       var go = function (text) {
         var prev = document.currentScript;
         Object.defineProperty(document, 'currentScript', { value: n, configurable: true, writable: true });
-        var err = __runScript(String(text));
+        var err = __runScript(String(text), src ? abs(src) : '');
         Object.defineProperty(document, 'currentScript', { value: prev || null, configurable: true, writable: true });
         if (err) console.error('script error: ' + (src || 'inline') + ' ' + err.slice(0, 300));
         if (src) { try { dispatch(n, new Event(err ? 'error' : 'load')); } catch (e) {} }
@@ -934,6 +974,8 @@
   function scriptsIn(c) {
     if (!c || c.nodeType === undefined) return [];
     if (c.nodeType === 1 && c.tagName === 'SCRIPT') return [c];
+    // Scripts deeper down too, where those written as HTML are marked as not to be run (webstd.js).
+    if (g.__scriptsBelow && c.nodeType === 1 && c.firstElementChild) return [].slice.call(c.querySelectorAll('script'));
     return c.nodeType === 11 ? [].slice.call(c.querySelectorAll('script')) : [];
   }
   ['appendChild', 'insertBefore'].forEach(function (name) {
@@ -941,14 +983,18 @@
     NP[name] = function (c) { var list = scriptsIn(c), r = orig.apply(this, arguments); if (list.length) runInserted(list); return r; };
   });
   // Message ports: `onmessage` and `addEventListener('message')` both hear what the other end posts (a task later).
-  function Port(name) { this.onmessage = null; this.__ls = []; this.__peer = null; this.__closed = false; this.name = name; }
+  // The handler has its turn where it stood when it was first set, like every `on…` handler.
+  function Port(name) { this.__on = null; this.__ls = []; this.__peer = null; this.__closed = false; this.name = name; }
   Port.prototype.postMessage = function (m) { var peers = this.__peer ? [this.__peer] : []; peers.forEach(function (p) { setTimeout(function () { p.__deliver(m); }, 0); }); };
   Port.prototype.__deliver = function (m) {
     if (this.__closed) return;
     var e = { type: 'message', data: m, target: this, currentTarget: this, origin: '', lastEventId: '', source: null, ports: [] };
-    if (typeof this.onmessage === 'function') { try { this.onmessage(e); } catch (x) { setTimeout(function () { throw x; }, 0); } }
     this.__ls.slice().forEach(function (f) { try { f.call(this, e); } catch (x) { setTimeout(function () { throw x; }, 0); } }, this);
   };
+  Object.defineProperty(Port.prototype, 'onmessage', { configurable: true, enumerable: true, get: function () { return this.__on; }, set: function (f) {
+    var me = this; this.__on = typeof f === 'function' ? f : null;
+    if (this.__on && !this.__oh) { this.__oh = function (e) { if (me.__on) me.__on.call(me, e); }; this.__ls.push(this.__oh); }
+  } });
   Port.prototype.addEventListener = function (t, f) { if (t === 'message' && typeof f === 'function' && this.__ls.indexOf(f) < 0) this.__ls.push(f); };
   Port.prototype.removeEventListener = function (t, f) { var i = this.__ls.indexOf(f); if (t === 'message' && i >= 0) this.__ls.splice(i, 1); };
   Port.prototype.dispatchEvent = function () { return true; };

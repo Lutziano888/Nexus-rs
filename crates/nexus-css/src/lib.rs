@@ -30,7 +30,7 @@ pub use properties::{BlendMode, ClipShape, FilterFn, GRADIENT_MARK,
     GridAutoFlow, GridLine, RepeatCount, TrackBound, TrackEntry, TrackSize, AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, Hyphens, JustifyContent, OverflowWrap, TableLayout, TextDecorationStyle, TextOverflow, TextWrap, Visibility, WhiteSpace, WordBreak, ZIndex,
     AccentColor, Appearance, AspectRatio, CaretColor, SvgFill, ColorScheme, Cursor, PointerEvents, UserSelect,
 };
-pub use media::{parse_media_query_list, Device, MediaQueryList};
+pub use media::{supports_condition, parse_media_query_list, Device, MediaQueryList};
 pub use selectors::{matches, matches_in, parse_selector_list, MatchContext, PseudoElement, RuleKey, Reach, Selector, SelectorList};
 pub use stylesheet::{Keyframes, parse_stylesheet, CssRule, FontDisplay, FontFace, FontSource, Origin, StyleRule, Stylesheet};
 pub use ua::{ua_quirks_stylesheet, ua_stylesheet};

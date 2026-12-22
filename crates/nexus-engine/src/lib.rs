@@ -47,6 +47,7 @@ pub use nav::{
     fragment_only, interpret_input, link_allowed, search_url, split_fragment, Action, Entry, History, Navigator, Session,
 };
 pub use nexus_net::Client;
+pub use script::{PageScript, When};
 pub use scroll::Scroll;
 pub use srcset::{parse_srcset, select_image, source_size, Candidate, Descriptor};
 
@@ -218,11 +219,11 @@ pub struct Page {
     /// The page's `<video>` and `<audio>` players (shared with the scripts, which reach them through `__media`).
     pub media: Arc<Mutex<MediaHub>>,
     /// The text of the page's classic scripts, fetched but not run yet: see [`Page::run_scripts`].
-    pub scripts: Vec<String>,
-    /// The arena index of the element of each of `scripts`.
-    pub script_nodes: Vec<usize>,
+    pub scripts: Vec<PageScript>,
     /// The page's module scripts and what they import.
     pub modules: nexus_js::ModuleSet,
+    /// The arena index of the element of each entry of `modules`.
+    pub module_nodes: Vec<usize>,
     /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`); set by the window on a click.
     pub focus: Option<NodeId>,
     /// The element under the mouse (`:hover`) and the one being pressed (`:active`); see [`Page::set_hover`].
@@ -278,8 +279,8 @@ impl Page {
             let base = document_base(&doc, base_url);
             loader.prefetch_page(&linked_sheets(&doc, base.as_ref(), device), &script::classic_script_urls(&doc, base.as_ref()));
         }
-        let (scripts, script_nodes) = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader);
-        let modules = script::collect_modules(&doc, document_base(&doc, base_url).as_ref(), loader);
+        let scripts = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader);
+        let (modules, module_nodes) = script::collect_modules(&doc, document_base(&doc, base_url).as_ref(), loader);
         let js_ms = ms_since(t);
 
         let t = Instant::now();
@@ -322,8 +323,8 @@ impl Page {
             images,
             media: Arc::new(Mutex::new(MediaHub::new(id))),
             scripts,
-            script_nodes,
             modules,
+            module_nodes,
             focus: None,
             hover: None,
             active: None,
@@ -491,11 +492,10 @@ impl Page {
     /// Runs the page's scripts (once, on the thread that keeps the returned realm for events and timers), then
     /// restyles for what they changed. `None` when the page has no script. The scripts are dropped afterwards.
     pub fn run_scripts(&mut self) -> Option<nexus_js::Scripting> {
-        let sources = std::mem::take(&mut self.scripts);
-        let nodes = std::mem::take(&mut self.script_nodes);
+        let scripts = std::mem::take(&mut self.scripts);
         let modules = std::mem::take(&mut self.modules);
         let t = Instant::now();
-        let js = script::run_scripts(&mut self.doc, &sources, &nodes, modules, self.base.as_ref());
+        let js = script::run_scripts(&mut self.doc, scripts, modules, self.base.as_ref());
         self.timings.js_ms += ms_since(t);
         // Styles are only computed again when a script changed the document.
         let mut js = js;
@@ -524,16 +524,49 @@ impl Page {
         self.run_scripts().map(Js::from)
     }
 
+    /// Runs one script of the page and tells its element how that went.
+    fn run_one(&mut self, js: &mut nexus_js::VmScripting, fonts: &mut Fonts, i: usize, s: &PageScript, report: bool) {
+        let t = Instant::now();
+        if let Some(source) = &s.source {
+            let r = js.run_script_at(&mut self.doc, source, Some(s.node), s.url.as_deref());
+            if report {
+                let head: String = source.chars().take(60).collect::<String>().replace('\n', " ");
+                match r {
+                    Ok(()) => eprintln!("run[vm]: #{i} ok {:.0} ms  {head}", ms_since(t)),
+                    Err(e) => eprintln!("run[vm]: #{i} ERROR {e}  [{head}]"),
+                }
+            }
+        }
+        // A script that throws has loaded all the same.
+        if s.url.is_some() {
+            js.dispatch(&mut self.doc, Some(NodeId::from_index(s.node)), if s.source.is_some() { "load" } else { "error" }, false);
+        }
+        self.after_script_run(js, fonts, report);
+    }
+
+    fn after_script_run(&mut self, js: &mut nexus_js::VmScripting, fonts: &mut Fonts, report: bool) {
+        if report {
+            for line in js.take_console() {
+                eprintln!("js: {line}");
+            }
+        }
+        if js.take_dirty() {
+            self.restyle_quiet();
+            self.layout(fonts);
+            js.set_layout(self.node_rects(), self.viewport);
+        }
+    }
+
     /// `live`: the window keeps the realm and goes on with the timers itself, a bit each frame, so the first paint
     /// does not wait for the page to settle; otherwise the timers run here until the page is quiet or the budget ends.
     fn run_vm(&mut self, fonts: &mut Fonts, live: bool) -> Option<nexus_js::VmScripting> {
-        let sources = std::mem::take(&mut self.scripts);
-        let nodes = std::mem::take(&mut self.script_nodes);
+        let scripts = std::mem::take(&mut self.scripts);
+        let module_nodes = std::mem::take(&mut self.module_nodes);
         let mut modules = std::mem::take(&mut self.modules);
         if !nexus_js::VmScripting::runs_modules() {
             modules = nexus_js::ModuleSet::default();
         }
-        if sources.is_empty() && modules.is_empty() {
+        if scripts.is_empty() && modules.is_empty() {
             return None;
         }
         let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
@@ -553,43 +586,39 @@ impl Page {
                 eprintln!("prelude: {e}");
             }
         }
-        for (i, source) in sources.iter().enumerate() {
-            let t = Instant::now();
-            let r = js.run_script(&mut self.doc, source, nodes.get(i).copied());
-            if report {
-                let head: String = source.chars().take(60).collect::<String>().replace('\n', " ");
-                match r {
-                    Ok(()) => eprintln!("run[vm]: #{i} ok {:.0} ms  {head}", ms_since(t)),
-                    Err(e) => eprintln!("run[vm]: #{i} ERROR {e}  [{head}]"),
+        // Scripts that stand in the parser's way first, then what waits for the parsed page (`defer` and modules, in
+        // document order), then `async`.
+        let (now, later): (Vec<_>, Vec<_>) = scripts.into_iter().partition(|s| s.when == When::Now);
+        let (parsed, whenever): (Vec<_>, Vec<_>) = later.into_iter().partition(|s| s.when == When::Parsed);
+        for (i, s) in now.iter().enumerate() {
+            self.run_one(&mut js, fonts, i, s, report);
+        }
+        js.parsed(&mut self.doc);
+        let mut deferred: Vec<(usize, Result<&PageScript, &String>)> = parsed.iter().map(|s| (s.node, Ok(s))).collect();
+        deferred.extend(modules.entries.iter().enumerate().map(|(i, key)| (module_nodes.get(i).copied().unwrap_or(usize::MAX), Err(key))));
+        // The parser numbers the nodes in document order.
+        deferred.sort_by_key(|(node, _)| *node);
+        for (i, (node, what)) in deferred.into_iter().enumerate() {
+            match what {
+                Ok(s) => self.run_one(&mut js, fonts, now.len() + i, s, report),
+                Err(key) => {
+                    let t = Instant::now();
+                    let r = js.run_module(&mut self.doc, key);
+                    if node != usize::MAX && !key.contains("#inline-module-") {
+                        js.dispatch(&mut self.doc, Some(NodeId::from_index(node)), if r.is_ok() { "load" } else { "error" }, false);
+                    }
+                    if report {
+                        match r {
+                            Ok(()) => eprintln!("run[vm]: module {key} ok {:.0} ms", ms_since(t)),
+                            Err(e) => eprintln!("run[vm]: module {key} ERROR {e}"),
+                        }
+                    }
+                    self.after_script_run(&mut js, fonts, report);
                 }
-                for line in js.take_console() {
-                    eprintln!("js: {line}");
-                }
-            }
-            if js.take_dirty() {
-                self.restyle_quiet();
-                self.layout(fonts);
-                js.set_layout(self.node_rects(), self.viewport);
             }
         }
-        // Module scripts are deferred: they run once the page is parsed, before `DOMContentLoaded`.
-        for key in &modules.entries {
-            let t = Instant::now();
-            let r = js.run_module(&mut self.doc, key);
-            if report {
-                match r {
-                    Ok(()) => eprintln!("run[vm]: module {key} ok {:.0} ms", ms_since(t)),
-                    Err(e) => eprintln!("run[vm]: module {key} ERROR {e}"),
-                }
-                for line in js.take_console() {
-                    eprintln!("js: {line}");
-                }
-            }
-            if js.take_dirty() {
-                self.restyle_quiet();
-                self.layout(fonts);
-                js.set_layout(self.node_rects(), self.viewport);
-            }
+        for (i, s) in whenever.iter().enumerate() {
+            self.run_one(&mut js, fonts, now.len() + parsed.len() + i, s, report);
         }
         js.finish_loading(&mut self.doc);
         let mut relayouts = 0;

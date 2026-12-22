@@ -53,6 +53,29 @@ impl Js {
         }
     }
 
+    /// The address the page gave itself without leaving it (`history.pushState`), if any.
+    pub fn take_address(&mut self) -> Option<String> {
+        match self {
+            Js::Boa(_) => None,
+            Js::Vm(j) => j.take_address(),
+        }
+    }
+
+    /// See [`crate::VmScripting::fragment`].
+    pub fn fragment(&mut self, doc: &mut Document, href: &str) {
+        if let Js::Vm(j) = self {
+            j.fragment(doc, href);
+        }
+    }
+
+    /// Where the page scrolled itself to (`scrollTo`, `scrollIntoView`), if anywhere.
+    pub fn take_scroll(&mut self) -> Option<f32> {
+        match self {
+            Js::Boa(_) => None,
+            Js::Vm(j) => j.take_scroll(),
+        }
+    }
+
     /// The form a script sent (`form.submit()`, a `click()` on its button), if any.
     pub fn take_form(&mut self) -> Option<crate::modules::FormData> {
         match self {

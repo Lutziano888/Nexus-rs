@@ -66,6 +66,8 @@ pub struct Document {
     changes: Vec<Change>,
     /// Goes up with every change of a link between nodes.
     tree_version: u64,
+    /// Goes up with every change of an `id` or `name` attribute.
+    name_version: u64,
 }
 
 /// A change to the part of the tree that is in the document, as far as styles can depend on it.
@@ -93,7 +95,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0 };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0, name_version: 0 };
         doc.create(NodeData::Document);
         doc
     }
@@ -130,6 +132,7 @@ impl Document {
     /// Raw access for the parser, which builds a document before anything is tracked; a change made later is not
     /// recorded either.
     pub(crate) fn node_data_mut(&mut self, id: NodeId) -> &mut NodeData {
+        self.name_version += 1;
         self.untracked(id);
         &mut self.nodes[id.index()].data
     }
@@ -138,6 +141,12 @@ impl Document {
     /// it stands.
     pub fn tree_version(&self) -> u64 {
         self.tree_version
+    }
+
+    /// Changes whenever an element may have got another `id` or `name`: with [`Document::tree_version`] it tells
+    /// whether an element found by one of them is still the right one.
+    pub fn name_version(&self) -> u64 {
+        self.name_version
     }
 
     /// Whether `node` is `ancestor` or somewhere below it.
@@ -246,6 +255,9 @@ impl Document {
         if self.tracking && self.is_connected(id) && self.attr(id, name) != Some(value) {
             self.note(Change::Attr(id, LocalName::from(name)));
         }
+        if matches!(name, "id" | "name") {
+            self.name_version += 1;
+        }
         let NodeData::Element(e) = &mut self.nodes[id.index()].data else { return false };
         match e.attrs.iter_mut().find(|a| &*a.name.local == name) {
             Some(a) => a.value = value.into(),
@@ -258,6 +270,9 @@ impl Document {
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
         if self.tracking && self.attr(id, name).is_some() && self.is_connected(id) {
             self.note(Change::Attr(id, LocalName::from(name)));
+        }
+        if matches!(name, "id" | "name") {
+            self.name_version += 1;
         }
         if let NodeData::Element(e) = &mut self.nodes[id.index()].data {
             e.attrs.retain(|a| &*a.name.local != name);

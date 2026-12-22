@@ -1,0 +1,121 @@
+//! What pages expect of a browser beyond the DOM's core (webstd.js), on V8. The expected values are Chrome's.
+//! Only runs with `--features v8` and `NEXUS_ENGINE=v8`.
+#![cfg(feature = "v8")]
+use std::time::{Duration, Instant};
+
+use nexus_js::VmScripting;
+
+const PAGE: &str = "<!doctype html><title> Hallo  Welt </title><body><div id=a class='x y'><p>eins</p>zwei<!--k--></div>\
+    <form id=f><input name=q value=1><select name=s><option value=a>A<option selected value=b>B</select></form></body>";
+
+/// Each expression in the page's realm as JSON (a promise: what it settles to), against what Chrome says.
+fn check(cases: &[(&str, &str)]) {
+    if std::env::var("NEXUS_ENGINE").map_or(true, |v| v != "v8") {
+        return;
+    }
+    let mut doc = nexus_dom::parse_html(PAGE);
+    let mut js = VmScripting::new();
+    js.set_location("https://a.test/dir/page?x=1");
+    js.finish_loading(&mut doc);
+    for (code, want) in cases {
+        let run = format!("globalThis.__r = undefined; (async () => {{ const a = document.getElementById('a'), f = document.getElementById('f'); return ({code}); }})().then((v) => {{ __r = JSON.stringify(v) ?? 'undefined'; }}, (e) => {{ __r = 'throws ' + (e && e.name); }});");
+        js.run(&mut doc, &run).unwrap_or_else(|e| panic!("{code}: {e}"));
+        let end = Instant::now() + Duration::from_secs(5);
+        let got = loop {
+            js.take_console();
+            js.run(&mut doc, "if (__r !== undefined) console.log(__r);").unwrap();
+            if let Some(r) = js.take_console().pop() {
+                break r;
+            }
+            assert!(Instant::now() < end, "{code}: never settles");
+            std::thread::sleep(Duration::from_millis(2));
+            js.run_due_timers(&mut doc);
+        };
+        assert_eq!(&got, want, "{code}");
+    }
+}
+
+#[test]
+fn dom_exception_has_its_codes_and_is_an_error() {
+    check(&[
+        ("(() => { const e = new DOMException('m', 'AbortError'); return [e.code, e.name, e.message, String(e), e instanceof Error, Object.prototype.toString.call(e)]; })()",
+         r#"[20,"AbortError","m","AbortError: m",true,"[object DOMException]"]"#),
+        ("[new DOMException().name, new DOMException('x', 'Frob').code, DOMException.NOT_FOUND_ERR, typeof new DOMException('x').stack]", r#"["Error",0,8,"string"]"#),
+        ("(() => { try { document.querySelector('['); } catch (e) { return [e.name, e.code]; } })()", r#"["SyntaxError",12]"#),
+    ]);
+}
+
+#[test]
+fn nodes_have_the_interfaces_and_collections_of_the_standard() {
+    check(&[
+        ("[a.constructor.name, a instanceof HTMLDivElement, a instanceof HTMLElement, a instanceof HTMLSpanElement, document instanceof Document, String(a)]",
+         r#"["HTMLDivElement",true,true,false,true,"[object HTMLDivElement]"]"#),
+        ("[a.childNodes.length, a.childNodes.item(0).tagName, a.childNodes instanceof NodeList, [...a.childNodes].length]", r#"[3,"P",true,3]"#),
+        ("[a.attributes.length, a.attributes.id.value, a.classList.length, [...a.classList]]", r#"[2,"a",2,["x","y"]]"#),
+        ("[f.elements.length, f.elements.q.value, f.elements.namedItem('s').value, document.forms.namedItem('f') === f, new URLSearchParams(new FormData(f)).toString()]",
+         r#"[2,"1","b",true,"q=1&s=b"]"#),
+        ("(() => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); return [s.namespaceURI, s.tagName, s instanceof SVGElement]; })()", r#"["http://www.w3.org/2000/svg","svg",true]"#),
+        ("[document.title, (document.title = 'N&B', document.querySelector('title').innerHTML)]", r#"["Hallo Welt","N&amp;B"]"#),
+    ]);
+}
+
+#[test]
+fn ranges_walkers_and_parsers() {
+    check(&[
+        ("(() => { const r = document.createRange(); r.setStart(a.firstChild.firstChild, 1); r.setEnd(a.childNodes[1], 2); const c = r.cloneContents(); return [r.toString(), c.childNodes.length, c.firstChild.outerHTML]; })()",
+         r#"["inszw",2,"<p>ins</p>"]"#),
+        ("(() => { const w = document.createTreeWalker(a, NodeFilter.SHOW_TEXT), o = []; while (w.nextNode()) o.push(w.currentNode.data); return o; })()", r#"["eins","zwei"]"#),
+        ("(() => { const d = new DOMParser().parseFromString('<title>t</title><p class=a>x<b>y</b>', 'text/html'); return [d.title, d.body.innerHTML, d.nodeType]; })()", r#"["t","<p class=\"a\">x<b>y</b></p>",9]"#),
+    ]);
+}
+
+#[test]
+fn addresses_history_and_storage() {
+    check(&[
+        ("(() => { const u = new URL('../x?y=1#z', 'https://a.de/b/c/d'); u.searchParams.append('k', 'ä ö'); u.hash = ''; u.port = '8080'; return u.href; })()", r#""https://a.de:8080/b/x?y=1&k=%C3%A4+%C3%B6""#),
+        ("(history.pushState({ a: 1 }, '', '?q=2'), [location.href, history.state.a, history.length])", r#"["https://a.test/dir/page?q=2",1,2]"#),
+        ("(() => { try { history.pushState(null, '', 'https://b.test/'); } catch (e) { return e.name; } })()", r#""SecurityError""#),
+        ("(localStorage.setItem('a', 1), localStorage.b = 'x', [localStorage.a, localStorage.length, 'b' in localStorage, localStorage.getItem('zz')])", r#"["1",2,true,null]"#),
+    ]);
+}
+
+#[test]
+fn data_streams_and_crypto() {
+    check(&[
+        ("new Blob(['ab', 'c'], { type: 't/x' }).text()", r#""abc""#),
+        ("new Promise((r) => { const x = new FileReader(); x.onload = () => r(x.result); x.readAsDataURL(new Blob(['hi'], { type: 'text/plain' })); })", r#""data:text/plain;base64,aGk=""#),
+        ("new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([104, 105])); c.close(); } })).text()", r#""hi""#),
+        ("fetch('data:text/plain,hallo').then((r) => r.text())", r#""hallo""#),
+        ("(() => { const c = new AbortController(), p = fetch('https://a.test/', { signal: c.signal }); c.abort(); return p; })()", "throws AbortError"),
+        ("crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc')).then((b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, 0)).join(''))",
+         r#""ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad""#),
+        ("(() => { const o = { m: new Map([[1, { b: 2 }]]) }; o.self = o; const c = structuredClone(o); return [c.self === c, c.m.get(1).b]; })()", "[true,2]"),
+        ("structuredClone(() => 1)", "throws DataCloneError"),
+    ]);
+}
+
+#[test]
+fn styles_and_custom_elements() {
+    check(&[
+        ("[CSS.supports('display', 'grid'), CSS.supports('display:frob'), CSS.supports('(display:flex) and (color:red)'), CSS.escape('1a.b')]", r#"[true,false,true,"\\31 a\\.b"]"#),
+        ("(() => { class X extends HTMLElement { static observedAttributes = ['a']; constructor() { super(); this.z = 1; } connectedCallback() { this.textContent = 'c' + this.z; } attributeChangedCallback(n, o, v) { this.w = v; } } customElements.define('x-y', X); const e = document.createElement('x-y'); e.setAttribute('a', '7'); document.body.append(e); return [e.textContent, e.w, e instanceof X]; })()",
+         r#"["c1","7",true]"#),
+        ("a.animate([{ opacity: 0 }, { opacity: 1 }], 20).finished.then((x) => x.playState)", r#""finished""#),
+    ]);
+}
+
+#[test]
+fn what_no_script_catches_reaches_the_window() {
+    check(&[
+        ("new Promise((r) => { onerror = (m, f, l, c, e) => { r([m, e.message]); return true; }; setTimeout(() => { throw new TypeError('later'); }); })", r#"["Uncaught TypeError: later","later"]"#),
+        ("new Promise((r) => { onerror = null; addEventListener('unhandledrejection', (e) => { e.preventDefault(); r(e.reason); }, { once: true }); Promise.reject(7); })", "7"),
+    ]);
+}
+
+#[test]
+fn inserted_scripts_run_but_those_from_a_string_do_not() {
+    check(&[
+        ("(() => { const d = document.createElement('div'), s = document.createElement('script'); s.textContent = 'globalThis.ran = 1'; d.append(s); document.body.append(d); return globalThis.ran; })()", "1"),
+        ("(() => { const d = document.createElement('div'); d.innerHTML = '<script>globalThis.bad = 1<\\/script>'; document.body.append(d); return typeof globalThis.bad; })()", r#""undefined""#),
+    ]);
+}

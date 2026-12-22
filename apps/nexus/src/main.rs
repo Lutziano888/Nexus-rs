@@ -200,6 +200,8 @@ struct App {
     timers_ran: Option<(Instant, Duration)>,
     /// A script changed the document since the last frame: restyle and layout happen once, before the next frame.
     script_dirty: bool,
+    /// Where the page scrolled itself to; done once the layout its script made is there.
+    scroll_wish: Option<f32>,
     /// When a script last navigated (`location.reload()`): one navigation per few seconds stops reload loops.
     script_navs: Vec<Instant>,
     /// When the last redraw ended and how long it took: a script that keeps changing the page redraws at a pace that
@@ -480,6 +482,7 @@ impl App {
             last_flush: None,
             timers_ran: None,
             script_dirty: false,
+            scroll_wish: None,
             script_navs: Vec::new(),
             last_redraw: None,
             redraw_due: None,
@@ -526,6 +529,7 @@ impl App {
         nexus_engine::release_media_host();
         self.pending = Update::None;
         self.script_dirty = false;
+        self.scroll_wish = None;
         self.decoding.clear();
         self.last_load = None;
         self.images.start_page(0, ImageSource::default());
@@ -642,6 +646,9 @@ impl App {
                     if let Some(y) = self.shown.as_ref().and_then(|s| s.page.anchor_top(&fragment)) {
                         self.scroll_with(|s| s.to(y));
                     }
+                    let href = self.session.bar_text();
+                    self.with_js(|js, doc| js.fragment(doc, &href));
+                    self.after_script();
                 }
             }
         }
@@ -1307,8 +1314,20 @@ impl App {
             return;
         }
         let selected = self.take_pending_selection();
+        if let Some(url) = self.shown.as_mut().and_then(|s| s.js.as_mut()).and_then(Js::take_address).and_then(|a| Url::parse(&a).ok()) {
+            self.session.page_address(&url);
+            show_address(&mut self.field, self.focused, &self.session.bar_text());
+            self.request_redraw();
+        }
+        if let Some(y) = self.shown.as_mut().and_then(|s| s.js.as_mut()).and_then(Js::take_scroll) {
+            self.scroll_wish = Some(y);
+        }
         let Some(s) = &mut self.shown else { return };
         let dirty = s.js.as_mut().is_some_and(Js::take_dirty);
+        if !dirty && !self.script_dirty {
+            self.grant_scroll();
+        }
+        let Some(s) = &mut self.shown else { return };
         if !dirty {
             // The first `getComputedStyle` call finds no values yet: hand them over for the next ones.
             if let Some(j) = &mut s.js {
@@ -1353,10 +1372,30 @@ impl App {
         }
     }
 
+    /// Scrolls to where the page asked to be. Its scripts know already and tell their listeners themselves.
+    fn grant_scroll(&mut self) {
+        let (Some(y), Some(s)) = (self.scroll_wish.take(), &mut self.shown) else { return };
+        if s.scroll.to(y) {
+            self.request_redraw();
+            self.update_cursor();
+        }
+        if let Some(s) = &mut self.shown
+            && let Some(j) = &mut s.js
+        {
+            j.set_scroll(s.scroll.y());
+        }
+    }
+
     fn flush_script(&mut self) {
         if !std::mem::take(&mut self.script_dirty) {
             return;
         }
+        self.flush_changes();
+        self.grant_scroll();
+    }
+
+    /// Restyles, lays out and paints what the scripts changed.
+    fn flush_changes(&mut self) {
         self.last_flush = Some(Instant::now());
         let Some(s) = &mut self.shown else { return };
         let started = Instant::now();
@@ -2000,6 +2039,14 @@ impl App {
                 {
                     self.request_redraw();
                 }
+            }
+            drive::Command::Tap(selector) => {
+                let view_h = self.device.height as f32;
+                let to = self.shown.as_ref().and_then(|s| drive::tap_target(&s.page, &selector, s.scroll.y(), view_h));
+                let Some((y, px, py)) = to else { return eprintln!("drive: tap {selector}: nothing to click") };
+                self.scroll_with(|s| s.to(y));
+                eprintln!("drive: tap {selector}");
+                self.run_drive(event_loop, drive::Command::Click(px, py));
             }
             drive::Command::Shot(path) => {
                 let saved = self.shown.as_ref().and_then(|s| s.frame.as_ref()).map(|f| f.save_png(&path));
@@ -2681,7 +2728,7 @@ mod tests {
     const B: &str = "https://x.test/b.png";
     const C: &str = "https://x.test/c.png";
 
-    fn test_fonts() -> Fonts {
+    pub(crate) fn test_fonts() -> Fonts {
         Fonts::from_static(&[testfont::test()], "Test")
     }
 

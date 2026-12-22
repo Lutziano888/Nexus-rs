@@ -399,6 +399,7 @@ fn window_methods_work_when_called_bare() {
 
 #[test]
 fn message_channels_and_broadcast_channels_deliver_to_listeners() {
+    // The listeners hear it in the order they were set, `onmessage` included (checked against Chrome).
     let mut doc = parse_html("");
     let mut js = VmScripting::new();
     js.run(&mut doc, "var got = []; var mc = new MessageChannel(); mc.port1.addEventListener('message', function (e) { got.push('l:' + e.data); }); mc.port1.onmessage = function (e) { got.push('o:' + e.data); }; mc.port2.postMessage(1); var a = new BroadcastChannel('x'), b = new BroadcastChannel('x'); b.addEventListener('message', function (e) { got.push('b:' + e.data); }); a.postMessage(2);").unwrap();
@@ -406,7 +407,7 @@ fn message_channels_and_broadcast_channels_deliver_to_listeners() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     js.run_due_timers_within(&mut doc, None);
     js.run(&mut doc, "console.log(got.join());").unwrap();
-    assert_eq!(js.take_console().last().map(String::as_str), Some("o:1,l:1,b:2"));
+    assert_eq!(js.take_console().last().map(String::as_str), Some("l:1,o:1,b:2"));
 }
 
 #[test]

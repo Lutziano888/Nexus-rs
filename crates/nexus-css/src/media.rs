@@ -461,6 +461,12 @@ fn parse_feature<'i>(input: &mut Parser<'i>) -> Result<Feature, PErr> {
 
 // ---------- @supports ----------
 
+/// Whether the `@supports` condition `text` holds (`CSS.supports`); false when it cannot be read.
+pub fn supports_condition(text: &str) -> bool {
+    let mut parser = Parser::new(text);
+    eval_supports(&mut parser).unwrap_or(false) && parser.is_exhausted()
+}
+
 /// Evaluates an `@supports` prelude.
 pub(crate) fn eval_supports<'i>(input: &mut Parser<'i>) -> Result<bool, PErr> {
     if input.try_parse(|i| i.expect_ident_matching("not")).is_ok() {

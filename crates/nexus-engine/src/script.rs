@@ -27,9 +27,11 @@ fn is_classic(t: Option<&str>) -> bool {
 const MAX_MODULES: usize = 400;
 
 /// The page's `<script type="module">`s with every module they import (fetched through `loader`) and its import map.
-pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> ModuleSet {
+/// The second part is the arena index of the element of each entry.
+pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> (ModuleSet, Vec<usize>) {
     let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
     let mut set = ModuleSet::default();
+    let mut nodes = Vec::new();
     let scripts: Vec<_> = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("script")).collect();
     for &n in &scripts {
         if doc.attr(n, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap")) && set.import_map.is_none() {
@@ -47,6 +49,7 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
             Some(src) => {
                 if let Some(url) = home.as_ref().and_then(|h| h.join(src.trim()).ok()) {
                     set.entries.push(url.to_string());
+                    nodes.push(n.index());
                     queue.push(url);
                 }
             }
@@ -60,6 +63,7 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
                     }
                 }
                 set.entries.push(key.to_string());
+                nodes.push(n.index());
                 set.sources.insert(key.to_string(), text);
             }
         }
@@ -91,7 +95,7 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
             set.sources.insert(url.to_string(), text);
         }
     }
-    set
+    (set, nodes)
 }
 
 /// YouTube's player bundle (`/s/player/<hash>/.../base.js`): only needed for video playback.
@@ -150,13 +154,35 @@ pub(crate) fn classic_script_urls(doc: &Document, base: Option<&Url>) -> Vec<Url
         .collect()
 }
 
-/// The text of the page's classic scripts in document order (external ones fetched through `loader`; `async` and
-/// `defer` count as plain). Run later, on the thread that owns the realm.
-pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> (Vec<String>, Vec<usize>) {
+/// When a script runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// Where it stands: the parser waits for it.
+    Now,
+    /// Once the page is parsed, in document order with the module scripts (`defer`).
+    Parsed,
+    /// Whenever it has arrived (`async`): here after the deferred ones, so whatever it leans on is there, and before
+    /// `DOMContentLoaded`, so it can still wait for that.
+    Whenever,
+}
+
+/// A classic script of the page.
+#[derive(Clone, Debug)]
+pub struct PageScript {
+    /// `None` when it could not be fetched: its element gets an `error` event.
+    pub source: Option<String>,
+    /// The arena index of its element (for `document.currentScript` while it runs).
+    pub node: usize,
+    /// Its address; `None` for a script inside the page.
+    pub url: Option<String>,
+    pub when: When,
+}
+
+/// The page's classic scripts in document order (external ones fetched through `loader`). Run later, on the thread that
+/// owns the realm.
+pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> Vec<PageScript> {
     let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
     let mut out = Vec::new();
-    // The arena index of each script's element (for `document.currentScript` while it runs).
-    let mut nodes = Vec::new();
     if report {
         for n in doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("script")) {
             let t = doc.attr(n, "type");
@@ -187,26 +213,29 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
                     }
                     continue;
                 }
-                if let Some(bytes) = loader.load_script(&url) {
-                    if report {
-                        eprintln!("load: script {url} ({} bytes)", bytes.len());
+                let source = loader.load_script(&url).map(|bytes| nexus_net::text_of_slice(&bytes));
+                if report {
+                    match &source {
+                        Some(text) => eprintln!("load: script {url} ({} bytes)", text.len()),
+                        None => eprintln!("load: script NOT loaded {url}"),
                     }
-                    out.push(nexus_net::text_of_slice(&bytes));
-                    nodes.push(n.index());
-                } else if report {
-                    eprintln!("load: script NOT loaded {url}");
                 }
+                let when = match (doc.attr(n, "async"), doc.attr(n, "defer")) {
+                    (Some(_), _) => When::Whenever,
+                    (None, Some(_)) => When::Parsed,
+                    (None, None) => When::Now,
+                };
+                out.push(PageScript { source, node: n.index(), url: Some(url.to_string()), when });
             }
             None => {
                 if report {
                     eprintln!("load: inline script ({} bytes)", doc.text_content(n).len());
                 }
-                out.push(doc.text_content(n));
-                nodes.push(n.index());
+                out.push(PageScript { source: Some(doc.text_content(n)), node: n.index(), url: None, when: When::Now });
             }
         }
     }
-    (out, nodes)
+    out
 }
 
 /// Runs `sources` in a new realm, hides `<noscript>` like a browser with scripting on and sends `DOMContentLoaded`
@@ -216,12 +245,14 @@ pub(crate) fn uses_vm() -> bool {
     std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "vm" || v == "v8")
 }
 
-pub(crate) fn run_scripts(doc: &mut Document, sources: &[String], nodes: &[usize], modules: ModuleSet, location: Option<&Url>) -> Option<Scripting> {
+/// Runs the scripts in a new realm of the Boa engine, in document order.
+pub(crate) fn run_scripts(doc: &mut Document, scripts: Vec<PageScript>, modules: ModuleSet, location: Option<&Url>) -> Option<Scripting> {
+    let (sources, nodes): (Vec<String>, Vec<usize>) = scripts.into_iter().filter_map(|s| Some((s.source?, s.node))).unzip();
     if sources.is_empty() && modules.is_empty() {
         return None;
     }
     if uses_vm() {
-        run_scripts_vm(doc, sources, nodes, location);
+        run_scripts_vm(doc, &sources, &nodes, location);
         return None;
     }
     let mut js = Scripting::new();

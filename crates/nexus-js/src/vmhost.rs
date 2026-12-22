@@ -31,6 +31,9 @@ struct St {
     nav: Option<String>,
     /// The form a script sent; the browser takes it with [`VmScripting::take_form`].
     form: Option<crate::modules::FormData>,
+    /// The address the page gave itself without leaving (`history.pushState`), and where it scrolled itself to.
+    address: Option<String>,
+    scroll_to: Option<f32>,
     /// Layouts the scripts may still ask for in this call (see [`VmScripting::with_layouter`]).
     on_demand: u32,
     /// Computed values for `getComputedStyle` (see [`VmScripting::set_styles`]) and whether a script asked for them.
@@ -40,7 +43,7 @@ struct St {
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, form: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
+    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, form: None, address: None, scroll_to: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
     static LAYOUTER: Cell<Option<*mut (dyn FnMut(&mut Document) -> LayoutOut + 'static)>> = const { Cell::new(None) };
 }
 
@@ -1015,7 +1018,7 @@ impl Drop for Lend {
 impl VmRealm {
     pub fn new() -> VmRealm {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, form: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
+        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, form: None, address: None, scroll_to: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
@@ -1479,6 +1482,20 @@ impl VmScripting {
         each!(self, r => r.run(doc, source))
     }
 
+    /// The page is parsed: `document.readyState` becomes `interactive`, before the deferred scripts run.
+    pub fn parsed(&mut self, doc: &mut Document) {
+        let _ = self.run(doc, "__parsed()");
+    }
+
+    /// Like [`Self::run_script`]; `url` names the script in stack traces (V8).
+    pub fn run_script_at(&mut self, doc: &mut Document, source: &str, node: Option<usize>, url: Option<&str>) -> Result<(), String> {
+        #[cfg(feature = "v8")]
+        v8host::name_next_script(url);
+        #[cfg(not(feature = "v8"))]
+        let _ = url;
+        self.run_script(doc, source, node)
+    }
+
     /// Like [`Self::run`] for the script of the element `node` (an arena index): while it runs,
     /// `document.currentScript` is that element.
     pub fn run_script(&mut self, doc: &mut Document, source: &str, node: Option<usize>) -> Result<(), String> {
@@ -1590,6 +1607,25 @@ impl VmScripting {
     }
 
     /// The address a script asked to navigate to since the last call.
+    /// The user followed a link to a place on this page (`#part`): the page's scripts hear of the new address.
+    pub fn fragment(&mut self, d: &mut Document, href: &str) {
+        match &mut self.inner {
+            Inner::Nexus(_) => {}
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.fragment(d, href),
+        }
+    }
+
+    /// The address the page gave itself without leaving it (`history.pushState`), if any.
+    pub fn take_address(&mut self) -> Option<String> {
+        ST.with(|s| s.borrow_mut().address.take())
+    }
+
+    /// Where the page scrolled itself to (`scrollTo`, `scrollIntoView`), if anywhere.
+    pub fn take_scroll(&mut self) -> Option<f32> {
+        ST.with(|s| s.borrow_mut().scroll_to.take())
+    }
+
     pub fn take_navigation(&mut self) -> Option<String> {
         ST.with(|s| s.borrow_mut().nav.take())
     }

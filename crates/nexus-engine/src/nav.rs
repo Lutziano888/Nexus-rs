@@ -311,6 +311,25 @@ impl Session {
         }
     }
 
+    /// The displayed page changed its own address without leaving (`history.pushState`): the bar, a reload and the
+    /// history show the new one.
+    pub fn page_address(&mut self, url: &Url) {
+        let Some(shown) = &mut self.shown else { return };
+        if !matches!(url.scheme(), "http" | "https") || url.origin() != shown.load_url.origin() {
+            return;
+        }
+        let (bare, fragment) = split_fragment(url);
+        if shown.doc_url == shown.load_url {
+            shown.doc_url = bare.clone();
+        }
+        shown.load_url = bare.clone();
+        shown.target = Target::Url(bare.clone());
+        if let Some(entry) = self.history.entries.get_mut(self.history.index) {
+            entry.target = Target::Url(bare);
+            entry.fragment = fragment;
+        }
+    }
+
     /// The displayed page moves on by itself (`<meta http-equiv="refresh">`): to `url`, or `None` to load it again. The
     /// new page takes its place in the history, so going back does not lead to a page that moves on at once.
     pub fn refresh(&mut self, url: Option<&Url>, scroll_y: f32) -> Vec<Action> {

@@ -1,6 +1,7 @@
 //! Diagnostics: `NEXUS_DRIVE=<file>` drives the window without a mouse, for tests on a real desktop. One step per
 //! line, `<seconds after start> <command>`: `click <x> <y>` (CSS px in the page's viewport), `move <x> <y>` (the mouse,
-//! without a click), `scroll <dy>` (like the wheel), `shot <file.png>`
+//! without a click), `scroll <dy>` (like the wheel), `tap <css selector>` (scrolls to the first shown element that
+//! matches and clicks it like the mouse), `shot <file.png>`
 //! (the page as it was last drawn), `eval <file.js>` (runs on the shown page, console printed)
 //! or `quit`. Lines that do not parse are skipped; `#` starts a comment.
 //!
@@ -10,12 +11,15 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use nexus_engine::Page;
+
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Click(f32, f32),
     Move(f32, f32),
     /// Like the mouse wheel: CSS px, down is positive.
     Scroll(f32),
+    Tap(String),
     Shot(PathBuf),
     Eval(PathBuf),
     Quit,
@@ -69,7 +73,8 @@ fn step(line: &str, start: Instant) -> Option<(Instant, Command)> {
             Command::Move(x.trim().parse().ok()?, y.trim().parse().ok()?)
         }
         "scroll" => Command::Scroll(arg.trim().parse().ok()?),
-        "shot" if !arg.is_empty() =>Command::Shot(PathBuf::from(arg.trim())),
+        "tap" if !arg.is_empty() => Command::Tap(arg.trim().to_string()),
+        "shot" if !arg.is_empty() => Command::Shot(PathBuf::from(arg.trim())),
         "eval" if !arg.is_empty() => Command::Eval(PathBuf::from(arg.trim())),
         "quit" => Command::Quit,
         _ => return None,
@@ -77,9 +82,43 @@ fn step(line: &str, start: Instant) -> Option<(Instant, Command)> {
     Some((at, command))
 }
 
+/// Where `tap` clicks: the first element matching `selector` that the mouse can reach. Returns the scroll position that
+/// shows it and the point in the window (CSS px).
+pub fn tap_target(page: &Page, selector: &str, scroll: f32, view_h: f32) -> Option<(f32, f32, f32)> {
+    let list = nexus_css::parse_selector_list(selector).ok()?;
+    let rects: std::collections::HashMap<usize, [f32; 4]> = page.node_rects().into_iter().collect();
+    let last = (page.content_height() - view_h).max(0.0);
+    page.doc.descendants(page.doc.root()).filter(|&n| page.doc.element(n).is_some()).find_map(|n| {
+        let [x, y, w, h] = *rects.get(&n.index())?;
+        if w < 1.0 || h < 1.0 || !list.0.iter().any(|s| nexus_css::matches(s, &page.doc, n)) {
+            return None;
+        }
+        let to = if y >= scroll && y + h <= scroll + view_h { scroll } else { (y + h / 2.0 - view_h / 2.0).clamp(0.0, last) };
+        // A link broken over lines may have a gap in its middle.
+        [(0.5, 0.5), (0.25, 0.25), (0.1, 0.2), (0.1, 0.8)].iter().find_map(|(fx, fy)| {
+            let (px, py) = (x + w * fx, y + h * fy);
+            let hit = page.element_at_scrolled(px, py, to, view_h)?;
+            page.doc.is_inclusive_descendant(hit, n).then_some((to, px, py - to))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tap_finds_the_first_reachable_element_and_scrolls_to_it() {
+        let mut fonts = crate::tests::test_fonts();
+        let device = nexus_css::Device { width: 400.0, height: 300.0, scale: 1.0 };
+        let html = "<body style='margin:0'><a class=x style='display:none'>a</a><div style='height:1000px'></div>\
+                    <a class=x style='display:block;height:20px'>b</a><div style='height:1000px'></div>";
+        let mut page = Page::load(html.as_bytes(), None, None, &nexus_engine::NoLoader, &device);
+        page.layout(&mut fonts);
+        page.paint(&fonts);
+        assert_eq!(tap_target(&page, "a.x", 0.0, 300.0), Some((860.0, 200.0, 150.0)));
+        assert_eq!(tap_target(&page, "a.y", 0.0, 300.0), None);
+    }
 
     #[test]
     fn steps_run_in_time_order_and_only_when_due() {

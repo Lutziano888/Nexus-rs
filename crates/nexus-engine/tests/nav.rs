@@ -367,3 +367,18 @@ fn a_page_that_moves_on_by_itself_gives_its_place_in_the_history() {
     assert!(matches!(&again[..], [Action::Load { target: t, .. }] if *t == target("https://a.de/1")));
     assert!(s.refresh(Some(&url("file:///C:/x.html")), 0.0).is_empty());
 }
+
+
+#[test]
+fn a_page_that_changes_its_address_is_reloaded_from_there() {
+    let u = |s: &str| Url::parse(s).expect("url");
+    let mut s = Session::new();
+    s.open(Target::Url(u("https://a.test/list")), None, 0.0);
+    s.loaded(1, u("https://a.test/list"), u("https://a.test/list")).expect("shown");
+    s.page_address(&u("https://a.test/item?id=2#part"));
+    assert_eq!(s.bar_text(), "https://a.test/item?id=2#part");
+    // Another origin's address is no page's to take.
+    s.page_address(&u("https://bank.test/"));
+    assert_eq!(s.bar_text(), "https://a.test/item?id=2#part");
+    assert!(!s.can_back(), "no page was left");
+}

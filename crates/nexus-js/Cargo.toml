@@ -13,7 +13,9 @@ url = { workspace = true }
 serde_json = "1"
 
 nexus-v8 = { path = "../nexus-v8", optional = true }
+# Random numbers and digests of `crypto` (the library TLS uses anyway).
+ring = { version = "0.17", optional = true }
 
 [features]
 # The page's scripts can run on V8 (`NEXUS_ENGINE=v8`); off by default: V8 is a big download and build.
-v8 = ["dep:nexus-v8"]
+v8 = ["dep:nexus-v8", "dep:ring"]

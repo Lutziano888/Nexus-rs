@@ -1,0 +1,20 @@
+# Real sites of the Windows run (tools/smoke/sites.py), a part of tools/sites.txt. `address` or
+# `name | address | tap <css selector>`: after the first look the element is clicked and the page it leads to is looked at.
+duckduckgo | https://duckduckgo.com/?q=rust+programmiersprache | tap a[data-testid="result-title-a"], .result__a, .result-link
+https://www.heise.de
+https://de.wikipedia.org/wiki/Rust_(Programmiersprache)
+https://github.com/rust-lang/rust
+https://www.tagesschau.de
+https://www.spiegel.de
+https://www.bbc.com/news
+https://developer.mozilla.org/en-US/docs/Web/JavaScript
+https://www.youtube.com/results?search_query=rust
+https://www.twitch.tv
+https://www.ebay.de
+https://www.amazon.de
+https://www.reddit.com
+https://www.npmjs.com/package/react
+https://store.steampowered.com
+https://www.ikea.com/de/de/
+https://www.w3schools.com/js/
+https://www.bing.com/search?q=rust

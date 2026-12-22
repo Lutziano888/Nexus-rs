@@ -15,12 +15,73 @@ use super::{dirty, dirty_if, kind_of, query, relayout_if_stale, VmRealm, DOC, ST
 
 #[path = "v8modules.rs"]
 mod modules;
+#[path = "v8std.rs"]
+mod standards;
 
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
 type Ret<'s> = v8::ReturnValue<'s, v8::Value>;
 
 /// Second internal field of every node wrapper: other host objects (array buffers) also have internal fields.
 const MARKER: u32 = 0x4e58_5632;
+
+/// Elements of the document by `id` and `name`, as long as neither the tree nor such an attribute changes.
+#[derive(Default)]
+struct Named {
+    at: (u64, u64),
+    /// Answers already given, and how many of them needed a walk over the document.
+    known: HashMap<String, Option<NodeId>>,
+    walks: u32,
+    /// Every `id`, once walking for each question no longer pays.
+    all: Option<HashMap<String, NodeId>>,
+}
+
+impl Named {
+    /// Forgets what a change of the document made old.
+    fn check(&mut self, d: &Document) {
+        let now = (d.tree_version(), d.name_version());
+        if self.at != now {
+            *self = Named { at: now, ..Named::default() };
+        }
+    }
+
+    /// The first element that is a global by its `name`.
+    fn by_name(&mut self, d: &Document, name: &str) -> Option<NodeId> {
+        self.check(d);
+        // No `id` a page asks for starts with a zero character.
+        let key = format!("\0{name}");
+        if let Some(&n) = self.known.get(&key) {
+            return n;
+        }
+        let found = d.descendants(d.root()).find(|&n| matches!(d.local_name(n), Some("embed" | "form" | "iframe" | "img" | "object")) && d.attr(n, "name") == Some(name));
+        self.known.insert(key, found);
+        found
+    }
+
+    fn by_id(&mut self, d: &Document, id: &str) -> Option<NodeId> {
+        self.check(d);
+        if let Some(all) = &self.all {
+            return all.get(id).copied();
+        }
+        if let Some(&n) = self.known.get(id) {
+            return n;
+        }
+        self.walks += 1;
+        if self.walks > 3 {
+            let mut all = HashMap::new();
+            for n in d.descendants(d.root()) {
+                if let Some(id) = d.attr(n, "id") {
+                    all.entry(id.to_owned()).or_insert(n);
+                }
+            }
+            let found = all.get(id).copied();
+            self.all = Some(all);
+            return found;
+        }
+        let found = d.descendants(d.root()).find(|&n| d.attr(n, "id") == Some(id));
+        self.known.insert(id.to_owned(), found);
+        found
+    }
+}
 
 #[derive(Default)]
 struct V8St {
@@ -30,6 +91,10 @@ struct V8St {
     template: Option<v8::Global<v8::ObjectTemplate>>,
     proto: Option<v8::Global<v8::Object>>,
     cdata: Option<v8::Global<v8::Object>>,
+    list_proto: Option<v8::Global<v8::Object>>,
+    named: Named,
+    /// Promises rejected with nobody to hear of it yet; looked at when the jobs are done.
+    rejected: Vec<(v8::Global<v8::Promise>, v8::Global<v8::Value>)>,
     /// Prototypes of the element types with properties of their own (`__tagProto`), by local name.
     tags: HashMap<String, v8::Global<v8::Object>>,
     output: Vec<String>,
@@ -55,10 +120,19 @@ fn throw(scope: &mut v8::PinScope, kind: &str, msg: &str) {
     let m = v8::String::new(scope, msg).unwrap();
     let e = match kind {
         "TypeError" => v8::Exception::type_error(scope, m),
-        "SyntaxError" => v8::Exception::syntax_error(scope, m),
-        _ => v8::Exception::error(scope, m),
+        "Error" => v8::Exception::error(scope, m),
+        // The rest are the names of the DOM's own errors.
+        name => dom_exception(scope, name, m).unwrap_or_else(|| v8::Exception::error(scope, m)),
     };
     scope.throw_exception(e);
+}
+
+fn dom_exception<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str, message: v8::Local<v8::String>) -> Option<v8::Local<'s, v8::Value>> {
+    let key = v8::String::new(scope, "DOMException")?;
+    let class = scope.get_current_context().global(scope).get(scope, key.into())?;
+    let class = v8::Local::<v8::Function>::try_from(class).ok()?;
+    let name = v8::String::new(scope, name)?;
+    class.new_instance(scope, &[message.into(), name.into()]).map(Into::into)
 }
 
 fn no_doc(scope: &mut v8::PinScope) {
@@ -149,7 +223,24 @@ fn opt_wrap<'s>(scope: &mut v8::PinScope<'s, '_>, n: Option<NodeId>) -> v8::Loca
 
 fn wrap_list<'s>(scope: &mut v8::PinScope<'s, '_>, nodes: Vec<NodeId>) -> v8::Local<'s, v8::Value> {
     let items: Vec<v8::Local<v8::Value>> = nodes.into_iter().map(|n| wrap(scope, n)).collect();
-    v8::Array::new_with_elements(scope, &items).into()
+    list_of(scope, &items).into()
+}
+
+/// A list of nodes as scripts get it: an array whose prototype has the methods of `NodeList` (`__listProto`).
+fn list_of<'s>(scope: &mut v8::PinScope<'s, '_>, items: &[v8::Local<v8::Value>]) -> v8::Local<'s, v8::Array> {
+    let list = v8::Array::new_with_elements(scope, items);
+    if let Some(p) = V.with(|v| v.borrow().list_proto.as_ref().map(|p| v8::Local::new(scope, p))) {
+        list.set_prototype(scope, p.into());
+    }
+    list
+}
+
+/// `__listProto(proto)`: lists of nodes get this prototype from now on.
+fn list_proto(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    if let Ok(proto) = v8::Local::<v8::Object>::try_from(a.get(0)) {
+        let proto = v8::Global::new(scope, proto);
+        V.with(|v| v.borrow_mut().list_proto = Some(proto));
+    }
 }
 
 /// Lists kept at most; then they start over.
@@ -166,7 +257,7 @@ fn child_list<'s>(scope: &mut v8::PinScope<'s, '_>, n: NodeId, elements: bool) -
     }
     let kids = doc(|d| if elements { d.element_children(n).collect::<Vec<_>>() } else { d.children(n).collect() })?;
     let items: Vec<v8::Local<v8::Value>> = kids.into_iter().map(|c| wrap(scope, c)).collect();
-    let list = v8::Array::new_with_elements(scope, &items);
+    let list = list_of(scope, &items);
     let kept = v8::Global::new(scope, list);
     V.with(|v| {
         let lists = &mut v.borrow_mut().lists;
@@ -527,7 +618,18 @@ fn by_class(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 fn by_id(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(root) = this_node(scope, &a) else { return };
     let id = arg_str(scope, &a, 0);
-    let found = dd!(scope, |d| d.descendants(root).find(|&n| d.attr(n, "id") == Some(id.as_str())));
+    if id.is_empty() {
+        return rv.set_null();
+    }
+    let found = dd!(scope, |d| {
+        if root == d.root() { V.with(|v| v.borrow_mut().named.by_id(d, &id)) } else { d.descendants(root).find(|&n| d.attr(n, "id") == Some(id.as_str())) }
+    });
+    rv.set(opt_wrap(scope, found));
+}
+
+fn by_name(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let name = arg_str(scope, &a, 0);
+    let found = doc(|d| V.with(|v| v.borrow_mut().named.by_name(d, &name))).flatten();
     rv.set(opt_wrap(scope, found));
 }
 
@@ -622,6 +724,15 @@ fn template_content(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 
 // ---- globals -------------------------------------------------------------------------------------------------
 
+thread_local! {
+    /// What the next script is called in stack traces.
+    static NEXT_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn name_next_script(url: Option<&str>) {
+    NEXT_NAME.with(|n| *n.borrow_mut() = url.map(str::to_owned));
+}
+
 fn location() -> String {
     ST.with(|s| s.borrow().location.clone())
 }
@@ -687,9 +798,18 @@ fn http_args(scope: &mut v8::PinScope, a: &Args) -> (String, String, Vec<(String
     (method, url, headers, body)
 }
 
+/// What the page asked for about origins and cookies: the fifth argument, `mode credentials`. Without it (a caller
+/// that knows nothing of it) the strictest reading that still works across origins holds.
+fn how(scope: &mut v8::PinScope, a: &Args) -> crate::cors::How {
+    let text = if a.length() > 4 { arg_str(scope, a, 4) } else { String::new() };
+    let (mode, credentials) = text.split_once(' ').unwrap_or(("cors", "same-origin"));
+    crate::cors::How { page: location(), mode: mode.into(), credentials: credentials.into() }
+}
+
 fn http(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let (method, url, headers, body) = http_args(scope, &a);
-    match super::encode_http(crate::modules::http_fetch(&method, &url, &headers, &body)) {
+    let how = how(scope, &a);
+    match super::encode_http(crate::cors::exchange(&how, &method, &url, &headers, &body, &crate::modules::http_fetch)) {
         Some(t) => rv.set(string(scope, &t)),
         None => rv.set_null(),
     }
@@ -699,13 +819,14 @@ fn http_start(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     use std::sync::atomic::Ordering::SeqCst;
     let (method, url, headers, body) = http_args(scope, &a);
     let (method, bin) = super::split_bin(method);
+    let how = how(scope, &a);
     let id = super::HTTP_NEXT.fetch_add(1, SeqCst);
     super::HTTP_OPEN.fetch_add(1, SeqCst);
     let spawned = std::thread::Builder::new().spawn(move || {
         let r = if method == "@script" {
             crate::modules::fetch_text(&url).map(|t| ("200\n".to_string(), t))
         } else {
-            super::encode_as(bin, crate::modules::http_fetch(&method, &url, &headers, &body))
+            super::encode_as(bin, crate::cors::exchange(&how, &method, &url, &headers, &body, &crate::modules::http_fetch))
         };
         if let Ok(mut d) = super::HTTP_DONE.lock() {
             d.push((id, r));
@@ -734,16 +855,27 @@ fn http_take(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
 
 /// Compiles and runs `$src` in the global scope; `Err` carries the error text.
 macro_rules! run_checked {
-    ($scope:expr, $src:expr) => {{
+    ($scope:expr, $src:expr, $name:expr) => {{
         v8::tc_scope!(let tc, $scope);
         let code = v8::String::new(tc, $src);
-        let script = code.and_then(|c| v8::Script::compile(tc, c, None));
+        let origin = v8::String::new(tc, $name).map(|n| v8::ScriptOrigin::new(tc, n.into(), 0, 0, false, 0, None, false, false, false, None));
+        let script = code.and_then(|c| v8::Script::compile(tc, c, origin.as_ref()));
         let result = script.and_then(|s| s.run(tc));
         match result {
             Some(v) => Ok(v),
             None => {
                 let ex = tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_else(|| "script error".into());
                 let line = tc.message().and_then(|m| m.get_line_number(tc));
+                // The page's `error` listeners hear of it.
+                if let Some(e) = tc.exception() {
+                    tc.reset();
+                    let k = v8::String::new(tc, "__scriptFailed").unwrap();
+                    let f = tc.get_current_context().global(tc).get(tc, k.into());
+                    if let Some(f) = f.and_then(|f| v8::Local::<v8::Function>::try_from(f).ok()) {
+                        let recv: v8::Local<v8::Value> = v8::undefined(tc).into();
+                        let _ = f.call(tc, recv, &[e]);
+                    }
+                }
                 Err(match line {
                     Some(l) => format!("{ex} (line {l})"),
                     None => ex,
@@ -755,7 +887,8 @@ macro_rules! run_checked {
 
 fn run_script(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let text = arg_str(scope, &a, 0);
-    let msg = match run_checked!(scope, &text) {
+    let name = if a.length() > 1 { arg_str(scope, &a, 1) } else { String::new() };
+    let msg = match run_checked!(scope, &text, &name) {
         Ok(_) => String::new(),
         Err(e) => e,
     };
@@ -831,6 +964,8 @@ fn resolve_url(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 fn url_parts_of(href: &str) -> Option<Vec<(&'static str, String)>> {
     let u = url::Url::parse(href).ok()?;
     let host = u.host_str().map(|h| u.port().map_or(h.to_string(), |p| format!("{h}:{p}"))).unwrap_or_default();
+    // An empty query or fragment (`/a?`) counts as none.
+    let part = |mark: char, text: Option<&str>| text.filter(|t| !t.is_empty()).map(|t| format!("{mark}{t}")).unwrap_or_default();
     Some(vec![
         ("href", u.to_string()),
         ("protocol", format!("{}:", u.scheme())),
@@ -838,9 +973,11 @@ fn url_parts_of(href: &str) -> Option<Vec<(&'static str, String)>> {
         ("hostname", u.host_str().unwrap_or("").to_string()),
         ("port", u.port().map(|p| p.to_string()).unwrap_or_default()),
         ("pathname", u.path().to_string()),
-        ("search", u.query().map(|q| format!("?{q}")).unwrap_or_default()),
-        ("hash", u.fragment().map(|q| format!("#{q}")).unwrap_or_default()),
+        ("search", part('?', u.query())),
+        ("hash", part('#', u.fragment())),
         ("origin", u.origin().ascii_serialization()),
+        ("username", u.username().to_string()),
+        ("password", u.password().unwrap_or("").to_string()),
     ])
 }
 
@@ -900,25 +1037,45 @@ fn report(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 
 fn run_jobs(scope: &mut v8::PinScope, _a: Args, _rv: Ret) {
     scope.perform_microtask_checkpoint();
+    tell_rejected(scope);
 }
 
 /// `NEXUS_JS_CONSOLE=1`: a promise nobody handled is reported (pages swallow errors this way).
 extern "C" fn promise_rejected(msg: v8::PromiseRejectMessage) {
-    if msg.get_event() != v8::PromiseRejectEvent::PromiseRejectWithNoHandler {
-        return;
-    }
     v8::callback_scope!(unsafe scope, &msg);
-    let text = msg.get_value().map(|v| {
-        let s = v.to_rust_string_lossy(scope);
-        match v8::Local::<v8::Object>::try_from(v).ok().and_then(|o| {
-            let k = v8::String::new(scope, "stack")?;
-            o.get(scope, k.into())
-        }) {
-            Some(st) if st.is_string() => st.to_rust_string_lossy(scope),
-            _ => s,
+    let promise = msg.get_promise();
+    match msg.get_event() {
+        v8::PromiseRejectEvent::PromiseRejectWithNoHandler => {
+            let value = msg.get_value().unwrap_or_else(|| v8::undefined(scope).into());
+            let entry = (v8::Global::new(scope, promise), v8::Global::new(scope, value));
+            V.with(|v| v.borrow_mut().rejected.push(entry));
         }
-    });
-    V.with(|v| v.borrow_mut().output.push(format!("unhandled rejection: {}", text.unwrap_or_default())));
+        // A handler came in time, before the jobs were done.
+        v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => {
+            let promise = v8::Global::new(scope, promise);
+            V.with(|v| v.borrow_mut().rejected.retain(|(p, _)| *p != promise));
+        }
+        _ => {}
+    }
+}
+
+/// The jobs are done: rejections still without a handler go to the page (`unhandledrejection`), and to the console
+/// unless the page takes care of them.
+fn tell_rejected(scope: &mut v8::PinScope) {
+    let list = V.with(|v| std::mem::take(&mut v.borrow_mut().rejected));
+    for (promise, value) in list {
+        let (promise, value) = (v8::Local::new(scope, promise), v8::Local::new(scope, value));
+        let heard = V8Realm::call(scope, "__unhandled", &[promise.into(), value]).is_some_and(|v| v.is_true());
+        if heard {
+            continue;
+        }
+        let stack = v8::Local::<v8::Object>::try_from(value).ok().and_then(|o| {
+            let k = v8::String::new(scope, "stack")?;
+            o.get(scope, k.into()).filter(|s| s.is_string())
+        });
+        let text = stack.unwrap_or(value).to_rust_string_lossy(scope);
+        V.with(|v| v.borrow_mut().output.push(format!("unhandled rejection: {text}")));
+    }
 }
 
 // ---- the realm -----------------------------------------------------------------------------------------------
@@ -1033,6 +1190,8 @@ impl V8Realm {
                 live: false,
                 nav: None,
                 form: None,
+                address: None,
+                scroll_to: None,
                 on_demand: 0,
                 styles: Default::default(),
                 wants_styles: false,
@@ -1147,6 +1306,8 @@ impl V8Realm {
             def(scope, g, "__cookieGet", cookie_get);
             def(scope, g, "__cookieSet", cookie_set);
             def(scope, g, "__tagProto", tag_proto);
+            def(scope, g, "__listProto", list_proto);
+            def(scope, g, "__byName", by_name);
             def(scope, g, "__navigate", navigate);
             def(scope, g, "__submitForm", submit_form);
             def(scope, g, "__viewport", viewport);
@@ -1154,17 +1315,19 @@ impl V8Realm {
             def(scope, g, "__mediaBytes", media_bytes);
             def(scope, g, "__resolveUrl", resolve_url);
             def(scope, g, "__urlParts", url_parts);
+            standards::install(scope, g);
 
             let mut errors = Vec::new();
             // Diagnostics: `NEXUS_V8_PRELUDE=<file>` runs a script of yours before the page's (to wrap and log things).
             let extra = std::env::var_os("NEXUS_V8_PRELUDE").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-            // `NEXUS_VMDOM_JS=<file>` replaces vmdom.js (trying changes to the DOM script without building).
+            // `NEXUS_VMDOM_JS=<file>` replaces vmdom.js, `NEXUS_WEBSTD_JS=<file>` webstd.js (trying changes without building).
             let dom = std::env::var_os("NEXUS_VMDOM_JS").and_then(|f| std::fs::read_to_string(f).ok());
-            for (name, src) in [("v8boot.js", include_str!("v8boot.js")), ("vmdom.js", dom.as_deref().unwrap_or(include_str!("vmdom.js"))), ("media.js", include_str!("media.js")), ("NEXUS_V8_PRELUDE", extra.as_str())] {
+            let std_js = std::env::var_os("NEXUS_WEBSTD_JS").and_then(|f| std::fs::read_to_string(f).ok());
+            for (name, src) in [("v8boot.js", include_str!("v8boot.js")), ("vmdom.js", dom.as_deref().unwrap_or(include_str!("vmdom.js"))), ("media.js", include_str!("media.js")), ("webstd.js", std_js.as_deref().unwrap_or(include_str!("webstd.js"))), ("NEXUS_V8_PRELUDE", extra.as_str())] {
                 if src.is_empty() {
                     continue;
                 }
-                if let Err(e) = run_checked!(scope, src) {
+                if let Err(e) = run_checked!(scope, src, &format!("nexus:{name}")) {
                     errors.push(format!("{name}: {e}"));
                 }
             }
@@ -1192,6 +1355,7 @@ impl V8Realm {
 
     fn checkpoint(scope: &mut v8::PinScope) {
         scope.perform_microtask_checkpoint();
+        tell_rejected(scope);
     }
 
     /// Layout moved things: what observers watch is looked at again.
@@ -1226,7 +1390,7 @@ impl V8Realm {
         ST.with(|s| s.borrow_mut().location = href.to_string());
         let mut parts = vec![("href", href.to_string())];
         if let Some(p) = url_parts_of(href) {
-            parts.extend(p.into_iter().filter(|(k, _)| *k != "href" && *k != "port"));
+            parts.extend(p.into_iter().filter(|(k, _)| *k != "href" && *k != "port" && *k != "username" && *k != "password"));
         }
         self.scoped(|scope| {
             let o = object_of(scope, &parts);
@@ -1268,7 +1432,8 @@ impl V8Realm {
         }
         let _lend = VmRealm::enter(d);
         let r = self.scoped(|scope| {
-            let r = run_checked!(scope, source).map(|_| ());
+            let name = NEXT_NAME.with(|n| n.borrow_mut().take()).unwrap_or_else(location);
+            let r = run_checked!(scope, source, &name).map(|_| ());
             Self::checkpoint(scope);
             r
         });
@@ -1417,6 +1582,16 @@ impl V8Realm {
             let Some(w) = Self::wrapper_of(scope, node) else { return String::new() };
             Self::call(scope, "__listenerReport", &[w]).map(|v| v.to_rust_string_lossy(scope)).unwrap_or_default()
         })
+    }
+
+    pub(crate) fn fragment(&mut self, d: &mut Document, href: &str) {
+        let _lend = VmRealm::enter(d);
+        self.scoped(|scope| {
+            let h = string(scope, href);
+            Self::call(scope, "__fragment", &[h]);
+            Self::checkpoint(scope);
+        });
+        self.refresh_due();
     }
 
     pub(crate) fn set_scroll(&mut self, y: f32) {

@@ -2308,6 +2308,7 @@ dependencies = [
  "nexus-dom",
  "nexus-v8",
  "nexus-vm",
+ "ring",
  "serde_json",
  "url",
 ]

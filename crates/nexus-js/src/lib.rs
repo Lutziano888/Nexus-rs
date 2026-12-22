@@ -4,12 +4,15 @@
 //! [`Document`] that is lent to the engine while a script runs (and only then).
 
 mod bridge;
+#[cfg(feature = "v8")]
+mod cors;
 mod dom2;
 mod events;
 mod js;
 mod media_host;
 mod modules;
 mod net;
+mod storage;
 mod vmhost;
 
 pub use events::timer_profile;

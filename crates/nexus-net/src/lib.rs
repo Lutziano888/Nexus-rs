@@ -82,6 +82,14 @@ impl Kind {
     }
 }
 
+/// A header that never leaves: the request goes out without the user's cookies.
+const OMIT_COOKIES: &str = "x-nexus-omit-cookies";
+
+/// Tells the script's side where the answer came from in the end.
+const FINAL_URL: &str = "x-nexus-url";
+/// Behind the content type of a cached answer: its server lets every origin read it.
+const FOR_ALL: &str = "; nexus-any-origin";
+
 /// A request made by a script.
 #[derive(Clone, Debug)]
 pub struct ScriptRequest {
@@ -367,12 +375,16 @@ impl Client {
         let mut url = url.clone();
         url.set_fragment(None);
         let bad = |d: String| NetError { kind: NetErrorKind::Protocol, detail: d };
+        // A script's request to another origin, without the user's cookies: none are sent, none are taken.
+        let omit = headers.iter().any(|(n, _)| n == OMIT_COOKIES);
+        let headers: Vec<(String, String)> = headers.iter().filter(|(n, _)| n != OMIT_COOKIES).cloned().collect();
+        let headers = headers.as_slice();
         for _ in 0..=self.limits.redirects {
             let mut b = ureq::http::Request::builder().method(method.as_str()).uri(url.as_str());
             for (n, v) in headers {
                 b = b.header(n.as_str(), v.as_str());
             }
-            let cookie = {
+            let cookie = if omit { String::new() } else {
                 let jar = self.jar.lock().unwrap_or_else(|e| e.into_inner());
                 jar.get_request_values(&url).map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
             };
@@ -381,7 +393,7 @@ impl Client {
             }
             let req = b.body(body.clone()).map_err(|e| bad(e.to_string()))?;
             let res = self.run_once(&method, &url, headers, &cookie, req, &body)?;
-            {
+            if !omit {
                 let mut jar = self.jar.lock().unwrap_or_else(|e| e.into_inner());
                 for v in res.headers.get_all("set-cookie") {
                     if let Ok(text) = v.to_str() {
@@ -510,7 +522,8 @@ impl Client {
             1 => matches!(kind, Kind::Script | Kind::Stylesheet),
             _ => matches!(kind, Kind::Script | Kind::Stylesheet | Kind::Image),
         };
-        if cacheable && let Some(hit) = self.cache_read(&target) {
+        if cacheable && let Some(mut hit) = self.cache_read(&target) {
+            hit.content_type = hit.content_type.map(|c| c.trim_end_matches(FOR_ALL).to_owned());
             return Ok(hit);
         }
         let headers = vec![("accept".to_owned(), kind.accept().to_owned()), ("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned())];
@@ -584,10 +597,15 @@ impl Client {
             && req.method == "GET"
             && req.body.is_empty()
             && !req.headers.iter().any(|(n, _)| ["cache-control", "pragma", "authorization", "range", "if-none-match", "if-modified-since"].iter().any(|h| n.eq_ignore_ascii_case(h)));
-        if plain && let Some(hit) = self.cache_read(&target) {
-            let mut headers = vec![("x-nexus-cache".to_owned(), "hit".to_owned())];
+        // To another origin: a kept answer is as good as a new one only if it is known to be free for everybody.
+        let origin = req.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("origin"));
+        if plain && let Some(hit) = self.cache_read(&target) && (!origin || hit.content_type.as_deref().is_some_and(|c| c.ends_with(FOR_ALL))) {
+            let mut headers = vec![("x-nexus-cache".to_owned(), "hit".to_owned()), (FINAL_URL.to_owned(), hit.url.to_string())];
             if let Some(ct) = hit.content_type {
-                headers.push(("content-type".to_owned(), ct));
+                if ct.ends_with(FOR_ALL) {
+                    headers.push(("access-control-allow-origin".to_owned(), "*".to_owned()));
+                }
+                headers.push(("content-type".to_owned(), ct.trim_end_matches(FOR_ALL).to_owned()));
             }
             return Ok(ScriptReply { url: hit.url, status: 200, headers, body: hit.body });
         }
@@ -595,11 +613,14 @@ impl Client {
         let status = res.status;
         let max_age = cache_max_age(&res.headers);
         let content_type = res.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
-        let headers = res
+        let for_all = res.headers.get("access-control-allow-origin").is_some_and(|v| v == "*");
+        let mut headers: Vec<(String, String)> = res
             .headers
             .iter()
             .filter_map(|(n, v)| Some((n.as_str().to_string(), v.to_str().ok()?.to_string())))
+            .filter(|(n, _)| !n.starts_with("x-nexus-"))
             .collect();
+        headers.push((FINAL_URL.to_owned(), url.to_string()));
         let limit = self.limits.html_bytes;
         let mut body = Vec::new();
         (&mut res.body)
@@ -607,7 +628,8 @@ impl Client {
             .read_to_end(&mut body)
             .map_err(|e| NetError::from_ureq(ureq::Error::from(e)))?;
         if plain && status == 200 && max_age >= 3600 && (body.len() as u64) < limit && body.len() <= 2 * 1024 * 1024 {
-            let stored = Response { url: url.clone(), status, content_type, body, truncated: false };
+            let kept_type = if for_all { Some(content_type.unwrap_or_default() + FOR_ALL) } else { content_type };
+            let stored = Response { url: url.clone(), status, content_type: kept_type, body, truncated: false };
             self.cache_write(&target, &stored, max_age);
             return Ok(ScriptReply { url, status, headers, body: stored.body });
         }

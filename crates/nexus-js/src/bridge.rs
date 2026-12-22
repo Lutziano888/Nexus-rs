@@ -598,6 +598,7 @@ static STORAGE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLoc
 
 /// Where `localStorage` is kept between runs: one JSON file per origin. Without it storage lives in memory only.
 pub fn set_storage_dir(dir: std::path::PathBuf) {
+    crate::storage::set_storage_dir(dir.join("local"));
     let _ = STORAGE_DIR.set(dir);
 }
 

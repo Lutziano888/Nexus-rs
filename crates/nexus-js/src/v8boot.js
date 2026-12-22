@@ -55,7 +55,7 @@
       var t = timers.shift();
       if (t.dead) { deadN--; continue; }
       if (t.every) { t.at = now + t.every; addTimer(t); } else { delete tmap[t.id]; oneN--; }
-      try { t.f.apply(undefined, t.a); } catch (e) { N.report(e && e.stack ? e.stack : e); }
+      try { t.f.apply(undefined, t.a); } catch (e) { if (g.__reportError) g.__reportError(e); else N.report(e && e.stack ? e.stack : e); }
       ran++;
       g.__runJobs();
     }

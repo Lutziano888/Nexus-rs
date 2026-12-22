@@ -55,8 +55,28 @@ jobs:
       - name: Play the test pages
         shell: bash
         run: python tools/smoke/run.py target/release/nexus.exe "$RUNNER_TEMP/smoke"
+      # Real sites from the network. A site that refuses the runner or does not answer is named, not an error.
+      - name: Open real sites
+        shell: bash
+        run: |
+          python -m pip install --quiet pillow
+          python tools/smoke/sites.py target/release/nexus.exe "$RUNNER_TEMP/sites"
+      - name: Screenshots of the sites
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sites
+          path: |
+            ${{ runner.temp }}/sites/*.png
+            ${{ runner.temp }}/sites/*.log
+            ${{ runner.temp }}/sites/sites.json
+          if-no-files-found: ignore
       - name: Tests
+        if: success() || failure()
         shell: bash
         run: |
           cargo test --release --no-fail-fast --workspace --features nexus/v8,nexus-js/v8 > test.log 2>&1 || true
+          # The scripts' tests again with the engine the window uses.
+          NEXUS_ENGINE=v8 cargo test --release --no-fail-fast -p nexus-js --features v8 >> test.log 2>&1 || true
+          NEXUS_ENGINE=v8 cargo test --release --no-fail-fast -p nexus-engine --features nexus-js/v8 --test scripts --test nav >> test.log 2>&1 || true
           python tools/smoke/tests.py test.log
