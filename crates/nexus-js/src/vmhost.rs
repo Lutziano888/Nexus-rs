@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use nexus_vm::FxMap as HashMap;
 
-use nexus_css::{matches, parse_selector_list, SelectorList};
+use nexus_css::{matches, matches_in, parse_selector_list, MatchContext, SelectorList};
 use nexus_dom::{Document, NodeData, NodeId};
 use nexus_vm::{NativeFn, ObjId, Res, Throw, Value, Vm};
 
@@ -151,8 +151,15 @@ fn selectors(vm: &mut Vm, text: &str) -> Res<SelectorList> {
 
 fn query(doc: &Document, root: NodeId, list: &SelectorList, first_only: bool) -> Vec<NodeId> {
     let mut out = Vec::new();
+    let id = list.single_id();
+    // One context for the whole query: what `:nth-child` and `:is()` find out is kept from element to element.
+    let mut cx = MatchContext::new();
     for n in doc.descendants(root) {
-        if n != root && doc.element(n).is_some() && list.0.iter().any(|s| matches(s, doc, n)) {
+        let fits = match id {
+            Some(id) => doc.attr(n, "id") == Some(id),
+            None => doc.element(n).is_some() && list.0.iter().any(|s| matches_in(s, doc, n, &mut cx)),
+        };
+        if fits && n != root {
             out.push(n);
             if first_only {
                 break;
@@ -566,7 +573,7 @@ fn closest(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
 fn contains(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let n = this_node(vm, this)?;
     let Some(other) = node_of(vm, arg(a, 0)) else { return Ok(Value::Bool(false)) };
-    Ok(Value::Bool(with_doc(vm, |d| d.descendants(n).any(|x| x == other))?))
+    Ok(Value::Bool(with_doc(vm, |d| d.is_inclusive_descendant(other, n))?))
 }
 
 fn create_element(vm: &mut Vm, _this: Value, a: &[Value]) -> Res<Value> {

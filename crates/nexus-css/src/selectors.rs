@@ -14,6 +14,20 @@ const MAX_COMPOUNDS: usize = 256;
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectorList(pub Vec<Selector>);
 
+impl SelectorList {
+    /// `x` if this is nothing but `#x`: a query for it needs no selector matching.
+    pub fn single_id(&self) -> Option<&str> {
+        let [only] = self.0.as_slice() else { return None };
+        match (only.pseudo, only.compounds.as_slice()) {
+            (None, [compound]) => match compound.as_slice() {
+                [Simple::Id(id)] => Some(id),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PseudoElement {
     Before,

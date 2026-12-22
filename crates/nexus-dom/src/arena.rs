@@ -64,6 +64,8 @@ pub struct Document {
     tracking: bool,
     overflowed: bool,
     changes: Vec<Change>,
+    /// Goes up with every change of a link between nodes.
+    tree_version: u64,
 }
 
 /// A change to the part of the tree that is in the document, as far as styles can depend on it.
@@ -91,7 +93,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new() };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0 };
         doc.create(NodeData::Document);
         doc
     }
@@ -108,6 +110,7 @@ impl Document {
     /// next restyle has to look at the whole document.
     pub fn node_mut(&mut self, id: NodeId) -> &mut Node {
         self.untracked(id);
+        self.tree_version += 1;
         &mut self.nodes[id.index()]
     }
 
@@ -120,6 +123,7 @@ impl Document {
     }
 
     fn raw_mut(&mut self, id: NodeId) -> &mut Node {
+        self.tree_version += 1;
         &mut self.nodes[id.index()]
     }
 
@@ -128,6 +132,17 @@ impl Document {
     pub(crate) fn node_data_mut(&mut self, id: NodeId) -> &mut NodeData {
         self.untracked(id);
         &mut self.nodes[id.index()].data
+    }
+
+    /// Changes whenever any node gets other neighbours: the children listed at one value are still the same while
+    /// it stands.
+    pub fn tree_version(&self) -> u64 {
+        self.tree_version
+    }
+
+    /// Whether `node` is `ancestor` or somewhere below it.
+    pub fn is_inclusive_descendant(&self, node: NodeId, ancestor: NodeId) -> bool {
+        std::iter::successors(Some(node), |&n| self.node(n).parent).any(|n| n == ancestor)
     }
 
     pub fn len(&self) -> usize {

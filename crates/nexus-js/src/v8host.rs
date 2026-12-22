@@ -22,6 +22,8 @@ const MARKER: u32 = 0x4e58_5632;
 #[derive(Default)]
 struct V8St {
     wrappers: HashMap<u32, v8::Global<v8::Object>>,
+    /// The `childNodes` (false) and `children` (true) last handed out per node, with the tree version they show.
+    lists: HashMap<(u32, bool), (u64, v8::Global<v8::Array>)>,
     template: Option<v8::Global<v8::ObjectTemplate>>,
     proto: Option<v8::Global<v8::Object>>,
     cdata: Option<v8::Global<v8::Object>>,
@@ -146,6 +148,32 @@ fn wrap_list<'s>(scope: &mut v8::PinScope<'s, '_>, nodes: Vec<NodeId>) -> v8::Lo
     v8::Array::new_with_elements(scope, &items).into()
 }
 
+/// Lists kept at most; then they start over.
+const MAX_LISTS: usize = 2048;
+
+/// `childNodes`, or `children` (`elements`): the same array as the time before while the tree stands, as a browser
+/// gives the same collection, and as a loop over `el.children[i]` would else build the whole list for every step.
+fn child_list<'s>(scope: &mut v8::PinScope<'s, '_>, n: NodeId, elements: bool) -> Option<v8::Local<'s, v8::Value>> {
+    let version = doc(|d| d.tree_version())?;
+    let key = (n.index() as u32, elements);
+    let known = V.with(|v| v.borrow().lists.get(&key).filter(|(at, _)| *at == version).map(|(_, l)| v8::Local::new(scope, l)));
+    if let Some(list) = known {
+        return Some(list.into());
+    }
+    let kids = doc(|d| if elements { d.element_children(n).collect::<Vec<_>>() } else { d.children(n).collect() })?;
+    let items: Vec<v8::Local<v8::Value>> = kids.into_iter().map(|c| wrap(scope, c)).collect();
+    let list = v8::Array::new_with_elements(scope, &items);
+    let kept = v8::Global::new(scope, list);
+    V.with(|v| {
+        let lists = &mut v.borrow_mut().lists;
+        if lists.len() >= MAX_LISTS {
+            lists.clear();
+        }
+        lists.insert(key, (version, kept));
+    });
+    Some(list.into())
+}
+
 fn selectors(scope: &mut v8::PinScope, text: &str) -> Option<SelectorList> {
     let r = parse_selector_list(text).ok();
     if r.is_none() {
@@ -200,14 +228,18 @@ link!(first_element_child, |d, n| d.element_children(n).next());
 
 fn child_nodes(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    let kids = dd!(scope, |d| d.children(n).collect::<Vec<_>>());
-    rv.set(wrap_list(scope, kids));
+    match child_list(scope, n, false) {
+        Some(list) => rv.set(list),
+        None => no_doc(scope),
+    }
 }
 
 fn children(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    let kids = dd!(scope, |d| d.element_children(n).collect::<Vec<_>>());
-    rv.set(wrap_list(scope, kids));
+    match child_list(scope, n, true) {
+        Some(list) => rv.set(list),
+        None => no_doc(scope),
+    }
 }
 
 fn get_text(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -522,7 +554,7 @@ fn closest(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 fn contains(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let Some(other) = node_of(scope, a.get(0)) else { return rv.set_bool(false) };
-    rv.set_bool(dd!(scope, |d| d.descendants(n).any(|x| x == other)));
+    rv.set_bool(dd!(scope, |d| d.is_inclusive_descendant(other, n)));
 }
 
 fn create_element(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
