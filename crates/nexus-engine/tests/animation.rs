@@ -218,3 +218,25 @@ fn the_page_hears_of_start_rounds_and_end() {
     assert_eq!(events("f 0.1s linear infinite", Some("display: none; animation: f 0.1s linear infinite")), "start f 0.00, cancel f 0.06");
     assert_eq!(events("unknown 0.2s", None), "start unknown 0.00, end unknown 0.20");
 }
+
+/// As in Edge: one that goes with the box around it is cancelled, one whose element leaves the page says nothing.
+#[test]
+fn the_page_hears_when_an_animation_is_hidden_but_not_when_it_is_removed() {
+    let html = "<style>@keyframes f { from { opacity: 0 } } #e { animation: f 1s linear } .hidden { display: none }</style><div id=box><div id=e></div></div>";
+    for hide in [true, false] {
+        let mut p = Page::load(html.as_bytes(), None, None, &NoLoader, &Device::DESKTOP);
+        let (e, around, t0) = (node(&p, "e"), node(&p, "box"), Instant::now());
+        p.tick_animations(t0);
+        assert_eq!(p.take_animation_events().len(), 1);
+        if hide {
+            p.doc.set_attr(around, "class", "hidden");
+        } else {
+            p.doc.detach(e);
+        }
+        p.restyle_at(at(t0, 100));
+        let events = p.take_animation_events();
+        assert_eq!(events.iter().map(|e| e.kind).collect::<Vec<_>>(), if hide { vec!["animationcancel"] } else { vec![] });
+        assert!(events.iter().all(|e| (e.elapsed - 0.1).abs() < 1e-3), "{events:?}");
+        assert!(!p.animating());
+    }
+}

@@ -1276,6 +1276,14 @@ Drei Läufe abwechselnd, YouTube-Suche, großes Fenster:
 - Nicht gemessen: andere Seiten und das direkte Gefühl gegen Brave.
 - Tests: ganzer Arbeitsbereich 1541 bestanden; der eine rote (`-0` als Zeit von `animationstart`) ist behoben und danach grün. Mit `NEXUS_ENGINE=v8` die 8 bekannten alten Fehler, sonst grün.
 
+### Ereignisse der Übergänge (Nachrüstung, Werte aus Edge)
+- `transitionrun`, `-start`, `-end`, `-cancel` mit `propertyName` und `elapsedTime` (`anim.rs`), auch in Rahmen.
+- Ein Übergang bricht ab, wenn sein Element nicht mehr angezeigt wird oder `transition-property` ihn nicht mehr nennt. Was gerade erst erscheint, hat keinen Übergang.
+- Zurück auf halbem Weg dauert nur so lange wie der Hinweg bis dahin. Von `auto` zu einer Länge gibt es keinen Übergang.
+- Geänderter Test: `transition.rs`, `a_new_change_starts_from_where_the_value_is` erwartete für den Rückweg die volle Sekunde. Edge braucht 500 ms (0,75 nach 250 ms); das Ende wird jetzt mit geprüft.
+- Tempo gegen den Stand davor: 5 Treffer nach 1484 statt 1451 ms (9 Paare, im Rauschen). Scrollen je 4 Läufe abwechselnd, Median je Lauf: davor 6 / 6 / 7 / 8 ms, jetzt 7 / 7 / 8 / 6 ms. Auf dem PC lief dabei anderes mit (Bilder entpacken schwankte um das Doppelte in beiden Ständen); Layouts beim Scrollen gleich viele (57).
+- Tests: alles grün, mit `NEXUS_ENGINE=v8` die 8 bekannten alten Fehler. Nach der letzten Korrektur in `anim.rs` liefen nur `nexus-engine` und was davon abhängt noch einmal, nicht Layout, Malen und CSS (dort unverändert).
 ### Offen
-- `transitionend` und Verwandte gibt es noch nicht, ebenso `wheel` und `contextmenu` für Seiten, F11, `KeyboardEvent.view`.
+- Es fehlen noch `wheel` und `contextmenu` für Seiten, F11, `KeyboardEvent.view`.
+- `max-height`, `left`, `visibility`, `box-shadow`, Rahmen, Abstände usw. springen weiter sofort auf den neuen Wert (`anim.rs`: `WAITED`); nur ihr Übergang wird gemeldet.
 - Skripte und Malen teilen sich weiter einen Faden: Lädt YouTube nach, kann ein Bild ausfallen.

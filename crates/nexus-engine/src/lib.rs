@@ -1187,7 +1187,7 @@ impl Page {
         update
     }
 
-    /// What happened to the `animation`s since the last call; for [`AnimationEvent::dispatch`].
+    /// What happened to the `animation`s and `transition`s since the last call; for [`AnimationEvent::dispatch`].
     pub fn take_animation_events(&mut self) -> Vec<AnimationEvent> {
         std::mem::take(&mut self.anim.events)
     }

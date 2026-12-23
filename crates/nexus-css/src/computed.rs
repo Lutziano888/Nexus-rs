@@ -407,7 +407,7 @@ impl ResetStyle {
     }
 
     /// How `prop` (a lowercase property name) transitions: duration and delay in seconds and the timing function;
-    /// `None` if it does not (not listed, or a zero duration and a delay that is not positive).
+    /// `None` if it does not (not listed, or over at once: duration and delay together are not positive).
     pub fn transition_for(&self, prop: &str) -> Option<(f32, f32, Timing)> {
         let n = self.transition_property.len();
         let i = (0..n).rev().find(|&i| matches!(&*self.transition_property[i], "all") || &*self.transition_property[i] == prop)?;
@@ -415,7 +415,17 @@ impl ResetStyle {
         let dur = self.transition_duration.get(at(self.transition_duration.len())).map_or(0.0, |v| v.0);
         let delay = self.transition_delay.get(at(self.transition_delay.len())).map_or(0.0, |v| v.0);
         let timing = self.transition_timing.get(at(self.transition_timing.len())).copied().unwrap_or(Timing::EASE);
-        (dur > 0.0).then_some((dur, delay, timing))
+        (dur.max(0.0) + delay > 0.0).then_some((dur.max(0.0), delay, timing))
+    }
+
+    /// Whether any property can transition: most styles have no `transition` at all.
+    pub fn transitions(&self) -> bool {
+        self.transition_duration.iter().chain(&*self.transition_delay).any(|v| v.0 > 0.0)
+    }
+
+    /// Whether `transition-property` names `prop`: a transition of a property it no longer names is cancelled.
+    pub fn names_transition(&self, prop: &str) -> bool {
+        self.transition_property.iter().any(|p| matches!(&**p, "all") || &**p == prop)
     }
 }
 

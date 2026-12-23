@@ -2,10 +2,11 @@
 //! it, the value moves from the old to the new one over time. The cascade always yields the final values; this
 //! module overwrites the animated ones in the [`StyleMap`] while a transition runs.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
 
-use nexus_css::{apply_declarations, AnimationC, ComputedStyle, Device, Display, LonghandId, PropertyDeclaration, Rgba, SizeC, StyleMap, Stylesheet, Timing, TransformOpC, F32, LP};
+use nexus_css::{apply_declarations, AnimationC, ComputedStyle, Device, Display, LonghandId, MaxSizeC, PropertyDeclaration, Rgba, SizeC, StyleMap, Stylesheet, Timing, TransformOpC, F32, LP};
 use nexus_dom::{Document, NodeId};
 use nexus_js::Js;
 
@@ -22,9 +23,88 @@ enum Prop {
     Width,
     Height,
     Transform,
+    /// One of [`WAITED`]: it takes its new value at once, but the page hears of its transition as of any other.
+    Waited(u8),
 }
 
+/// A property whose value is not moved here: its name and its value, `None` for one there is no way from or to (`auto`).
+type Waited = (&'static str, fn(&ComputedStyle) -> Option<u64>);
+
+fn digest(v: &impl Hash) -> Option<u64> {
+    let mut h = std::hash::DefaultHasher::new();
+    v.hash(&mut h);
+    Some(h.finish())
+}
+
+fn size(s: &SizeC) -> Option<u64> {
+    if *s == SizeC::Auto { None } else { digest(s) }
+}
+
+fn max_size(s: &MaxSizeC) -> Option<u64> {
+    if *s == MaxSizeC::None { None } else { digest(s) }
+}
+
+const WAITED: &[Waited] = &[
+    ("backdrop-filter", |s| digest(&s.reset.backdrop_filter)),
+    ("background-position", |s| digest(&s.reset.background_position)),
+    ("border-bottom-color", |s| digest(&s.reset.border_color[2])),
+    ("border-bottom-left-radius", |s| digest(&s.reset.border_radius[3])),
+    ("border-bottom-right-radius", |s| digest(&s.reset.border_radius[2])),
+    ("border-bottom-width", |s| digest(&s.reset.border_width[2])),
+    ("border-left-color", |s| digest(&s.reset.border_color[3])),
+    ("border-left-width", |s| digest(&s.reset.border_width[3])),
+    ("border-right-color", |s| digest(&s.reset.border_color[1])),
+    ("border-right-width", |s| digest(&s.reset.border_width[1])),
+    ("border-top-color", |s| digest(&s.reset.border_color[0])),
+    ("border-top-left-radius", |s| digest(&s.reset.border_radius[0])),
+    ("border-top-right-radius", |s| digest(&s.reset.border_radius[1])),
+    ("border-top-width", |s| digest(&s.reset.border_width[0])),
+    ("bottom", |s| size(&s.reset.inset[2])),
+    ("box-shadow", |s| digest(&s.reset.box_shadow)),
+    ("column-gap", |s| digest(&s.reset.column_gap)),
+    ("filter", |s| digest(&s.reset.filter)),
+    ("flex-basis", |s| size(&s.reset.flex_basis)),
+    ("flex-grow", |s| digest(&s.reset.flex_grow)),
+    ("flex-shrink", |s| digest(&s.reset.flex_shrink)),
+    ("font-size", |s| digest(&s.inherited.font_size)),
+    ("font-weight", |s| digest(&s.inherited.font_weight)),
+    ("left", |s| size(&s.reset.inset[3])),
+    ("letter-spacing", |s| digest(&s.inherited.letter_spacing)),
+    ("margin-bottom", |s| size(&s.reset.margin[2])),
+    ("margin-left", |s| size(&s.reset.margin[3])),
+    ("margin-right", |s| size(&s.reset.margin[1])),
+    ("margin-top", |s| size(&s.reset.margin[0])),
+    ("max-height", |s| max_size(&s.reset.max_height)),
+    ("max-width", |s| max_size(&s.reset.max_width)),
+    ("min-height", |s| size(&s.reset.min_height)),
+    ("min-width", |s| size(&s.reset.min_width)),
+    ("outline-color", |s| digest(&s.reset.outline_color)),
+    ("outline-offset", |s| digest(&s.reset.outline_offset)),
+    ("outline-width", |s| digest(&s.reset.outline_width)),
+    ("padding-bottom", |s| digest(&s.reset.padding[2])),
+    ("padding-left", |s| digest(&s.reset.padding[3])),
+    ("padding-right", |s| digest(&s.reset.padding[1])),
+    ("padding-top", |s| digest(&s.reset.padding[0])),
+    ("right", |s| size(&s.reset.inset[1])),
+    ("row-gap", |s| digest(&s.reset.row_gap)),
+    ("text-indent", |s| digest(&s.inherited.text_indent)),
+    ("text-shadow", |s| digest(&s.inherited.text_shadow)),
+    ("top", |s| size(&s.reset.inset[0])),
+    ("transform-origin", |s| digest(&s.reset.transform_origin)),
+    ("visibility", |s| digest(&s.inherited.visibility)),
+    ("word-spacing", |s| digest(&s.inherited.word_spacing)),
+];
+
 impl Prop {
+    /// All with a transition: those that move and those that are waited for.
+    fn every() -> impl Iterator<Item = Prop> {
+        Prop::ALL.into_iter().chain((0..WAITED.len()).map(|i| Prop::Waited(i as u8)))
+    }
+
+    fn moves(self) -> bool {
+        !matches!(self, Prop::Waited(_))
+    }
+
     const ALL: [Prop; 6] = [Prop::Opacity, Prop::Color, Prop::Background, Prop::Width, Prop::Height, Prop::Transform];
 
     fn name(self) -> &'static str {
@@ -35,18 +115,20 @@ impl Prop {
             Prop::Width => "width",
             Prop::Height => "height",
             Prop::Transform => "transform",
+            Prop::Waited(i) => WAITED[i as usize].0,
         }
     }
 
-    fn longhand(self) -> LonghandId {
-        match self {
+    fn longhand(self) -> Option<LonghandId> {
+        Some(match self {
             Prop::Opacity => LonghandId::Opacity,
             Prop::Color => LonghandId::Color,
             Prop::Background => LonghandId::BackgroundColor,
             Prop::Width => LonghandId::Width,
             Prop::Height => LonghandId::Height,
             Prop::Transform => LonghandId::Transform,
-        }
+            Prop::Waited(_) => return None,
+        })
     }
 
     /// Changing it moves boxes: every step needs a layout.
@@ -61,6 +143,14 @@ enum Val {
     Color(Rgba),
     Size(SizeC),
     Transform(Arc<[TransformOpC]>),
+    Waited(Option<u64>),
+}
+
+impl Val {
+    /// There is a way from and to it, unlike `auto`.
+    fn has_way(&self) -> bool {
+        !matches!(self, Val::Size(SizeC::Auto) | Val::Waited(None))
+    }
 }
 
 fn canonical_transform(st: &ComputedStyle) -> Arc<[TransformOpC]> {
@@ -82,6 +172,7 @@ fn get(st: &ComputedStyle, p: Prop) -> Val {
         Prop::Width => Val::Size(st.reset.width),
         Prop::Height => Val::Size(st.reset.height),
         Prop::Transform => Val::Transform(canonical_transform(st)),
+        Prop::Waited(i) => Val::Waited(WAITED[i as usize].1(st)),
     }
 }
 
@@ -113,11 +204,20 @@ struct Run {
     dur: f64,
     delay: f64,
     timing: Timing,
+    /// Where it would go back to, and how much of the way there it had come: going back takes only as long as it took
+    /// to get here (CSS Transitions 1, "faster reversing of interrupted transitions").
+    back: Val,
+    share: f64,
+    /// The page heard of its start.
+    heard: bool,
 }
 
 impl Run {
     /// Progress 0 ..= 1 at `now` (seconds); 0 while in the delay.
     fn progress(&self, now: f64) -> f64 {
+        if self.dur <= 0.0 {
+            return if self.done(now) { 1.0 } else { 0.0 };
+        }
         ((now - self.start - self.delay) / self.dur).clamp(0.0, 1.0)
     }
 
@@ -129,6 +229,22 @@ impl Run {
         let t = self.timing.at(self.progress(now) as f32);
         lerp(&self.from, &self.to, t)
     }
+
+    /// `transitionrun` and its kin, `elapsed` seconds after the delay.
+    /// (Adding 0 makes a negative zero, which a script could tell apart, a plain one.)
+    fn event(&self, kind: &'static str, elapsed: f64) -> AnimationEvent {
+        AnimationEvent { node: self.node, kind, name: self.prop.name().into(), elapsed: elapsed.clamp(0.0, self.dur) + 0.0 }
+    }
+
+    fn cancelled(&self, now: f64) -> AnimationEvent {
+        self.event("transitioncancel", now - self.start - self.delay)
+    }
+}
+
+/// Whether `node` and all around it are displayed, by the styles that `style` gives.
+fn displayed<'a>(doc: &Document, node: NodeId, style: impl Fn(NodeId) -> Option<&'a ComputedStyle>) -> bool {
+    let flat = doc.flat();
+    std::iter::successors(Some(node), |&n| flat.parent_element(n)).all(|n| style(n).is_some_and(|st| st.reset.display != Display::None))
 }
 
 /// The values one property takes at the offsets of a `@keyframes` rule, by offset.
@@ -155,13 +271,15 @@ struct Anim {
     heard_end: bool,
 }
 
-/// `animationstart`, `animationiteration`, `animationend` or `animationcancel` at `node`.
+/// `animationstart`, `animationiteration`, `animationend` or `animationcancel` at `node`; `transitionrun`,
+/// `transitionstart`, `transitionend` or `transitioncancel`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct AnimationEvent {
     pub node: NodeId,
     pub kind: &'static str,
+    /// Of the animation, or of the property.
     pub name: Arc<str>,
-    /// Seconds the animation had been running, without the delay.
+    /// Seconds it had been running, without the delay.
     pub elapsed: f64,
 }
 
@@ -256,7 +374,8 @@ impl Animator {
     /// The elements that have a transition or an animation, running or holding its last frame: `styles` holds
     /// their animated values, not what the cascade gives.
     pub(crate) fn nodes(&self) -> Vec<NodeId> {
-        self.active.iter().map(|r| r.node).chain(self.anims.iter().filter(|a| !a.spent).map(|a| a.node)).collect()
+        let moving = self.active.iter().filter(|r| r.prop.moves()).map(|r| r.node);
+        moving.chain(self.anims.iter().filter(|a| !a.spent).map(|a| a.node)).collect()
     }
 
     /// A transition or an animation is going (one that only holds its last frame is not).
@@ -269,10 +388,9 @@ impl Animator {
     /// `styles` either way.
     pub(crate) fn update(&mut self, styles: &mut StyleMap, now: Instant, start: bool, doc: &Document, sheets: &[&[Stylesheet]], device: &Device) {
         let t = self.secs(now);
-        // What is shown now, before the new target replaces it: where a new transition starts from.
-        let shown: Vec<(NodeId, Prop, Val)> = self.active.iter().map(|r| (r.node, r.prop, r.value(t))).collect();
         let n = styles.len();
         self.prev.resize(n, None);
+        let mut changed = Vec::new();
         for i in 0..n {
             let node = NodeId::from_index(i);
             let Some(st) = styles.get(node) else {
@@ -283,46 +401,80 @@ impl Animator {
             if self.prev[i].as_ref().is_some_and(|old| Arc::ptr_eq(&old.inherited, &st.inherited) && Arc::ptr_eq(&old.reset, &st.reset)) {
                 continue;
             }
-            if start && let Some(old) = &self.prev[i] {
-                for p in Prop::ALL {
-                    let Some((dur, delay, timing)) = st.reset.transition_for(p.name()) else { continue };
-                    let (was, to) = (get(old, p), get(st, p));
-                    if was == to {
-                        continue;
-                    }
-                    let from = shown.iter().find(|(nd, pr, _)| *nd == node && *pr == p).map_or(was, |s| s.2.clone());
-                    self.active.retain(|r| !(r.node == node && r.prop == p));
-                    if from == to {
-                        continue;
-                    }
-                    self.active.push(Run { node, prop: p, from, to, start: t, dur: dur as f64, delay: delay as f64, timing });
-                }
+            changed.push(node);
+            if start {
+                self.begin(node, st, styles, doc, t);
             }
-            self.prev[i] = Some(st.clone());
         }
-        // A transition of an element that is gone, or whose target is back where the value is, ends.
+        for node in changed {
+            self.prev[node.index()] = styles.get(node).cloned();
+        }
+        // One whose element is gone or not displayed, whose property is no longer to transition, or whose target is
+        // another now, ends.
+        let (prev, events) = (&self.prev, &mut self.events);
         self.active.retain(|r| {
-            styles.get(r.node).is_some_and(|st| {
-                get(st, r.prop) == r.to || self.prev.get(r.node.index()).and_then(Option::as_ref).is_some_and(|s| get(s, r.prop) == r.to)
-            })
+            // Below what is not displayed there are no styles at all.
+            let keep = styles.get(r.node).is_some_and(|st| {
+                let same = get(st, r.prop) == r.to || prev.get(r.node.index()).and_then(Option::as_ref).is_some_and(|s| get(s, r.prop) == r.to);
+                same && st.reset.names_transition(r.prop.name()) && displayed(doc, r.node, |n| styles.get(n))
+            });
+            if !keep && doc.is_connected(r.node) {
+                events.push(r.cancelled(t));
+            }
+            keep
         });
         self.sync_animations(styles, doc, sheets, device, if start { Some(t) } else { None }, t);
         self.write(styles, t);
+    }
+
+    /// Starts the transitions of `node`, whose style is `st` now. Its running ones to other targets end.
+    fn begin(&mut self, node: NodeId, st: &ComputedStyle, styles: &StyleMap, doc: &Document, t: f64) {
+        let Some(old) = self.prev[node.index()].as_ref().filter(|_| st.reset.transitions()) else { return };
+        let mut new = Vec::new();
+        for p in Prop::every() {
+            let Some((dur, delay, timing)) = st.reset.transition_for(p.name()) else { continue };
+            let (was, to) = (get(old, p), get(st, p));
+            if was == to || !was.has_way() || !to.has_way() {
+                continue;
+            }
+            let (mut dur, mut delay) = (dur as f64, delay as f64);
+            let (mut from, mut share) = (was.clone(), 1.0);
+            let mut back = was;
+            if let Some(i) = self.active.iter().position(|r| r.node == node && r.prop == p) {
+                let r = self.active.remove(i);
+                self.events.push(r.cancelled(t));
+                from = r.value(t);
+                back = from.clone();
+                if r.back == to {
+                    share = (r.timing.at(r.progress(t) as f32) as f64 * r.share + 1.0 - r.share).abs().min(1.0);
+                    back = r.to;
+                    dur *= share;
+                    delay = if delay < 0.0 { delay * share } else { delay };
+                }
+                if from == to && p.moves() {
+                    continue;
+                }
+            }
+            new.push(Run { node, prop: p, from, to, start: t, dur, delay, timing, back, share, heard: false });
+        }
+        // What is not displayed, or was not until now, has nothing to move from.
+        if new.is_empty() || !displayed(doc, node, |n| styles.get(n)) || !displayed(doc, node, |n| self.prev.get(n.index())?.as_ref()) {
+            return;
+        }
+        new.sort_by_key(|r| r.prop.name());
+        self.events.extend(new.iter().map(|r| r.event("transitionrun", -r.delay)));
+        self.active.append(&mut new);
     }
 
     /// Starts the animations the styles name and ends those they no longer name, or whose element is not shown: they
     /// begin anew when it is again.
     fn sync_animations(&mut self, styles: &StyleMap, doc: &Document, sheets: &[&[Stylesheet]], device: &Device, start: Option<f64>, now: f64) {
         let mut kept = vec![false; self.anims.len()];
-        let hidden = |node: NodeId| {
-            let flat = doc.flat();
-            std::iter::successors(Some(node), |&n| flat.parent_element(n)).any(|n| styles.get(n).is_none_or(|st| st.reset.display == Display::None))
-        };
         for i in 0..styles.len() {
             let node = NodeId::from_index(i);
             let Some(st) = styles.get(node) else { continue };
             let mut defs = st.reset.animations().into_iter().peekable();
-            if defs.peek().is_none() || hidden(node) {
+            if defs.peek().is_none() || !displayed(doc, node, |n| styles.get(n)) {
                 continue;
             }
             for def in defs {
@@ -348,7 +500,7 @@ impl Animator {
         let events = &mut self.events;
         self.anims.retain(|a| {
             k += 1;
-            if !kept[k - 1] && a.heard.is_some() && !a.heard_end && styles.get(a.node).is_some() {
+            if !kept[k - 1] && a.heard.is_some() && !a.heard_end && doc.is_connected(a.node) {
                 let elapsed = now - a.start.unwrap_or(now) - a.def.delay as f64;
                 events.push(AnimationEvent { node: a.node, kind: "animationcancel", name: a.def.name.clone(), elapsed });
             }
@@ -382,17 +534,25 @@ impl Animator {
         let mut nodes = self.nodes();
         nodes.sort_by_key(|n| n.index());
         nodes.dedup();
-        if !self.active.is_empty() {
+        if self.active.iter().any(|r| r.prop.moves()) {
             update = Update::Repaint;
+        }
+        for r in self.active.iter_mut().filter(|r| !r.heard && t - r.start - r.delay >= -EPS) {
+            r.heard = true;
+            self.events.push(r.event("transitionstart", -r.delay));
         }
         if self.active.iter().any(|r| r.prop.lays_out()) {
             update = Update::Relayout;
         }
         // The ones that ended get their final value (the cascade's) and one layout: a transform that is a plain
         // translation goes back to the layout.
-        let ended: Vec<usize> = (0..self.active.len()).filter(|&i| self.active[i].done(t)).collect();
-        for &i in ended.iter().rev() {
-            let r = self.active.remove(i);
+        let mut ended: Vec<Run> = self.active.extract_if(.., |r| r.done(t)).collect();
+        ended.sort_by(|a, b| (a.start + a.delay + a.dur).total_cmp(&(b.start + b.delay + b.dur)).then(a.prop.name().cmp(b.prop.name())));
+        for r in ended {
+            self.events.push(r.event("transitionend", r.dur));
+            if !r.prop.moves() {
+                continue;
+            }
             if let Some(st) = styles.get_mut(r.node) {
                 set(st, r.prop, &r.to);
                 if r.prop == Prop::Transform {
@@ -445,7 +605,8 @@ impl Animator {
 impl AnimationEvent {
     /// Tells the scripts of the page.
     pub fn dispatch(&self, js: &mut Js, doc: &mut Document) {
-        js.dispatch_ex(doc, Some(self.node), self.kind, true, "AnimationEvent", &[("elapsedTime", self.elapsed)], &[("animationName", &self.name)]);
+        let (class, name) = if self.kind.starts_with("transition") { ("TransitionEvent", "propertyName") } else { ("AnimationEvent", "animationName") };
+        js.dispatch_ex(doc, Some(self.node), self.kind, true, class, &[("elapsedTime", self.elapsed)], &[(name, &self.name)]);
     }
 }
 
@@ -459,7 +620,7 @@ fn tracks_of(kf: &nexus_css::Keyframes, base: &ComputedStyle, device: &Device) -
         for (offset, block) in &kf.frames {
             let decls: Vec<&PropertyDeclaration> =
                 block.decls.iter().filter(|d| !d.important).map(|d| &d.decl).collect();
-            if !decls.iter().any(|d| d.id() == Some(id)) {
+            if id.is_none() || !decls.iter().any(|d| d.id() == id) {
                 continue;
             }
             let st = apply_declarations(base, &decls, device);
