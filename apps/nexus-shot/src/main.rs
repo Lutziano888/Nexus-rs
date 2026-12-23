@@ -331,7 +331,7 @@ fn file_images(path: &Path) -> ImageSource {
     let dir = path.parent().unwrap_or(Path::new("."));
     match CorpusLoader::open(dir) {
         Some((corpus, _)) => ImageSource { corpus: Some(Arc::new(corpus)), ..ImageSource::default() },
-        None => ImageSource { client: Some(Client::new()), corpus: None, files: true },
+        None => ImageSource { client: Some(Client::new()), files: true, ..ImageSource::default() },
     }
 }
 
@@ -560,23 +560,27 @@ fn run(start: Instant) -> Result<(), String> {
     if let Some(js) = &mut realm
         && args.settle > 0.0
     {
-        let imgs: Vec<_> = page
-            .doc
-            .descendants(page.doc.root())
-            .filter(|&n| page.doc.local_name(n) == Some("img") && page.doc.attr(n, "src").is_some_and(|s| !s.is_empty()))
-            .collect();
+        let imgs = page.take_loaded_images();
         if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
             eprintln!("load events for {} images", imgs.len());
         }
         if !imgs.is_empty() {
-            for n in imgs {
-                js.dispatch(&mut page.doc, Some(n), "load", false, "Event", &[]);
+            for (n, ok) in imgs {
+                js.dispatch(&mut page.doc, Some(n), if ok { "load" } else { "error" }, false, "Event", &[]);
             }
             settle(&mut page, js, &mut fonts, &client, Duration::from_secs_f32(args.settle.min(5.0)));
             page.layout(&mut fonts);
             page.paint(&fonts);
             images = load_images(&mut page, &mut fonts, source, args.scroll, view.height, args.scale);
         }
+    }
+    let (new, relayout) = page.canvas_frames(&|_| false);
+    if relayout {
+        page.layout(&mut fonts);
+        page.paint(&fonts);
+    }
+    for (key, bitmap) in new.into_iter().chain(frames::canvas_frames(&|_| false)) {
+        images.decoded.insert(key, bitmap);
     }
     if let Some(png) = &args.png {
         // The frame with the images (and the layout they gave).

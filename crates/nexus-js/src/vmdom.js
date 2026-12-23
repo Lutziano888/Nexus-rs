@@ -1257,7 +1257,9 @@
   var origCreate = NP.createElement; NP.createElement = function (t) { var r = origCreate.apply(this, arguments); if (CEN) upgrade(r); return r; };
   var origClone = NP.cloneNode; NP.cloneNode = function () { var r = origClone.apply(this, arguments); if (CEN && !inert(this)) ceTree(r, upgrade); return r; };
   // The host loads pictures after the scripts; pages only need to hear that an <img> finished loading.
-  function imgLoads(el) { setTimeout(function () { el.complete = true; el.naturalWidth = parseInt(el.getAttribute('width'), 10) || 1; el.naturalHeight = parseInt(el.getAttribute('height'), 10) || 1; try { dispatch(el, new Event('load')); } catch (e) {} }, 0); }
+  function imgLoads(el) { setTimeout(function () {
+    if (g.__imgLoad) { if (el.__imgSrc === el.getAttribute('src') || g.__imgLoad(el)) return; el.__imgSrc = el.getAttribute('src'); el.__imgOk = true; try { dispatch(el, new Event('load')); } catch (e) {} return; }
+    el.complete = true; el.naturalWidth = parseInt(el.getAttribute('width'), 10) || 1; el.naturalHeight = parseInt(el.getAttribute('height'), 10) || 1; try { dispatch(el, new Event('load')); } catch (e) {} }, 0); }
   // `complete` and the natural size follow the host's `load` (`error`) event for the image: scripts look at an image before
   // they listen to it (React's image components check `complete` and remove their placeholder once the picture is there).
   function imgDone(el) { var s = el.getAttribute('src'); return !s || el.__imgSrc === s; }
@@ -1266,6 +1268,7 @@
   ['naturalWidth', 'naturalHeight'].forEach(function (k, i) {
     only(k, 'img', function () {
       if (!imgDone(this) || this.__imgOk === false) return 0;
+      var size = g.__imgSize && g.__imgSize(this); if (size) return Math.round(size[i]);
       var b = this.getBoundingClientRect(); return Math.max(1, Math.round(i ? b.height : b.width));
     }, own(k));
   });

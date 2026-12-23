@@ -316,7 +316,9 @@ impl Layouter<'_> {
         };
         let mut group_y = vec![0.0f32; nrows];
         for &(gid, first, count) in &grid.groups {
-            let (y0, y1) = (row_y[first], row_y[first + count - 1] + row_h[first + count - 1]);
+            // A group without rows lies where its first would.
+            let y0 = row_y.get(first).copied().unwrap_or(height);
+            let y1 = if count == 0 { y0 } else { row_y[first + count - 1] + row_h[first + count - 1] };
             let g = &mut self.tree.get_mut(gid).geo;
             zero(g);
             (g.x, g.y, g.width, g.height) = (0.0, y0, total_w, clamp_len(y1 - y0));

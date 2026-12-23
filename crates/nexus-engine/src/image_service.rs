@@ -35,6 +35,10 @@ pub struct ImageSource {
     pub corpus: Option<Arc<CorpusLoader>>,
     /// Whether `file:` images may be read (only for a page loaded from a plain file).
     pub files: bool,
+    /// The pictures scripts made addresses for (`URL.createObjectURL`).
+    pub blobs: Arc<Mutex<HashMap<String, Arc<[u8]>>>>,
+    /// The files the image service has already, see [`ImageService::packed`].
+    pub packed: Option<Arc<Mutex<PackedCache>>>,
 }
 
 /// A result of the service for the page `generation`; `key` is the image key of the request.
@@ -80,7 +84,7 @@ struct Shared {
     queues: Mutex<Queues>,
     fetch_ready: Condvar,
     decode_ready: Condvar,
-    packed: Mutex<PackedCache>,
+    packed: Arc<Mutex<PackedCache>>,
     /// Held across the decode of a source over [`LARGE_SOURCE`] pixels.
     large: Mutex<()>,
     notify: Box<dyn Fn(ImageEvent) + Send + Sync>,
@@ -117,7 +121,7 @@ impl ImageService {
             queues: Mutex::new(queues),
             fetch_ready: Condvar::new(),
             decode_ready: Condvar::new(),
-            packed: Mutex::new(PackedCache::new(budget)),
+            packed: Arc::new(Mutex::new(PackedCache::new(budget))),
             large: Mutex::new(()),
             notify,
         });
@@ -133,6 +137,11 @@ impl ImageService {
             let _ = std::thread::Builder::new().name(format!("image-decode-{i}")).spawn(move || decode_worker(&s));
         }
         ImageService { shared }
+    }
+
+    /// The files as they came, for those who need a picture as well ([`ImageSource::packed`]).
+    pub fn packed(&self) -> Arc<Mutex<PackedCache>> {
+        self.shared.packed.clone()
     }
 
     /// From now on only `generation` counts: queued jobs of older ones are dropped, their results not sent.
@@ -342,9 +351,15 @@ fn decode_worker(shared: &Shared) {
 }
 
 /// The bytes of `url` from `source`: at most [`MAX_FILE`], only 2xx responses; `None` when not allowed or failed.
-fn fetch_bytes(url: &Url, source: &ImageSource) -> Option<Vec<u8>> {
+pub(crate) fn fetch_bytes(url: &Url, source: &ImageSource) -> Option<Vec<u8>> {
+    if let Some(packed) = &source.packed
+        && let Some(bytes) = packed.lock().unwrap_or_else(|e| e.into_inner()).get(url.as_str())
+    {
+        return Some(bytes.to_vec());
+    }
     let bytes = match url.scheme() {
         "data" => data_url(url.as_str())?,
+        "blob" => source.blobs.lock().unwrap_or_else(|e| e.into_inner()).get(url.as_str())?.to_vec(),
         "file" if source.files => read_file(&url.to_file_path().ok()?)?,
         "http" | "https" => match (&source.corpus, &source.client) {
             (Some(corpus), _) => read_file(corpus.path(url)?)?,

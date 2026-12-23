@@ -757,8 +757,20 @@ impl PartialEq for ComputedStyle {
     }
 }
 
+/// Like Chrome: six significant digits, large and tiny values with an exponent (`%g` of C).
 fn fmt_num(v: f32) -> String {
-    format!("{v}")
+    if v == 0.0 || !v.is_finite() {
+        return format!("{v}");
+    }
+    let sci = format!("{v:.5e}");
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let trim = |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_owned() } else { s.to_owned() };
+    if (-4..6).contains(&exp) {
+        trim(&format!("{v:.*}", (5 - exp) as usize))
+    } else {
+        format!("{}e{}{:02}", trim(mantissa), if exp < 0 { '-' } else { '+' }, exp.abs())
+    }
 }
 
 /// An alpha value with as few digits as give the same byte again.

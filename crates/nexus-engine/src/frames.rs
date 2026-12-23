@@ -795,6 +795,7 @@ pub fn loaded(page: &mut Page, fonts: &mut Fonts, done: FrameLoaded) -> bool {
     }
     let size = place(&f, page).map_or(NO_BOX, |r| (r.width, r.height));
     f.size.set(size);
+    f.page().canvases.source = page.canvases.source.clone();
     f.page().resize(&Device { width: size.0, height: size.1, ..page.device }, fonts);
     with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || {
         // Lent by `with_fonts` a line above.
@@ -920,6 +921,35 @@ pub fn tell_loaded_images(page: &mut Page, fonts: &mut Fonts) {
 /// The sizes the pictures in frames are painted at, see [`Page::wanted_sizes_in`].
 pub fn wanted_sizes(scale: f32) -> Vec<(Arc<str>, u32, u32)> {
     frames().iter().flat_map(|f| f.page().wanted_sizes_in(scale, f.scroll.get(), f.scroll.get() + 2.0 * f.size.get().1)).collect()
+}
+
+/// See [`Page::image_awaited`].
+pub fn image_awaited(key: &str) -> bool {
+    frames().iter().any(|f| f.page().image_awaited(key))
+}
+
+/// See [`Page::images_waiting`].
+pub fn images_waiting() -> bool {
+    frames().iter().any(|f| f.page().images_waiting())
+}
+
+/// Whether scripts in frames drew on their canvases, see [`Page::canvas_changed`].
+pub fn canvas_changed() -> bool {
+    frames().iter().any(|f| f.page().canvas_changed())
+}
+
+/// The bitmaps of the canvases in frames, see [`Page::canvas_frames`]; [`draw`] lays out what must be.
+pub fn canvas_frames(has: &dyn Fn(&str) -> bool) -> Vec<(Arc<str>, nexus_image::Bitmap)> {
+    let mut out = Vec::new();
+    for f in frames() {
+        let (new, relayout) = f.page().canvas_frames(has);
+        out.extend(new);
+        if relayout {
+            f.page().boxes = None;
+            f.dirty.set(true);
+        }
+    }
+    out
 }
 
 /// Whether something in a frame moves by itself.

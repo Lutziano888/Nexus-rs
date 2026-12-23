@@ -999,7 +999,7 @@ impl ShorthandId {
                 L::BackgroundRepeat,
             ],
             ShorthandId::Mask => &[L::MaskImage, L::MaskPosition, L::MaskSize, L::MaskRepeat],
-            ShorthandId::Font => &[L::FontStyle, L::FontWeight, L::FontSize, L::LineHeight, L::FontFamily],
+            ShorthandId::Font => &[L::FontStyle, L::FontVariantCaps, L::FontWeight, L::FontSize, L::LineHeight, L::FontFamily],
             ShorthandId::FontVariant => &[L::FontVariantCaps, L::FontVariantLigatures, L::FontVariantNumeric],
             ShorthandId::ListStyle => &[L::ListStyleType, L::ListStylePosition],
             ShorthandId::Overflow => &[L::OverflowX, L::OverflowY],
@@ -1238,7 +1238,7 @@ fn parse_font_style<'i>(input: &mut Parser<'i>) -> Result<FontStyle, PErr> {
     if s == FontStyle::Italic {
         // `oblique <angle>`: the angle is ignored.
         let _ = input.try_parse(|i| match *i.next()? {
-            Token::Dimension { .. } => Ok(()),
+            Token::Dimension { ref unit, .. } if ["deg", "grad", "rad", "turn"].iter().any(|u| unit.eq_ignore_ascii_case(u)) => Ok(()),
             _ => Err(err(i)),
         });
     }
@@ -3281,11 +3281,12 @@ fn parse_font_shorthand(input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaratio
             P::FontWeight(FontWeight::Absolute(400)),
             P::FontSize(FontSize::Lp(LengthPercentage::Length(Length::Px(16.0)))),
             P::LineHeight(LineHeight::Normal),
+            P::FontVariantCaps(FontVariantCaps::Normal),
             P::FontFamily(vec![FontFamily::Generic(GenericFamily::Serif)].into()),
         ]);
         return Ok(());
     }
-    let (mut style, mut weight) = (None, None);
+    let (mut style, mut weight, mut caps) = (None, None, FontVariantCaps::Normal);
     for _ in 0..4 {
         if try_ident(input, "normal") {
             continue;
@@ -3302,11 +3303,14 @@ fn parse_font_shorthand(input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaratio
                 continue;
             }
         }
-        // font-variant / font-stretch keywords are accepted and ignored.
+        if caps == FontVariantCaps::Normal && try_ident(input, "small-caps") {
+            caps = FontVariantCaps::SmallCaps;
+            continue;
+        }
+        // font-stretch keywords are accepted and ignored.
         let ignored = input.try_parse(|i| {
             let id = i.expect_ident()?.clone();
             let kws = [
-                "small-caps",
                 "ultra-condensed",
                 "extra-condensed",
                 "condensed",
@@ -3331,6 +3335,7 @@ fn parse_font_shorthand(input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaratio
         P::FontWeight(weight.unwrap_or(FontWeight::Absolute(400))),
         P::FontSize(size),
         P::LineHeight(line_height),
+        P::FontVariantCaps(caps),
         P::FontFamily(family),
     ]);
     Ok(())

@@ -16,6 +16,14 @@ use crate::tree::{BoxId, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level
 /// Stack of the layout thread. Boxes nest at most 512 deep.
 const LAYOUT_STACK: usize = 64 << 20;
 
+static SURVIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on a mistake in the layout of a page leaves its boxes as far as they got instead of ending the program
+/// (the message still goes to stderr). For the window; tests want to hear of it.
+pub fn survive_panics() {
+    SURVIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Lays out `tree` for a viewport of the given size. Afterwards every box's geometry is in
 /// absolute coordinates.
 pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
@@ -37,8 +45,10 @@ pub fn layout_with(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, reuse: 
             .name("nexus-layout".into())
             .stack_size(LAYOUT_STACK)
             .spawn_scoped(s, || run(&cell));
-        if spawned.is_err() {
-            run(&cell);
+        match spawned {
+            Ok(thread) if SURVIVE.load(std::sync::atomic::Ordering::Relaxed) => drop(thread.join()),
+            Ok(_) => {}
+            Err(_) => run(&cell),
         }
     });
 }

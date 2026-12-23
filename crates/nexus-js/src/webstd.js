@@ -1245,14 +1245,16 @@
   for (const k of ['width', 'style', 'color']) SHORT['border-' + k] = (s) => sides(each4('border', '-' + k).map(s));
   for (const p of ['border', ...each4('border')]) SHORT[p] = (s) => { const q = p === 'border' ? 'border-top' : p; return `${s(q + '-width')} ${s(q + '-style')} ${s(q + '-color')}`; };
   const olderStyle = g.getComputedStyle, numOf = (v) => parseFloat(v) || 0;
+  // Chrome's boxes have edges at 64ths of a pixel; numbers in styles have six digits.
+  const laidOut = (n) => +(Math.floor(n * 64 + 0.01) / 64).toPrecision(6) + 'px';
   // `width` and `height` are what the box really has.
   const usedSize = (el, k, ask, v) => {
     const d = ask('display'); if (d === 'none' || d === 'inline' || d === 'contents') return v;
     const r = g.__rect(el); if (!r) return v;
-    const size = r[k === 'width' ? 2 : 3]; if (ask('box-sizing') === 'border-box') return +size.toFixed(4) + 'px';
+    const size = r[k === 'width' ? 2 : 3]; if (ask('box-sizing') === 'border-box') return laidOut(size);
     const wide = el.parentElement && g.__rect(el.parentElement), pad = (s) => { const p = ask('padding-' + s); return /%$/.test(p) ? numOf(p) / 100 * (wide ? wide[2] : 0) : numOf(p); };
     const [a, b] = k === 'width' ? ['left', 'right'] : ['top', 'bottom'];
-    return +Math.max(0, size - pad(a) - pad(b) - numOf(ask(`border-${a}-width`)) - numOf(ask(`border-${b}-width`))).toFixed(4) + 'px';
+    return laidOut(Math.max(0, size - pad(a) - pad(b) - numOf(ask(`border-${a}-width`)) - numOf(ask(`border-${b}-width`))));
   };
   const readOnly = (p) => { throw new DOMException(`Failed to set the '${p}' property on 'CSSStyleDeclaration': These styles are computed, and therefore the '${p}' property is read-only.`, 'NoModificationAllowedError'); };
   class ComputedStyle {
@@ -2129,4 +2131,6 @@
   hide(g, 'reportError', (e) => report(e));
   // Timers also take a string of code.
   for (const k of ['setTimeout', 'setInterval']) { const t = g[k]; hide(g, k, function (f, ms, ...a) { return t(typeof f === 'function' ? f : () => (0, g.eval)(String(f)), ms, ...a); }); }
+  // For canvas.js.
+  g.__std = { NP, hide, prop, methods, tag, typeProto, task, absUrl, localUrl, send, dispatch, ET };
 })(globalThis);

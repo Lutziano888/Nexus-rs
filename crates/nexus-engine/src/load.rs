@@ -111,7 +111,7 @@ fn load_file(path: &Path, requested: &str, query: Option<&str>, device: &Device,
         Ok(p) => {
             let (doc_url, images) = match p.corpus {
                 Some((url, corpus)) => (url, ImageSource { corpus: Some(corpus), ..ImageSource::default() }),
-                None => (file_url.clone(), ImageSource { client: Some(client.clone()), corpus: None, files: true }),
+                None => (file_url.clone(), ImageSource { client: Some(client.clone()), files: true, ..ImageSource::default() }),
             };
             Ok(Loaded { page: p.opened.page, load_url: file_url, doc_url, encoding: p.opened.encoding, images })
         }

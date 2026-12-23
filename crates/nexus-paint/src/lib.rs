@@ -3,6 +3,7 @@
 
 mod bands;
 mod border;
+pub mod canvas;
 mod clip;
 mod effects;
 mod build;

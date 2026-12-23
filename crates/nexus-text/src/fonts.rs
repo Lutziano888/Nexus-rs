@@ -98,6 +98,8 @@ pub(crate) struct Face {
     descent: f32,
     line_gap: f32,
     x_height: f32,
+    /// How the em box lies around the baseline: the typographic ascent and descent, together one em.
+    em: (f32, f32),
 }
 
 impl Face {
@@ -105,7 +107,10 @@ impl Face {
         let upem = face.units_per_em().max(1) as f32;
         let (ascent, descent, line_gap) = directwrite_metrics(&face);
         let x_height = face.x_height().filter(|&x| x > 0).map_or(upem * 0.5, f32::from);
-        Face { face, data, index, name, upem, ascent, descent, line_gap, x_height }
+        let typo = face.tables().os2.map(|o| (f32::from(o.typographic_ascender()), -f32::from(o.typographic_descender())));
+        let (up, down) = typo.filter(|&(up, down)| up > 0.0 && down >= 0.0).unwrap_or((ascent, descent));
+        let em = if up + down > 0.0 { (up / (up + down), down / (up + down)) } else { (1.0, 0.0) };
+        Face { face, data, index, name, upem, ascent, descent, line_gap, x_height, em }
     }
 }
 
@@ -582,6 +587,12 @@ impl Fonts {
         let s = sanitize_size(size);
         let px = |units: f32| units * s / f.upem;
         FontMetrics { ascent: px(f.ascent), descent: px(f.descent), line_gap: px(f.line_gap), x_height: px(f.x_height) }
+    }
+
+    /// How far the em box of `face` at `size` px reaches above and below the baseline.
+    pub fn em_box(&self, face: FaceId, size: f32) -> (f32, f32) {
+        let (up, down) = self.faces[face.0 as usize].em;
+        (up * sanitize_size(size), down * sanitize_size(size))
     }
 
     /// Identifies this instance: different for every `Fonts` of the process, never 0.

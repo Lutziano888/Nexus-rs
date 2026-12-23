@@ -112,6 +112,8 @@ pub struct PageImages {
     backgrounds: HashMap<Arc<str>, Option<(Url, Arc<str>)>>,
     /// The source of each `<img>` its scripts were told about, and whether it loaded.
     told: HashMap<NodeId, (Arc<str>, bool)>,
+    /// `<img>`s outside of the document (`new Image()`) whose picture a script waits for.
+    loose: Vec<(NodeId, Url, Arc<str>)>,
     /// Whether there may be something to tell.
     news: bool,
     /// Position of each node in document order.
@@ -207,13 +209,40 @@ impl PageImages {
             None => Url::parse(written).ok()?,
         };
         match url.scheme() {
-            "http" | "https" | "data" => {}
+            "http" | "https" | "data" | "blob" => {}
             "file" if self.file_page => {}
             _ => return None,
         }
         url.set_fragment(None);
         let key = Arc::from(url.as_str());
         Some((url, key))
+    }
+
+    /// A script waits for the picture at `written` of the `<img>` `n`, which is not in the document. False if there
+    /// is none to be had.
+    pub(crate) fn load_loose(&mut self, n: NodeId, written: &str) -> bool {
+        let Some((url, key)) = self.resolve(written) else { return false };
+        self.loose.retain(|l| l.0 != n);
+        self.loose.push((n, url, key));
+        self.news = true;
+        true
+    }
+
+    /// Pictures for which [`Page::image_requests`] was not asked yet.
+    pub(crate) fn loose_waiting(&self) -> bool {
+        self.loose.iter().any(|(_, _, key)| !self.entries.contains_key(key) && !self.skipped.contains(key))
+    }
+
+    pub(crate) fn awaited(&self, key: &str) -> bool {
+        self.loose.iter().any(|l| &*l.2 == key)
+    }
+
+    /// The pixel size of the picture at `written`, if it is there.
+    pub(crate) fn size_at(&self, written: &str) -> Option<(u32, u32)> {
+        match self.entries.get(&self.resolve(written)?.1)? {
+            &State::Ready { width, height } => Some((width, height)),
+            _ => None,
+        }
     }
 
     /// The key of background URL `written` (memoized).
@@ -313,17 +342,17 @@ impl PageImages {
             .collect();
         due.sort_by_key(|&(hidden, order, i)| (hidden, order, i));
         let mut out = Vec::new();
-        for (_, _, i) in due {
-            let u = &uses[i];
-            if self.entries.contains_key(&u.key) || self.skipped.contains(&u.key) {
+        for (url, key) in due.iter().map(|&(_, _, i)| (&uses[i].url, &uses[i].key)).chain(self.loose.iter().map(|(_, url, key)| (url, key))) {
+            if self.entries.contains_key(key) || self.skipped.contains(key) {
                 continue;
             }
             if self.entries.len() >= MAX_IMAGES {
-                self.skipped.insert(u.key.clone());
+                self.skipped.insert(key.clone());
+                self.news = true;
                 continue;
             }
-            self.entries.insert(u.key.clone(), State::Requested);
-            out.push(ImageRequest { url: u.url.clone(), key: u.key.clone() });
+            self.entries.insert(key.clone(), State::Requested);
+            out.push(ImageRequest { url: url.clone(), key: key.clone() });
         }
         self.uses = Some(uses);
         out
@@ -337,6 +366,23 @@ impl PageImages {
         }
         self.told.retain(|n, _| self.selected.get(n).is_some_and(Option::is_some));
         let mut out = Vec::new();
+        let selected = &self.selected;
+        self.loose.retain(|(n, _, key)| {
+            let ok = match self.entries.get(key) {
+                Some(State::Ready { .. }) => true,
+                Some(State::Requested) => return true,
+                Some(State::Broken) => false,
+                None => match self.skipped.contains(key) {
+                    true => false,
+                    false => return true,
+                },
+            };
+            // In the document by now: told below, with the others.
+            if !matches!(selected.get(n), Some(Some(sel)) if sel.key == *key) {
+                out.push((*n, ok));
+            }
+            false
+        });
         for (&n, sel) in &self.selected {
             let Some(sel) = sel.as_ref().filter(|_| !self.svgs.contains_key(&n)) else { continue };
             let ok = match self.entries.get(&sel.key) {

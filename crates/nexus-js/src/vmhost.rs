@@ -130,11 +130,32 @@ pub enum Ask<'a> {
     Style(StyleAsk<'a>),
     /// The element at a point of the page scrolled to `scroll`, as it was laid out last.
     Hit { x: f32, y: f32, scroll: f32 },
+    /// Something for a canvas, or the pictures it draws.
+    Canvas(CanvasAsk<'a>),
+}
+
+/// An operation on canvases; what it does and takes is up to the engine and `canvas.js`.
+pub struct CanvasAsk<'a> {
+    pub op: &'a str,
+    pub id: u32,
+    pub node: Option<NodeId>,
+    pub nums: &'a [f64],
+    pub texts: &'a [String],
+    pub bytes: &'a [u8],
+}
+
+#[derive(Debug, PartialEq)]
+pub enum CanvasAnswer {
+    Nothing,
+    Nums(Vec<f64>),
+    Text(String),
+    Bytes(Vec<u8>),
 }
 
 pub enum Answer {
     Text(Option<String>),
     Node(Option<NodeId>),
+    Canvas(CanvasAnswer),
 }
 
 /// Answers an [`Ask`] for the document the scripts work on.

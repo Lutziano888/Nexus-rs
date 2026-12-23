@@ -118,7 +118,7 @@ impl BoxTree {
 }
 
 /// What text of `style` is shaped with: font group, size, spacing and OpenType features.
-pub(crate) fn shape_style(inherited: &InheritedStyle, group: GroupId) -> ShapeStyle {
+pub fn shape_style(inherited: &InheritedStyle, group: GroupId) -> ShapeStyle {
     let (features, n_features) = nexus_css::font_features(inherited);
     ShapeStyle {
         group,

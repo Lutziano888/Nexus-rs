@@ -176,3 +176,15 @@ fn percent_columns_widen_a_shrink_to_fit_table() {
     assert_eq!(w, 300.0);
     assert!((x - 250.0).abs() <= 1.0, "the middle column is centered in the 800px page, x={x}");
 }
+
+#[test]
+fn empty_row_groups_take_no_room() {
+    // Tables that scripts fill start like this.
+    for body in ["<tbody id=g></tbody>", "<thead></thead><tbody id=g></tbody>"] {
+        assert_eq!(rect(&lay(&table("", body)), "g").3, 0.0);
+    }
+    let l = lay(&table("", "<tr><td id=a>ab</td></tr><tbody id=g></tbody>"));
+    assert_eq!((rect(&l, "a").3, rect(&l, "g").1, rect(&l, "g").3, rect(&l, "t").3), (10.0, 10.0, 0.0, 10.0));
+    let l = lay(&table("", "<thead id=h></thead><tbody><tr><td id=a>ab</td></tr></tbody>"));
+    assert_eq!((rect(&l, "h").3, rect(&l, "a").1, rect(&l, "t").3), (0.0, 0.0, 10.0));
+}

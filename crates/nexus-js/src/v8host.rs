@@ -1131,6 +1131,52 @@ fn computed(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     }
 }
 
+/// The bytes of a typed array, a `DataView` or an `ArrayBuffer`.
+fn bytes_of(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<Vec<u8>> {
+    let view: v8::Local<v8::ArrayBufferView> = match v.try_into() {
+        Ok(view) => view,
+        Err(_) => {
+            let b = v8::Local::<v8::ArrayBuffer>::try_from(v).ok()?;
+            v8::Uint8Array::new(scope, b, 0, b.byte_length())?.into()
+        }
+    };
+    let mut bytes = vec![0; view.byte_length()];
+    view.copy_contents(&mut bytes);
+    Some(bytes)
+}
+
+/// `__canvas(op, id, node, numbers, texts, bytes)`: see `CanvasAsk` (the numbers are a `Float64Array`). Nothing if
+/// there is nobody to ask, `null` for no answer.
+fn canvas(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let op = arg_str(scope, &a, 0);
+    let id = a.get(1).uint32_value(scope).unwrap_or(0);
+    let node = node_of(scope, a.get(2));
+    let nums: Vec<f64> = bytes_of(scope, a.get(3)).unwrap_or_default().as_chunks().0.iter().map(|b| f64::from_ne_bytes(*b)).collect();
+    let mut texts = Vec::new();
+    if let Ok(list) = v8::Local::<v8::Array>::try_from(a.get(4)) {
+        for i in 0..list.length() {
+            if let Some(v) = list.get_index(scope, i) {
+                texts.push(v.to_rust_string_lossy(scope));
+            }
+        }
+    }
+    let bytes = bytes_of(scope, a.get(5)).unwrap_or_default();
+    let ask = crate::Ask::Canvas(crate::CanvasAsk { op: &op, id, node, nums: &nums, texts: &texts, bytes: &bytes });
+    let Some(crate::Answer::Canvas(out)) = super::answer(&ask) else { return };
+    match out {
+        crate::CanvasAnswer::Nothing => rv.set_null(),
+        crate::CanvasAnswer::Text(t) => rv.set(string(scope, &t).into()),
+        crate::CanvasAnswer::Nums(n) => {
+            let items: Vec<v8::Local<v8::Value>> = n.iter().map(|&n| v8::Number::new(scope, n).into()).collect();
+            rv.set(v8::Array::new_with_elements(scope, &items).into());
+        }
+        crate::CanvasAnswer::Bytes(b) => {
+            let store = v8::ArrayBuffer::new_backing_store_from_vec(b).make_shared();
+            rv.set(v8::ArrayBuffer::with_backing_store(scope, &store).into());
+        }
+    }
+}
+
 /// `__hit(x, y, scroll)`: the element at the point of the window when the page is scrolled by `scroll`.
 fn hit(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let [x, y, scroll] = [0, 1, 2].map(|i| a.get(i).number_value(scope).unwrap_or(0.0) as f32);
@@ -1622,6 +1668,7 @@ impl V8Realm {
             def(scope, g, "__ceName", ce_name);
             def(scope, g, "__computed", computed);
             def(scope, g, "__hit", hit);
+            def(scope, g, "__canvas", canvas);
             def(scope, g, "__attachShadow", attach_shadow);
             def(scope, g, "__declared", declared_shadows);
             def(scope, g, "__defined", defined);
@@ -1656,8 +1703,9 @@ impl V8Realm {
             let extra = std::env::var_os("NEXUS_V8_PRELUDE").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
             // `NEXUS_VMDOM_JS=<file>` replaces vmdom.js, `NEXUS_WEBSTD_JS=<file>` webstd.js (trying changes without building).
             let dom = std::env::var_os("NEXUS_VMDOM_JS").and_then(|f| std::fs::read_to_string(f).ok());
+            let canvas_js = std::env::var_os("NEXUS_CANVAS_JS").and_then(|f| std::fs::read_to_string(f).ok());
             let std_js = std::env::var_os("NEXUS_WEBSTD_JS").and_then(|f| std::fs::read_to_string(f).ok());
-            for (name, src) in [("v8boot.js", include_str!("v8boot.js")), ("vmdom.js", dom.as_deref().unwrap_or(include_str!("vmdom.js"))), ("media.js", include_str!("media.js")), ("webstd.js", std_js.as_deref().unwrap_or(include_str!("webstd.js"))), ("NEXUS_V8_PRELUDE", extra.as_str())] {
+            for (name, src) in [("v8boot.js", include_str!("v8boot.js")), ("vmdom.js", dom.as_deref().unwrap_or(include_str!("vmdom.js"))), ("media.js", include_str!("media.js")), ("webstd.js", std_js.as_deref().unwrap_or(include_str!("webstd.js"))), ("canvas.js", canvas_js.as_deref().unwrap_or(include_str!("canvas.js"))), ("NEXUS_V8_PRELUDE", extra.as_str())] {
                 if src.is_empty() {
                     continue;
                 }

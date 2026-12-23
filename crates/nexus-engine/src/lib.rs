@@ -19,6 +19,7 @@ pub use url::Url;
 
 mod activate;
 mod anim;
+mod canvas;
 mod edit;
 mod focus;
 mod form;
@@ -226,6 +227,7 @@ pub struct Page {
     pub images: PageImages,
     /// The page's `<video>` and `<audio>` players (shared with the scripts, which reach them through `__media`).
     pub media: Arc<Mutex<MediaHub>>,
+    pub(crate) canvases: canvas::CanvasHub,
     /// The text of the page's classic scripts, fetched but not run yet: see [`Page::run_scripts`].
     pub scripts: Vec<PageScript>,
     /// The page's module scripts and what they import.
@@ -340,6 +342,7 @@ impl Page {
             base,
             images,
             media: Arc::new(Mutex::new(MediaHub::new(id))),
+            canvases: canvas::CanvasHub::new(id),
             scripts,
             modules,
             module_nodes,
@@ -423,6 +426,7 @@ impl Page {
     fn layout_states(&self) -> nexus_layout::ImageStates {
         let mut states = self.images.states();
         self.media.lock().unwrap_or_else(|e| e.into_inner()).extend_states(&mut states);
+        self.canvases.extend_states(&mut states);
         states
     }
 
@@ -433,8 +437,30 @@ impl Page {
     }
 
     /// Where the media files of the page may come from (the same as for its images).
-    pub fn set_media_source(&self, source: ImageSource) {
+    pub fn set_media_source(&mut self, source: ImageSource) {
+        self.canvases.source = source.clone();
         self.media.lock().unwrap_or_else(|e| e.into_inner()).set_source(source);
+    }
+
+    /// Whether a script waits for a picture that [`Page::image_requests`] was not asked for yet.
+    pub fn images_waiting(&self) -> bool {
+        self.images.loose_waiting()
+    }
+
+    /// Whether a script waits for the picture `key` without it being in the document.
+    pub fn image_awaited(&self, key: &str) -> bool {
+        self.images.awaited(key)
+    }
+
+    /// Whether the scripts drew on a canvas since the last [`Page::canvas_frames`].
+    pub fn canvas_changed(&self) -> bool {
+        self.canvases.changed()
+    }
+
+    /// The bitmaps of the canvases that changed or that `has` does not hold, by their keys; true if the page must be
+    /// laid out to show one of them for the first time.
+    pub fn canvas_frames(&mut self, has: &dyn Fn(&str) -> bool) -> (Vec<(Arc<str>, nexus_image::Bitmap)>, bool) {
+        (self.canvases.frames(has), std::mem::take(&mut self.canvases.relayout))
     }
 
     /// Starts the players of the `<video>` and `<audio>` elements the document names (throttled; `force` always).
@@ -762,6 +788,19 @@ impl Page {
         match ask {
             nexus_js::Ask::Style(ask) => nexus_js::Answer::Text(self.computed(fonts, ask)),
             nexus_js::Ask::Hit { x, y, scroll } => nexus_js::Answer::Node(self.element_at_scrolled(*x, *y, *scroll, self.viewport.1)),
+            nexus_js::Ask::Canvas(ask) => nexus_js::Answer::Canvas(match (ask.op, ask.node) {
+                // The size of an `<img>`'s picture, once the page has it.
+                ("natural", Some(n)) => {
+                    let shown = self.images.ready_img(n).map(|(_, w, h, density)| (w as f32 / density, h as f32 / density));
+                    let size = shown.or_else(|| self.images.size_at(ask.texts.first()?).map(|(w, h)| (w as f32, h as f32)));
+                    size.map_or(nexus_js::CanvasAnswer::Nothing, |(w, h)| nexus_js::CanvasAnswer::Nums(vec![f64::from(w), f64::from(h)]))
+                }
+                ("load", Some(n)) => {
+                    let ok = ask.texts.first().is_some_and(|url| self.images.load_loose(n, url));
+                    nexus_js::CanvasAnswer::Nums(vec![f64::from(u8::from(ok))])
+                }
+                _ => self.canvases.answer(fonts, self.address.as_ref(), ask),
+            }),
         }
     }
 

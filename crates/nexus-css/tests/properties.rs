@@ -94,6 +94,22 @@ fn font_shorthand() {
 }
 
 #[test]
+fn font_shorthand_with_the_size_after_italic() {
+    // The size is not the angle of `oblique`.
+    for (css, style, size) in [
+        ("font: italic 12px Arial", FontStyle::Italic, 12.0),
+        ("font: oblique 10deg 12px Arial", FontStyle::Italic, 12.0),
+        ("font: small-caps 14px Arial", FontStyle::Normal, 14.0),
+    ] {
+        let got: Vec<_> = decls(css).into_iter().map(|d| d.decl).collect();
+        assert!(got.contains(&PropertyDeclaration::FontStyle(style)), "{css}: {got:?}");
+        assert!(got.contains(&PropertyDeclaration::FontSize(FontSize::Lp(px(size)))), "{css}: {got:?}");
+        let caps = if css.contains("small-caps") { FontVariantCaps::SmallCaps } else { FontVariantCaps::Normal };
+        assert!(got.contains(&PropertyDeclaration::FontVariantCaps(caps)), "{css}: {got:?}");
+    }
+}
+
+#[test]
 fn display_two_value_syntax() {
     assert_eq!(decls("display: inline flow-root")[0].decl, PropertyDeclaration::Display(Display::InlineBlock));
     assert_eq!(decls("display: block flex")[0].decl, PropertyDeclaration::Display(Display::Flex));

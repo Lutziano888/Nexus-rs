@@ -2155,6 +2155,16 @@ pub fn apply_declarations(base: &ComputedStyle, decls: &[&PropertyDeclaration], 
     for d in decls {
         match d {
             PropertyDeclaration::Color(c) => inh.color = c.resolve(parent.color),
+            PropertyDeclaration::FontSize(f) => {
+                let size = parent.font_size.0;
+                inh.font_size = F32(match f {
+                    FontSize::Keyword(k) => FONT_SIZE_TABLE[usize::from((*k).min(7))],
+                    FontSize::Larger => size * 1.2,
+                    FontSize::Smaller => size / 1.2,
+                    FontSize::Lp(lp) => lp.compute(&ctx).map_or(size, |v| v.resolve(size)).max(0.0),
+                });
+                inh.font_size_keyword = None;
+            }
             PropertyDeclaration::CssWide(..) | PropertyDeclaration::Unparsed(..) | PropertyDeclaration::Custom(..) => {}
             d => set_value(d, &ctx, &parent, inh, reset, &mut raw),
         }

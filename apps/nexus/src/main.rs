@@ -342,13 +342,20 @@ fn fit(frame: &mut Option<Frame>, width: u32, height: u32, scale: f32) -> bool {
 
 /// Sends the `<img>`s whose picture is there (or failed) their `load` (or `error`) event: pages reveal a picture from
 /// it. True if there were any.
-fn tell_loaded_images(shown: &mut Shown) -> bool {
+fn tell_loaded_images(shown: &mut Shown, fonts: &mut Fonts) -> bool {
     let Some(js) = &mut shown.js else { return false };
     let loaded = shown.page.take_loaded_images();
-    for &(n, ok) in &loaded {
-        js.dispatch(&mut shown.page.doc, Some(n), if ok { "load" } else { "error" }, false, "Event", &[]);
+    if loaded.is_empty() {
+        return false;
     }
-    !loaded.is_empty()
+    shown.page.media_install();
+    let all_fonts: *mut Fonts = &raw mut *fonts;
+    shown.page.live(fonts, &mut |_| (), |doc| frames::with_fonts(all_fonts, || {
+        for &(n, ok) in &loaded {
+            js.dispatch(doc, Some(n), if ok { "load" } else { "error" }, false, "Event", &[]);
+        }
+    }));
+    true
 }
 
 /// An event of the image service for the page `generation` shown in `shown`: a header goes to the page and raises
@@ -368,7 +375,6 @@ fn apply_image_event(
                 update = update.max(Update::Repaint);
             }
             *pending = pending.max(update);
-            tell_loaded_images(shown);
             update != Update::None
         }
         ImageEvent::Decoded { generation: g, key, bitmap } if g == generation => {
@@ -705,6 +711,7 @@ impl App {
                 (error_page(&e, &self.device), Some(message), ImageSource::default())
             }
         };
+        let source = ImageSource { packed: Some(self.images.packed()), ..source };
         // The media of the page come from where its images come from; scripts reach the players from now on.
         page.set_media_source(source.clone());
         page.media_install();
@@ -767,7 +774,7 @@ impl App {
         apply_pending(s, &mut self.pending, self.device, &mut self.fonts);
         self.request_images();
         // An `<img>` may have got a picture that arrived long ago.
-        if self.shown.as_mut().is_some_and(|s| tell_loaded_images(s)) {
+        if self.shown.as_mut().is_some_and(|s| tell_loaded_images(s, &mut self.fonts)) {
             self.after_script();
         }
         if let Some(s) = &mut self.shown {
@@ -828,10 +835,7 @@ impl App {
                 Err(()) => eprintln!("net: #{id} -> failed"),
             }
         }
-        s.page.media_install();
-        if let Some(js) = &mut s.js {
-            js.net_done(&mut s.page.doc, id, result);
-        }
+        self.with_js(|js, doc| js.net_done(doc, id, result));
         self.after_script();
     }
 
@@ -849,10 +853,15 @@ impl App {
         let Some(s) = &mut self.shown else { return false };
         let (ImageEvent::Probed { generation, key, .. } | ImageEvent::Decoded { generation, key, .. }) = &event;
         let answered = (*generation == s.generation).then(|| key.clone());
-        let redraw = apply_image_event(s, s.generation, event, &mut self.bitmaps, &mut self.pending);
+        // The scripts hear of a picture when the window is drawn.
+        let awaited = answered.as_ref().is_some_and(|key| s.page.image_awaited(key) || frames::image_awaited(key));
+        let redraw = apply_image_event(s, s.generation, event, &mut self.bitmaps, &mut self.pending) || awaited;
         if let Some(key) = answered {
             // A bitmap or a broken report ends a decode on its way.
             self.decoding.remove(&key);
+        }
+        if self.shown.as_mut().is_some_and(|s| tell_loaded_images(s, &mut self.fonts)) {
+            self.after_script();
         }
         if redraw {
             self.request_redraw();
@@ -920,7 +929,7 @@ impl App {
             s.scroll.set_extent(s.page.content_height(), self.device.height);
             if relaid && let Some(j) = &mut s.js {
                 j.set_layout(s.page.node_rects(), (self.device.width as f32, self.device.height as f32));
-                j.dispatch(&mut s.page.doc, None, "resize", false, "Event", &[]);
+                self.with_js(|js, doc| js.dispatch(doc, None, "resize", false, "Event", &[]));
                 self.after_script();
             }
         }
@@ -947,6 +956,7 @@ impl App {
         if update_now(gliding, self.last_flush, Instant::now()) {
             self.flush_script();
         }
+        self.canvas_work();
         self.image_work();
         // The frames are part of the picture of the page.
         if let Some(s) = &mut self.shown
@@ -1042,6 +1052,24 @@ impl App {
         if painted && self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
             self.refresh_title();
+        }
+    }
+
+    /// What the scripts drew on canvases goes to the pictures the page is painted from.
+    fn canvas_work(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        let bitmaps = &self.bitmaps;
+        let has = |key: &str| bitmaps.size_of(key).is_some();
+        let (mut new, relayout) = s.page.canvas_frames(&has);
+        new.extend(frames::canvas_frames(&has));
+        if relayout {
+            self.pending = Update::Relayout;
+        }
+        for (key, bitmap) in new {
+            if let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display) {
+                frame.image_arrived(list, &key);
+            }
+            self.bitmaps.insert(key, bitmap);
         }
     }
 
@@ -1158,7 +1186,7 @@ impl App {
             if let Some(j) = &mut s.js {
                 let t = Instant::now();
                 j.set_scroll(s.scroll.y());
-                j.dispatch(&mut s.page.doc, None, "scroll", false, "Event", &[]);
+                self.with_js(|js, doc| js.dispatch(doc, None, "scroll", false, "Event", &[]));
                 nexus_engine::perf(t, format_args!("scroll event"));
             }
             self.after_script();
@@ -1183,10 +1211,10 @@ impl App {
             moved = true;
             if let Some(j) = &mut s.js {
                 j.set_scroll(s.scroll.y());
-                j.dispatch(&mut s.page.doc, None, "scroll", false, "Event", &[]);
             }
         }
         if moved {
+            self.with_js(|js, doc| js.dispatch(doc, None, "scroll", false, "Event", &[]));
             self.after_script();
             self.request_redraw();
             // The page moved under the mouse.
@@ -1237,9 +1265,7 @@ impl App {
         let Some((node, ..)) = self.element_under_mouse() else { return false };
         let Some(s) = &mut self.shown else { return false };
         let Some(changed) = nexus_engine::activate(&mut s.page.doc, node) else { return false };
-        if let Some(js) = &mut s.js {
-            js.dispatch(&mut s.page.doc, Some(changed), "change", true, "Event", &[]);
-        }
+        self.with_js(|js, doc| js.dispatch(doc, Some(changed), "change", true, "Event", &[]));
         true
     }
 
@@ -1380,6 +1406,12 @@ impl App {
             return;
         }
         self.frame_work();
+        if self.shown.as_ref().is_some_and(|s| s.page.images_waiting()) || frames::images_waiting() {
+            self.request_images();
+        }
+        if self.shown.as_ref().is_some_and(|s| s.page.canvas_changed()) || frames::canvas_changed() {
+            self.request_redraw();
+        }
         let selected = self.take_pending_selection();
         if let Some(url) = self.shown.as_mut().and_then(|s| s.js.as_mut()).and_then(Js::take_address).and_then(|a| Url::parse(&a).ok()) {
             self.session.page_address(&url);
@@ -1592,11 +1624,11 @@ impl App {
         }
         doc.set_attr(option, "selected", "");
         s.page.set_open_select(None);
-        if let Some(js) = &mut s.js {
+        self.with_js(|js, doc| {
             for ty in ["input", "change"] {
-                js.dispatch(&mut s.page.doc, Some(option), ty, true, "Event", &[]);
+                js.dispatch(doc, Some(option), ty, true, "Event", &[]);
             }
-        }
+        });
         self.relayout_now();
     }
 
@@ -1879,8 +1911,8 @@ impl App {
             if let Some(js) = &mut s.js {
                 // A handler reads the new selection, as in a browser.
                 js.set_selection(Some(out.caret.node), out.caret.anchor, out.caret.head);
-                js.dispatch(&mut s.page.doc, Some(node), "input", true, "Event", &[]);
             }
+            self.with_js(|js, doc| js.dispatch(doc, Some(node), "input", true, "Event", &[]));
         }
         self.relayout_now();
         true
@@ -2007,9 +2039,8 @@ impl App {
         if old == node {
             return false;
         }
-        if let Some(js) = &mut s.js {
-            js.focus_change(&mut s.page.doc, old, node);
-        }
+        self.with_js(|js, doc| js.focus_change(doc, old, node));
+        let Some(s) = &mut self.shown else { return false };
         let changed = s.page.set_focus(node);
         self.after_script();
         changed
@@ -2644,6 +2675,7 @@ fn main() {
     if let Some(d) = data_dir() {
         nexus_js::set_storage_dir(d.join("storage"));
     }
+    nexus_layout::survive_panics();
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
