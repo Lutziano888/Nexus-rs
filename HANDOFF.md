@@ -1239,7 +1239,41 @@ Brave 159.1.101.68, beide mit leerem Profil, je 3 Läufe, Median. „Inhalt“: 
 - Neben Brave gesehen: Fettes fehlt auf MDN und teils auf GitHub; bei Wikipedia ist die Auswahl unter „Erscheinungsbild“ leer; DuckDuckGo kürzt lange Texte unter den Treffern nicht; heise zeigt den Hinweis auf Englisch; bei MDN fehlt der Text einer Anzeige.
 - Aus Nachtrag 86 sind MDN-Logo, `ch` und Bing-Logo erledigt, die übrigen Punkte gelten weiter.
 
-## Nachtrag 88 – Video-Overlays bei YouTube, Scrollen im Takt des Monitors (23.12.)
+## Nachtrag 88 – YouTube-Startseite, Milchglas schneller, Neu laden, Menü und Updates (23.12.)
+
+### YouTube-Startseite blieb leer
+- YouTube holt sich `replaceState` aus einem versteckten Rahmen und ruft es auf der `history` des Hauptfensters auf. Nexus nahm das Fenster, aus dem die Funktion stammt, und warf `SecurityError`; die Seite brach ab.
+- Jetzt liegen die Funktionen auf `History.prototype` und wirken auf die `history`, auf der sie aufgerufen werden (`webstd.js`). Test in `frames.rs`, Erwartung aus Edge.
+
+### Scrollen auf YouTube
+- Die Kopfleiste hat `backdrop-filter: blur(48px)`. Sie kostete 19 ms je Bild: Rundherum wurde ein gespiegelter Rand von dreimal der Unschärfe angelegt und mitgerechnet, bei 56 px Höhe rund das Sechsfache.
+- `effects::blur_mirrored` spiegelt beim Lesen und braucht keinen Rand. Die Pixel sind dieselben (Test gegen den alten Weg).
+- Je 2 Läufe abwechselnd, 165-Hz-Monitor: Abstand der Bilder im Median 27 → 12 bis 13 ms.
+- Offen: Kopie ins Fenster 3,3 ms, kein Gleichtakt mit dem Monitor, harter Anfang des Gleitens, Skripte und Malen auf einem Faden (Aussetzer bis 0,3 s in einem von zwei Läufen).
+
+### Leiste
+- Links neben der Adresse: Neu laden und drei Punkte. F5 und Strg+R laden ebenfalls neu, eine Seite kann das mit `preventDefault` verhindern. `Session::reload` behält Platz im Verlauf, Scrollstand und `#Teil`.
+- Das Menü (`menu.rs`) wird nach der Seite in den Fensterpuffer gelegt. Solange es offen ist, wird das ganze Fenster kopiert.
+
+### Updates
+- **Nur ein Versions-Tag macht einen Commit zum Update**, gewöhnliche Commits nie: `git tag v0.2.0 <commit>`, dann `git push origin v0.2.0`. `release.yml` baut, prüft und veröffentlicht erst ganz am Ende. Der Commit muss `release.yml` schon enthalten.
+- Die Version kommt aus dem Tag (`NEXUS_VERSION` beim Bauen), nicht aus `Cargo.toml`. So ein Bau (`cfg(released)`) hat kein Konsolenfenster und nimmt von selbst V8 und `NEXUS_PLAYER`.
+- `update.rs` fragt nur auf Klick, ohne Cookies: `update.txt` (Version, SHA-256) und `Nexus-Setup.exe` aus dem neuesten Release. Nie zurück auf eine ältere Version. Danach startet der Installer still und Nexus endet.
+- Als installiert gilt Nexus, wenn `unins000.exe` daneben liegt. Sonst ist der Punkt im Menü ausgegraut.
+- Die Prüfsumme schützt vor beschädigten Dateien, nicht vor einem übernommenen GitHub-Konto. Der Installer ist nicht signiert; Windows warnt beim ersten Start.
+- Installer: `tools/installer` (Inno Setup, nur für den angemeldeten Nutzer, ohne Administrator). `check.ps1` installiert, aktualisiert ein laufendes Nexus und entfernt es wieder; läuft bei jedem Windows-Lauf.
+- `NEXUS_UPDATE_URL` ersetzt die Adresse zum Ausprobieren.
+
+### Geänderte Tests
+- `bar.rs`: Das Adressfeld beginnt bei 144 statt 80 px, die Zahlen sind entsprechend verschoben.
+
+### Tests
+- `cargo test --release --workspace --features nexus/v8,nexus-js/v8`: 1512 bestanden, 0 rot.
+- `NEXUS_ENGINE=v8 … -p nexus-js -p nexus-engine --features nexus-js/v8`: 418 bestanden, 9 rot: die 8 bekannten und `import_fetches_a_graph_without_stopping_the_page` (Grenze 50 ms). Im ersten Durchlauf war auch `an_interval_alone_still_wakes_the_window` rot. Beide hängen an der Uhr, und auf dem Rechner bauten zwei andere Projekte. Einzeln, abwechselnd mit dem Stand `3368b3d` unter Last: 44 und 102 Läufe, bei beiden Ständen 0 rot.
+- 4200 Zufallsseiten und sechs echte Seiten (Layout und Stile): keine Unterschiede.
+- Ein ganzes Update gegen einen Übungsserver im echten Fenster: neu laden, suchen, laden, Installer (Attrappe) gestartet, Nexus beendet. Der echte Installer läuft zuerst auf GitHub.
+
+## Nachtrag 88 b – Video-Overlays bei YouTube, Scrollen im Takt des Monitors (23.12.)
 
 Gemessen auf dem Windows-PC des Nutzers (i5-10400F, 165 Hz), V8, Zweig `claude/youtube-overlay-scroll-74dc6b`, leeres Profil. Welches Overlay gemeint war, stand nicht dabei; geprüft und repariert sind alle drei.
 
