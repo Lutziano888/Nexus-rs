@@ -372,6 +372,10 @@ fn link(vm: &mut Vm, this: Value, pick: impl FnOnce(&Document, NodeId) -> Option
 fn parent_node(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
     link(vm, this, |d, n| d.node(n).parent)
 }
+/// `node.__root`: the node at the top of the tree this is in, itself if it is in none.
+fn root_of(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
+    link(vm, this, |d, n| std::iter::successors(Some(n), |&n| d.node(n).parent).last())
+}
 fn parent_element(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
     link(vm, this, |d, n| d.parent_element(n))
 }
@@ -452,10 +456,12 @@ fn set_inner_html(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let n = this_node(vm, this)?;
     let html = arg_str(vm, a, 0);
     let shows = with_doc(vm, |d| {
-        while let Some(c) = d.node(n).first_child {
-            d.detach(c);
-        }
         let target = d.element(n).and_then(|e| e.template_contents).unwrap_or(n);
+        for n in [n, target] {
+            while let Some(c) = d.node(n).first_child {
+                d.detach(c);
+            }
+        }
         for k in crate::dom2::fragment_nodes(d, n, &html) {
             d.append(target, k);
         }
@@ -500,8 +506,8 @@ fn set_attr_named(vm: &mut Vm, this: Value, name: &str, value: String) -> Res<Va
 
 fn get_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let n = this_node(vm, this)?;
-    let name = arg_str(vm, a, 0).to_lowercase();
-    let v = with_doc(vm, |d| d.attr(n, &name).map(str::to_string))?;
+    let name = arg_str(vm, a, 0);
+    let v = with_doc(vm, |d| d.attr(n, &d.attr_name(n, name)).map(str::to_string))?;
     Ok(match v {
         Some(s) => vm.str_value(&s),
         None => Value::Null,
@@ -509,14 +515,16 @@ fn get_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
 }
 
 fn set_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
-    let name = arg_str(vm, a, 0).to_lowercase();
+    let (n, name) = (this_node(vm, this)?, arg_str(vm, a, 0));
+    let name = with_doc(vm, |d| d.attr_name(n, name))?;
     set_attr_named(vm, this, &name, arg_str(vm, a, 1))
 }
 
 fn remove_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let n = this_node(vm, this)?;
-    let name = arg_str(vm, a, 0).to_lowercase();
+    let name = arg_str(vm, a, 0);
     let shows = with_doc(vm, |d| {
+        let name = d.attr_name(n, name);
         let had = d.attr(n, &name).is_some();
         d.remove_attr(n, &name);
         had && d.is_connected(n)
@@ -527,8 +535,8 @@ fn remove_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
 
 fn has_attribute(vm: &mut Vm, this: Value, a: &[Value]) -> Res<Value> {
     let n = this_node(vm, this)?;
-    let name = arg_str(vm, a, 0).to_lowercase();
-    Ok(Value::Bool(with_doc(vm, |d| d.attr(n, &name).is_some())?))
+    let name = arg_str(vm, a, 0);
+    Ok(Value::Bool(with_doc(vm, |d| d.attr(n, &d.attr_name(n, name)).is_some())?))
 }
 
 fn attr_names(vm: &mut Vm, this: Value, _a: &[Value]) -> Res<Value> {
@@ -1123,6 +1131,11 @@ fn media(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     Ok(vm.str_value(&r))
 }
 
+/// `__prefersDark()`: whether the user prefers dark pages.
+fn prefers_dark(_vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
+    Ok(Value::Bool(crate::prefers_dark()))
+}
+
 /// `__viewport()`: `[width, height]`.
 fn viewport(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
     let (w, h) = ST.with(|s| s.borrow().viewport);
@@ -1196,11 +1209,12 @@ impl VmRealm {
         ST.with(|s| *s.borrow_mut() = St::default());
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
-        let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
+        let getters: [(&str, NativeFn, Option<NativeFn>); 18] = [
             ("tagName", tag_name, None),
             ("nodeName", tag_name, None),
             ("nodeType", node_type, None),
             ("parentNode", parent_node, None),
+            ("__root", root_of, None),
             ("parentElement", parent_element, None),
             ("firstChild", first_child, None),
             ("lastChild", last_child, None),
@@ -1280,6 +1294,7 @@ impl VmRealm {
         vm.def_fn(gl, "__navigate", navigate_native);
         vm.def_fn(gl, "__submitForm", submit_form);
         vm.def_fn(gl, "__viewport", viewport);
+        vm.def_fn(gl, "__prefersDark", prefers_dark);
         vm.def_fn(gl, "__media", media);
         vm.def_fn(gl, "__resolveUrl", resolve_url);
         vm.def_fn(gl, "__urlParts", url_parts);

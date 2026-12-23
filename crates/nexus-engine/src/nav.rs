@@ -6,7 +6,10 @@ use url::Url;
 use crate::load::Target;
 
 /// Search engine used for input that is not an address.
-const SEARCH: &str = "https://html.duckduckgo.com/html/";
+const SEARCH: &str = "https://duckduckgo.com/";
+
+/// What a window and a new tab show before anything is opened: the start page of the search engine.
+pub const HOME: &str = SEARCH;
 
 /// The search page for `query`.
 pub fn search_url(query: &str) -> Url {

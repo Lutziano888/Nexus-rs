@@ -26,7 +26,7 @@ fn open(html: &str) -> Option<Tab> {
         return None;
     }
     let mut fonts = Fonts::system();
-    let device = Device { width: 800.0, height: 600.0, scale: 1.0 };
+    let device = Device { width: 800.0, height: 600.0, scale: 1.0, dark: false };
     let mut page = Page::load(html.as_bytes(), Some("text/html; charset=utf-8"), Some(&Url::parse("https://a.test/").unwrap()), &MapLoader(HashMap::new()), &device);
     let source = ImageSource::default();
     page.set_media_source(source.clone());

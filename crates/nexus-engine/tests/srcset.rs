@@ -3,7 +3,7 @@ use nexus_dom::parse_html;
 use nexus_engine::{parse_srcset, select_image, source_size, Candidate, Descriptor};
 
 fn dev(w: f32, scale: f32) -> Device {
-    Device { width: w, height: 800.0, scale }
+    Device { width: w, height: 800.0, scale, dark: false }
 }
 
 fn pick(html: &str, device: &Device) -> Option<(String, f32)> {

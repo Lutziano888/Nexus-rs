@@ -429,6 +429,8 @@ macro_rules! link {
 }
 link!(parent_node, |d, n| d.node(n).parent);
 link!(parent_element, |d, n| d.parent_element(n));
+// `__root`: the node at the top of the tree this is in, itself if it is in none.
+link!(root_of, |d, n| std::iter::successors(Some(n), |&n| d.node(n).parent).last());
 link!(first_child, |d, n| d.node(n).first_child);
 link!(last_child, |d, n| d.node(n).last_child);
 link!(next_sibling, |d, n| d.node(n).next_sibling);
@@ -493,10 +495,12 @@ fn set_inner_html(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let html = arg_str(scope, &a, 0);
     let shows = dd!(scope, |d| {
-        while let Some(c) = d.node(n).first_child {
-            d.detach(c);
-        }
         let target = d.element(n).and_then(|e| e.template_contents).unwrap_or(n);
+        for n in [n, target] {
+            while let Some(c) = d.node(n).first_child {
+                d.detach(c);
+            }
+        }
         for k in crate::dom2::fragment_nodes(d, n, &html) {
             d.append(target, k);
         }
@@ -539,23 +543,26 @@ fn set_class(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 
 fn get_attribute(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    let name = arg_str(scope, &a, 0).to_lowercase();
-    match dd!(scope, |d| d.attr(n, &name).map(str::to_string)) {
+    let name = arg_str(scope, &a, 0);
+    match dd!(scope, |d| d.attr(n, &d.attr_name(n, name)).map(str::to_string)) {
         Some(s) => rv.set(string(scope, &s)),
         None => rv.set_null(),
     }
 }
 
 fn set_attribute(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
-    let name = arg_str(scope, &a, 0).to_lowercase();
+    let Some(n) = this_node(scope, &a) else { return };
+    let name = arg_str(scope, &a, 0);
+    let name = dd!(scope, |d| d.attr_name(n, name));
     let v = arg_str(scope, &a, 1);
     set_attr_named(scope, &a, &name, v);
 }
 
 fn remove_attribute(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    let name = arg_str(scope, &a, 0).to_lowercase();
+    let name = arg_str(scope, &a, 0);
     let shows = dd!(scope, |d| {
+        let name = d.attr_name(n, name);
         let had = d.attr(n, &name).is_some();
         d.remove_attr(n, &name);
         had && d.is_connected(n)
@@ -565,8 +572,8 @@ fn remove_attribute(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 
 fn has_attribute(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    let name = arg_str(scope, &a, 0).to_lowercase();
-    rv.set_bool(dd!(scope, |d| d.attr(n, &name).is_some()));
+    let name = arg_str(scope, &a, 0);
+    rv.set_bool(dd!(scope, |d| d.attr(n, &d.attr_name(n, name)).is_some()));
 }
 
 fn attr_names(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -1199,6 +1206,10 @@ fn hit(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     rv.set(opt_wrap(scope, found));
 }
 
+fn prefers_dark(_scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
+    rv.set_bool(crate::prefers_dark());
+}
+
 fn viewport(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
     let (w, h) = ST.with(|s| s.borrow().viewport);
     let items = [v8::Number::new(scope, f64::from(w)).into(), v8::Number::new(scope, f64::from(h)).into()];
@@ -1617,6 +1628,7 @@ impl V8Realm {
             def(scope, n, "having", having);
             def(scope, n, "ownerDocument", owner_document);
             def(scope, n, "parentNode", parent_node);
+            def(scope, n, "__root", root_of);
             def(scope, n, "parentElement", parent_element);
             def(scope, n, "firstChild", first_child);
             def(scope, n, "lastChild", last_child);
@@ -1705,6 +1717,7 @@ impl V8Realm {
             def(scope, g, "__navigate", navigate);
             def(scope, g, "__submitForm", submit_form);
             def(scope, g, "__viewport", viewport);
+            def(scope, g, "__prefersDark", prefers_dark);
             def(scope, g, "__media", media);
             def(scope, g, "__mediaBytes", media_bytes);
             def(scope, g, "__resolveUrl", resolve_url);

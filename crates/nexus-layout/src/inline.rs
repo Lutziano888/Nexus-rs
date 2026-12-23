@@ -39,6 +39,8 @@ impl Layouter<'_> {
     /// the definite height percentages of its atomic inlines refer to. Returns its height.
     /// Lines and fragments are relative to the container's content box.
     pub(crate) fn layout_inline(&mut self, ifc: u32, container: BoxId, avail_w: f32, cb_h: Option<f32>) -> f32 {
+        // An ellipsis of an earlier layout is not content.
+        self.tree.inlines[ifc as usize].cut_ellipsis();
         // `text-wrap: balance`: lines of about the same width, without changing the line count.
         let (text_wrap, clamp, align, ws, indent) = {
             let s = &self.tree.get(container).style;
@@ -57,17 +59,6 @@ impl Layouter<'_> {
 
     fn layout_inline_at(&mut self, ifc: u32, container: BoxId, avail_w: f32, cb_h: Option<f32>) -> f32 {
         let i = ifc as usize;
-        // An ellipsis of an earlier layout is not content.
-        let counts = {
-            let c = &self.tree.inlines[i];
-            c.ellipsis.as_ref().map(|e| e.counts).or_else(|| c.hyphen.as_ref().map(|h| h.counts))
-        };
-        if let Some(counts) = counts {
-            let c = &mut self.tree.inlines[i];
-            c.items.truncate(counts.0);
-            c.runs.truncate(counts.1);
-            c.glyphs.truncate(counts.2);
-        }
         // Line breaking needs the sizes of atomic inlines: lay them out first.
         let ids: Vec<BoxId> = self.tree.inlines[i]
             .items
@@ -138,9 +129,9 @@ trait LineSource {
     fn floats_out(&self) -> bool;
     /// The width of the line that starts now.
     fn width(&mut self) -> f32;
-    /// Float number `atom` is anchored here; `top`: nothing is on the current line yet. The new width of the
-    /// current line, if the float changes it.
-    fn float(&mut self, atom: usize, top: bool) -> Option<f32>;
+    /// Float number `atom` is anchored here; `used`: how much of the current line is taken, `None` when nothing is on
+    /// it yet. The new width of the current line, if the float changes it.
+    fn float(&mut self, atom: usize, used: Option<f32>) -> Option<f32>;
     /// The empty current line does not fit its content: moves it below the next float that narrows it. The new
     /// width, or `None` when no float is in the way.
     fn move_down(&mut self) -> Option<f32>;
@@ -158,7 +149,7 @@ impl LineSource for Fixed {
     fn width(&mut self) -> f32 {
         self.0
     }
-    fn float(&mut self, _: usize, _: bool) -> Option<f32> {
+    fn float(&mut self, _: usize, _: Option<f32>) -> Option<f32> {
         None
     }
     fn move_down(&mut self) -> Option<f32> {
@@ -227,10 +218,15 @@ impl LineSource for Live<'_, '_> {
         self.room()
     }
 
-    fn float(&mut self, atom: usize, top: bool) -> Option<f32> {
-        if !top {
-            self.deferred.push(atom);
-            return None;
+    fn float(&mut self, atom: usize, used: Option<f32>) -> Option<f32> {
+        // In the middle of a line it goes on that line if it fits beside what is there (CSS 2.1 §9.5), but not
+        // above a float before it.
+        if let Some(used) = used {
+            let w = self.sizes.get(atom).map_or(0.0, |s| s[0]);
+            if !self.deferred.is_empty() || w > self.cur.1 - used + SLACK {
+                self.deferred.push(atom);
+                return None;
+            }
         }
         self.place(atom, self.at.1 + self.b.y);
         Some(self.room())
@@ -252,7 +248,7 @@ impl LineSource for Live<'_, '_> {
         self.b.width = self.cur.1;
         self.b.line(span, self.lines == 0, last);
         self.lines += 1;
-        // Floats met in the middle of the line start below it.
+        // Floats that did not fit on the line start below it.
         for atom in std::mem::take(&mut self.deferred) {
             self.place(atom, self.at.1 + self.b.y);
         }
@@ -508,6 +504,7 @@ fn break_lines_with(
     nexus_text::break_opportunities(&ifc.text, &mut opps);
     let start = Pos { item: 0, byte: 0 };
     let avail = src.width();
+    let min_content = avail <= 0.0 && !src.floats_out();
     let mut b = Breaker {
         src,
         items: ifc.items.len() as u32,
@@ -562,8 +559,13 @@ fn break_lines_with(
                 let w = style.inherited.white_space;
                 let (wrap, hang) = (wraps(w) && style.inherited.text_wrap != TextWrap::Nowrap, hangs(w));
                 let break_all = style.inherited.word_break == WordBreak::BreakAll;
-                b.break_word = matches!(style.inherited.overflow_wrap, OverflowWrap::BreakWord | OverflowWrap::Anywhere)
-                    || style.inherited.word_break == WordBreak::BreakWord;
+                let break_word = match style.inherited.overflow_wrap {
+                    OverflowWrap::Anywhere => true,
+                    // Its breaks do not count for the min-content width (CSS Text 3 §5.5).
+                    OverflowWrap::BreakWord => !min_content,
+                    OverflowWrap::Normal => false,
+                };
+                b.break_word = wrap && (break_word || style.inherited.word_break == WordBreak::BreakWord);
                 let mut last = item.start;
                 for g in &ifc.glyphs[glyph_range(ifc, runs)] {
                     while let Some(&(p, _)) = opps.get(next) {
@@ -601,9 +603,11 @@ fn break_lines_with(
             }
             ItemKind::Atomic(_) | ItemKind::Float(_) => {
                 if matches!(item.kind, ItemKind::Float(_)) && b.src.floats_out() {
-                    // Out of the line: it narrows the lines beside it, not this one.
-                    let top = b.line_w == 0.0 && b.seg_w == 0.0;
-                    if let Some(w) = b.src.float(atom, top) {
+                    // Out of the line: it narrows the lines beside it. Spaces at the end of the line do not count.
+                    let hang = if b.seg_w == b.seg_hang { b.line_hang + b.seg_hang } else { b.seg_hang };
+                    let indent = if b.spans.is_empty() { b.indent } else { 0.0 };
+                    let used = (b.line_w != 0.0 || b.seg_w != 0.0).then(|| indent + b.line_w + b.seg_w - hang);
+                    if let Some(w) = b.src.float(atom, used) {
                         b.avail = w;
                     }
                 } else {

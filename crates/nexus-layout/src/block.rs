@@ -6,6 +6,7 @@ use nexus_css::{BoxSizing, Clear, ComputedStyle, Display, MaxSizeC, Overflow, Po
 use crate::atomic::fixed_margins;
 use crate::atomic::SELECT_EDGE;
 use crate::float::Exclusions;
+use crate::carry::Seen;
 use crate::layout::{BoxKey, Layouter};
 use crate::text::clamp_len;
 use crate::tree::{BoxId, BoxKind, Children, Control, Geometry, ItemKind, Level, Source};
@@ -262,9 +263,19 @@ impl Layouter<'_> {
     /// shrink to fit too, M3 has no table layout). A positioned box is the containing block of
     /// its out-of-flow descendants while its children are laid out.
     ///
-    /// A box that is asked again for the very same input, with nothing laid out inside it since, keeps what it
-    /// has: flex and grid containers measure their items several times (a watch page asks 7 times per box).
+    /// A box that was asked for the very same input before has its answer already: flex and grid containers measure
+    /// their items several times (a watch page asks 7 times per box), and most of a page is as it was in the layout
+    /// before (see [`crate::carry`]). If what is inside it is laid out for another input, that is made good when
+    /// someone looks at it (see [`Layouter::settle`]).
     pub(crate) fn layout_box(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
+        let i = id.0 as usize;
+        if !self.reuse || !self.reusable[i] {
+            if self.reuse {
+                self.asked[i] = true;
+            }
+            return self.layout_box_anew(id, cb_w, cb_h, fit);
+        }
+        self.asked[i] = true;
         let key = BoxKey {
             cb_w: cb_w.to_bits(),
             cb_h: cb_h.map(f32::to_bits),
@@ -275,40 +286,68 @@ impl Layouter<'_> {
             },
             forced: (self.forced_width.map(f32::to_bits), self.forced_height.map(f32::to_bits)),
             center: self.center_in,
-            origin: (self.origin.0.to_bits(), self.origin.1.to_bits()),
-            at: (self.at.0.to_bits(), self.at.1.to_bits()),
+            x: if self.is_bfc_root(id) { 0 } else { self.origin.0.to_bits() },
         };
-        if self.reuse {
-            if let Some(&(k, flow)) = self.done.get(&id.0) {
-                if k == key {
-                    self.forced_width = None;
-                    self.forced_height = None;
-                    return flow;
-                }
-            }
-            // Laying it out again changes what is below it, and so what its parents have in place.
-            let mut p = id.0;
-            while p != u32::MAX {
-                self.done.remove(&p);
-                p = self.parent.get(p as usize).copied().unwrap_or(u32::MAX);
-            }
+        if let Some(seen) = self.known[i].ask(&key) {
+            self.forced_width = None;
+            self.forced_height = None;
+            // What its parent made of it since is undone, except for its place.
+            let g = &mut self.tree.get_mut(id).geo;
+            *g = Geometry { x: g.x, y: g.y, ..seen.geo };
+            return seen.flow;
         }
+        self.known[i].displaced();
+        let flow = self.layout_box_anew(id, cb_w, cb_h, fit);
+        let geo = self.tree.get(id).geo;
+        self.known[i].learn(Seen { key, flow, geo });
+        flow
+    }
+
+    fn layout_box_anew(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
         let mine = self.tree.get(id).style.inherited.text_align == nexus_css::TextAlign::WebkitCenter;
         let parent = std::mem::replace(&mut self.center_in, mine);
         self.center_parent = parent;
         let flow = self.layout_box_in(id, cb_w, cb_h, fit);
         self.center_in = parent;
-        if self.reuse && self.reusable.get(id.0 as usize).copied().unwrap_or(false) {
-            self.done.insert(id.0, (key, flow));
-        }
         flow
     }
 
+    /// Lays out what is inside box `id` for the input it was asked for last, if it is not yet. The box itself stays as
+    /// its parent has it.
+    pub(crate) fn settle(&mut self, id: BoxId) {
+        let i = id.0 as usize;
+        let Some(key) = self.known.get_mut(i).and_then(|k| k.owed.take()) else { return };
+        let geo = self.tree.get(id).geo;
+        // The answer does not depend on what is around the box: there are no floats in its formatting context, and no
+        // containing block further up counts.
+        let around = (std::mem::take(&mut self.cbs), std::mem::take(&mut self.late), std::mem::take(&mut self.bfcs));
+        let (at, origin, center) = (self.at, self.origin, self.center_in);
+        let forced = (self.forced_width, self.forced_height);
+        self.origin = (f32::from_bits(key.x), 0.0);
+        self.center_in = key.center;
+        (self.forced_width, self.forced_height) = (key.forced.0.map(f32::from_bits), key.forced.1.map(f32::from_bits));
+        let fit = match key.fit {
+            (0, _) => Fit::Block,
+            (1, a) => Fit::Shrink(f32::from_bits(a)),
+            (_, a) => Fit::Fill(f32::from_bits(a)),
+        };
+        self.known[i].displaced();
+        let flow = self.layout_box_anew(id, f32::from_bits(key.cb_w), key.cb_h.map(f32::from_bits), fit);
+        let own = std::mem::replace(&mut self.tree.get_mut(id).geo, geo);
+        self.known[i].learn(Seen { key, flow, geo: own });
+        (self.cbs, self.late, self.bfcs) = around;
+        (self.at, self.origin, self.center_in) = (at, origin, center);
+        (self.forced_width, self.forced_height) = forced;
+    }
+
     fn layout_box_in(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
+        self.tree.work += 1;
+        if self.reuse {
+            self.worked[id.0 as usize] = true;
+        }
         let parent_centers = self.center_parent;
         let forced = self.forced_width.take();
         let forced_h = self.forced_height.take();
-        self.collapse_borders(id);
         let b = self.tree.get(id);
         let style = b.style.clone();
         let replaced = matches!(b.kind, BoxKind::Replaced { .. }).then(|| self.replaced_size(id, Some(cb_w), cb_h));
@@ -422,6 +461,10 @@ impl Layouter<'_> {
             self.bfcs.push(Exclusions::new());
         }
         self.at = content_at;
+        if bfc_root {
+            // What does not say where its children start (a grid) must not pass on where this box is.
+            self.origin = content_at;
+        }
 
         let collapse_top = !bfc_root && e.border[0] == 0.0 && e.padding[0] == 0.0;
         let collapse_bottom = !bfc_root && height.is_none() && e.border[2] == 0.0 && e.padding[2] == 0.0;
@@ -458,12 +501,16 @@ impl Layouter<'_> {
             }
             Children::Blocks(list) if is_grid => {
                 self.tree.get_mut(id).children = Children::Blocks(list.clone());
-                let height = self.layout_grid(id, w, definite);
+                let mut height = self.layout_grid(id, w, definite);
+                // The rows share out what `min-height` adds (CSS Grid 1 §12.1).
+                if definite.is_none() && limit(height) > height {
+                    height = self.layout_grid(id, w, Some(limit(height)));
+                }
                 Placed { cursor: height, content: true, ..Placed::default() }
             }
             Children::Blocks(list) if is_flex => {
                 self.tree.get_mut(id).children = Children::Blocks(list.clone());
-                let height = self.layout_flex(id, w, definite);
+                let height = self.layout_flex(id, w, definite, (min_h, max_h.unwrap_or(f32::INFINITY).max(min_h)));
                 Placed { cursor: height, content: true, ..Placed::default() }
             }
             Children::Blocks(list) => {
@@ -576,7 +623,12 @@ impl Layouter<'_> {
                 children.push((first, ColChild::None));
                 continue;
             }
+            self.settle(c);
             if let Some(ifc) = self.split_inline(c) {
+                // Its lines are about to leave the places they have in the box.
+                if let Some(known) = self.known.get_mut(c.0 as usize) {
+                    known.displaced();
+                }
                 for (k, line) in self.tree.inlines[ifc as usize].lines.iter().enumerate() {
                     units.push(ColUnit { gap: if k == 0 { strut.sum() } else { 0.0 }, h: line.height });
                 }

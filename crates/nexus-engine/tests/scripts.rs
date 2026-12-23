@@ -31,7 +31,7 @@ fn scripts_run_in_the_order_of_the_standard_and_their_elements_hear_of_it() {
         <script src=missing.js id=m></script>\
         <script>log.push('inline');</script><p></p>\
         <script>window.addEventListener('load', function () { document.querySelector('p').setAttribute('title', log.join()); });</script>";
-    let device = Device { width: 800.0, height: 600.0, scale: 1.0 };
+    let device = Device { width: 800.0, height: 600.0, scale: 1.0, dark: false };
     let base = Url::parse("https://a.test/").unwrap();
     let mut page = Page::load(html.as_bytes(), None, Some(&base), &Files, &device);
     let mut fonts = Fonts::from_static(&[testfont::test()], "Test");

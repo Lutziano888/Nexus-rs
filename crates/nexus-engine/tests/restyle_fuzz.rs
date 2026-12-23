@@ -65,7 +65,7 @@ fn test_fonts() -> nexus_text::Fonts {
 
 fn load(html: &str) -> Page {
     let base = Url::parse("https://ex.test/page.html").unwrap();
-    let device = Device { width: 400.0, height: 500.0, scale: 1.0 };
+    let device = Device { width: 400.0, height: 500.0, scale: 1.0, dark: false };
     Page::load(html.as_bytes(), None, Some(&base), &MapLoader(HashMap::new()), &device)
 }
 

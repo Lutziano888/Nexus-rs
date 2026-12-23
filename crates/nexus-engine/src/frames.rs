@@ -823,12 +823,12 @@ pub fn draw(page: &mut Page, fonts: &mut Fonts) -> bool {
     if !any() {
         return false;
     }
-    let scale = page.device.scale;
+    let (scale, dark) = (page.device.scale, page.device.dark);
     let list = frames();
     // From outside in: a frame's size comes from the page around it.
     for f in &list {
         let size = place(f, page).map_or(NO_BOX, |r| (r.width, r.height));
-        let resized = f.size.replace(size) != size || f.page().device.scale != scale;
+        let resized = f.size.replace(size) != size || f.page().device.scale != scale || f.page().device.dark != dark;
         if resized {
             f.page().resize(&Device { width: size.0, height: size.1, ..page.device }, fonts);
         }

@@ -16,7 +16,7 @@
       case 'max-height': return h <= len(v);
       case 'height': return h === len(v);
       case 'orientation': return v === (w >= h ? 'landscape' : 'portrait');
-      case 'prefers-color-scheme': return v === 'light';
+      case 'prefers-color-scheme': return v === undefined || v === (g.__prefersDark() ? 'dark' : 'light');
       case 'prefers-reduced-motion': return v === 'no-preference';
       case 'prefers-contrast': return v === 'no-preference';
       case 'hover': case 'any-hover': return v === 'hover';

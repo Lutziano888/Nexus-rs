@@ -68,6 +68,18 @@ pub struct Frame {
     covered: Vec<(u32, u32)>,
 }
 
+/// Sorts `rows` and joins those that overlap or touch.
+fn merge(rows: &mut Vec<(u32, u32)>) {
+    rows.sort_unstable();
+    rows.dedup_by(|next, last| {
+        let joined = next.0 <= last.1;
+        if joined {
+            last.1 = last.1.max(next.1);
+        }
+        joined
+    });
+}
+
 impl Frame {
     /// A frame of `width` × `height` device px; `None` for a side of 0 or above 16 384 or a bad scale.
     pub fn new(width: u32, height: u32, scale: f32) -> Option<Frame> {
@@ -226,6 +238,7 @@ impl Frame {
         let before = std::mem::take(&mut self.covered);
         if let Some(changed) = &mut self.changed {
             changed.extend(before);
+            merge(changed);
         }
         // What `out` still shows of the render before; a new one shows nothing yet.
         let mut stale = self.changed.clone();
@@ -285,6 +298,9 @@ impl Frame {
             let items = ov.list.items.iter().chain(list.items.get(over.clone()).unwrap_or_default());
             stats.items += self.painter.split(slice, w, &whole, items, glyphs, images, &paint);
         }
+        if let Some(changed) = &mut self.changed {
+            merge(changed);
+        }
         stats.rows = h;
     }
 
@@ -315,8 +331,8 @@ impl Frame {
         self.shown_pixmap().data()
     }
 
-    /// The rows (first, end) whose pixels the last render changed, in no order and possibly overlapping; `None` if
-    /// it may have been all of them. Whoever copied the pixels after the render before needs to copy only these.
+    /// The rows (first, end) whose pixels the last render changed, from top to bottom and apart from each other; `None`
+    /// if it may have been all of them. Whoever copied the pixels after the render before needs to copy only these.
     pub fn changed_rows(&self) -> Option<&[(u32, u32)]> {
         self.changed.as_deref()
     }

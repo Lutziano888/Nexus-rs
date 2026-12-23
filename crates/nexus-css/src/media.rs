@@ -12,10 +12,12 @@ pub struct Device {
     pub height: f32,
     /// Device pixels per CSS pixel (`resolution`, `-webkit-device-pixel-ratio`).
     pub scale: f32,
+    /// The user prefers dark pages (`prefers-color-scheme`).
+    pub dark: bool,
 }
 
 impl Device {
-    pub const DESKTOP: Device = Device { width: 1280.0, height: 800.0, scale: 1.0 };
+    pub const DESKTOP: Device = Device { width: 1280.0, height: 800.0, scale: 1.0, dark: false };
 }
 
 /// Default font size used for `em` in media queries.
@@ -184,7 +186,7 @@ fn device_ident(name: &str, d: &Device) -> Option<&'static str> {
                 "landscape"
             }
         }
-        "prefers-color-scheme" => "light",
+        "prefers-color-scheme" => if d.dark { "dark" } else { "light" },
         "prefers-reduced-motion" | "prefers-reduced-transparency" | "prefers-contrast" | "prefers-reduced-data" => {
             "no-preference"
         }

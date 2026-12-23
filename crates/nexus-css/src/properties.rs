@@ -587,8 +587,7 @@ fn parse_caret_color<'i>(input: &mut Parser<'i>) -> Result<CaretColor, PErr> {
     parse_color(input).map(CaretColor::Color)
 }
 
-/// `color-scheme`: the schemes the element supports. `light dark` keeps the browser's preference, which is light
-/// here, so only a bare `dark` makes the used scheme dark.
+/// `color-scheme`: the schemes the element supports. In a computed style: the one it uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ColorScheme {
     pub light: bool,
@@ -596,6 +595,17 @@ pub struct ColorScheme {
 }
 
 impl ColorScheme {
+    /// The scheme an element that supports these uses, for a user who does or does not prefer the dark one.
+    pub(crate) fn used(self, prefers_dark: bool) -> ColorScheme {
+        let dark = self.dark && (prefers_dark || !self.light);
+        ColorScheme { light: !dark, dark }
+    }
+
+    /// The `content` of a `<meta name="color-scheme">`.
+    pub(crate) fn from_text(text: &str) -> Option<ColorScheme> {
+        ColorScheme::parse(&mut Parser::new(text)).ok()
+    }
+
     pub fn is_dark(self) -> bool {
         self.dark && !self.light
     }
@@ -856,6 +866,7 @@ longhands! {
     BackdropFilter: "backdrop-filter", Vec<FilterFn>, inherited = false, parse_filter;
     MixBlendMode: "mix-blend-mode", BlendMode, inherited = false, BlendMode::parse;
     ClipPath: "clip-path", Option<ClipShape>, inherited = false, parse_clip_path;
+    Clip: "clip", Option<[Option<Length>; 4]>, inherited = false, parse_clip;
     TransformOrigin: "transform-origin", [LengthPercentage; 2], inherited = false, parse_transform_origin;
     AnimationName: "animation-name", Vec<Arc<str>>, inherited = false, parse_animation_names;
     AnimationDuration: "animation-duration", Vec<f32>, inherited = false, parse_transition_durations;
@@ -1197,7 +1208,7 @@ fn parse_border_width<'i>(input: &mut Parser<'i>) -> Result<Length, PErr> {
         return Ok(w);
     }
     let l = parse_length(input)?;
-    if l.to_px(&crate::values::Context { font_size: 1.0, root_font_size: 1.0, viewport_w: 1.0, viewport_h: 1.0 }) < 0.0 {
+    if !matches!(l, Length::Calc(_)) && l.to_px(&crate::values::Context { font_size: 1.0, root_font_size: 1.0, viewport_w: 1.0, viewport_h: 1.0 }) < 0.0 {
         return Err(err(input));
     }
     Ok(l)
@@ -1651,6 +1662,25 @@ fn parse_filter<'i>(input: &mut Parser<'i>) -> Result<Vec<FilterFn>, PErr> {
 }
 
 /// `clip-path`: `none` or one basic shape (`inset`, `circle`, `ellipse`, `polygon`); `url()` and boxes are not supported.
+/// `clip`: `auto` or `rect(top, right, bottom, left)`, with or without commas, each measured from the top or left edge
+/// of the border box (CSS Masking 1 §8).
+fn parse_clip<'i>(input: &mut Parser<'i>) -> Result<Option<[Option<Length>; 4]>, PErr> {
+    if try_ident(input, "auto") {
+        return Ok(None);
+    }
+    input.expect_function_matching("rect")?;
+    input.parse_nested_block(|i| {
+        let mut sides = [None, None, None, None];
+        for (k, side) in sides.iter_mut().enumerate() {
+            if k > 0 {
+                let _ = i.try_parse(|i| i.expect_comma());
+            }
+            *side = if try_ident(i, "auto") { None } else { Some(parse_length(i)?) };
+        }
+        Ok(Some(sides))
+    })
+}
+
 fn parse_clip_path<'i>(input: &mut Parser<'i>) -> Result<Option<ClipShape>, PErr> {
     if try_ident(input, "none") {
         return Ok(None);
@@ -2833,7 +2863,7 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             let (w, st, c) = parse_border_parts(input)?;
             let ids = s.longhands();
             for id in &ids[0..4] {
-                out.push(retarget(P::BorderTopWidth(w), *id));
+                out.push(retarget(P::BorderTopWidth(w.clone()), *id));
             }
             for id in &ids[4..8] {
                 out.push(retarget(P::BorderTopStyle(st), *id));
@@ -3074,8 +3104,6 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             let pct0 = || Size::Lp(LengthPercentage::Percent(0.0));
             let (grow, shrink, basis) = if try_ident(input, "none") {
                 (0.0, 0.0, Size::Auto)
-            } else if try_ident(input, "auto") {
-                (1.0, 1.0, Size::Auto)
             } else if try_ident(input, "initial") {
                 (0.0, 1.0, Size::Auto)
             } else {
@@ -3104,8 +3132,8 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
                 if grow.is_none() && basis.is_none() {
                     return Err(err(input));
                 }
-                // A number alone sets the basis to 0%; a basis alone grows nothing and shrinks.
-                (grow.unwrap_or(0.0), shrink.unwrap_or(1.0), basis.unwrap_or_else(pct0))
+                // What is left out is 1, and the basis 0% (CSS Flexbox 1 §7.1.1).
+                (grow.unwrap_or(1.0), shrink.unwrap_or(1.0), basis.unwrap_or_else(pct0))
             };
             out.extend([P::FlexGrow(grow), P::FlexShrink(shrink), P::FlexBasis(basis)]);
             Ok(())
@@ -3540,7 +3568,8 @@ fn parse_box_shadow<'i>(input: &mut Parser<'i>) -> Result<Arc<[ShadowSpec]>, PEr
             return Err(err(i));
         }
         let zero = Length::Px(0.0);
-        Ok(ShadowSpec { inset, x: lens[0], y: lens[1], blur: *lens.get(2).unwrap_or(&zero), spread: *lens.get(3).unwrap_or(&zero), color })
+        let at = |i: usize| lens.get(i).cloned().unwrap_or(zero.clone());
+        Ok(ShadowSpec { inset, x: at(0), y: at(1), blur: at(2), spread: at(3), color })
     })?;
     Ok(list.into())
 }

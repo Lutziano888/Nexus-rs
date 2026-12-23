@@ -211,6 +211,8 @@ pub struct ResetStyle {
     pub flex_grow: F32,
     pub flex_shrink: F32,
     pub flex_basis: SizeC,
+    /// `flex-basis` is a percentage: 0% is not 0px where there is nothing to take it of.
+    pub flex_basis_pct: bool,
     pub order: i32,
     pub row_gap: LP,
     pub column_gap: LP,
@@ -294,6 +296,8 @@ pub struct ResetStyle {
     pub backdrop_filter: Arc<[FilterOpC]>,
     pub mix_blend_mode: crate::properties::BlendMode,
     pub clip_path: Option<Arc<ClipShapeC>>,
+    /// `clip`; see [`ResetStyle::clip_shape`].
+    pub clip: Option<Arc<ClipShapeC>>,
     /// `transform` is not `none` (even if it has no visible effect here): a containing block for
     /// absolute and fixed descendants.
     pub transformed: bool,
@@ -577,6 +581,7 @@ impl ResetStyle {
             flex_grow: F32(0.0),
             flex_shrink: F32(1.0),
             flex_basis: SizeC::Auto,
+            flex_basis_pct: false,
             order: 0,
             row_gap: LP::ZERO,
             column_gap: LP::ZERO,
@@ -637,6 +642,7 @@ impl ResetStyle {
             backdrop_filter: empty_list(),
             mix_blend_mode: crate::properties::BlendMode::Normal,
             clip_path: None,
+            clip: None,
             transformed: false,
             transition_property: empty_list(),
             transition_duration: Arc::from([F32(0.0)]),
@@ -927,6 +933,7 @@ impl ComputedStyle {
             "flex-wrap" => r.flex_wrap.as_str().into(),
             "flex-grow" => fmt_num(r.flex_grow.0),
             "flex-shrink" => fmt_num(r.flex_shrink.0),
+            "flex-basis" if r.flex_basis_pct && fmt_size(r.flex_basis) == "0px" => "0%".into(),
             "flex-basis" => fmt_size(r.flex_basis),
             "order" => r.order.to_string(),
             "justify-content" => r.justify_content.as_str().into(),
@@ -1124,4 +1131,12 @@ pub fn transform_matrix(ops: &[TransformOpC], origin: [LP; 2], bx: (f32, f32, f3
         m = mul(m, o);
     }
     mul(m, [1.0, 0.0, 0.0, 1.0, -ox, -oy])
+}
+
+impl ResetStyle {
+    /// What the box is cut to: its `clip-path`, or the `clip` of an absolutely positioned one.
+    pub fn clip_shape(&self) -> Option<&ClipShapeC> {
+        let positioned = matches!(self.position, Position::Absolute | Position::Fixed);
+        self.clip_path.as_deref().or(self.clip.as_deref().filter(|_| positioned))
+    }
 }

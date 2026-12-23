@@ -54,10 +54,15 @@ impl Document {
     pub fn inner_html(&self, id: NodeId) -> String {
         let mut out = String::new();
         let raw = self.element(id).is_some_and(|e| RAW.contains(&&*e.name.local));
-        for c in self.children(id) {
+        for c in self.held(id).chain(self.children(id)) {
             self.serialize(c, raw, &mut out);
         }
         out
+    }
+
+    /// The nodes in the content of a `<template>`.
+    fn held(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.element(id).and_then(|e| e.template_contents).into_iter().flat_map(|c| self.children(c))
     }
 
     /// Serializes `id` itself (the `outerHTML`).
@@ -102,7 +107,7 @@ impl Document {
                     return;
                 }
                 let raw = RAW.contains(&tag);
-                for c in self.children(id) {
+                for c in self.held(id).chain(self.children(id)) {
                     self.serialize(c, raw, out);
                 }
                 out.push_str("</");

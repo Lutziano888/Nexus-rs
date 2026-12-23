@@ -3,6 +3,7 @@
 mod atomic;
 mod block;
 mod build;
+mod carry;
 mod dump;
 mod flex;
 mod float;
@@ -18,7 +19,7 @@ mod tree;
 
 pub use build::{build_box_tree, build_box_tree_with};
 pub use layer::Anchor;
-pub use layout::{layout, layout_with, survive_panics};
+pub use layout::{layout, layout_from, layout_with, survive_panics};
 pub use text::{line_metrics, shape_style, style_font, text_width};
 pub use tree::{
     Control,

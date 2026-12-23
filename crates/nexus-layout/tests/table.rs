@@ -1,6 +1,6 @@
 mod common;
 
-use common::{lay, rect};
+use common::{lay, line_texts, rect};
 
 /// A table with no spacing, padding or borders and a width, in a 200 px wide `div`.
 fn table(attrs: &str, body: &str) -> String {
@@ -187,4 +187,123 @@ fn empty_row_groups_take_no_room() {
     assert_eq!((rect(&l, "a").3, rect(&l, "g").1, rect(&l, "g").3, rect(&l, "t").3), (10.0, 10.0, 0.0, 10.0));
     let l = lay(&table("", "<thead id=h></thead><tbody><tr><td id=a>ab</td></tr></tbody>"));
     assert_eq!((rect(&l, "h").3, rect(&l, "a").1, rect(&l, "t").3), (0.0, 0.0, 10.0));
+}
+
+// ---- CSS 2.1 §17.2.1: what is missing between a table and its cells is made up ----
+
+fn div(style: &str, body: &str) -> String {
+    format!("<div style=\"{style}\">{body}</div>")
+}
+
+const CELLS: &str = "<div id=a style=\"display:table-cell;width:50%\">aa</div> <div id=b style=\"display:table-cell\">bb</div>";
+
+#[test]
+fn cells_without_a_row_get_one() {
+    let l = lay(&div("display:table;width:200px;border-spacing:0", CELLS));
+    assert_eq!((rect(&l, "a").0, rect(&l, "a").2), (0.0, 100.0));
+    assert_eq!((rect(&l, "b").0, rect(&l, "b").2), (100.0, 100.0));
+    assert_eq!(rect(&l, "a").1, rect(&l, "b").1);
+    assert_eq!(line_texts(&l, "b"), ["bb"]);
+    // In a row group, too.
+    let l = lay(&div("display:table;width:200px;border-spacing:0", &div("display:table-row-group", CELLS)));
+    assert_eq!((rect(&l, "b").0, line_texts(&l, "b")), (100.0, vec!["bb".to_owned()]));
+}
+
+#[test]
+fn other_boxes_in_a_table_get_a_row_and_a_cell() {
+    // Next to each other they share a cell.
+    let l = lay(&div("display:table;border-spacing:0", "<div id=a style=\"width:30px;height:5px\"></div><div id=b style=\"width:40px;height:6px\"></div>"));
+    assert_eq!(rect(&l, "a"), (0.0, 0.0, 30.0, 5.0));
+    assert_eq!(rect(&l, "b"), (0.0, 5.0, 40.0, 6.0));
+    // Beside a cell they are a cell of their own; before a row they are a row of their own.
+    let l = lay(&div(
+        "display:table;border-spacing:0",
+        "<div id=a style=\"width:30px;height:5px\"></div><div style=\"display:table-cell\"><p id=b style=\"margin:0;width:40px;height:6px\"></p></div><div style=\"display:table-row\"><div id=c style=\"height:9px\"></div></div>",
+    ));
+    assert_eq!(rect(&l, "b"), (30.0, 0.0, 40.0, 6.0));
+    assert_eq!(rect(&l, "c"), (0.0, 6.0, 30.0, 9.0));
+}
+
+#[test]
+fn a_table_of_text_is_as_wide_as_the_text() {
+    let l = lay(&format!("<div id=a style=\"display:table;margin:0 auto\">aaaa</div>{}", div("display:table;border-spacing:0", "<span id=b>bb</span>")));
+    let (x, _, w, h) = rect(&l, "a");
+    assert!(w > 20.0 && w < 60.0 && h > 5.0, "{w} {h}");
+    assert!((x - (800.0 - w) / 2.0).abs() < 1.0, "centered: {x}");
+}
+
+#[test]
+fn cells_without_a_table_get_one() {
+    let l = lay(&div("width:300px", &format!("<p id=p style=\"margin:0;height:7px\"></p>{CELLS}<p id=q style=\"margin:0;height:7px\"></p>")));
+    let (a, b) = (rect(&l, "a"), rect(&l, "b"));
+    assert_eq!((a.1, b.1), (7.0, 7.0));
+    assert!(b.0 >= a.0 + a.2, "side by side: {a:?} {b:?}");
+    assert_eq!(rect(&l, "q").1, 7.0 + a.3);
+    // Rows without a table, as after `table { display: block }`.
+    let l = lay("<table cellpadding=0 cellspacing=0 style=\"display:block\"><tr><td id=a>aa<td id=b>bb<tr><td id=c>cc</table>");
+    assert_eq!(rect(&l, "a").1, rect(&l, "b").1);
+    assert_eq!(rect(&l, "c").0, rect(&l, "a").0);
+    assert!(rect(&l, "c").1 > rect(&l, "a").1 && rect(&l, "b").0 > rect(&l, "a").0);
+}
+
+#[test]
+fn a_block_row_in_a_table_is_still_shown() {
+    let l = lay("<table cellpadding=0 cellspacing=0><tr id=r style=\"display:block\"><td id=a>aa<td id=b>bb</table>");
+    assert_eq!((line_texts(&l, "a"), line_texts(&l, "b")), (vec!["aa".to_owned()], vec!["bb".to_owned()]));
+    assert!(rect(&l, "b").0 >= rect(&l, "a").0 + rect(&l, "a").2);
+}
+
+#[test]
+fn floats_flex_items_and_positioned_cells_are_blocks() {
+    let l = lay(&div("width:300px;display:flex", CELLS));
+    assert_eq!((rect(&l, "a").2, rect(&l, "b").0), (150.0, 150.0));
+    let l = lay(&div("width:300px", "<div id=a style=\"display:table-cell;float:left;width:20px;height:4px\"></div><div id=b style=\"display:table-cell;float:left;width:20px;height:4px\"></div>"));
+    assert_eq!((rect(&l, "a").0, rect(&l, "b").0), (0.0, 20.0));
+}
+
+#[test]
+fn the_columns_share_the_width_as_in_chrome() {
+    // The widths Edge gives (in a font whose letters are 8.8 px wide; here they are 10 px).
+    for (style, cells, want) in [
+        ("", &[("100px", "a"), ("", "bbbb"), ("", "cc")][..], &[100.0, 333.3, 166.7][..]),
+        ("", &[("100px", "a"), ("50px", "bbbb")], &[400.0, 200.0]),
+        ("", &[("20%", "a"), ("30%", "bbbb")], &[240.0, 360.0]),
+        ("", &[("20%", "a"), ("60px", "bbbb")], &[120.0, 480.0]),
+        ("", &[("20%", "a"), ("60px", "bbbb"), ("", "c")], &[120.0, 60.0, 420.0]),
+        ("", &[("60px", "a"), ("", "")], &[60.0, 540.0]),
+        ("", &[("1%", "a"), ("100%", "b")], &[10.0, 590.0]),
+        ("", &[("80%", "a"), ("80%", "b"), ("", "c")], &[472.0, 118.0, 10.0]),
+        ("width:auto;", &[("100%", "a"), ("", "b")], &[590.0, 10.0]),
+        ("width:auto;", &[("50%", "aa"), ("50%", "b")], &[20.0, 20.0]),
+        ("table-layout:fixed;", &[("20%", "a"), ("60px", "b")], &[120.0, 480.0]),
+        ("table-layout:fixed;", &[("100px", "a"), ("50px", "b")], &[400.0, 200.0]),
+        ("table-layout:fixed;", &[("100px", "a"), ("", "bbbbbbbbbb"), ("", "")], &[100.0, 250.0, 250.0]),
+    ] {
+        let body: String = cells.iter().enumerate().map(|(i, (w, text))| format!("<i id=c{i} style=\"display:table-cell;width:{w}\">{text}</i>")).collect();
+        let l = lay(&div("width:600px", &div(&format!("display:table;width:600px;border-spacing:0;{style}"), &body)));
+        let got: Vec<f32> = (0..cells.len()).map(|i| (rect(&l, &format!("c{i}")).2 * 10.0).round() / 10.0).collect();
+        assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.3), "{style} {cells:?}: {got:?}, not {want:?}");
+    }
+}
+
+#[test]
+fn buttons_and_pictures_are_no_parts_of_a_table() {
+    // CSS Tables 3 §2: replaced elements with a table `display` are inline; browsers treat buttons the same.
+    for tag in ["<button id=a style=\"display:table-cell;width:50px\">a</button>", "<img id=a style=\"display:table-cell;width:50px;height:20px\">"] {
+        let l = lay(&format!("<div>{tag}<i id=b style=\"display:inline-block;width:20px;height:20px\"></i></div>"));
+        let (a, b) = (rect(&l, "a"), rect(&l, "b"));
+        assert_eq!(b.0, a.0 + a.2, "on the same line: {tag}");
+    }
+}
+
+#[test]
+fn a_measured_table_with_collapsed_borders_has_room_for_its_text() {
+    // The border of the table goes to its cells; a container that measures the table first must count it there too.
+    for outer in ["display:flex", "display:flex;flex-direction:column;align-items:flex-start", "float:left", "display:inline-block", "display:grid;justify-items:start"] {
+        let l = lay(&format!(
+            "<div style=\"{outer}\"><table id=t style=\"border-collapse:collapse;border:4px solid\"><tr><td id=c style=\"padding:0\">some words</td></tr></table></div>"
+        ));
+        assert_eq!(rect(&l, "t").2, 108.0, "{outer}");
+        assert_eq!(rect(&l, "t").3, 18.0, "one line: {outer}");
+    }
 }

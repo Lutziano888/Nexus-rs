@@ -23,9 +23,18 @@ pub struct BoxTree {
     /// The box of the root element; `None` if it is not rendered.
     pub root: Option<BoxId>,
     pub(crate) by_node: HashMap<NodeId, BoxId>,
+    /// See [`BoxTree::layout_work`].
+    pub(crate) work: usize,
+    /// What the next layout of the page can use of this one.
+    pub(crate) kept: Option<Box<crate::carry::Kept>>,
 }
 
 impl BoxTree {
+    /// How many boxes the layout went through; one that was laid out several times counts each time.
+    pub fn layout_work(&self) -> usize {
+        self.work
+    }
+
     /// Whether every line `node`'s inline boxes are on has a fragment of them, so a background painted from now on
     /// shows everywhere. A culled box has one only on the lines where it starts and ends.
     pub fn inline_fragments_complete(&self, node: NodeId) -> bool {

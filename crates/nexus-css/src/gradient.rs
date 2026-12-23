@@ -47,12 +47,13 @@ pub struct Gradient {
 }
 
 /// Parses the text of a gradient function (e.g. `linear-gradient(red, blue)`); `current` is `currentcolor`.
-pub fn parse_gradient_text(text: &str, ctx: &Context, current: Rgba) -> Option<Gradient> {
+pub fn parse_gradient_text(text: &str, ctx: &Context, current: impl Into<crate::Ink>) -> Option<Gradient> {
     let mut input = Parser::new(text);
     let tok = input.next().ok()?.clone();
     let Token::Function(name) = tok else { return None };
     let name = name.to_ascii_lowercase();
-    input.parse_nested_block(|i| parse_args(&name, i, ctx, current)).ok()
+    let ink = current.into();
+    input.parse_nested_block(|i| parse_args(&name, i, ctx, ink)).ok()
 }
 
 fn ident<'i>(input: &mut Parser<'i>, kw: &str) -> bool {
@@ -115,7 +116,7 @@ fn position<'i>(input: &mut Parser<'i>, ctx: &Context) -> Result<[LP; 2], PErr> 
     if got == 0 { Err(err(input)) } else { Ok(out) }
 }
 
-fn parse_args<'i>(name: &str, input: &mut Parser<'i>, ctx: &Context, current: Rgba) -> Result<Gradient, PErr> {
+fn parse_args<'i>(name: &str, input: &mut Parser<'i>, ctx: &Context, current: crate::Ink) -> Result<Gradient, PErr> {
     let repeating = name.starts_with("repeating-") || name.starts_with("-webkit-repeating-");
     let base = name.trim_start_matches("-webkit-").trim_start_matches("repeating-");
     let kind = match base {

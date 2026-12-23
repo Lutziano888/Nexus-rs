@@ -68,7 +68,7 @@ fn fragments_share_a_key() {
 
 #[test]
 fn lazy_images_wait_for_the_viewport() {
-    let device = Device { width: 800.0, height: 600.0, scale: 1.0 };
+    let device = Device { width: 800.0, height: 600.0, scale: 1.0, dark: false };
     let mut p = page_on(r#"<div style="height:2000px"></div><img loading=lazy src=l.png width=10 height=10>"#, &device);
     assert!(p.image_requests(0.0).is_empty());
     assert_eq!(keys(&p.image_requests(900.0)), ["https://h/l.png"]);
@@ -77,7 +77,7 @@ fn lazy_images_wait_for_the_viewport() {
 
 #[test]
 fn visible_images_come_first() {
-    let device = Device { width: 800.0, height: 600.0, scale: 1.0 };
+    let device = Device { width: 800.0, height: 600.0, scale: 1.0, dark: false };
     let mut p = page_on(r#"<img src=a.png><div style="height:2000px"></div><img src=b.png>"#, &device);
     assert_eq!(keys(&p.image_requests(1500.0)), ["https://h/b.png", "https://h/a.png"]);
 }

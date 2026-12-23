@@ -910,3 +910,31 @@ fn env_gives_nothing_for_notches_and_else_the_fallback() {
     // Without a fallback the declaration is invalid when it is computed.
     assert_eq!(s(&d, &m, "t").property("padding-left").as_deref(), Some("0px"));
 }
+
+#[test]
+fn a_flex_basis_alone_grows() {
+    // CSS Flexbox 1 §7.1.1: what `flex` leaves out is 1, not the initial value.
+    let (d, m) = style("<div id=a></div><div id=b></div><div id=c></div>", "#a{flex:300px} #b{flex:auto 2} #c{flex-basis:300px}");
+    assert_eq!((s(&d, &m, "a").reset.flex_grow.0, s(&d, &m, "a").reset.flex_shrink.0), (1.0, 1.0));
+    assert_eq!(s(&d, &m, "b").reset.flex_grow.0, 2.0);
+    assert_eq!(s(&d, &m, "c").reset.flex_grow.0, 0.0);
+}
+
+#[test]
+fn math_functions_where_only_a_length_fits() {
+    let (d, m) = style(
+        "<div id=a></div><div id=b></div><div id=c></div>",
+        "div{font-size:20px} #a{border:solid max(1px, .0625rem) red;letter-spacing:calc(1px + .1em);outline:clamp(1px, 5px, 3px) solid}
+         #b{border:2px solid;border-width:calc(1px + 10%)} #c{border:2px solid;border-left-width:calc(1px - 5px);box-shadow:0 calc(var(--w, 3px) * -1) 0 red}",
+    );
+    let a = s(&d, &m, "a");
+    assert_eq!(a.reset.border_width.map(|w| w.0), [1.0; 4]);
+    assert_eq!(a.inherited.letter_spacing.0, 3.0);
+    assert_eq!(a.reset.outline_width.0, 3.0);
+    // A percentage is no width of a border: the declaration is invalid.
+    assert_eq!(s(&d, &m, "b").reset.border_width.map(|w| w.0), [2.0; 4]);
+    // What a `calc()` gives is moved into the range.
+    let c = s(&d, &m, "c");
+    assert_eq!(c.reset.border_width.map(|w| w.0), [2.0, 2.0, 2.0, 0.0]);
+    assert_eq!(c.reset.box_shadow.first().map(|b| b.y.0), Some(-3.0));
+}

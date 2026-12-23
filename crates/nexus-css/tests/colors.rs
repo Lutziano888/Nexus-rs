@@ -65,7 +65,7 @@ fn modern_colors_become_what_chrome_paints() {
         ("color-mix(in oklab, oklch(62.3% 0.214 259.815) 90%, transparent)", [43, 126, 255, 230]),
     ];
     for (css, want) in all {
-        let Some(Color::Rgba(Rgba { r, g, b, a })) = color(css) else { panic!("{css}: {:?}", color(css)) };
+        let Some(Color::Rgba(Rgba { r, g, b, a })) = color(css).map(|c| c.in_scheme(false)) else { panic!("{css}: {:?}", color(css)) };
         // (A see-through pixel loses a little of its color on the canvas they were read from.)
         let near = [r, g, b, a].iter().zip(want).all(|(x, y)| x.abs_diff(y) <= 2);
         assert!(near, "{css}: {:?}, not {want:?}", [r, g, b, a]);

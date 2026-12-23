@@ -17,7 +17,7 @@ struct Tab {
 }
 
 fn device() -> Device {
-    Device { width: 800.0, height: 600.0, scale: 1.0 }
+    Device { width: 800.0, height: 600.0, scale: 1.0, dark: false }
 }
 
 impl Tab {

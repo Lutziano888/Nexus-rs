@@ -256,3 +256,175 @@ fn table_attributes_reach_the_cells() {
         d.set_attr(t, "border", "1");
     });
 }
+
+/// Fifty items with an element each, between `#first` and `#last`.
+fn long_list() -> String {
+    let item = "<div class=item><b>x</b></div>";
+    format!("<div id=box><p id=first>f</p>{}<p id=last class=end><b>l</b></p></div>", item.repeat(50))
+}
+
+#[test]
+fn a_new_sibling_reaches_only_what_the_rules_about_siblings_name() {
+    // The rules are about others than the items: only `.end` (with what is below it) can match differently.
+    let css = ".x + .end b{color:red} ul li:first-child{color:blue} .tab:not(:last-child){margin:1px} nav:empty{color:red}";
+    let n = check(&long_list(), css, |d| {
+        let first = node(d, "first");
+        let new = d.create_element("div");
+        d.set_attr(new, "class", "x");
+        d.insert_before(first, new);
+    });
+    assert!(n <= 4, "{n} elements");
+    let n = check(&long_list(), css, |d| {
+        let first = node(d, "first");
+        d.detach(first);
+    });
+    assert!(n <= 4, "{n} elements");
+}
+
+#[test]
+fn a_rule_about_the_place_of_the_styled_element_leaves_out_what_is_below_it() {
+    let css = "div:nth-child(odd){margin:3px} div:first-child{color:red}";
+    let n = check(&long_list(), css, |d| {
+        let first = node(d, "first");
+        d.detach(first);
+    });
+    assert!((50..60).contains(&n), "{n} elements");
+}
+
+#[test]
+fn places_named_inside_brackets_are_found() {
+    for css in [
+        ".item:not(:first-child) b{color:red}",
+        "b:is(.item:nth-child(3) b){color:red}",
+        "*:is(p + div, div ~ p) > b{color:red}",
+        ":not(:nth-child(2n)) > b{color:red}",
+        "DIV:Nth-Child(2) b{color:red}",
+        "p ~ .end > b{color:blue} p + * b{margin:2px}",
+        "div:last-child b{color:red} .item:nth-last-child(2) b{color:blue} p:last-of-type b{margin:1px}",
+        ".item:not(:last-child) b{color:red}",
+    ] {
+        for at in ["first", "last"] {
+            check(&long_list(), css, |d| {
+                let n = node(d, at);
+                d.detach(n);
+            });
+            check(&long_list(), css, |d| {
+                let n = node(d, at);
+                let new = d.create_element("p");
+                d.insert_before(n, new);
+            });
+            check(&long_list(), css, |d| {
+                let (n, b) = (node(d, at), node(d, "box"));
+                d.set_attr(n, "class", "item");
+                let new = d.create_element("div");
+                d.append(b, new);
+            });
+        }
+    }
+}
+
+#[test]
+fn a_place_from_the_end_decides_about_the_element_after_it() {
+    let html = "<div id=box><p class=item></p><p id=last><b>x</b></p></div>";
+    check(html, ".item:nth-last-child(3) + #last > b{color:red}", |d| {
+        let new = d.create_element("div");
+        d.append(node(d, "box"), new);
+    });
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn of<'a>(&mut self, from: &[&'a str]) -> &'a str {
+        from[self.next(from.len())]
+    }
+
+    fn compound(&mut self, depth: usize) -> String {
+        let mut s = self.of(&["", "", "p", "div", "b", "*"]).to_owned();
+        for _ in 0..self.next(3) {
+            s += self.of(&[".x", ".y", "#n3", "#n7", "[t]"]);
+        }
+        if self.next(3) > 0 {
+            s += self.of(&[
+                ":first-child", ":last-child", ":only-child", ":nth-child(2n)", ":nth-child(3)", ":nth-last-child(2)", ":empty",
+                ":first-of-type", ":last-of-type", ":nth-of-type(2)", ":not(:first-child)", ":not(:last-child)", ":not(:empty)",
+            ]);
+        }
+        if depth > 0 && self.next(4) == 0 {
+            let inner = self.selector(depth - 1);
+            s += &format!("{}({inner})", self.of(&[":is", ":not", ":where"]));
+        }
+        if s.is_empty() { "b".to_owned() } else { s }
+    }
+
+    fn selector(&mut self, depth: usize) -> String {
+        let mut s = self.compound(depth);
+        for _ in 0..self.next(3) {
+            s += self.of(&[" ", " > ", " + ", " ~ "]);
+            s += &self.compound(depth);
+        }
+        s
+    }
+}
+
+/// Random rules about places, siblings and emptiness, and random changes of the tree.
+/// `NEXUS_FUZZ_SEEDS=100000` for a long run, `NEXUS_FUZZ_FIRST` to start elsewhere.
+#[test]
+fn random_rules_and_changes_give_the_styles_of_a_full_pass() {
+    let env = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let first = env("NEXUS_FUZZ_FIRST", 1);
+    for seed in first..first + env("NEXUS_FUZZ_SEEDS", 2000) {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let css: String = (0..1 + rng.next(4))
+            .map(|i| format!("{}{{{}:{}px}}\n", rng.selector(2), rng.of(&["margin-left", "padding-top", "text-indent", "letter-spacing"]), i + 1))
+            .collect();
+        let html = "<div id=n0><p id=n1 class=x><b id=n2>a</b><b id=n3 class=y></b></p><div id=n4 class=y><p id=n5 t></p><b id=n6>c</b>\
+            <div id=n7 class='x y'><b id=n8></b></div></div><p id=n9></p><b id=n10 class=x>d</b><p id=n11 class=y><b id=n12>e</b></p></div>";
+        let done = std::panic::catch_unwind(|| {
+            check(html, &css, |d| {
+                let mut rng = Rng(seed.wrapping_mul(0xd134_2543_de82_ef95) | 1);
+                let mut all: Vec<NodeId> = (0..13).map(|i| node(d, &format!("n{i}"))).collect();
+                for _ in 0..1 + rng.next(4) {
+                    let (n, at) = (all[1 + rng.next(all.len() - 1)], all[rng.next(all.len())]);
+                    match rng.next(7) {
+                        0 => d.detach(n),
+                        1 if !d.descendants(n).any(|x| x == at) => {
+                            d.detach(n);
+                            d.append(at, n);
+                        }
+                        2 if n != at && !d.descendants(n).any(|x| x == at) && d.node(at).parent.is_some() => {
+                            d.detach(n);
+                            d.insert_before(at, n);
+                        }
+                        3 => {
+                            let new = d.create_element(rng.of(&["p", "b", "div"]));
+                            if rng.next(2) == 0 {
+                                d.set_attr(new, "class", rng.of(&["x", "y"]));
+                            }
+                            d.append(at, new);
+                            all.push(new);
+                        }
+                        4 => {
+                            d.set_attr(n, "class", rng.of(&["", "x", "y", "x y"]));
+                        }
+                        5 => {
+                            d.set_attr(n, "t", "");
+                        }
+                        6 if d.element_children(n).next().is_none() => {
+                            d.set_text_content(n, rng.of(&["", "text"]));
+                        }
+                        _ => {}
+                    }
+                }
+            })
+        });
+        assert!(done.is_ok(), "seed {seed}:\n{css}");
+    }
+}

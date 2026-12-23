@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use nexus_css::{Cursor, Device};
 use nexus_engine::{
-    control_value, error_page, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
+    control_value, error_page, HOME, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
 use nexus_engine::{frames, ImageEvent, ImageService, ImageSource, NodeId, Js, Target, Update, Url};
@@ -26,7 +26,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Window, WindowId};
+use winit::window::{CursorIcon, Theme, Window, WindowId};
 
 mod bar;
 mod drive;
@@ -39,6 +39,7 @@ use field::{classify_key, FieldKey, TextField};
 use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, Step};
 
 const BACKGROUND: u32 = 0x00FF_FFFF;
+const DARK_BACKGROUND: u32 = 0x0012_1212;
 
 /// While a wheel glide runs, the page's timers get a turn at most this often, and a short one. Without any, someone who
 /// keeps scrolling sees no new pictures; each turn costs a hitch.
@@ -272,7 +273,18 @@ fn in_bar(y: f64, scale: f32) -> bool {
 
 /// The page viewport in CSS px for a window of `width` × `height` device px: everything below the bar.
 fn page_device(width: u32, height: u32, scale: f32) -> Device {
-    Device { width: width as f32 / scale, height: height.saturating_sub(bar_px(scale)) as f32 / scale, scale }
+    Device { width: width as f32 / scale, height: height.saturating_sub(bar_px(scale)) as f32 / scale, scale, dark: false }
+}
+
+/// Whether pages and the bar are dark: as the user set it in the system (`theme`), or as `NEXUS_THEME` says (`dark` or
+/// `light`; for tests and screenshots).
+fn prefers_dark(theme: Option<Theme>) -> bool {
+    static FORCED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match FORCED.get_or_init(|| std::env::var("NEXUS_THEME").ok()).as_deref() {
+        Some("dark") => true,
+        Some("light") => false,
+        _ => theme == Some(Theme::Dark),
+    }
 }
 
 /// The page viewport for a window of `width` × `height` device px at `scale` if it differs from `current`; `None`
@@ -281,7 +293,7 @@ fn new_viewport(current: Device, width: u32, height: u32, scale: f32) -> Option<
     if width == 0 || height == 0 {
         return None;
     }
-    let device = page_device(width, height, scale);
+    let device = Device { dark: current.dark, ..page_device(width, height, scale) };
     (device != current).then_some(device)
 }
 
@@ -505,15 +517,22 @@ impl App {
         }
     }
 
-    /// Opens the command-line argument; without one the window starts empty with the focus in the field.
+    /// Shows the start page with the focus in the field and its address selected: typing replaces it.
+    fn open_home(&mut self) {
+        self.open(HOME);
+        self.field.select_all();
+        self.focused = true;
+    }
+
+    /// Opens the command-line argument; without one the start page.
     fn start_session(&mut self) {
         // The first page counts from the process start, as in the baselines before M5.
         let process_start = self.start;
         let opened = std::env::args().nth(1).is_some_and(|arg| self.open(&command_line_input(&arg)));
-        self.start = process_start;
         if !opened {
-            self.focused = true;
+            self.open_home();
         }
+        self.start = process_start;
     }
 
     /// The tab strip's labels: the title of each tab and whether it is the active one.
@@ -577,13 +596,12 @@ impl App {
         self.tabs.insert(self.active + 1, Tab::new());
         self.active += 1;
         self.session = Session::new();
-        self.field.set("");
-        self.focused = true;
+        self.open_home();
         self.refresh_title();
         self.request_redraw();
     }
 
-    /// Closes tab `i`; the last tab left is replaced by an empty one.
+    /// Closes tab `i`; the last tab left is replaced by a new one.
     fn close_tab(&mut self, i: usize) {
         if i >= self.tabs.len() {
             return;
@@ -592,8 +610,7 @@ impl App {
             self.park_active();
             self.tabs[0] = Tab::new();
             self.session = Session::new();
-            self.field.set("");
-            self.focused = true;
+            self.open_home();
         } else if i == self.active {
             self.park_active();
             self.tabs.remove(i);
@@ -921,7 +938,11 @@ impl App {
         let Some(gfx) = &self.gfx else { return };
         let size = gfx.window.inner_size();
         let scale = sane_scale(gfx.window.scale_factor());
-        let Some(device) = new_viewport(self.device, size.width, size.height, scale) else { return };
+        let wanted = Device { dark: prefers_dark(gfx.window.theme()), ..self.device };
+        let device = new_viewport(wanted, size.width, size.height, scale).unwrap_or(wanted);
+        if device == self.device {
+            return;
+        }
         self.device = device;
         if let Some(s) = &mut self.shown {
             let relaid = s.page.resize(&self.device, &mut self.fonts);
@@ -986,10 +1007,12 @@ impl App {
         let copied = self.copied.take();
         // The rows of the window that change, if not all of them.
         let mut damage = None;
+        let empty = if self.device.dark { DARK_BACKGROUND } else { BACKGROUND };
         let (bar_buf, page_buf) = buf.split_at_mut(w as usize * bar_h as usize);
         let mut ms = 0.0;
 
         let view = BarView {
+            dark: self.device.dark,
             field: &self.field,
             focused: self.focused,
             can_back: self.session.can_back(),
@@ -1007,7 +1030,7 @@ impl App {
             ms += frame.render(list, 0.0, &self.fonts, &mut self.glyphs).ms;
             frame.copy_xrgb(bar_buf);
         } else {
-            bar_buf.fill(BACKGROUND);
+            bar_buf.fill(empty);
         }
         // Waits for the font scan on the very first draw.
         nexus_engine::perf(t, format_args!("window bar"));
@@ -1039,7 +1062,7 @@ impl App {
             painted = true;
         }
         if !painted {
-            page_buf.fill(BACKGROUND);
+            page_buf.fill(empty);
         }
         self.frame_ms = ms;
         let t = Instant::now();
@@ -2596,6 +2619,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // The size that goes with the new scale arrives later (`Resized`, or unchanged): the frame syncs then.
             WindowEvent::ScaleFactorChanged { .. } => self.request_redraw(),
+            WindowEvent::ThemeChanged(_) => {
+                self.sync_size();
+                self.request_redraw();
+            }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
@@ -2810,13 +2837,13 @@ mod tests {
 
     #[test]
     fn page_viewport_lies_below_the_bar() {
-        assert_eq!(page_device(1280, 800, 1.0), Device { width: 1280.0, height: 730.0, scale: 1.0 });
-        assert_eq!(page_device(1600, 1000, 1.25), Device { width: 1280.0, height: 912.0 / 1.25, scale: 1.25 });
+        assert_eq!(page_device(1280, 800, 1.0), Device { width: 1280.0, height: 730.0, scale: 1.0, dark: false });
+        assert_eq!(page_device(1600, 1000, 1.25), Device { width: 1280.0, height: 912.0 / 1.25, scale: 1.25, dark: false });
         assert_eq!(page_device(1600, 1000, 1.25).scale, 1.25);
         // At 1.1 the bar is 77 device px: (800 − 77) / 1.1 CSS px.
-        assert_eq!(page_device(1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 723.0 / 1.1, scale: 1.1 });
+        assert_eq!(page_device(1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 723.0 / 1.1, scale: 1.1, dark: false });
         // A window lower than the bar leaves no page.
-        assert_eq!(page_device(800, 30, 1.0), Device { width: 800.0, height: 0.0, scale: 1.0 });
+        assert_eq!(page_device(800, 30, 1.0), Device { width: 800.0, height: 0.0, scale: 1.0, dark: false });
     }
 
     #[test]
@@ -2825,7 +2852,7 @@ mod tests {
         assert_eq!(new_viewport(current, 1280, 800, 1.0), None);
         assert_eq!(new_viewport(current, 0, 0, 1.0), None);
         assert_eq!(new_viewport(current, 1280, 0, 1.0), None);
-        assert_eq!(new_viewport(current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 830.0, scale: 1.0 }));
+        assert_eq!(new_viewport(current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 830.0, scale: 1.0, dark: false }));
         // Moving to a 125% monitor: winit keeps the logical size, so the CSS viewport stays the same, but the scale
         // is new (`resolution` queries): a real change. Once it is known, the same size is no change any more.
         let moved = new_viewport(current, 1600, 1000, 1.25).expect("scale changed");
@@ -2834,7 +2861,7 @@ mod tests {
         // Inside `ScaleFactorChanged` the size is still the old one: that would be a different (wrong) width.
         assert_eq!(new_viewport(current, 1280, 800, 1.25).map(|d| d.width), Some(1024.0));
         // A scale change without a new physical size (no `Resized` follows) is a real change, synced by the frame.
-        assert_eq!(new_viewport(current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 330.0, scale: 2.0 }));
+        assert_eq!(new_viewport(current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 330.0, scale: 2.0, dark: false }));
     }
 
     #[test]
@@ -2901,7 +2928,7 @@ mod tests {
         let mut field = TextField::new();
         field.set("https://example.com/");
         let mut bar = Bar::new();
-        let mut view = BarView { field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[] };
+        let mut view = BarView { dark: false, field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[] };
         let a = bar.build(&view, 800.0, &mut fonts);
         let b = bar.build(&view, 800.0, &mut fonts);
         assert_ne!(a.generation(), b.generation());

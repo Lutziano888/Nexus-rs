@@ -39,11 +39,72 @@ pub(crate) struct Grid {
     pub captions: Vec<BoxId>,
 }
 
+/// The width a table would like when its percentages leave nothing for the other columns.
+const WIDEST: f32 = 1_000_000.0;
+
 /// Minimum, maximum and percentage widths of the columns (border boxes of the cells, no spacing).
 struct Cols {
     min: Vec<f32>,
     max: Vec<f32>,
     pct: Vec<f32>,
+    /// A cell of the column has a width of its own, not in percent.
+    fixed: Vec<bool>,
+}
+
+impl Cols {
+    fn new(n: usize) -> Cols {
+        Cols { min: vec![0.0; n], max: vec![0.0; n], pct: vec![0.0; n], fixed: vec![false; n] }
+    }
+
+    /// The percentages, together 100 at most: the later ones get what is left.
+    fn shares(&self) -> Vec<f32> {
+        let mut left = 100.0f32;
+        let take = |&p: &f32| {
+            let p = p.clamp(0.0, left);
+            left -= p;
+            p
+        };
+        self.pct.iter().map(take).collect()
+    }
+
+    /// The widths of the columns that together are `avail` wide, if their minimum widths allow it (CSS Tables 3 §5).
+    fn share_out(&self, avail: f32) -> Vec<f32> {
+        let n = self.min.len();
+        let shares = self.shares();
+        let is_pct = |k: usize| self.pct[k] > 0.0;
+        let guess = |of: &dyn Fn(usize) -> bool| -> Vec<f32> {
+            let wide = |k: usize| if is_pct(k) { (shares[k] / 100.0 * avail).max(self.min[k]) } else { self.max[k].max(self.min[k]) };
+            (0..n).map(|k| if of(k) { wide(k) } else { self.min[k] }).collect()
+        };
+        // First the percentages get what they want, then the fixed widths, then the others.
+        let mut last = self.min.clone();
+        let mut sum: f32 = last.iter().sum();
+        if sum >= avail {
+            return last;
+        }
+        for next in [guess(&is_pct), guess(&|k| is_pct(k) || self.fixed[k]), guess(&|_| true)] {
+            let more: f32 = next.iter().sum();
+            if more >= avail {
+                let t = if more > sum { (avail - sum) / (more - sum) } else { 0.0 };
+                return last.iter().zip(&next).map(|(a, b)| a + (b - a) * t).collect();
+            }
+            (last, sum) = (next, more);
+        }
+        // More room than all want: it goes to the columns without a width, else to the fixed ones, else to all.
+        let free = |k: &usize| !is_pct(*k) && !self.fixed[*k];
+        let (takers, by): (Vec<usize>, &[f32]) = if (0..n).any(|k| free(&k)) {
+            ((0..n).filter(free).collect(), &self.max)
+        } else if (0..n).any(|k| !is_pct(k)) {
+            ((0..n).filter(|&k| !is_pct(k)).collect(), &self.max)
+        } else {
+            ((0..n).collect(), &shares)
+        };
+        let whole: f32 = takers.iter().map(|&k| by[k]).sum();
+        for &k in &takers {
+            last[k] += (avail - sum) * if whole > 0.0 { by[k] / whole } else { 1.0 / takers.len() as f32 };
+        }
+        last
+    }
 }
 
 impl Layouter<'_> {
@@ -135,7 +196,7 @@ impl Layouter<'_> {
     /// The widths columns need: from the cells with one column first, then the ones that span.
     fn table_columns(&mut self, grid: &Grid, sx: f32) -> Cols {
         let n = grid.ncols;
-        let mut c = Cols { min: vec![0.0; n], max: vec![0.0; n], pct: vec![0.0; n] };
+        let mut c = Cols::new(n);
         for spanning in [false, true] {
             for cell in grid.cells.iter().filter(|cell| (cell.cols > 1) == spanning) {
                 let (mn, mx) = self.intrinsic(cell.id);
@@ -152,10 +213,10 @@ impl Layouter<'_> {
                     }
                 }
                 if let nexus_css::SizeC::Lp(lp) = self.tree.get(cell.id).style.reset.width
-                    && lp.pct.0 > 0.0
                 {
                     for k in range {
                         c.pct[k] = c.pct[k].max(lp.pct.0 / cell.cols as f32);
+                        c.fixed[k] |= lp.pct.0 <= 0.0 && !spanning;
                     }
                 }
             }
@@ -175,12 +236,21 @@ impl Layouter<'_> {
         let (mut lo, mut hi) = (cols.min.iter().sum::<f32>() + gaps, cols.max.iter().sum::<f32>() + gaps);
         // Percentage columns (automatic layout): the other columns get what is left of the table, so the table is
         // as wide as they need divided by that share, and as wide as a percentage column needs divided by its own.
-        let total_pct: f32 = cols.pct.iter().sum();
-        if total_pct > 0.0 && total_pct < 100.0 {
+        let shares = cols.shares();
+        let total_pct: f32 = shares.iter().sum();
+        if total_pct > 0.0 {
             let rest: f32 = (0..grid.ncols).filter(|&k| cols.pct[k] == 0.0).map(|k| cols.max[k]).sum();
-            let mut need = rest / (1.0 - total_pct / 100.0);
-            for k in (0..grid.ncols).filter(|&k| cols.pct[k] > 0.0) {
-                need = need.max(cols.max[k] / (cols.pct[k] / 100.0));
+            let left = (1.0 - total_pct / 100.0).max(0.0);
+            let mut need = if rest == 0.0 {
+                0.0
+            } else if left < 0.0001 {
+                // Nothing is left for them: as wide as there is room.
+                WIDEST
+            } else {
+                rest / left
+            };
+            for k in (0..grid.ncols).filter(|&k| shares[k] > 0.0) {
+                need = need.max((cols.max[k] / (shares[k] / 100.0)).min(WIDEST));
             }
             hi = hi.max(clamp_len(need + gaps));
         }
@@ -213,50 +283,23 @@ impl Layouter<'_> {
         let avail = (w - if n == 0 { 0.0 } else { (n + 1) as f32 * sx }).max(0.0);
         let style = self.tree.get(table).style.clone();
         let fixed_layout = style.reset.table_layout == TableLayout::Fixed && size(style.reset.width, Some(w)).is_some();
-        let mut width = vec![0.0f32; n];
-        if fixed_layout && n > 0 {
+        let mut width = if fixed_layout {
             // The first row decides; the columns it says nothing about share what is left.
-            let mut set = vec![false; n];
+            let mut c = Cols::new(n);
             for cell in grid.cells.iter().filter(|c| c.row == 0) {
-                if let Some(cw) = size(self.tree.get(cell.id).style.reset.width, Some(avail)) {
+                if let nexus_css::SizeC::Lp(lp) = self.tree.get(cell.id).style.reset.width {
+                    let px = if lp.pct.0 > 0.0 { 0.0 } else { self.intrinsic(cell.id).1 };
                     for k in cell.col..cell.col + cell.cols {
-                        width[k] = cw / cell.cols as f32;
-                        set[k] = true;
+                        c.pct[k] = lp.pct.0 / cell.cols as f32;
+                        c.max[k] = px / cell.cols as f32;
+                        c.fixed[k] = lp.pct.0 <= 0.0;
                     }
                 }
             }
-            let used: f32 = width.iter().sum();
-            let unset = set.iter().filter(|s| !**s).count();
-            for k in (0..n).filter(|&k| !set[k]) {
-                width[k] = ((avail - used) / unset as f32).max(0.0);
-            }
-        } else if n > 0 {
-            let mut fixed = vec![false; n];
-            let mut used = 0.0;
-            for k in 0..n {
-                if cols.pct[k] > 0.0 {
-                    width[k] = (cols.pct[k] / 100.0 * avail).max(cols.min[k]);
-                    fixed[k] = true;
-                    used += width[k];
-                }
-            }
-            let free: Vec<usize> = (0..n).filter(|&k| !fixed[k]).collect();
-            let rest = (avail - used).max(0.0);
-            let smin: f32 = free.iter().map(|&k| cols.min[k]).sum();
-            let smax: f32 = free.iter().map(|&k| cols.max[k]).sum();
-            for &k in &free {
-                width[k] = if rest >= smax {
-                    // More room than the columns want: the extra goes to the wider ones, or to all alike.
-                    let extra = rest - smax;
-                    cols.max[k] + if smax > 0.0 { extra * cols.max[k] / smax } else { extra / free.len() as f32 }
-                } else if rest >= smin {
-                    let t = if smax > smin { (rest - smin) / (smax - smin) } else { 0.0 };
-                    cols.min[k] + (cols.max[k] - cols.min[k]) * t
-                } else {
-                    cols.min[k]
-                };
-            }
-        }
+            c.share_out(avail)
+        } else {
+            cols.share_out(avail)
+        };
         for v in &mut width {
             *v = clamp_len(*v).max(0.0);
         }
@@ -319,12 +362,14 @@ impl Layouter<'_> {
             // A group without rows lies where its first would.
             let y0 = row_y.get(first).copied().unwrap_or(height);
             let y1 = if count == 0 { y0 } else { row_y[first + count - 1] + row_h[first + count - 1] };
+            self.placed_by_hand(gid);
             let g = &mut self.tree.get_mut(gid).geo;
             zero(g);
             (g.x, g.y, g.width, g.height) = (0.0, y0, total_w, clamp_len(y1 - y0));
             group_y[first..first + count].fill(y0);
         }
         for (r, &row) in grid.rows.iter().enumerate() {
+            self.placed_by_hand(row);
             let g = &mut self.tree.get_mut(row).geo;
             zero(g);
             (g.x, g.y, g.width, g.height) = (sx, clamp_len(row_y[r] - group_y[r]), clamp_len(total_w - 2.0 * sx).max(0.0), row_h[r]);

@@ -906,6 +906,8 @@ impl Scripting {
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("prelude_dom.js"))) {
             log(&cx, format!("prelude_dom: {e}"));
         }
+        let dark = NativeFunction::from_fn_ptr(|_, _, _| Ok(boa_engine::JsValue::from(crate::prefers_dark())));
+        cx.register_global_builtin_callable(js_string!("__prefersDark"), 0, dark).ok();
         if let Err(e) = cx.eval(boa_engine::Source::from_bytes(include_str!("media.js"))) {
             log(&cx, format!("media: {e}"));
         }

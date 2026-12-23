@@ -1122,3 +1122,62 @@ Suchseite, Linux, alt (`0eea33b`) gegen neu, Reihenfolge gemischt, Median:
 - **Canvas:** kein WebGL, kein `filter`, keine Videobilder, `captureStream`.
 - **Formulare:** `<select multiple>`/`size` erscheint als Aufklappliste, Dateiauswahl nur als Text, `<button is=…>`.
 - Farbige Emoji unter Linux als Kästchen; Windows nicht geprüft.
+
+## Nachtrag 86 – Nur Geändertes neu anordnen, Darstellung echter Seiten, Dunkelmodus (23.12.)
+
+Gemessen auf dem Windows-PC des Nutzers, V8, Zweig `claude/windows-incremental-layout`.
+
+### Neu anordnen nur, wo sich etwas geändert hat
+- **`crates/nexus-layout/src/carry.rs`**: Nach einer Änderung übernimmt das Layout alle Kästen, deren Inhalt, Stil und Platz gleich blieben, aus dem vorigen Baum. Das Ergebnis muss genau dasselbe sein wie ein volles Layout.
+- **Stile gezielter** (`selectors.rs`, `cascade.rs`: `Reach`, `Places`): Regeln mit Geschwistern, Stelle (`:nth-child`) und Leere (`:empty`) rechnen nur noch die betroffenen Elemente neu.
+- **Fenster**: nur geänderte Zeilen werden kopiert (`frame.rs`, `merge()`), 22 → 3,5 ms je Bild.
+- **`isConnected`/`getRootNode`** über eine eigene Funktion (`__root`) statt über die Elternkette in JavaScript.
+- Je YouTube-Suche: Layout 758 → 162 ms, Stile 1259 → 834 ms (Summen eines Laufs).
+- **Beweis der Gleichheit:** `tests/carry.rs` baut Zufallsseiten, ändert sie und vergleicht Teil- mit Voll-Layout; über 30.000 Seiten ohne Unterschied. Auf acht echten Seiten 275 Layouts verglichen, 0 verschieden.
+
+### YouTube-Suche alt gegen neu
+Alter Stand `0eea33b` gegen diesen, abwechselnd, leeres Profil, je 10 Läufe, Median:
+
+| | alt | neu | paarweise |
+|---|---|---|---|
+| 5 Treffer sichtbar | 2042 ms | 2000 ms | −3,8 % |
+| Rechenzeit Hauptfaden nach 4 s | 2656 ms | 2641 ms | +1,1 % |
+| Rechenzeit Hauptfaden nach 8,3 s | 4211 ms | 4312 ms | +4,0 % |
+| Rechenzeit ganzer Prozess nach 8,3 s | 7250 ms | 7664 ms | +3,5 % |
+
+Die Läufe streuen stark (1783 bis 3921 ms bis zu den Treffern). Ein früherer Vergleich am selben Tag (14 Läufe, vor den letzten Korrekturen) gab −12,4 % bis zu den Treffern und +7,7 % Prozess. Also: Treffer etwas früher, insgesamt etwas mehr Arbeit. Die Mehrarbeit entsteht nach den Treffern, wenn YouTube seinen Player vorbereitet.
+
+### Dunkelmodus und Suche
+- **`prefers-color-scheme`** folgt der Windows-Einstellung (`Device::dark`; für Skripte `nexus_js::set_prefers_dark`), auch beim Umschalten im Betrieb. Vorher immer hell.
+- **`color-scheme`** und `<meta name="color-scheme">`, `light-dark()`, Systemfarben, Felder und Knöpfe haben eine dunkle Fassung; Werte aus Edge gelesen. Nur Seiten, die es selbst anbieten, werden dunkel. Eine helle Seite in einem Rahmen einer dunklen bekommt weißen Grund.
+- Die dunklen Farben der Felder stehen jetzt in `ua.css` (`light-dark(…)`). `dark_control`, das Browserfarben am Farbwert erkannte, ist weg: Es hätte auch Knöpfe verdunkelt, die eine Seite selbst weiß macht.
+- **Leiste** dunkel oder hell wie Windows.
+- **Suche** geht an `duckduckgo.com` (vorher die einfache Fassung `html.duckduckgo.com`). Start ohne Adresse und neuer Tab zeigen dessen Startseite (`nav.rs`: `HOME`); der Fokus bleibt in der Leiste, die Adresse ist markiert.
+- **YouTube bleibt hell:** Sein Server führt Nexus nach dem Namen als alten Browser (`kevlar_legacy_browsers`) und fragt dann nicht nach dem Wunsch. Von Hand im Menü geht es. Der Name wird nicht gefälscht.
+
+### Darstellung (jeweils mit Edge verglichen, mit Test)
+- Tabellen: Spaltenbreiten nach CSS Tables 3, fehlende Zeilen/Zellen werden ergänzt, zusammengelegte Ränder vor dem Messen.
+- Flex: `flex: 1` in einer Spalte ohne Höhe (Basis `0%` = Inhalt), `min-height`/`max-height` einer Spalte werden verteilt, `align-content` mit einer Zeile, `flex: 300px`.
+- Grid: `min-height` streckt die Zeilen. Floats mitten in der Zeile bleiben neben dem Text.
+- `calc()`, `min()`, `max()`, `clamp()` auch, wo nur eine Länge erlaubt ist; `overflow-wrap` mit `nowrap`; `clip: rect(…)`; Weichzeichner am Bildrand.
+- DOM: Attribute von SVG behalten ihre Schreibweise (`viewBox`; Pfeile bei Reddit), `template.innerHTML` liest und ersetzt den Inhalt.
+
+### Geänderte Tests
+- `nexus-layout/tests/float.rs`, `float_anchored_mid_paragraph`: Float bei y 0 statt 10, wie Edge.
+- `nexus-engine/tests/page.rs`, `password_shows_bullets_and_dark_scheme_darkens_the_field`: Rand `#858585` statt `#626262`, Text weiß statt `#e8e8e8`, wie Edge.
+- `nexus-engine/tests/nav.rs`: neue Adresse der Suche (Wunsch des Nutzers).
+- `nexus-css/tests/colors.rs`: liest die helle Fassung einer Farbe ausdrücklich; Werte unverändert.
+
+### Tests und Diagnose
+- `cargo test --release --workspace --features nexus/v8,nexus-js/v8`: 1494 bestanden, 0 rot.
+- `NEXUS_ENGINE=v8 … -p nexus-js -p nexus-engine --features nexus-js/v8`: 412 bestanden, 8 rot; das sind die schon vorher roten (7 in `modules.rs`, `a_click_handler_changes_the_style_after_restyle`).
+- `import_fetches_a_graph_without_stopping_the_page` hat eine Grenze von 50 ms und wurde unter Last zweimal rot (63 ms), sonst grün.
+- Neu: `NEXUS_LAYOUT_CHECK=1` (jedes Teil-Layout mit dem vollen vergleichen), `NEXUS_LAYOUT_REUSE=0` (aus), `NEXUS_FUZZ_SEEDS`/`NEXUS_FUZZ_FIRST` (Zahl und Anfang der Zufallsseiten), `NEXUS_THEME=dark|light`.
+
+### Offen
+- Regeln der Seite für `fill` an Formen **in** einem `<svg>` wirken nicht (nur am `<svg>` selbst): Das MDN-Logo ist dunkel auf dunkel.
+- `ch` ist fest 0,5 em statt der Breite der „0“.
+- Bing-Logo braucht `content: url(…)` an Elementen. `getComputedStyle` ist unter `display: none` leer. `getBoundingClientRect` in einem Rahmen gibt von außen Nullen. `height: 100%` eines Grid-Elements mit Rändern ist zu klein.
+- `NEXUS_RESTYLE_CHECK` meldet Elemente in einer laufenden Animation als verschieden; das kennt die Prüfung nicht.
+- ebay (Fehlerseite), amazon und npmjs (Bot-Prüfung) laden weiter nicht; wird nicht umgangen.
+- Der Ton von Videos wurde nicht gehört.

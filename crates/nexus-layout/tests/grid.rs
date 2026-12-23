@@ -218,3 +218,17 @@ fn implicit_auto_column_with_justify_content_center_fits_its_content() {
     assert!((x - (300.0 - w) / 2.0).abs() < 0.5, "centered: x {x} w {w}");
     assert!(h > 20.0, "height {h}");
 }
+
+#[test]
+fn rows_share_out_the_min_height() {
+    // CSS Grid 1 §12.1: with an `auto` height the rows are sized again for the height `min-height` gives.
+    let l = lay(&grid("min-height:60px;align-items:center", "<div id=a style=\"height:20px\"></div>"));
+    assert_eq!(rect(&l, "a").1, 20.0);
+    let l = lay(&grid("min-height:60px;align-content:end", "<div id=a style=\"height:20px\"></div>"));
+    assert_eq!(rect(&l, "a").1, 40.0);
+    let l = lay(&grid("min-height:60px;box-sizing:border-box;padding:5px 0", "<div id=a></div>"));
+    assert_eq!((rect(&l, "a").1, rect(&l, "a").3), (5.0, 50.0));
+    // A row that is higher stays as it is.
+    let l = lay(&grid("min-height:60px;align-items:center", "<div id=a style=\"height:80px\"></div>"));
+    assert_eq!((rect(&l, "a").1, rect(&l, "a").3), (0.0, 80.0));
+}

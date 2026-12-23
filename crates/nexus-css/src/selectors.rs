@@ -163,6 +163,91 @@ pub struct Reach {
     pub(crate) has_elsewhere: std::collections::HashSet<usize>,
     /// The attributes asked about inside `:has()`.
     pub(crate) has_attrs: std::collections::HashSet<String>,
+    /// The elements right of a `+` or `~`: a sibling before them decides.
+    pub(crate) after_sibling: Places,
+    /// Those whose place is counted from the start.
+    pub(crate) from_start: Places,
+    /// Those that ask whether they are the last child.
+    pub(crate) at_end: Places,
+    /// Those whose place is counted from the end in another way.
+    pub(crate) from_end: Places,
+    /// Those that ask whether they are empty.
+    pub(crate) if_empty: Places,
+}
+
+/// Elements that selectors ask something about, by what they must be called to be meant.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Places {
+    /// The styled element itself.
+    subject: Names,
+    /// An element that decides about others below it.
+    above: Names,
+}
+
+/// How much a changed answer about an element changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Extent {
+    Nothing,
+    Itself,
+    Below,
+}
+
+impl Places {
+    /// What can match differently if the answer for `el` is another one now.
+    pub(crate) fn extent(&self, doc: &Document, el: NodeId) -> Extent {
+        if self.above.name(doc, el) {
+            Extent::Below
+        } else if self.subject.name(doc, el) {
+            Extent::Itself
+        } else {
+            Extent::Nothing
+        }
+    }
+
+    fn add(&mut self, above: bool, name: Option<&Simple>) {
+        if above { &mut self.above } else { &mut self.subject }.add(name);
+    }
+
+    fn merge(&mut self, other: &Places) {
+        self.subject.merge(&other.subject);
+        self.above.merge(&other.above);
+    }
+}
+
+/// Ids, classes and tags (in lower case), or every element.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Names {
+    all: bool,
+    ids: std::collections::HashSet<String>,
+    classes: std::collections::HashSet<String>,
+    tags: std::collections::HashSet<String>,
+}
+
+impl Names {
+    fn add(&mut self, name: Option<&Simple>) {
+        match name {
+            Some(Simple::Id(v)) => self.ids.insert(v.to_string()),
+            Some(Simple::Class(v)) => self.classes.insert(v.to_string()),
+            Some(Simple::Tag(v)) => self.tags.insert(v.to_string().to_ascii_lowercase()),
+            _ => !std::mem::replace(&mut self.all, true),
+        };
+    }
+
+    fn merge(&mut self, other: &Names) {
+        self.all |= other.all;
+        self.ids.extend(other.ids.iter().cloned());
+        self.classes.extend(other.classes.iter().cloned());
+        self.tags.extend(other.tags.iter().cloned());
+    }
+
+    /// Whether `el` has one of the names.
+    fn name(&self, doc: &Document, el: NodeId) -> bool {
+        let tag = |t: &str| self.tags.contains::<str>(t) || (t.bytes().any(|c| c.is_ascii_uppercase()) && self.tags.contains(t.to_ascii_lowercase().as_str()));
+        self.all
+            || (!self.tags.is_empty() && doc.local_name(el).is_some_and(tag))
+            || (!self.ids.is_empty() && doc.attr(el, "id").is_some_and(|v| self.ids.contains::<str>(v)))
+            || (!self.classes.is_empty() && doc.attr(el, "class").is_some_and(|v| v.split_ascii_whitespace().any(|c| self.classes.contains::<str>(c))))
+    }
 }
 
 impl Reach {
@@ -177,6 +262,11 @@ impl Reach {
         self.nth_from_end |= other.nth_from_end;
         self.empty |= other.empty;
         self.has |= other.has;
+        self.after_sibling.merge(&other.after_sibling);
+        self.from_start.merge(&other.from_start);
+        self.at_end.merge(&other.at_end);
+        self.from_end.merge(&other.from_end);
+        self.if_empty.merge(&other.if_empty);
     }
 }
 
@@ -229,6 +319,40 @@ impl Selector {
 
     /// Records in `r` what a change next to an element can do to what this matches.
     pub(crate) fn note_reach(&self, r: &mut Reach) {
+        self.note_places(false, None, r);
+        self.note_kinds(r);
+    }
+
+    /// Records which elements are asked about their siblings or their place (`beside`: this selector is itself
+    /// about another element than the styled one; `outer`: the name the element of its rightmost compound has to
+    /// have anyway, if this is inside a `:not()` or `:is()`).
+    fn note_places(&self, beside: bool, outer: Option<&Simple>, r: &mut Reach) {
+        for (i, compound) in self.compounds.iter().enumerate() {
+            let above = beside || i > 0;
+            // The rarest kind of name says most.
+            let name = [|s: &Simple| matches!(s, Simple::Id(_)), |s: &Simple| matches!(s, Simple::Class(_)), |s: &Simple| matches!(s, Simple::Tag(_))]
+                .into_iter()
+                .find_map(|kind| compound.iter().find(|s| kind(s)))
+                .or(if i == 0 { outer } else { None });
+            if matches!(self.combinators.get(i), Some(Combinator::NextSibling | Combinator::SubsequentSibling)) {
+                r.after_sibling.add(above, name);
+            }
+            for simple in compound {
+                match simple {
+                    Simple::Empty => r.if_empty.add(above, name),
+                    Simple::Nth { from_end: false, .. } => r.from_start.add(above, name),
+                    Simple::Nth { a: 0, b: 1, of_type: false, .. } => r.at_end.add(above, name),
+                    Simple::Nth { .. } => r.from_end.add(above, name),
+                    // The host and what is around it decide about the whole shadow tree.
+                    Simple::Host(Some(l)) | Simple::HostContext(l) => l.iter().for_each(|s| s.note_places(true, None, r)),
+                    Simple::Not(l) | Simple::Is(l) => l.iter().for_each(|s| s.note_places(above, name, r)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn note_kinds(&self, r: &mut Reach) {
         self.note_attrs(false, &mut r.ancestor_attrs);
         if self.combinators.iter().any(|c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling)) {
             r.sibling_combinator = true;
@@ -236,7 +360,7 @@ impl Selector {
         self.note_has(false, r);
         for simple in self.compounds.iter().flatten() {
             match simple {
-                Simple::Host(Some(l)) | Simple::HostContext(l) => l.iter().for_each(|s| s.note_reach(r)),
+                Simple::Host(Some(l)) | Simple::HostContext(l) => l.iter().for_each(|s| s.note_kinds(r)),
                 Simple::Empty => r.empty = true,
                 Simple::Nth { a, b, from_end, of_type } => {
                     if !*from_end {
@@ -247,7 +371,7 @@ impl Selector {
                         r.nth_from_end = true;
                     }
                 }
-                Simple::Not(l) | Simple::Is(l) => l.iter().for_each(|s| s.note_reach(r)),
+                Simple::Not(l) | Simple::Is(l) => l.iter().for_each(|s| s.note_kinds(r)),
                 _ => {}
             }
         }

@@ -10,6 +10,7 @@
    ['firstElementChild', 'firstElementChild'], ['childNodes', 'childNodes'], ['children', 'children'], ['outerHTML', 'outerHTML'],
    ['content', 'content'], ['body', 'body'], ['head', 'head'], ['documentElement', 'documentElement']].forEach(function (p) { acc(NP, p[0], N[p[1]]); });
   [['textContent', 'text'], ['innerHTML', 'innerHTML'], ['id', 'id'], ['className', 'className'], ['nodeValue', 'text'], ['innerText', 'text']].forEach(function (p) { acc(NP, p[0], N[p[1]], N['set_' + p[1]]); });
+  Object.defineProperty(NP, '__root', { get: N.__root }); // the top of the node's tree
   acc(CP, 'data', N.text, N.set_text);
   ['getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute', 'getAttributeNames', 'appendChild', 'insertBefore', 'removeChild', 'remove',
    'replaceChild', 'cloneNode', 'querySelector', 'querySelectorAll', 'getElementsByTagName', '__ceFind', 'getElementsByClassName', 'getElementById',

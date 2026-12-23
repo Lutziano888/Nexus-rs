@@ -163,10 +163,11 @@ fn float_anchored_mid_paragraph() {
         "<div id=p style=\"width:200px\">aaa {}bbb ccc ddd eee fff ggg hhh iii</div>",
         f("right")
     ));
-    // The line it is met on keeps its width; the float starts on the next line.
-    assert_eq!(rect(&l, "f"), (150.0, 10.0, 50.0, 30.0));
+    // There is room for it on the line it is met on (checked with Edge); that line gets narrower too.
+    assert_eq!(rect(&l, "f"), (150.0, 0.0, 50.0, 30.0));
     let lines = line_boxes(&l, "p");
-    assert_eq!(lines[0].y, 0.0);
+    assert_eq!((lines[0].y, lines[1].y), (0.0, 10.0));
+    assert!(lines[0].x + lines[0].width <= 150.0);
     assert!(lines[1].x + lines[1].width <= 150.0);
 }
 
@@ -287,4 +288,32 @@ fn floats_in_a_shrink_to_fit_box_stay_in_one_row() {
     );
     let (ya, yd) = (rect(&l, "a").1, rect(&l, "d").1);
     assert_eq!(ya, yd, "all four links share a row");
+}
+
+#[test]
+fn a_float_after_text_stays_on_the_line_if_it_fits() {
+    // CSS 2.1 §9.5: a float met in the middle of a line goes on that line when there is room for it.
+    let at = |side: &str, width: f32, text: &str| {
+        let l = lay(&format!(
+            "<div style=\"width:200px\" id=o>{text}<i id=f style=\"float:{side};width:{width}px;height:10px\"></i></div>"
+        ));
+        let (o, f) = (rect(&l, "o"), rect(&l, "f"));
+        (f.0 - o.0, f.1 - o.1)
+    };
+    let line = {
+        let l = lay("<div id=o>aaaa</div>");
+        rect(&l, "o").3
+    };
+    // Letters are 10 px wide.
+    assert_eq!(at("right", 50.0, "aaaa"), (150.0, 0.0));
+    assert_eq!(at("left", 50.0, "aaaa"), (0.0, 0.0));
+    assert_eq!(at("right", 160.0, "aaaa"), (40.0, 0.0), "just fits");
+    assert_eq!(at("right", 160.0, "aaaa "), (40.0, 0.0), "the space at the end does not count");
+    assert_eq!(at("right", 161.0, "aaaa"), (39.0, line), "does not fit");
+}
+
+#[test]
+fn text_moves_beside_a_left_float_met_after_it() {
+    let l = lay("<div style=\"width:200px\">aaaa<i style=\"float:left;width:50px;height:10px\"></i><b id=t style=\"display:inline-block;width:20px;height:5px\"></b></div>");
+    assert_eq!(rect(&l, "t").0, 90.0);
 }

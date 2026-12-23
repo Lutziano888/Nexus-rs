@@ -187,3 +187,37 @@ fn styles_take_only_what_the_property_can_have() {
     ];
     check(&cases.iter().map(|(a, b)| (a.as_str(), *b)).collect::<Vec<_>>());
 }
+
+#[test]
+fn the_root_of_a_node_is_the_top_of_its_tree() {
+    check(&[
+        ("[a.isConnected, a.firstChild.firstChild.isConnected, document.isConnected]", "[true,true,true]"),
+        ("a.firstChild.firstChild.getRootNode() === document && document.getRootNode() === document", "true"),
+        ("(() => { const d = document.createElement('div'), p = document.createElement('p'); d.append(p); return [p.getRootNode() === d, d.getRootNode() === d, p.isConnected]; })()", "[true,true,false]"),
+        ("(() => { const d = document.createElement('div'), p = document.createElement('p'); document.body.append(d); const r = d.attachShadow({ mode: 'open' }); r.append(p); const n = [p.getRootNode() === r, p.getRootNode({ composed: true }) === document]; d.remove(); return [...n, p.getRootNode({ composed: true }) === d, d.isConnected]; })()", "[true,true,true,false]"),
+        ("(() => { const f = document.createDocumentFragment(), p = document.createElement('p'); f.append(p); return [p.getRootNode() === f, p.isConnected]; })()", "[true,false]"),
+    ]);
+}
+
+/// Attribute names keep their case outside of HTML (lit sets the `viewBox` of Reddit's pictures).
+#[test]
+fn svg_attributes_keep_their_case() {
+    let svg = "const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 9 9');";
+    let cases = [
+        (format!("(() => {{ {svg} return s.outerHTML; }})()"), r#""<svg viewBox=\"0 0 9 9\"></svg>""#),
+        (format!("(() => {{ {svg} return [s.getAttribute('viewBox'), s.getAttribute('viewbox'), s.hasAttribute('viewBox'), s.hasAttribute('viewbox'), s.getAttributeNames()]; }})()"), r#"["0 0 9 9",null,true,false,["viewBox"]]"#),
+        (format!("(() => {{ {svg} s.removeAttribute('viewbox'); const had = s.hasAttribute('viewBox'); s.removeAttribute('viewBox'); return [had, s.hasAttribute('viewBox')]; }})()"), "[true,false]"),
+        ("(() => { const d = document.createElement('div'); d.innerHTML = '<svg viewbox=\"0 0 1 1\"></svg>'; return [d.firstChild.getAttribute('viewBox'), d.innerHTML]; })()".to_owned(), r#"["0 0 1 1","<svg viewBox=\"0 0 1 1\"></svg>"]"#),
+        ("(() => { const b = document.createElement('b'); b.setAttribute('fooBar', '1'); return [b.outerHTML, b.getAttribute('FOObar'), b.hasAttribute('fooBar')]; })()".to_owned(), r#"["<b foobar=\"1\"></b>","1",true]"#),
+    ];
+    check(&cases.iter().map(|(a, b)| (a.as_str(), *b)).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_html_of_a_template_is_its_content() {
+    check(&[
+        ("(() => { const t = document.createElement('template'); t.innerHTML = '<b>1</b>'; return [t.innerHTML, t.content.childNodes.length, t.innerHTML, t.childNodes.length]; })()", r#"["<b>1</b>",1,"<b>1</b>",0]"#),
+        ("(() => { const t = document.createElement('template'); t.innerHTML = '<b>1</b>'; const c = t.content; t.innerHTML = '<i>2</i><i>3</i>'; return [t.content === c, c.childNodes.length, t.innerHTML]; })()", r#"[true,2,"<i>2</i><i>3</i>"]"#),
+        ("(() => { const t = document.createElement('template'); t.innerHTML = '<b>1</b>'; t.content.firstChild.textContent = 'x'; return t.innerHTML; })()", r#""<b>x</b>""#),
+    ]);
+}

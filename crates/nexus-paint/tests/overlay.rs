@@ -201,3 +201,19 @@ fn copying_only_the_changed_rows_gives_the_same_window() {
     }
     assert!(partial >= 18, "{partial}");
 }
+
+/// Seven bars over the whole page are copied into the window once, not seven times.
+#[test]
+fn the_changed_rows_do_not_overlap() {
+    let bar = "<div style=\"position:fixed;top:0;left:0;width:5px;height:90px;background:#f00\"></div>";
+    let html = format!("<div style=\"height:2000px\"></div>{}<div style=\"position:fixed;top:95px;width:5px;height:3px;background:#00f\"></div>", bar.repeat(7));
+    let (list, fonts) = build(&html, 100.0, 100.0);
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut frame = Frame::new(100, 100, 1.0).unwrap();
+    frame.render(&list, 0.0, &fonts, &mut glyphs);
+    frame.render(&list, 0.0, &fonts, &mut glyphs);
+    let rows = frame.changed_rows().expect("only the overlays were painted").to_vec();
+    assert!(rows.windows(2).all(|w| w[0].1 < w[1].0), "{rows:?}");
+    assert_eq!(rows.first().map(|r| r.0), Some(0));
+    assert!(rows.iter().map(|r| r.1 - r.0).sum::<u32>() <= 100, "{rows:?}");
+}

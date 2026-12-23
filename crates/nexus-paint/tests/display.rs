@@ -254,7 +254,7 @@ fn image_items(html: &str, known: &[(&'static str, (u32, u32))], img: Option<(u3
         .map(|n| doc.text_content(n))
         .collect();
     let author = nexus_css::parse_stylesheet(&css, nexus_css::Origin::Author);
-    let device = nexus_css::Device { width: 800.0, height: 600.0, scale: 1.0 };
+    let device = nexus_css::Device { width: 800.0, height: 600.0, scale: 1.0, dark: false };
     let styles = nexus_css::compute_styles(&doc, &[nexus_css::ua_stylesheet(), &author], &device);
     let mut states = ImageStates::new();
     if let Some((w, h)) = img {
@@ -611,4 +611,15 @@ fn z_index_applies_to_flex_items_without_position() {
          <div style=\"position:absolute;top:0;left:0;width:10px;height:10px;background:#00f\"></div></div>",
     );
     assert!(pos(&d, "#0000ffff") < pos(&d, "#ff0000ff"), "{d:#?}");
+}
+
+#[test]
+fn a_dark_page_without_a_background_has_the_dark_canvas() {
+    let d = lines("<style>:root{color-scheme:dark}</style><p>x</p>");
+    assert_eq!(d[0], "canvas #121212ff");
+    let d = lines("<style>:root{color-scheme:dark}body{background:#f00}</style><p>x</p>");
+    assert_eq!(d[0], "canvas #ff0000ff");
+    // Only the root element decides.
+    let d = lines("<div style=\"color-scheme:dark\">x</div>");
+    assert_eq!(d[0], "canvas #00000000");
 }

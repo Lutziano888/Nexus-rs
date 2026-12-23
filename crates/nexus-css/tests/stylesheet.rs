@@ -90,6 +90,9 @@ fn media_queries() {
     ] {
         assert_eq!(parse_media_query_list(q).evaluate(&d), want, "{q:?}");
     }
+    let dark = Device { dark: true, ..d };
+    assert!(parse_media_query_list("(prefers-color-scheme: dark)").evaluate(&dark));
+    assert!(!parse_media_query_list("(prefers-color-scheme: light)").evaluate(&dark));
 }
 
 #[test]

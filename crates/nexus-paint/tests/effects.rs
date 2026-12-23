@@ -195,3 +195,32 @@ fn css_backdrop_filter_blur_is_painted_behind_the_box_content() {
     let edge = px(&p, 29, 30);
     assert!(edge[0] > 20 && edge[2] > 60, "{edge:?}");
 }
+
+#[test]
+fn a_backdrop_blur_reads_only_what_is_behind_the_box() {
+    // As in Chrome, nothing beside the box bleeds into it.
+    let mut l = DisplayList::new();
+    fill(&mut l, 0.0, 0.0, 40.0, 40.0, BLUE);
+    fill(&mut l, 10.0, 10.0, 20.0, 20.0, RED);
+    let mut e = Effects::new(rect(10.0, 10.0, 20.0, 20.0));
+    e.backdrop = vec![FilterOpC::Blur(f(6.0))];
+    let g = l.push_group(IDENT, Some(e));
+    l.pop_transform(g);
+    let p = draw(&l, 40, 40, 0, 1.0);
+    for (x, y) in [(10, 10), (29, 20), (20, 29), (20, 20)] {
+        assert_eq!(px(&p, x, y), [255, 0, 0, 255], "{x} {y}");
+    }
+}
+
+#[test]
+fn clip_cuts_positioned_boxes() {
+    // 40 x 40 px at 10, 10; the four lengths are measured from the top left corner.
+    let red = |p: &tiny_skia::Pixmap, x: u32, y: u32| px(p, x, y) == [255, 0, 0, 255];
+    let p = page("position:absolute;left:0;top:0;clip:rect(5px, 30px, auto, 10px)");
+    assert!(red(&p, 21, 16) && red(&p, 39, 48), "inside");
+    assert!(!red(&p, 19, 30) && !red(&p, 41, 30) && !red(&p, 30, 14), "outside");
+    let p = page("position:absolute;left:0;top:0;clip:rect(1px 1px 1px 1px)");
+    assert!((0..60).all(|v| !red(&p, v, v)), "cut to nothing");
+    let p = page("clip:rect(1px,1px,1px,1px)");
+    assert!(red(&p, 30, 30), "only positioned boxes");
+}

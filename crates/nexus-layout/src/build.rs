@@ -108,6 +108,14 @@ fn role(style: &ComputedStyle) -> Role {
     }
 }
 
+/// The boxes that only a table or a part of one can have as children.
+fn is_table_part(d: Display) -> bool {
+    matches!(
+        d,
+        Display::TableCell | Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup | Display::TableCaption
+    )
+}
+
 /// What a frame visits next.
 enum Next {
     Before,
@@ -166,6 +174,8 @@ struct Builder<'a, 'f> {
     containers: Vec<Container>,
     /// Reset style of anonymous boxes (`display: block`).
     anon: Arc<ResetStyle>,
+    /// The same with `display: table-cell`, `table-row` and `table`.
+    anon_table: [Option<Arc<ResetStyle>>; 3],
     counters: Counters,
     /// Open `ol`/`ul`/`menu`/`dir` elements, innermost last.
     owners: Vec<NodeId>,
@@ -191,10 +201,11 @@ pub fn build_box_tree_with(doc: &Document, styles: &StyleMap, fonts: &mut Fonts,
         images,
         fonts,
         cache: StyleFonts::default(),
-        tree: BoxTree { boxes: Vec::new(), inlines: Vec::new(), inline_boxes: Vec::new(), root: None, by_node: HashMap::new() },
+        tree: BoxTree { boxes: Vec::new(), inlines: Vec::new(), inline_boxes: Vec::new(), root: None, by_node: HashMap::new(), work: 0, kept: None },
         frames: Vec::new(),
         containers: Vec::new(),
         anon: Arc::new(anon),
+        anon_table: [None, None, None],
         counters: Counters::default(),
         owners: Vec::new(),
         pre: HashMap::new(),
@@ -314,6 +325,11 @@ impl<'a> Builder<'a, '_> {
         if replaced && role == Role::Inline {
             role = Role::Atomic;
         }
+        // Replaced elements and buttons are no parts of a table, whatever their `display` says (CSS Tables 3 §2).
+        let button = || matches!(source, Source::Element(_)) && self.doc.local_name(n) == Some("button");
+        if role == Role::Block && is_table_part(style.reset.display) && (replaced || button()) {
+            role = Role::Atomic;
+        }
         // The children of a flex container are blockified: they are its items.
         let in_flex = self.containers.last().is_some_and(|c| {
             c.open.is_empty()
@@ -324,7 +340,9 @@ impl<'a> Builder<'a, '_> {
             role = Role::Block;
             item = true;
         }
-        let depth = self.containers.last().map_or(0, |c| c.depth + c.open.len() as u32) + 1;
+        // A part of a table may get a cell, a row and a table made around it.
+        let levels = if is_table_part(style.reset.display) { 4 } else { 1 };
+        let depth = self.containers.last().map_or(0, |c| c.depth + c.open.len() as u32) + levels;
         if depth >= MAX_DEPTH {
             if !replaced {
                 self.push_frame(n, style, FrameKind::Contents, next);
@@ -523,7 +541,77 @@ impl<'a> Builder<'a, '_> {
             }
             if c.blocks.is_empty() { Children::Empty } else { Children::Blocks(c.blocks) }
         };
+        let children = self.complete_table(c.id, children);
         self.tree.get_mut(c.id).children = children;
+    }
+
+    /// The part of a table that box `id` is, or `Block`: what floats, is positioned or is a flex item is no part.
+    fn table_part(&self, id: BoxId) -> Display {
+        let b = self.tree.get(id);
+        let d = b.style.reset.display;
+        if is_table_part(d) && b.level == Level::Block && !b.item && matches!(b.kind, BoxKind::Flow) { d } else { Display::Block }
+    }
+
+    /// The `children` of box `id` with the anonymous boxes that are missing between a table and its cells
+    /// (CSS 2.1 §17.2.1).
+    fn complete_table(&mut self, id: BoxId, children: Children) -> Children {
+        let b = self.tree.get(id);
+        let display = match b.style.reset.display {
+            _ if !matches!(b.kind, BoxKind::Flow) => return children,
+            // Their children are items.
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => return children,
+            d @ (Display::Table | Display::InlineTable) => d,
+            _ => self.table_part(id),
+        };
+        let is_row = |d: Display| d == Display::TableRow;
+        let is_group = |d: Display| matches!(d, Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup);
+        // Which children stay as they are, and what is made for the others.
+        type Fits = fn(Display) -> bool;
+        let (fits, wrapper): (Fits, Display) = match display {
+            Display::Table | Display::InlineTable => (|d| is_table_part(d) && d != Display::TableCell, Display::TableRow),
+            d if is_group(d) => (is_row, Display::TableRow),
+            d if is_row(d) => (|d| d == Display::TableCell, Display::TableCell),
+            _ => (|d| !is_table_part(d), Display::Table),
+        };
+        let list = match children {
+            Children::Blocks(list) => list,
+            Children::Inline(inline) if wrapper != Display::Table => vec![self.anon_box(id, inline)],
+            children => return children,
+        };
+        if list.iter().all(|&c| fits(self.table_part(c))) {
+            return Children::Blocks(list);
+        }
+        let mut out = Vec::with_capacity(list.len());
+        let mut run = Vec::new();
+        for c in list {
+            if fits(self.table_part(c)) {
+                if !run.is_empty() {
+                    out.push(self.table_wrapper(id, wrapper, std::mem::take(&mut run)));
+                }
+                out.push(c);
+            } else {
+                run.push(c);
+            }
+        }
+        if !run.is_empty() {
+            out.push(self.table_wrapper(id, wrapper, run));
+        }
+        Children::Blocks(out)
+    }
+
+    /// An anonymous `display` box in `parent` around `boxes`.
+    fn table_wrapper(&mut self, parent: BoxId, display: Display, boxes: Vec<BoxId>) -> BoxId {
+        let mut style = self.anon_style(&self.tree.get(parent).style);
+        let k = match display {
+            Display::TableCell => 0,
+            Display::TableRow => 1,
+            _ => 2,
+        };
+        style.reset = self.anon_table[k].get_or_insert_with(|| Arc::new(ResetStyle { display, ..(*self.anon).clone() })).clone();
+        let id = self.new_box(Source::Anonymous, BoxKind::Flow, Level::Block, style);
+        let children = self.complete_table(id, Children::Blocks(boxes));
+        self.tree.get_mut(id).children = children;
+        id
     }
 
     /// Shapes the formatting context of box `owner`; its index in `tree.inlines`.

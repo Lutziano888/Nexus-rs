@@ -285,3 +285,68 @@ fn a_stretched_item_centers_its_own_items() {
     let l = lay("<div style=\"display:flex\"><div style=\"height:40px;width:10px\"></div><div><div id=p style=\"height:100%\"></div></div></div>");
     assert_eq!(rect(&l, "p").3, 40.0);
 }
+
+#[test]
+fn align_content_places_the_only_line_of_a_wrapping_container() {
+    // CSS Flexbox §9.4: only the line of a container that cannot wrap is as high as the container.
+    for (content, y, h) in [("center", 40.0, 20.0), ("flex-end", 80.0, 20.0), ("flex-start", 0.0, 20.0), ("stretch", 0.0, 100.0)] {
+        let l = lay(&format!(
+            "<div style=\"display:flex;flex-wrap:wrap;height:100px;align-content:{content}\"><div id=a><div style=\"height:20px;width:30px\"></div></div></div>"
+        ));
+        let r = rect(&l, "a");
+        assert_eq!((r.1, r.3), (y, h), "{content}");
+        let l = lay(&format!(
+            "<div style=\"display:flex;height:100px;align-content:{content}\"><div id=a><div style=\"height:20px;width:30px\"></div></div></div>"
+        ));
+        let r = rect(&l, "a");
+        assert_eq!((r.1, r.3), (0.0, 100.0), "nowrap {content}");
+    }
+}
+
+#[test]
+fn a_percentage_basis_in_a_column_without_a_height_is_the_content() {
+    // The heights Edge gives: `flex: 1` has the basis 0%, which is `content` when there is nothing to take it of.
+    for (outer, item, want) in [
+        ("", "flex:1", 30.0),
+        ("", "flex:1 1 0px", 0.0),
+        ("", "flex:1 1 0", 0.0),
+        ("", "flex:1 1 0%", 30.0),
+        ("", "flex:2 3", 30.0),
+        ("", "flex-grow:1;flex-basis:50%", 30.0),
+        ("height:80px", "flex:1", 80.0),
+        ("min-height:50px", "flex:1", 50.0),
+    ] {
+        let l = lay(&format!(
+            "<div style=\"display:flex;flex-direction:column;width:100px;{outer}\"><div id=a style=\"overflow:auto;{item}\"><div style=\"height:30px\"></div></div></div>"
+        ));
+        assert_eq!(rect(&l, "a").3, want, "{outer} {item}");
+    }
+}
+
+#[test]
+fn a_column_shares_out_its_min_and_max_height() {
+    // `min-height: 100vh` with `flex: 1` (the footer stays at the bottom), dialogs with a `max-height` and a part that
+    // scrolls. Top and height of the items `a` and `b`, as Edge gives them.
+    let i = "<div style=\"height:30px;flex:none\"></div>";
+    let item = |id: &str, style: &str, n: usize| format!("<div id={id} style=\"{style}\">{}</div>", i.repeat(n));
+    let gone = item("b", "position:absolute;height:0", 0);
+    for (outer, a, b, want) in [
+        ("min-height:100px", item("a", "flex:1", 1), item("b", "", 1), [0.0, 70.0, 70.0, 30.0]),
+        ("min-height:100px;justify-content:center", item("a", "", 1), gone.clone(), [35.0, 30.0, -1.0, 0.0]),
+        ("min-height:100px", item("a", "flex:1", 2), item("b", "flex:1", 1), [0.0, 65.0, 65.0, 35.0]),
+        ("max-height:50px", item("a", "overflow:auto", 3), item("b", "", 1), [0.0, 20.0, 20.0, 30.0]),
+        ("max-height:50px", item("a", "overflow:auto;flex:1", 3), item("b", "flex:none", 1), [0.0, 20.0, 20.0, 30.0]),
+        ("max-height:50px", item("a", "", 3), item("b", "", 1), [0.0, 90.0, 90.0, 30.0]),
+        ("max-height:50px", item("a", "flex:0 1 60px", 1), item("b", "flex:0 1 60px", 1), [0.0, 30.0, 30.0, 30.0]),
+        ("min-height:100px;padding:10px;box-sizing:border-box;border:1px solid", item("a", "flex:1", 1), gone.clone(), [11.0, 78.0, -1.0, 0.0]),
+        ("min-height:100px", item("a", "margin-top:auto", 1), gone.clone(), [70.0, 30.0, -1.0, 0.0]),
+        ("min-height:100px;flex-direction:column-reverse", item("a", "", 1), item("b", "flex:1", 1), [70.0, 30.0, 0.0, 70.0]),
+        ("min-height:20px;max-height:200px", item("a", "flex:1", 1), gone.clone(), [0.0, 30.0, -1.0, 0.0]),
+        ("min-height:100px", format!("<div id=a style=\"flex:1;display:flex;flex-direction:column\">{}</div>", item("b", "flex:1", 1)), String::new(), [0.0, 100.0, 0.0, 100.0]),
+    ] {
+        let l = lay(&format!("<div style=\"display:flex;flex-direction:column;width:100px;{outer}\">{a}{b}</div>"));
+        let (a, b) = (rect(&l, "a"), rect(&l, "b"));
+        let got = [a.1, a.3, if want[2] < 0.0 { -1.0 } else { b.1 }, b.3];
+        assert_eq!(got, want, "{outer}");
+    }
+}

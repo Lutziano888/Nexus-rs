@@ -363,19 +363,19 @@ fn exact<'i>(input: &mut Parser<'i>) -> Result<Exact, PErr> {
         Color::Rgba(c) => Exact::Is(float(c)),
         Color::CurrentColor => Exact::Current(Rgba::TRANSPARENT, 255),
         Color::CurrentMix { other, part } => Exact::Current(other, part),
+        Color::Scheme { light, .. } => Exact::Is(float(light)),
     })
 }
 
 fn function<'i>(name: &str, input: &mut Parser<'i>) -> Result<Exact, PErr> {
     match name {
         "color-mix" => mix(input),
-        // Pages are shown in the light scheme.
         "light-dark" => {
             let light = exact(input)?;
             input.expect_comma()?;
-            exact(input)?;
+            let dark = exact(input)?;
             input.expect_exhausted()?;
-            Ok(light)
+            Ok(if dark_pass() { dark } else { light })
         }
         "color" => {
             let from = origin(input)?;
@@ -532,8 +532,61 @@ pub(crate) fn mix_current(current: Rgba, other: Rgba, part: u8) -> Rgba {
     rgba(blend(Space::Srgb, Way::Shorter, float(current), w, float(other), 1.0 - w, 1.0))
 }
 
-/// The system colors (CSS Color 4 §6.2) in the light scheme, as Chrome has them.
+/// A color that depends on the scheme is read once for each scheme.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pass {
+    Light,
+    Dark,
+}
+
+thread_local! {
+    /// The pass a color is being read in, and whether it asked which one that is.
+    static PASS: std::cell::Cell<(Option<Pass>, bool)> = const { std::cell::Cell::new((None, false)) };
+}
+
+/// Reads a color with `read` for one scheme; also whether it depends on the scheme.
+pub(crate) fn in_pass<T>(pass: Pass, read: impl FnOnce() -> T) -> (T, bool) {
+    PASS.set((Some(pass), false));
+    let read = read();
+    let (_, asked) = PASS.replace((None, false));
+    (read, asked)
+}
+
+pub(crate) fn inside_a_color() -> bool {
+    PASS.get().0.is_some()
+}
+
+/// Whether the dark scheme is being read; the color then depends on the scheme.
+fn dark_pass() -> bool {
+    let (pass, _) = PASS.get();
+    PASS.set((pass, true));
+    pass == Some(Pass::Dark)
+}
+
+/// The background of a page in the dark scheme that gives none, and its text.
+pub const DARK_CANVAS: Rgba = Rgba { r: 0x12, g: 0x12, b: 0x12, a: 255 };
+pub const DARK_CANVAS_TEXT: Rgba = Rgba { r: 255, g: 255, b: 255, a: 255 };
+
+/// The system colors (CSS Color 4 §6.2) as Chrome has them.
 pub(crate) fn system_color(name: &str) -> Option<Rgba> {
+    let light = light_system_color(name)?;
+    let hex = |v: u32| Rgba { r: (v >> 16) as u8, g: (v >> 8) as u8, b: v as u8, a: 255 };
+    let dark = match name {
+        "canvas" | "window" | "background" => DARK_CANVAS,
+        "canvastext" | "buttontext" | "buttonborder" | "fieldtext" | "highlighttext" | "windowtext" | "captiontext" | "infotext" | "menutext" => DARK_CANVAS_TEXT,
+        "linktext" => hex(0x9e_9eff),
+        "visitedtext" => hex(0xd0_adf0),
+        "buttonface" | "threedface" => hex(0x6b_6b6b),
+        "field" | "selecteditemtext" => hex(0x3b_3b3b),
+        "highlight" => hex(0x19_67d2),
+        "selecteditem" => hex(0x99_c8ff),
+        "accentcolortext" => hex(0),
+        _ => return Some(light),
+    };
+    Some(if dark_pass() { dark } else { light })
+}
+
+fn light_system_color(name: &str) -> Option<Rgba> {
     let hex = |v: u32| Some(Rgba { r: (v >> 16) as u8, g: (v >> 8) as u8, b: v as u8, a: 255 });
     match name {
         "canvas" | "field" | "accentcolortext" | "window" | "background" => hex(0xff_ffff),

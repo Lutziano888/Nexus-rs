@@ -261,6 +261,15 @@ pub(crate) fn presentational_hints(doc: &Document, el: NodeId, out: &mut Vec<P>)
     if matches!(&*data.name.local, "td" | "th") {
         cell_hints_from_table(doc, el, out);
     }
+    if &*data.name.local == "html" && doc.parent_element(el).is_none() {
+        // `<meta name="color-scheme" content="light dark">`: the first one that can be read counts.
+        let head = doc.element_children(el).find(|&c| doc.local_name(c) == Some("head"));
+        let metas = head.into_iter().flat_map(|h| doc.element_children(h)).filter(|&m| doc.local_name(m) == Some("meta"));
+        let mut schemes = metas
+            .filter(|&m| doc.attr(m, "name").is_some_and(|n| n.eq_ignore_ascii_case("color-scheme")))
+            .filter_map(|m| crate::ColorScheme::from_text(doc.attr(m, "content")?));
+        out.extend(schemes.next().map(P::ColorScheme));
+    }
     if data.attrs.is_empty() {
         return;
     }

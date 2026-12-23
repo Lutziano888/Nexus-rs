@@ -37,5 +37,6 @@ pub use stylesheet::{Keyframes, parse_stylesheet, CssRule, FontDisplay, FontFace
 pub use ua::{ua_quirks_stylesheet, ua_stylesheet};
 pub use values::{
     parse_color, parse_length, parse_length_percentage, AllowNegative, Calc, CalcSum, Color, Context, Length,
-    LengthPercentage, PErr, Rgba, F32, LP,
+    Ink, LengthPercentage, PErr, Rgba, F32, LP,
 };
+pub use color::{DARK_CANVAS, DARK_CANVAS_TEXT};

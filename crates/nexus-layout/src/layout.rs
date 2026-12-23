@@ -5,13 +5,14 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use nexus_css::{Position, SizeC, LP};
+use nexus_css::{Display, Position, SizeC, LP};
 
 use crate::block::size;
+use crate::carry::{carry, Kept, Kin, Known, NONE};
 use crate::float::Exclusions;
 use crate::layer::Anchor;
 use crate::text::clamp_len;
-use crate::tree::{BoxId, BoxTree, Children, FragKind, ItemKind, LayoutBox, Level, Rect};
+use crate::tree::{BoxId, BoxTree, Children, FragKind, Fragment, Geometry, ItemKind, LayoutBox, Level, Rect};
 
 /// Stack of the layout thread. Boxes nest at most 512 deep.
 const LAYOUT_STACK: usize = 64 << 20;
@@ -30,15 +31,28 @@ pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
     layout_with(tree, viewport_w, viewport_h, reuse_enabled());
 }
 
+/// [`layout`], with what is known from `old`, the tree of the page before it changed.
+/// The result is the same as without; what did not change is not laid out again.
+pub fn layout_from(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, old: Option<BoxTree>) {
+    run(tree, viewport_w, viewport_h, reuse_enabled(), old);
+}
+
 /// [`layout`], with `reuse` saying whether a box asked twice for the same input keeps its geometry.
 pub fn layout_with(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, reuse: bool) {
+    run(tree, viewport_w, viewport_h, reuse, None);
+}
+
+fn run(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, reuse: bool, old: Option<BoxTree>) {
     let vw = clamp_len(viewport_w).max(0.0);
     let vh = clamp_len(viewport_h).max(0.0);
-    let cell = Mutex::new(tree);
-    let run = |cell: &Mutex<&mut BoxTree>| {
-        let mut tree = cell.lock().unwrap_or_else(PoisonError::into_inner);
-        Layouter { tree: &mut tree, vw, vh, memo: HashMap::new(), cbs: Vec::new(), late: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0), forced_width: None, forced_height: None, center_in: false, center_parent: false, parent: Vec::new(), reusable: Vec::new(), done: HashMap::new(), reuse }
-            .run();
+    let cell = Mutex::new((tree, old));
+    let run = |cell: &Mutex<(&mut BoxTree, Option<BoxTree>)>| {
+        let mut both = cell.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = both.1.take();
+        let tree = &mut *both.0;
+        let memo = vec![None; tree.boxes.len()];
+        Layouter { tree, vw, vh, memo, cbs: Vec::new(), late: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0), forced_width: None, forced_height: None, center_in: false, center_parent: false, reusable: Vec::new(), known: Vec::new(), asked: Vec::new(), worked: Vec::new(), frags: HashMap::new(), reuse }
+            .run(old);
     };
     std::thread::scope(|s| {
         let spawned = std::thread::Builder::new()
@@ -59,7 +73,7 @@ pub(crate) struct Layouter<'t> {
     pub(crate) vw: f32,
     pub(crate) vh: f32,
     /// Min- and max-content widths of content boxes, filled during this run.
-    pub(crate) memo: HashMap<BoxId, (f32, f32)>,
+    pub(crate) memo: Vec<Option<(f32, f32)>>,
     /// Padding box width, definite height and whether the box is transformed, of the positioned or transformed
     /// boxes being laid out, innermost last. Transformed boxes are containing blocks for `fixed` too.
     pub(crate) cbs: Vec<(f32, Option<f32>, bool)>,
@@ -82,12 +96,15 @@ pub(crate) struct Layouter<'t> {
     /// Whether the box being laid out has `text-align: -webkit-center`, and whether its parent had it.
     pub(crate) center_in: bool,
     pub(crate) center_parent: bool,
-    /// The box each box is a child of (`u32::MAX` for none), and whether a box may be laid out only once for the
-    /// same input (see [`Layouter::layout_box`]).
-    pub(crate) parent: Vec<u32>,
+    /// Whether the layout of a box depends on nothing but its input (see [`Layouter::layout_box`]), and what is known
+    /// about those boxes.
     pub(crate) reusable: Vec<bool>,
-    /// The last layout of a box that is still in place: its input and result.
-    pub(crate) done: HashMap<u32, (BoxKey, crate::block::Flow)>,
+    pub(crate) known: Vec<Known>,
+    /// Whether a box was asked for in this run, and whether it was laid out (and so asked for its children).
+    pub(crate) asked: Vec<bool>,
+    pub(crate) worked: Vec<bool>,
+    /// The fragments [`Layouter::shift_inline`] moved, as they were.
+    frags: HashMap<u32, Vec<Fragment>>,
     pub(crate) reuse: bool,
 }
 
@@ -99,8 +116,8 @@ pub(crate) struct BoxKey {
     pub(crate) fit: (u8, u32),
     pub(crate) forced: (Option<u32>, Option<u32>),
     pub(crate) center: bool,
-    pub(crate) origin: (u32, u32),
-    pub(crate) at: (u32, u32),
+    /// Where the box starts across in its formatting context; 0 for a box that starts one of its own.
+    pub(crate) x: u32,
 }
 
 /// `NEXUS_LAYOUT_REUSE=0` lays out every box each time it is asked (to compare against).
@@ -110,62 +127,119 @@ pub fn reuse_enabled() -> bool {
 }
 
 impl Layouter<'_> {
-    /// The children of box `id`: its blocks, its marker and the boxes inside its inline content.
-    fn kids(&self, id: BoxId) -> Vec<BoxId> {
-        let b = self.tree.get(id);
-        let mut out: Vec<BoxId> = b.marker.into_iter().collect();
-        match &b.children {
-            Children::Empty => {}
-            Children::Blocks(list) => out.extend(list.iter().copied()),
-            Children::Inline(i) => out.extend(self.tree.inlines[*i as usize].items.iter().filter_map(|item| match item.kind {
-                ItemKind::Atomic(k) | ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(k),
-                _ => None,
-            })),
-        }
-        out
-    }
-
-    /// Finds the parents, and the boxes whose layout depends on nothing but their input: those that start a
-    /// formatting context of their own (floats outside cannot reach them, nor theirs get out) and have no
-    /// out-of-flow box below (those are placed against boxes further up).
-    fn prepare(&mut self, root: BoxId) {
+    /// Finds the boxes whose layout depends on nothing but their input: no out-of-flow box below is placed against one
+    /// further up, and no float reaches in or out (the box starts a formatting context, or there is none in the one it
+    /// is in).
+    fn prepare(&mut self, kin: &Kin) {
         let n = self.tree.boxes.len();
-        self.parent = vec![u32::MAX; n];
-        self.reusable = vec![false; n];
-        let mut order = vec![root];
-        let mut i = 0;
-        while i < order.len() {
-            let id = order[i];
-            i += 1;
-            for k in self.kids(id) {
-                if self.parent[k.0 as usize] == u32::MAX && k != root {
-                    self.parent[k.0 as usize] = id.0;
-                    order.push(k);
+        // The formatting context each box is in, by the box that starts it, and whether there are floats in it.
+        let mut context = vec![NONE; n];
+        let mut floats = vec![false; n];
+        for &id in &kin.order {
+            let i = id.0 as usize;
+            let p = kin.parent[i];
+            if p != NONE {
+                context[i] = if self.is_bfc_root(BoxId(p)) { p } else { context[p as usize] };
+                if self.tree.get(id).level == Level::Float {
+                    floats[context[i] as usize] = true;
                 }
             }
         }
-        // Children come after their parents in `order`: walk it backwards.
-        let mut out_of_flow_below = vec![false; n];
-        for &id in order.iter().rev() {
-            let p = self.parent[id.0 as usize];
-            if p != u32::MAX && (out_of_flow_below[id.0 as usize] || self.tree.get(id).level == Level::OutOfFlow) {
-                out_of_flow_below[p as usize] = true;
+        self.reusable = vec![false; n];
+        // Whether there is an absolute and a `fixed` box in a box whose containing block is not.
+        let mut open = vec![(false, false); n];
+        for &id in kin.order.iter().rev() {
+            let i = id.0 as usize;
+            let b = self.tree.get(id);
+            let r = &b.style.reset;
+            let (mut absolute, mut fixed) = open[i];
+            if matches!(r.display, Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup) {
+                // Placed by the table itself: what is in it is laid out against a box further up.
+            } else if r.transformed {
+                (absolute, fixed) = (false, false);
+            } else if r.position != Position::Static {
+                absolute = false;
             }
-            self.reusable[id.0 as usize] = !out_of_flow_below[id.0 as usize] && self.is_bfc_root(id);
+            self.reusable[i] = !absolute && !fixed && (self.is_bfc_root(id) || (context[i] != NONE && !floats[context[i] as usize]));
+            let p = kin.parent[i];
+            if p != NONE {
+                if b.level == Level::OutOfFlow {
+                    if r.position == Position::Fixed { fixed = true } else { absolute = true }
+                }
+                let up = &mut open[p as usize];
+                *up = (up.0 || absolute, up.1 || fixed);
+            }
         }
     }
 
-    fn run(&mut self) {
+    fn run(&mut self, old: Option<BoxTree>) {
         let Some(root) = self.tree.root else { return };
+        // Before anything is measured: the borders of a table and its cells count for their widths.
+        for i in 0..self.tree.boxes.len() {
+            self.collapse_borders(BoxId(i as u32));
+        }
+        let mut kin = Kin::default();
         if self.reuse {
-            self.prepare(root);
+            let n = self.tree.boxes.len();
+            kin = Kin::of(self.tree, root);
+            self.prepare(&kin);
+            self.asked = vec![false; n];
+            self.worked = vec![false; n];
+            if let Some(found) = old.and_then(|old| carry(self.tree, &kin, &self.reusable, old)) {
+                (self.known, self.memo) = (found.known, found.sizes);
+            } else {
+                self.known.resize_with(n, Known::default);
+            }
         }
         self.layout_block(root, self.vw, Some(self.vh));
         let g = &mut self.tree.get_mut(root).geo;
         g.x = g.margin[3];
         g.y = g.margin[0];
+        if self.reuse {
+            // Parents first: laying out a box asks for the ones in it.
+            for &id in &kin.order {
+                self.settle(id);
+            }
+            self.forget_unasked(&kin);
+        }
+        let flow: Vec<Geometry> = if self.reuse { self.tree.boxes.iter().map(|b| b.geo).collect() } else { Vec::new() };
         self.absolutize(root);
         self.set_anchors(root);
+        if self.reuse {
+            let kept = Kept { kin, known: std::mem::take(&mut self.known), sizes: std::mem::take(&mut self.memo), flow, frags: std::mem::take(&mut self.frags) };
+            self.tree.kept = Some(Box::new(kept));
+        }
+    }
+
+    /// A parent need not lay out all its children (a table only knows rows and cells): what the layout before found for
+    /// such a box does not count now.
+    fn forget_unasked(&mut self, kin: &Kin) {
+        for &id in &kin.order {
+            let p = kin.parent[id.0 as usize];
+            if p == NONE || self.asked[id.0 as usize] || !self.worked[p as usize] {
+                continue;
+            }
+            let mut stack = vec![id];
+            while let Some(id) = stack.pop() {
+                stack.extend(kin.kids(id));
+                self.known[id.0 as usize] = Known::default();
+                let b = self.tree.get_mut(id);
+                b.geo = Geometry::default();
+                if let Children::Inline(i) = b.children {
+                    let content = &mut self.tree.inlines[i as usize];
+                    content.cut_ellipsis();
+                    content.lines.clear();
+                    content.frags.clear();
+                }
+            }
+        }
+    }
+
+    /// Box `id` gets its geometry from something else than [`Layouter::layout_box`] (the rows of a table).
+    pub(crate) fn placed_by_hand(&mut self, id: BoxId) {
+        if self.reuse {
+            (self.asked[id.0 as usize], self.worked[id.0 as usize]) = (true, true);
+        }
     }
 
     /// Adds each parent's content box origin and relative offsets, parents first, and places out-of-flow
@@ -352,6 +426,9 @@ impl Layouter<'_> {
                 FragKind::Atomic(id) => atomics.get(&id).copied().unwrap_or((0.0, 0.0)),
             })
             .collect();
+        if self.reuse && moves.iter().any(|&m| m != (0.0, 0.0)) {
+            self.frags.insert(i, content.frags.clone());
+        }
         for (f, (dx, dy)) in self.tree.inlines[i as usize].frags.iter_mut().zip(moves) {
             f.x = clamp_len(f.x + dx);
             f.y = clamp_len(f.y + dy);

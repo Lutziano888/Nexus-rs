@@ -16,21 +16,21 @@ use crate::computed::{
     FONT_SIZE_TABLE, MEDIUM,
 };
 use crate::declarations::{parse_declaration_block, DeclarationBlock};
-use crate::selectors::{Reach, SelectorList};
+use crate::selectors::{Extent, Places, Reach, SelectorList};
 use crate::hints::presentational_hints;
 use crate::computed::{DecoThicknessC, TrackBoundC, TrackEntryC, TrackSizeC, UnderlineOffsetC};
 use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
-    format_counter, parse_property, AccentColor, Appearance, CaretColor, AspectRatio, SvgFill, BgPos, BgSize, BorderStyle, Content, ContentItem,
+    format_counter, parse_property, AccentColor, CaretColor, AspectRatio, SvgFill, BgPos, BgSize, BorderStyle, Content, ContentItem,
     CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Quotes, Size, TextDecorationThickness,
     TextUnderlineOffset, UnparsedValue, VerticalAlign,
 };
 use crate::selectors::{flat_chain, matches_in, HasMemo, MatchContext, PseudoElement, RuleKey, Selector};
 use crate::stylesheet::{CssRule, Origin, Stylesheet};
-use crate::values::{err, Color, Context, Length, LengthPercentage, PErr, Rgba, F32, LP};
+use crate::values::{err, Color, Context, Ink, Length, LengthPercentage, PErr, F32, LP};
 
 /// Number of longhands.
 const N: usize = LonghandId::ALL.len();
@@ -279,19 +279,30 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
                 self.one(d);
             }
         }
-        /// Every sibling from `first` on, each with what is below it.
-        fn following(&mut self, first: Option<NodeId>) {
+        /// What the answers to `asked` about `n` reach.
+        fn place(&mut self, n: NodeId, asked: &[&Places]) {
+            if self.doc.element(n).is_none() {
+                return;
+            }
+            match asked.iter().map(|p| p.extent(self.doc, n)).fold(Extent::Nothing, |a, b| if a == Extent::Below || b == Extent::Nothing { a } else { b }) {
+                Extent::Nothing => {}
+                Extent::Itself => self.one(n),
+                Extent::Below => self.subtree(n),
+            }
+        }
+        /// The siblings from `first` on, as far as `asked` is about them.
+        fn following(&mut self, first: Option<NodeId>, asked: &[&Places]) {
             let mut cur = first;
             while let Some(s) = cur {
-                self.subtree(s);
+                self.place(s, asked);
                 cur = self.doc.node(s).next_sibling;
             }
         }
         /// `p` may have become empty or not empty (`:empty`), unless it has a child that was there before and is
         /// not empty: then it matches as it did. If it may have, what it matches reaches below it and, with `+`
         /// and `~`, after it.
-        fn emptiness(&mut self, p: NodeId, touched: &NodeSet, siblings: bool) {
-            if self.doc.element(p).is_none() {
+        fn emptiness(&mut self, p: NodeId, touched: &NodeSet, reach: &Reach) {
+            if self.doc.element(p).is_none() || reach.if_empty.extent(self.doc, p) == Extent::Nothing {
                 return;
             }
             let steady = self.doc.children(p).any(|c| {
@@ -303,21 +314,28 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
                     }
             });
             if !steady {
-                self.subtree(p);
-                if siblings {
-                    self.following(self.doc.node(p).next_sibling);
+                self.place(p, &[&reach.if_empty]);
+                if reach.sibling_combinator {
+                    self.following(self.doc.node(p).next_sibling, &[&reach.after_sibling]);
                 }
             }
         }
         /// The siblings before `from` (walking back): all of them, or only the nearest element.
-        fn preceding(&mut self, from: Option<NodeId>, all: bool) {
+        fn preceding(&mut self, from: Option<NodeId>, reach: &Reach) {
             let mut cur = from;
+            let mut nearest = true;
             while let Some(s) = cur {
-                if all {
-                    self.subtree(s);
-                } else if self.doc.element(s).is_some() {
-                    self.subtree(s);
-                    break;
+                if self.doc.element(s).is_some() {
+                    if nearest {
+                        self.place(s, &[&reach.at_end, &reach.from_end, &reach.after_sibling]);
+                    } else {
+                        // One further up may have decided about it.
+                        self.place(s, &[&reach.from_end, &reach.after_sibling]);
+                    }
+                    nearest = false;
+                    if !reach.nth_from_end {
+                        break;
+                    }
                 }
                 cur = self.doc.node(s).prev_sibling;
             }
@@ -337,6 +355,7 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
         NodeSet::default()
     };
     let siblings_after = reach.sibling_combinator || reach.nth_from_start;
+    let after = [&reach.after_sibling, &reach.from_start];
     let siblings_before = reach.nth_from_end || reach.last_child;
     for change in changes {
         match *change {
@@ -356,7 +375,7 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
                 if wide {
                     d.subtree(n);
                     if reach.sibling_combinator {
-                        d.following(doc.node(n).next_sibling);
+                        d.following(doc.node(n).next_sibling, &[&reach.after_sibling]);
                     }
                 } else {
                     d.one(n);
@@ -368,14 +387,14 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
                 }
                 d.subtree(n);
                 if siblings_after {
-                    d.following(doc.node(n).next_sibling);
+                    d.following(doc.node(n).next_sibling, &after);
                 }
                 if siblings_before {
-                    d.preceding(doc.node(n).prev_sibling, reach.nth_from_end);
+                    d.preceding(doc.node(n).prev_sibling, reach);
                 }
                 if reach.empty {
                     if let Some(p) = doc.node(n).parent {
-                        d.emptiness(p, &touched, reach.sibling_combinator);
+                        d.emptiness(p, &touched, reach);
                     }
                 }
             }
@@ -396,23 +415,23 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
                 }
                 let next = next.filter(|&x| doc.node(x).parent == Some(parent));
                 if siblings_after {
-                    d.following(next);
+                    d.following(next, &after);
                 }
                 if siblings_before {
                     let before = match next {
                         Some(x) => doc.node(x).prev_sibling,
                         None => doc.node(parent).last_child,
                     };
-                    d.preceding(before, reach.nth_from_end);
+                    d.preceding(before, reach);
                 }
                 if reach.empty {
-                    d.emptiness(parent, &touched, reach.sibling_combinator);
+                    d.emptiness(parent, &touched, reach);
                 }
             }
             Change::Text(n) => {
                 if reach.empty && doc.is_connected(n) {
                     if let Some(p) = doc.node(n).parent {
-                        d.emptiness(p, &touched, reach.sibling_combinator);
+                        d.emptiness(p, &touched, reach);
                     }
                 }
             }
@@ -717,11 +736,10 @@ fn compute_impl(
         presentational_hints(doc, el, &mut hints);
         let item = parent_node.is_some_and(|p| items[p.index()]);
         let mut parent_scope = parent_node.and_then(|p| counters[p.index()].clone()).unwrap_or_default();
-        let (mut style, own_scope) = styler.compute(parent.as_ref(), item, &main, &hints, inline.as_ref(), el, is_root, &mut parent_scope);
+        let (style, own_scope) = styler.compute(parent.as_ref(), item, &main, &hints, inline.as_ref(), el, is_root, &mut parent_scope);
         if let Some(p) = parent_node {
             counters[p.index()] = Some(parent_scope);
         }
-        dark_control(doc, el, &mut style);
         items[el.index()] = makes_items(&style, item);
         if style.reset.display != Display::None {
             let pseudo_scope = own_scope.clone();
@@ -788,34 +806,6 @@ impl Filters {
 /// Whether the children of an element with `style` are flex or grid items; `outer`: it is itself where such are.
 fn makes_items(style: &ComputedStyle, outer: bool) -> bool {
     is_flex_or_grid(style.reset.display) || (style.reset.display == Display::Contents && outer)
-}
-
-/// The browser's dark look of a form control (`color-scheme: dark`): Chrome paints the field dark with
-/// light text. Only the browser's own colors change; a background the page set stays as it is.
-fn dark_control(doc: &Document, el: NodeId, style: &mut ComputedStyle) {
-    const FIELD: Rgba = Rgba { r: 255, g: 255, b: 255, a: 255 };
-    const BUTTON: Rgba = Rgba { r: 0xef, g: 0xef, b: 0xef, a: 255 };
-    const DARK_FIELD: Rgba = Rgba { r: 0x3b, g: 0x3b, b: 0x3b, a: 255 };
-    const DARK_BORDER: Rgba = Rgba { r: 0x62, g: 0x62, b: 0x62, a: 255 };
-    const DARK_TEXT: Rgba = Rgba { r: 0xe8, g: 0xe8, b: 0xe8, a: 255 };
-    if !style.inherited.color_scheme.is_dark() || style.reset.appearance == Appearance::None {
-        return;
-    }
-    if style.reset.background_color != FIELD && style.reset.background_color != BUTTON {
-        return;
-    }
-    let Some(name) = doc.local_name(el) else { return };
-    let input = name == "input" && {
-        let kind = doc.attr(el, "type").unwrap_or("text").to_ascii_lowercase();
-        !matches!(kind.as_str(), "checkbox" | "radio" | "image" | "file" | "range" | "color" | "hidden")
-    };
-    if !input && !matches!(name, "textarea" | "select" | "button") {
-        return;
-    }
-    let reset = Arc::make_mut(&mut style.reset);
-    reset.background_color = DARK_FIELD;
-    reset.border_color = [Color::Rgba(DARK_BORDER); 4];
-    Arc::make_mut(&mut style.inherited).color = DARK_TEXT;
 }
 
 // ---------- rule index ----------
@@ -1532,6 +1522,8 @@ fn resolve_customs(
 struct Styler<'d> {
     doc: &'d Document,
     viewport_w: f32,
+    /// The user prefers the dark color scheme.
+    prefers_dark: bool,
     viewport_h: f32,
     inherited: Interner<InheritedStyle>,
     resets: Interner<ResetStyle>,
@@ -1583,6 +1575,7 @@ impl<'d> Styler<'d> {
         Styler {
             doc,
             viewport_w: device.width,
+            prefers_dark: device.dark,
             viewport_h: device.height,
             inherited,
             resets,
@@ -1705,20 +1698,36 @@ impl<'d> Styler<'d> {
         let root_size = if is_root { own_size } else { self.root_font_size.unwrap_or(16.0) };
         let ctx = ctx_for(own_size, root_size);
 
-        // 3. color (`currentcolor` elsewhere refers to it).
+        // 3. The color scheme (system colors and `light-dark()` depend on it).
+        match resolve_value(decls[LonghandId::ColorScheme as usize], ua_decls[LonghandId::ColorScheme as usize], LonghandId::ColorScheme, custom_ref, &mut self.vars) {
+            Val::Initial => inh.color_scheme = self.initial_inh.color_scheme,
+            v => {
+                if let Some(PropertyDeclaration::ColorScheme(c)) = v.decl() {
+                    inh.color_scheme = c.used(self.prefers_dark);
+                }
+            }
+        }
+        let dark = inh.color_scheme.is_dark();
+        // The initial color is `canvastext`.
+        let initial_color = if dark { crate::DARK_CANVAS_TEXT } else { self.initial_inh.color };
+        if is_root {
+            inh.color = initial_color;
+        }
+
+        // 4. color (`currentcolor` elsewhere refers to it).
         match resolve_value(decls[LonghandId::Color as usize], ua_decls[LonghandId::Color as usize], LonghandId::Color, custom_ref, &mut self.vars) {
-            Val::Initial => inh.color = self.initial_inh.color,
+            Val::Initial => inh.color = initial_color,
             v => {
                 if let Some(PropertyDeclaration::Color(c)) = v.decl() {
-                    inh.color = c.resolve(pi.color);
+                    inh.color = c.resolve(Ink { color: if is_root { initial_color } else { pi.color }, dark });
                 }
             }
         }
 
-        // 4. everything else.
+        // 5. everything else.
         for &id in LonghandId::ALL {
             if decls[id as usize].is_none()
-                || matches!(id, LonghandId::Color | LonghandId::FontFamily | LonghandId::FontSize)
+                || matches!(id, LonghandId::Color | LonghandId::ColorScheme | LonghandId::FontFamily | LonghandId::FontSize)
             {
                 continue;
             }
@@ -1886,8 +1895,8 @@ fn set_value(
             })
             .collect()
     };
-    let border = |l: &Length| snap_border(l.to_px(ctx));
-    let color = inh.color;
+    let border = |l: &Length| snap_border(l.to_px(ctx).max(0.0));
+    let color = Ink { color: inh.color, dark: inh.color_scheme.is_dark() };
     // `right 10px` computes to `100% - 10px`.
     let bg_pos = |p: &[BgPos; 2]| {
         p.clone().map(|c| {
@@ -1942,7 +1951,10 @@ fn set_value(
         P::AlignContent(v) => reset.align_content = *v,
         P::FlexGrow(v) => reset.flex_grow = F32(*v),
         P::FlexShrink(v) => reset.flex_shrink = F32(*v),
-        P::FlexBasis(v) => reset.flex_basis = size(v),
+        P::FlexBasis(v) => {
+            reset.flex_basis = size(v);
+            reset.flex_basis_pct = matches!(v, Size::Lp(LengthPercentage::Percent(_)));
+        }
         P::Order(v) => reset.order = *v,
         P::RowGap(v) => reset.row_gap = lp(v),
         P::ColumnGap(v) => reset.column_gap = lp(v),
@@ -1969,7 +1981,7 @@ fn set_value(
                     y: F32(sh.y.to_px(ctx)),
                     blur: F32(sh.blur.to_px(ctx).max(0.0)),
                     spread: F32(0.0),
-                    color: sh.color.map_or(color, |c| c.resolve(color)),
+                    color: sh.color.map_or(color.color, |c| c.resolve(color)),
                 })
                 .collect()
         }
@@ -2007,10 +2019,10 @@ fn set_value(
         P::BorderRightStyle(v) => reset.border_style[1] = *v,
         P::BorderBottomStyle(v) => reset.border_style[2] = *v,
         P::BorderLeftStyle(v) => reset.border_style[3] = *v,
-        P::BorderTopColor(c) => reset.border_color[0] = *c,
-        P::BorderRightColor(c) => reset.border_color[1] = *c,
-        P::BorderBottomColor(c) => reset.border_color[2] = *c,
-        P::BorderLeftColor(c) => reset.border_color[3] = *c,
+        P::BorderTopColor(c) => reset.border_color[0] = c.in_scheme(color.dark),
+        P::BorderRightColor(c) => reset.border_color[1] = c.in_scheme(color.dark),
+        P::BorderBottomColor(c) => reset.border_color[2] = c.in_scheme(color.dark),
+        P::BorderLeftColor(c) => reset.border_color[3] = c.in_scheme(color.dark),
         P::BorderTopLeftRadius(v) => reset.border_radius[0] = lp(v),
         P::BorderTopRightRadius(v) => reset.border_radius[1] = lp(v),
         P::BorderBottomRightRadius(v) => reset.border_radius[2] = lp(v),
@@ -2052,13 +2064,13 @@ fn set_value(
                     y: F32(sh.y.to_px(ctx)),
                     blur: F32(sh.blur.to_px(ctx).max(0.0)),
                     spread: F32(sh.spread.to_px(ctx)),
-                    color: sh.color.map_or(color, |c| c.resolve(color)),
+                    color: sh.color.map_or(color.color, |c| c.resolve(color)),
                 })
                 .collect()
         }
         P::OutlineWidth(v) => reset.outline_width = F32(v.to_px(ctx).max(0.0)),
         P::OutlineStyle(v) => reset.outline_style = *v,
-        P::OutlineColor(c) => reset.outline_color = *c,
+        P::OutlineColor(c) => reset.outline_color = c.in_scheme(color.dark),
         P::OutlineOffset(v) => reset.outline_offset = F32(v.to_px(ctx)),
         P::AspectRatio(v) => {
             reset.aspect_ratio = match v {
@@ -2088,7 +2100,8 @@ fn set_value(
                 keyword => keyword,
             })
         }
-        P::ColorScheme(v) => inh.color_scheme = *v,
+        // Used before the colors, see `compute`; nothing animates it.
+        P::ColorScheme(_) => {}
         P::MaskImage(v) => reset.mask_image = v.clone(),
         P::MaskPosition(v) => reset.mask_position = v.iter().map(|p| bg_pos(p)).collect(),
         P::MaskSize(v) => {
@@ -2129,7 +2142,7 @@ fn set_value(
             }
         }
         P::TextDecorationLine(v) => reset.text_decoration_line = *v,
-        P::TextDecorationColor(v) => reset.text_decoration_color = *v,
+        P::TextDecorationColor(v) => reset.text_decoration_color = v.in_scheme(color.dark),
         P::TextDecorationStyle(v) => reset.text_decoration_style = *v,
         P::TextDecorationThickness(v) => {
             reset.text_decoration_thickness = match v {
@@ -2192,9 +2205,20 @@ fn set_value(
         P::TransitionDelay(v) => reset.transition_delay = v.iter().map(|f| F32(*f)).collect(),
         P::TransitionTimingFunction(v) => reset.transition_timing = v.iter().copied().collect(),
         P::TransformOrigin(v) => reset.transform_origin = [lp(&v[0]), lp(&v[1])],
-        P::Filter(v) => reset.filter = v.iter().map(|f| filter_c(f, ctx)).collect(),
-        P::BackdropFilter(v) => reset.backdrop_filter = v.iter().map(|f| filter_c(f, ctx)).collect(),
+        P::Filter(v) => reset.filter = v.iter().map(|f| filter_c(f, ctx, color.dark)).collect(),
+        P::BackdropFilter(v) => reset.backdrop_filter = v.iter().map(|f| filter_c(f, ctx, color.dark)).collect(),
         P::MixBlendMode(v) => reset.mix_blend_mode = *v,
+        P::Clip(v) => {
+            reset.clip = v.as_ref().map(|sides| {
+                let near = |k: usize| LP { px: F32(sides[k].as_ref().map_or(0.0, |l| l.to_px(ctx))), pct: F32(0.0) };
+                // The right and bottom edges are measured from the left and top ones.
+                let far = |k: usize| match &sides[k] {
+                    Some(l) => LP { px: F32(-l.to_px(ctx)), pct: F32(100.0) },
+                    None => LP { px: F32(0.0), pct: F32(0.0) },
+                };
+                Arc::new(crate::ClipShapeC::Inset { sides: [near(0), far(1), far(2), near(3)], radius: LP { px: F32(0.0), pct: F32(0.0) } })
+            })
+        }
         P::ClipPath(v) => reset.clip_path = v.as_ref().map(|s| Arc::new(clip_shape_c(s, ctx))),
         P::CssWide(..) | P::Unparsed(..) | P::Custom(..) => {}
     }
@@ -2211,7 +2235,7 @@ pub fn apply_declarations(base: &ComputedStyle, decls: &[&PropertyDeclaration], 
     let mut raw = None;
     for d in decls {
         match d {
-            PropertyDeclaration::Color(c) => inh.color = c.resolve(parent.color),
+            PropertyDeclaration::Color(c) => inh.color = c.resolve(Ink { color: parent.color, dark: inh.color_scheme.is_dark() }),
             PropertyDeclaration::FontSize(f) => {
                 let size = parent.font_size.0;
                 inh.font_size = F32(match f {
@@ -2278,7 +2302,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::AlignContent => dr.align_content = sr.align_content,
         L::FlexGrow => dr.flex_grow = sr.flex_grow,
         L::FlexShrink => dr.flex_shrink = sr.flex_shrink,
-        L::FlexBasis => dr.flex_basis = sr.flex_basis,
+        L::FlexBasis => (dr.flex_basis, dr.flex_basis_pct) = (sr.flex_basis, sr.flex_basis_pct),
         L::Order => dr.order = sr.order,
         L::RowGap => dr.row_gap = sr.row_gap,
         L::ColumnGap => dr.column_gap = sr.column_gap,
@@ -2392,6 +2416,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
         L::BackdropFilter => dr.backdrop_filter = sr.backdrop_filter.clone(),
         L::MixBlendMode => dr.mix_blend_mode = sr.mix_blend_mode,
         L::ClipPath => dr.clip_path = sr.clip_path.clone(),
+        L::Clip => dr.clip = sr.clip.clone(),
         L::AnimationName => dr.animation_name = sr.animation_name.clone(),
         L::AnimationDuration => dr.animation_duration = sr.animation_duration.clone(),
         L::AnimationTimingFunction => dr.animation_timing = sr.animation_timing.clone(),
@@ -2408,7 +2433,7 @@ fn copy_field(id: LonghandId, si: &InheritedStyle, sr: &ResetStyle, di: &mut Inh
 }
 
 /// The computed form of one `filter` function.
-fn filter_c(f: &crate::FilterFn, ctx: &Context) -> crate::FilterOpC {
+fn filter_c(f: &crate::FilterFn, ctx: &Context, dark: bool) -> crate::FilterOpC {
     use crate::{FilterFn as S, FilterOpC as C};
     let px = |l: &LengthPercentage| F32(l.compute(ctx).map_or(0.0, |v| v.px.0).clamp(-1e6, 1e6));
     let n = |v: f32| F32(if v.is_finite() { v.clamp(0.0, 1e6) } else { 0.0 });
@@ -2422,7 +2447,7 @@ fn filter_c(f: &crate::FilterFn, ctx: &Context) -> crate::FilterOpC {
         S::Opacity(v) => C::Opacity(n(*v)),
         S::Saturate(v) => C::Saturate(n(*v)),
         S::Sepia(v) => C::Sepia(n(*v)),
-        S::DropShadow { dx, dy, blur, color } => C::DropShadow { dx: px(dx), dy: px(dy), blur: F32(px(blur).0.max(0.0)), color: *color },
+        S::DropShadow { dx, dy, blur, color } => C::DropShadow { dx: px(dx), dy: px(dy), blur: F32(px(blur).0.max(0.0)), color: color.in_scheme(dark) },
     }
 }
 

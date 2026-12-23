@@ -557,3 +557,32 @@ fn text_overflow_ellipsis_survives_a_second_layout() {
     nexus_layout::layout(&mut tree, 300.0, 600.0);
     assert_eq!(tree.lines(n)[0].width, 100.0);
 }
+
+#[test]
+fn nowrap_keeps_a_long_word_whole() {
+    // CSS Text 3 §5.5: `overflow-wrap` breaks only where `white-space` allows wrapping (GitHub's commit messages).
+    for wrap in ["overflow-wrap:break-word", "overflow-wrap:anywhere", "word-break:break-word"] {
+        let l = lay(&format!("<div id=a style=\"width:50px;white-space:nowrap;{wrap}\">aaa bbbbbbb</div>"));
+        assert_eq!(line_texts(&l, "a"), ["aaa bbbbbbb"], "{wrap}");
+        let l = lay(&format!("<div id=a style=\"width:50px;white-space:pre;{wrap}\">aaaaaaaaaa</div>"));
+        assert_eq!(line_texts(&l, "a"), ["aaaaaaaaaa"], "{wrap}");
+        let l = lay(&format!("<div id=a style=\"width:50px;{wrap}\"><b style=\"white-space:nowrap\">aa</b> bbbbbbb</div>"));
+        assert_eq!(line_texts(&l, "a"), ["aa", "bbbbb", "bb"], "{wrap}");
+    }
+}
+
+#[test]
+fn only_anywhere_makes_the_narrowest_width_smaller() {
+    // CSS Text 3 §5.5: the breaks of `overflow-wrap: break-word` do not count for the min-content width, the ones
+    // of `anywhere` do (and `word-break: break-word` is the same as `anywhere`).
+    for (wrap, want) in [
+        ("", 70.0),
+        ("overflow-wrap:break-word", 70.0),
+        ("overflow-wrap:anywhere", 10.0),
+        ("word-break:break-word", 10.0),
+        ("word-break:break-all", 10.0),
+    ] {
+        let l = lay(&format!("<div id=a style=\"width:min-content;{wrap}\">aa bbbbbbb</div>"));
+        assert_eq!(rect(&l, "a").2, want, "{wrap}");
+    }
+}

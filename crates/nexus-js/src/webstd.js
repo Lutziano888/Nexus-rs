@@ -933,7 +933,7 @@
       adjacent(this, pos, parseIn(around ? this.parentNode : this, html));
     },
     webkitMatchesSelector(s) { return this.matches(s); },
-    getRootNode(o) { let n = this; for (;;) { while (n.parentNode) n = n.parentNode; if (o && o.composed && n.host) n = n.host; else return n; } },
+    getRootNode(o) { let n = this; for (;;) { n = n.__root; if (o && o.composed && n.host) n = n.host; else return n; } },
     normalize() { for (let c = this.firstChild; c;) { const next = c.nextSibling; if (c.nodeType === 3) { if (!c.nodeValue) this.removeChild(c); else if (next && next.nodeType === 3) { c.nodeValue += next.nodeValue; this.removeChild(next); continue; } } else c.normalize(); c = next; } },
     isEqualNode(o) {
       if (!o || this.nodeType !== o.nodeType) return false; if (this === o) return true;

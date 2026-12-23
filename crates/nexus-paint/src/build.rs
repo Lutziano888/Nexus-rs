@@ -609,6 +609,10 @@ impl Builder<'_> {
                 && let Some(picture) = self.images.frame(n)
             {
                 let push = self.list.push_clip(content, inner);
+                if b.style.inherited.color_scheme.is_dark() {
+                    // A light page in a dark one does not show it through: its text is black. (A dark one has its own.)
+                    self.list.push(Item::Rect { rect: content, color: CONTROL_WHITE, radii: Radii::default() });
+                }
                 self.list.append_moved(&picture, 0..picture.items.len(), content.x, content.y);
                 self.list.pop_clip(push);
             }
@@ -626,18 +630,20 @@ impl Builder<'_> {
         if !matches!(name, "input" | "button" | "select" | "textarea") || r.appearance == Appearance::None {
             return None;
         }
+        let dark = b.style.inherited.color_scheme.is_dark();
+        let (field, edge) = control_colors(dark);
+        let (face, button_edge) = if dark { (gray(0x6b), gray(255)) } else { (gray(239), Rgba::BLACK) };
         let (width, style, color) = match (name, r.border_style[0]) {
-            ("input", BorderStyle::Inset) => (2.0, BorderStyle::Inset, CONTROL_BORDER),
-            ("input" | "button", _) => (2.0, BorderStyle::Outset, Rgba::BLACK),
-            _ => (1.0, BorderStyle::Solid, CONTROL_BORDER),
+            ("input", BorderStyle::Inset) => (2.0, BorderStyle::Inset, edge),
+            ("input" | "button", _) => (2.0, BorderStyle::Outset, button_edge),
+            _ => (1.0, BorderStyle::Solid, edge),
         };
-        let face = Rgba { r: 239, g: 239, b: 239, a: 255 };
-        let paper = if style == BorderStyle::Outset || name == "select" { face } else { CONTROL_WHITE };
+        let paper = if style == BorderStyle::Outset || (name == "select" && !dark) { face } else { field };
         let own = (0..4).all(|s| r.border_style[s] == style && b.geo.border[s] == width && b.style.border_color(s) == color)
             && r.background_color == paper
             && r.background_image.iter().all(Option::is_none)
             && r.background_gradient.iter().all(Option::is_none);
-        own.then_some(if name == "select" { CONTROL_WHITE } else { paper })
+        own.then_some(if name == "select" { field } else { paper })
     }
 
     /// The browser's own look of a form control (`appearance: auto`): the box of a checkbox or radio, the arrow
@@ -652,13 +658,14 @@ impl Builder<'_> {
         let number = |name: &str, default: f32| {
             doc.attr(node, name).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(default)
         };
+        let (field, edge) = control_colors(b.style.inherited.color_scheme.is_dark());
         let ring = |list: &mut DisplayList, rect: Rect, radii: Radii| {
-            list.push(Item::Rect { rect, color: CONTROL_WHITE, radii });
+            list.push(Item::Rect { rect, color: field, radii });
             list.push(Item::Border {
                 rect,
                 widths: [1.0; 4],
                 styles: [BorderStyle::Solid; 4],
-                colors: [CONTROL_BORDER; 4],
+                colors: [edge; 4],
                 radii,
             });
         };
@@ -886,13 +893,13 @@ pub(crate) fn has_matrix(b: &LayoutBox) -> bool {
         || !r.filter.is_empty()
         || !r.backdrop_filter.is_empty()
         || r.mix_blend_mode != BlendMode::Normal
-        || r.clip_path.is_some()
+        || r.clip_shape().is_some()
 }
 
 /// The effects of a box with border box `r`, if it has any.
 fn effects_of(style: &ComputedStyle, r: Rect) -> Option<crate::Effects> {
     let reset = &style.reset;
-    if reset.filter.is_empty() && reset.backdrop_filter.is_empty() && reset.mix_blend_mode == BlendMode::Normal && reset.clip_path.is_none() {
+    if reset.filter.is_empty() && reset.backdrop_filter.is_empty() && reset.mix_blend_mode == BlendMode::Normal && reset.clip_shape().is_none() {
         return None;
     }
     let current = style.inherited.color;
@@ -910,7 +917,7 @@ fn effects_of(style: &ComputedStyle, r: Rect) -> Option<crate::Effects> {
     fx.filter = resolve(&reset.filter);
     fx.backdrop = resolve(&reset.backdrop_filter);
     fx.blend = reset.mix_blend_mode;
-    fx.clip = reset.clip_path.as_deref().map(|c| clip_in(c, r));
+    fx.clip = reset.clip_shape().map(|c| clip_in(c, r));
     Some(fx)
 }
 
@@ -948,14 +955,15 @@ fn clip_in(shape: &ClipShapeC, r: Rect) -> crate::Clip {
 }
 
 /// A box for screen readers only, neither painted nor hit, with its subtree: `absolute` or `fixed`, clipping
-/// (`overflow` other than `visible` on either axis) and at most 1 × 1 px in size.
+/// (`overflow` other than `visible` on either axis) and at most 1 × 1 px in size, or cut to nothing by `clip`.
 pub(crate) fn screen_reader_only(b: &LayoutBox) -> bool {
     let reset = &b.style.reset;
+    if !matches!(reset.position, Position::Absolute | Position::Fixed) {
+        return false;
+    }
     let rect = b.geo.border_box();
-    matches!(reset.position, Position::Absolute | Position::Fixed)
-        && (reset.overflow_x != Overflow::Visible || reset.overflow_y != Overflow::Visible)
-        && rect.width <= 1.0
-        && rect.height <= 1.0
+    let small = (reset.overflow_x != Overflow::Visible || reset.overflow_y != Overflow::Visible) && rect.width <= 1.0 && rect.height <= 1.0;
+    small || reset.clip.as_deref().is_some_and(|c| matches!(clip_in(c, rect), crate::Clip::Inset { rect, .. } if rect.width <= 0.0 || rect.height <= 0.0))
 }
 
 /// A deferred box (see [`deferred`]) that is a stacking context of its own: `alpha` < 1 or positioned with a
@@ -1035,9 +1043,22 @@ pub(crate) fn radii(style: &ComputedStyle, w: f32, h: f32, keep: [bool; 4]) -> R
     Radii(c.map(|r| r.map(|v| clamp_len((v * f) as f32).max(0.0))))
 }
 
-/// Sets the canvas color: the root element's background, else the one of `body`. Returns the box that gave it.
+const fn gray(v: u8) -> Rgba {
+    Rgba { r: v, g: v, b: v, a: 255 }
+}
+
+/// The inside and the border of a field, a checkbox or a radio button, as the default style sheet has them.
+const fn control_colors(dark: bool) -> (Rgba, Rgba) {
+    if dark { (gray(0x3b), gray(0x85)) } else { (CONTROL_WHITE, CONTROL_BORDER) }
+}
+
+/// Sets the canvas color: the root element's background, else the one of `body`, else the dark one of a page in the
+/// dark scheme. Returns the box that gave it.
 fn canvas(doc: &Document, tree: &BoxTree, root: BoxId, list: &mut DisplayList) -> Option<BoxId> {
     let r = tree.get(root);
+    if r.style.inherited.color_scheme.is_dark() {
+        list.canvas = nexus_css::DARK_CANVAS;
+    }
     let mut id = root;
     if r.style.reset.background_color.a == 0 {
         let Source::Element(html) = r.source else { return None };

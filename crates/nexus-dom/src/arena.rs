@@ -525,6 +525,13 @@ impl Document {
         self.element(id).map(|e| &*e.name.local)
     }
 
+    /// The name scripts mean when they ask element `id` for the attribute `name`: names of HTML elements are lower case,
+    /// others keep their case (`viewBox`).
+    pub fn attr_name(&self, id: NodeId, name: String) -> String {
+        let html = self.element(id).is_none_or(|e| e.name.ns == ns!(html));
+        if html && name.chars().any(char::is_uppercase) { name.to_lowercase() } else { name }
+    }
+
     pub fn attr(&self, id: NodeId, name: &str) -> Option<&str> {
         self.element(id)?
             .attrs

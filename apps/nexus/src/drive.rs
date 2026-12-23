@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn tap_finds_the_first_reachable_element_and_scrolls_to_it() {
         let mut fonts = crate::tests::test_fonts();
-        let device = nexus_css::Device { width: 400.0, height: 300.0, scale: 1.0 };
+        let device = nexus_css::Device { width: 400.0, height: 300.0, scale: 1.0, dark: false };
         let html = "<body style='margin:0'><a class=x style='display:none'>a</a><div style='height:1000px'></div>\
                     <a class=x style='display:block;height:20px'>b</a><div style='height:1000px'></div>";
         let mut page = Page::load(html.as_bytes(), None, None, &nexus_engine::NoLoader, &device);

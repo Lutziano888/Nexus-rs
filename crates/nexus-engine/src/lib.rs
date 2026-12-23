@@ -12,7 +12,7 @@ use nexus_css::{
 };
 pub use nexus_dom::Document;
 use nexus_dom::parse_html_bytes;
-use nexus_layout::{build_box_tree_with, layout, layout_with, BoxKind, BoxTree, Level, Rect};
+use nexus_layout::{build_box_tree_with, layout_from, layout_with, BoxKind, BoxTree, Level, Rect};
 use nexus_paint::{build_display_list_with, element_top, inline_rects, hit_test, hit_test_scrolled, DisplayList, ImageLookup, Item, Radii};
 use nexus_text::Fonts;
 pub use url::Url;
@@ -47,7 +47,7 @@ pub use media::{release_media_host, MediaHub, MediaTick};
 pub use images::{ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
 pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
-    fragment_only, interpret_input, link_allowed, search_url, split_fragment, Action, Entry, History, Navigator, Session,
+    fragment_only, interpret_input, link_allowed, search_url, split_fragment, HOME, Action, Entry, History, Navigator, Session,
 };
 pub use nexus_net::Client;
 pub use script::{PageScript, When};
@@ -280,6 +280,7 @@ impl Page {
         loader: &dyn ResourceLoader,
         device: &Device,
     ) -> Page {
+        nexus_js::set_prefers_dark(device.dark);
         let t = Instant::now();
         let mut doc = parse_html_bytes(html, content_type);
         doc.adopt_shadow_roots();
@@ -388,10 +389,11 @@ impl Page {
         perf(t, format_args!("boxes"));
 
         let t = Instant::now();
-        layout(&mut tree, self.viewport.0, self.viewport.1);
+        let old = self.boxes.take();
+        layout_from(&mut tree, self.viewport.0, self.viewport.1, old);
         self.timings.layout_ms = ms_since(t);
-        perf(t, format_args!("layout"));
-        // `NEXUS_LAYOUT_CHECK=1`: lay out a second tree without reusing anything and report what differs.
+        perf(t, format_args!("layout ({} of {} boxes)", tree.layout_work(), tree.boxes.len()));
+        // `NEXUS_LAYOUT_CHECK=1`: lay out a second tree without reusing anything, within the layout or from the one before, and report what differs.
         if std::env::var_os("NEXUS_LAYOUT_CHECK").is_some() {
             let mut plain = build_box_tree_with(&self.doc, &self.styles, fonts, &self.layout_states());
             layout_with(&mut plain, self.viewport.0, self.viewport.1, false);
@@ -1429,13 +1431,14 @@ impl Page {
     /// `vw`) from the stored sheets, lays out and paints again and returns true. A different
     /// height only updates the stored height: no new layout, the result is false.
     pub fn resize(&mut self, device: &Device, fonts: &mut Fonts) -> bool {
-        let restyle = device.width != self.device.width || device.scale != self.device.scale;
+        let restyle = device.width != self.device.width || device.scale != self.device.scale || device.dark != self.device.dark;
         self.viewport = (device.width, device.height);
         if !restyle {
             self.device.height = device.height;
             return false;
         }
         self.device = *device;
+        nexus_js::set_prefers_dark(device.dark);
         let t = Instant::now();
         self.shadow_sheets.refresh(&self.doc, device, self.base.as_ref());
         self.styles = styles_for(&self.doc, &self.stylesheets, &self.shadow_sheets.scopes, device, self.interaction());

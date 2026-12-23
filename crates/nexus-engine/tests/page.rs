@@ -54,11 +54,11 @@ fn password_shows_bullets_and_dark_scheme_darkens_the_field() {
     let pn = node(&p, "p");
     let texts: Vec<String> = (0..tree.lines(pn).len()).map(|i| tree.line_text(pn, i)).collect();
     assert_eq!(texts, ["\u{2022}\u{2022}\u{2022}"], "a password shows bullets, never its value");
-    // Chrome's dark field: background #3b3b3b, border #626262, light text.
+    // The dark field as Edge computes it: background #3b3b3b, border #858585, white text.
     let d = p.styles.get(node(&p, "d")).expect("styled");
     assert_eq!(d.reset.background_color, Rgba { r: 0x3b, g: 0x3b, b: 0x3b, a: 255 });
-    assert_eq!(d.reset.border_color[0].resolve(Rgba::BLACK), Rgba { r: 0x62, g: 0x62, b: 0x62, a: 255 });
-    assert_eq!(d.inherited.color, Rgba { r: 0xe8, g: 0xe8, b: 0xe8, a: 255 });
+    assert_eq!(d.reset.border_color[0].resolve(Rgba::BLACK), Rgba { r: 0x85, g: 0x85, b: 0x85, a: 255 });
+    assert_eq!(d.inherited.color, Rgba { r: 255, g: 255, b: 255, a: 255 });
 }
 
 #[test]
@@ -413,11 +413,11 @@ fn resize_relayouts_on_width_change_only() {
     let mut page = Page::load(html.as_bytes(), None, None, &NoLoader, &Device::DESKTOP);
     page.layout(&mut fonts);
     assert_eq!(page.layout_count, 1);
-    assert!(!page.resize(&Device { width: 1280.0, height: 600.0, scale: 1.0 }, &mut fonts));
+    assert!(!page.resize(&Device { width: 1280.0, height: 600.0, scale: 1.0, dark: false }, &mut fonts));
     assert_eq!(page.layout_count, 1);
     assert_eq!(page.viewport, (1280.0, 600.0));
     assert_eq!(page.device.height, 600.0);
-    assert!(page.resize(&Device { width: 400.0, height: 600.0, scale: 1.0 }, &mut fonts));
+    assert!(page.resize(&Device { width: 400.0, height: 600.0, scale: 1.0, dark: false }, &mut fonts));
     assert_eq!(page.layout_count, 2);
     assert!(page.display.is_some());
     let d = &page.doc;

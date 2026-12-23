@@ -32,15 +32,47 @@ const MARGIN: f32 = 8.0;
 const PAD: f32 = 10.0;
 const FONT_SIZE: f32 = 14.0;
 
-const BACKGROUND: Rgba = rgb(0xf1, 0xf3, 0xf4);
-const LINE: Rgba = rgb(0xda, 0xdc, 0xe0);
-const WHITE: Rgba = rgb(0xff, 0xff, 0xff);
-const ACCENT: Rgba = rgb(0x1a, 0x73, 0xe8);
-const TEXT: Rgba = rgb(0x20, 0x21, 0x24);
-const ARROW: Rgba = rgb(0x5f, 0x63, 0x68);
-const ARROW_OFF: Rgba = rgb(0xbd, 0xc1, 0xc6);
-const TAB_IDLE: Rgba = rgb(0xe3, 0xe5, 0xe8);
-const SELECTION: Rgba = rgb(0xc2, 0xdb, 0xff);
+/// The colors of the bar.
+struct Palette {
+    background: Rgba,
+    line: Rgba,
+    /// The field and the active tab.
+    paper: Rgba,
+    accent: Rgba,
+    text: Rgba,
+    arrow: Rgba,
+    arrow_off: Rgba,
+    tab_idle: Rgba,
+    selection: Rgba,
+}
+
+const LIGHT: Palette = Palette {
+    background: rgb(0xf1, 0xf3, 0xf4),
+    line: rgb(0xda, 0xdc, 0xe0),
+    paper: rgb(0xff, 0xff, 0xff),
+    accent: rgb(0x1a, 0x73, 0xe8),
+    text: rgb(0x20, 0x21, 0x24),
+    arrow: rgb(0x5f, 0x63, 0x68),
+    arrow_off: rgb(0xbd, 0xc1, 0xc6),
+    tab_idle: rgb(0xe3, 0xe5, 0xe8),
+    selection: rgb(0xc2, 0xdb, 0xff),
+};
+
+const DARK: Palette = Palette {
+    background: rgb(0x2b, 0x2b, 0x2e),
+    line: rgb(0x3f, 0x3f, 0x44),
+    paper: rgb(0x17, 0x17, 0x19),
+    accent: rgb(0x8a, 0xb4, 0xf8),
+    text: rgb(0xe8, 0xea, 0xed),
+    arrow: rgb(0xc4, 0xc7, 0xcc),
+    arrow_off: rgb(0x5f, 0x63, 0x68),
+    tab_idle: rgb(0x23, 0x23, 0x26),
+    selection: rgb(0x2f, 0x54, 0x8c),
+};
+
+const fn palette(dark: bool) -> &'static Palette {
+    if dark { &DARK } else { &LIGHT }
+}
 
 const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
     Rgba { r, g, b, a: 255 }
@@ -104,6 +136,8 @@ pub fn bar_hit(x: f32, y: f32, width: f32) -> BarPart {
 
 /// What the bar shows.
 pub struct BarView<'a> {
+    /// The user prefers dark windows.
+    pub dark: bool,
     pub field: &'a TextField,
     pub focused: bool,
     pub can_back: bool,
@@ -178,9 +212,10 @@ impl Bar {
     /// The display list of the bar `width` px wide and [`BAR_HEIGHT`] high. Keeps the caret in view (adjusts the
     /// scroll) and leaves out the glyphs that do not fit the field: the rasterizer does not clip.
     pub fn build(&mut self, view: &BarView, width: f32, fonts: &mut Fonts) -> DisplayList {
+        let colors = palette(view.dark);
         let width = sane(width);
         let mut list = DisplayList::new();
-        list.canvas = BACKGROUND;
+        list.canvas = colors.background;
         list.extent = Rect { x: 0.0, y: 0.0, width, height: BAR_HEIGHT };
         let group = fonts.group(&[Family::SansSerif], 400, false);
         let face = fonts.primary(group);
@@ -196,7 +231,7 @@ impl Bar {
                 if g.id != 0 {
                     let x = (part.0 + part.1 - arrow.width) / 2.0;
                     let placed = [PlacedGlyph { id: g.id, x: 0.0, y: 0.0 }];
-                    list.push_text(x, baseline, run.face, FONT_SIZE, if enabled { ARROW } else { ARROW_OFF }, &placed);
+                    list.push_text(x, baseline, run.face, FONT_SIZE, if enabled { colors.arrow } else { colors.arrow_off }, &placed);
                 }
             }
         }
@@ -204,8 +239,8 @@ impl Bar {
         let right = width - MARGIN;
         if right > FIELD_LEFT {
             let field = Rect { x: FIELD_LEFT, y: TOP, width: right - FIELD_LEFT, height: BOTTOM - TOP };
-            list.push(Item::Rect { rect: field, color: WHITE, radii: Radii::default() });
-            let (border, color) = if view.focused { (2.0, ACCENT) } else { (1.0, LINE) };
+            list.push(Item::Rect { rect: field, color: colors.paper, radii: Radii::default() });
+            let (border, color) = if view.focused { (2.0, colors.accent) } else { (1.0, colors.line) };
             list.push(Item::Border {
                 rect: field,
                 widths: [border; 4],
@@ -218,9 +253,9 @@ impl Bar {
             self.scroll_x = 0.0;
         }
 
-        fill(&mut list, 0.0, ROW_HEIGHT - 1.0, width, 1.0, LINE);
+        fill(&mut list, 0.0, ROW_HEIGHT - 1.0, width, 1.0, colors.line);
         if view.loading {
-            fill(&mut list, 0.0, ROW_HEIGHT - 2.0, width, 2.0, ACCENT);
+            fill(&mut list, 0.0, ROW_HEIGHT - 2.0, width, 2.0, colors.accent);
         }
         self.build_tabs(&mut list, view, fonts, group, width);
         list
@@ -228,6 +263,7 @@ impl Bar {
 
     /// The tab strip: one box per tab with its title and a close box, then the "new tab" button.
     fn build_tabs(&self, list: &mut DisplayList, view: &BarView, fonts: &mut Fonts, group: GroupId, width: f32) {
+        let colors = palette(view.dark);
         let n = view.tabs.len();
         let w = tab_width(n, width);
         let face = fonts.primary(group);
@@ -248,17 +284,18 @@ impl Bar {
         };
         for (i, (title, active)) in view.tabs.iter().enumerate() {
             let x = i as f32 * w;
-            fill(list, x, ROW_HEIGHT, w, STRIP_HEIGHT - 1.0, if *active { WHITE } else { TAB_IDLE });
-            fill(list, x + w - 1.0, ROW_HEIGHT, 1.0, STRIP_HEIGHT - 1.0, LINE);
-            glyph_at(list, fonts, title, x + 8.0, w - CLOSE_W - 12.0, TEXT);
-            glyph_at(list, fonts, "\u{d7}", x + w - CLOSE_W + 5.0, CLOSE_W, ARROW);
+            fill(list, x, ROW_HEIGHT, w, STRIP_HEIGHT - 1.0, if *active { colors.paper } else { colors.tab_idle });
+            fill(list, x + w - 1.0, ROW_HEIGHT, 1.0, STRIP_HEIGHT - 1.0, colors.line);
+            glyph_at(list, fonts, title, x + 8.0, w - CLOSE_W - 12.0, colors.text);
+            glyph_at(list, fonts, "\u{d7}", x + w - CLOSE_W + 5.0, CLOSE_W, colors.arrow);
         }
-        glyph_at(list, fonts, "+", n as f32 * w + 10.0, NEW_W, ARROW);
-        fill(list, 0.0, BAR_HEIGHT - 1.0, width, 1.0, LINE);
+        glyph_at(list, fonts, "+", n as f32 * w + 10.0, NEW_W, colors.arrow);
+        fill(list, 0.0, BAR_HEIGHT - 1.0, width, 1.0, colors.line);
     }
 
     /// Selection, text and caret. `(area_right, line_top, line_height, baseline)` place the line.
     fn build_text(&mut self, list: &mut DisplayList, view: &BarView, fonts: &mut Fonts, group: GroupId, at: (f32, f32, f32, f32)) {
+        let colors = palette(view.dark);
         let (area_right, line_top, line_h, baseline) = at;
         let area_left = FIELD_LEFT + PAD;
         let area_right = area_right.max(area_left);
@@ -286,7 +323,7 @@ impl Bar {
             if let Some(sel) = view.field.selection() {
                 let x0 = (origin + line.x_of(sel.start)).clamp(area_left, area_right);
                 let x1 = (origin + line.x_of(sel.end)).clamp(area_left, area_right);
-                fill(list, x0, line_top, x1 - x0, line_h, SELECTION);
+                fill(list, x0, line_top, x1 - x0, line_h, colors.selection);
             }
         }
 
@@ -301,11 +338,11 @@ impl Bar {
                 .map(|i| PlacedGlyph { id: line.glyphs[i].id, x: line.pens[i] - start_pen, y: -line.glyphs[i].y_offset })
                 .collect();
             // The item's origin is the run's first glyph, wherever the visible part starts.
-            list.push_text(origin + start_pen, baseline, run.face, FONT_SIZE, TEXT, &placed);
+            list.push_text(origin + start_pen, baseline, run.face, FONT_SIZE, colors.text, &placed);
         }
 
         if view.focused && area_w > 1.0 {
-            fill(list, origin + caret_x, line_top, 1.0, line_h, TEXT);
+            fill(list, origin + caret_x, line_top, 1.0, line_h, colors.text);
         }
     }
 
@@ -341,7 +378,22 @@ mod tests {
     }
 
     fn view(field: &TextField) -> BarView<'_> {
-        BarView { field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[] }
+        BarView { dark: false, field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[] }
+    }
+
+    #[test]
+    fn the_bar_is_dark_when_the_user_prefers_that() {
+        let mut fonts = Fonts::system();
+        let field = TextField::new();
+        let light = Bar::new().build(&view(&field), 400.0, &mut fonts);
+        let dark = Bar::new().build(&BarView { dark: true, ..view(&field) }, 400.0, &mut fonts);
+        let bright = |c: Rgba| u32::from(c.r) + u32::from(c.g) + u32::from(c.b);
+        assert!(bright(light.canvas) > 600 && bright(dark.canvas) < 200);
+        let field = |l: &DisplayList| l.items.iter().find_map(|i| match i {
+            Item::Rect { color, .. } => Some(*color),
+            _ => None,
+        });
+        assert!(bright(field(&light).unwrap()) > 600 && bright(field(&dark).unwrap()) < 200);
     }
 
     #[test]

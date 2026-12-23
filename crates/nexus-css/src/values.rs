@@ -42,7 +42,7 @@ pub struct Context {
 }
 
 /// A specified length. Absolute units are converted to `Px` while parsing.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Length {
     Px(f32),
     Em(f32),
@@ -53,6 +53,8 @@ pub enum Length {
     Vh(f32),
     Vmin(f32),
     Vmax(f32),
+    /// `calc()`, `min()`, `max()`, `clamp()` without percentages.
+    Calc(Box<Calc>),
 }
 
 impl Length {
@@ -67,6 +69,7 @@ impl Length {
             Length::Vh(v) => v * ctx.viewport_h / 100.0,
             Length::Vmin(v) => v * ctx.viewport_w.min(ctx.viewport_h) / 100.0,
             Length::Vmax(v) => v * ctx.viewport_w.max(ctx.viewport_h) / 100.0,
+            Length::Calc(ref c) => c.compute(ctx).map_or(0.0, |(px, _)| px),
         }
     }
 
@@ -74,6 +77,8 @@ impl Length {
         match *self {
             Length::Px(v) | Length::Em(v) | Length::Rem(v) | Length::Ex(v) | Length::Ch(v) | Length::Vw(v)
             | Length::Vh(v) | Length::Vmin(v) | Length::Vmax(v) => v,
+            // Moved into the range allowed when it is computed.
+            Length::Calc(_) => 0.0,
         }
     }
 
@@ -126,6 +131,8 @@ impl CalcSum {
             Length::Vh(v) => s.vh = v,
             Length::Vmin(v) => s.vmin = v,
             Length::Vmax(v) => s.vmax = v,
+            // Only made from a number with a unit.
+            Length::Calc(_) => {}
         }
         s
     }
@@ -174,6 +181,15 @@ pub enum Calc {
 }
 
 impl Calc {
+    fn has_percent(&self) -> bool {
+        match self {
+            Calc::Sum(s) => s.percent != 0.0,
+            Calc::Min(l) | Calc::Max(l) | Calc::Add(l) => l.iter().any(Calc::has_percent),
+            Calc::Clamp(l) => l.iter().any(Calc::has_percent),
+            Calc::Mul(c, _) => c.has_percent(),
+        }
+    }
+
     /// Evaluates to (px, percent). `None` if min/max/clamp would need a percentage basis.
     fn compute(&self, ctx: &Context) -> Option<(f32, f32)> {
         let px_only = |c: &Calc| c.compute(ctx).and_then(|(px, pct)| (pct == 0.0).then_some(px));
@@ -273,6 +289,11 @@ pub fn parse_length<'i>(input: &mut Parser<'i>) -> Result<Length, PErr> {
     match tok {
         Token::Dimension { value, ref unit, .. } => Length::from_unit(value, unit).ok_or_else(|| err(input)),
         Token::Number { value, .. } if value == 0.0 => Ok(Length::Px(0.0)),
+        Token::Function(ref name) if is_math_fn(name) => {
+            let name = name.to_ascii_lowercase();
+            let calc = input.parse_nested_block(|i| parse_math_fn(&name, i))?;
+            if calc.has_percent() { Err(err(input)) } else { Ok(Length::Calc(Box::new(calc))) }
+        }
         _ => Err(err(input)),
     }
 }
@@ -514,14 +535,39 @@ pub enum Color {
     CurrentColor,
     /// `part`/255 of the current color mixed with the rest of `other` (`color-mix(in oklab, currentcolor 50%, transparent)`).
     CurrentMix { other: Rgba, part: u8 },
+    /// Another color in the dark scheme (`light-dark()`, system colors). No computed style holds one.
+    Scheme { light: Rgba, dark: Rgba },
+}
+
+/// What a color can depend on: the current color, and whether the used color scheme is the dark one.
+#[derive(Clone, Copy, Debug)]
+pub struct Ink {
+    pub color: Rgba,
+    pub dark: bool,
+}
+
+impl From<Rgba> for Ink {
+    fn from(color: Rgba) -> Ink {
+        Ink { color, dark: false }
+    }
 }
 
 impl Color {
-    pub fn resolve(self, current: Rgba) -> Rgba {
-        match self {
+    pub fn resolve(self, ink: impl Into<Ink>) -> Rgba {
+        let ink = ink.into();
+        match self.in_scheme(ink.dark) {
             Color::Rgba(c) => c,
-            Color::CurrentColor => current,
-            Color::CurrentMix { other, part } => crate::color::mix_current(current, other, part),
+            Color::CurrentColor => ink.color,
+            Color::CurrentMix { other, part } => crate::color::mix_current(ink.color, other, part),
+            Color::Scheme { light, .. } => light,
+        }
+    }
+
+    /// The color in the dark or the light scheme.
+    pub fn in_scheme(self, dark: bool) -> Color {
+        match self {
+            Color::Scheme { light, dark: other } => Color::Rgba(if dark { other } else { light }),
+            c => c,
         }
     }
 }
@@ -532,6 +578,25 @@ fn alpha_u8(a: f32) -> u8 {
 
 /// `<color>`: hex, named, transparent, currentcolor, rgb[a](), hsl[a]().
 pub fn parse_color<'i>(input: &mut Parser<'i>) -> Result<Color, PErr> {
+    use crate::color::{in_pass, inside_a_color, Pass};
+    if inside_a_color() {
+        return parse_one_color(input);
+    }
+    let start = input.state();
+    let (light, by_scheme) = in_pass(Pass::Light, || parse_one_color(input));
+    let light = light?;
+    if !by_scheme {
+        return Ok(light);
+    }
+    // Something in it depends on the scheme: read it again for the dark one.
+    input.reset(&start);
+    match (light, in_pass(Pass::Dark, || parse_one_color(input)).0?) {
+        (Color::Rgba(light), Color::Rgba(dark)) if light != dark => Ok(Color::Scheme { light, dark }),
+        _ => Ok(light),
+    }
+}
+
+fn parse_one_color<'i>(input: &mut Parser<'i>) -> Result<Color, PErr> {
     let tok = input.next()?.clone();
     match tok {
         Token::Hash(ref h) | Token::IDHash(ref h) => {

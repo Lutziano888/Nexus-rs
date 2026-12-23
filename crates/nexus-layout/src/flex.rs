@@ -90,9 +90,9 @@ impl Layouter<'_> {
         (clamp_len(min), clamp_len(max.max(min)))
     }
 
-    /// Lays out the items of flex container `id` in a content box `w` wide (`ch`: its definite height); returns the
-    /// height of the content.
-    pub(crate) fn layout_flex(&mut self, id: BoxId, w: f32, ch: Option<f32>) -> f32 {
+    /// Lays out the items of flex container `id` in a content box `w` wide (`ch`: its definite height, `limits`: the
+    /// least and greatest height of the content box); returns the height of the content.
+    pub(crate) fn layout_flex(&mut self, id: BoxId, w: f32, ch: Option<f32>, limits: (f32, f32)) -> f32 {
         let style = self.tree.get(id).style.clone();
         let r = &style.reset;
         let row = matches!(r.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
@@ -129,6 +129,8 @@ impl Layouter<'_> {
             let main_basis = if row { size(ir.width, Some(w)) } else { size(ir.height, avail_main) };
             let basis = match ir.flex_basis {
                 SizeC::Auto => main_basis,
+                // A percentage of nothing definite is `content` (CSS Flexbox §7.2.3).
+                _ if ir.flex_basis_pct && avail_main.is_none() => None,
                 b => size(b, avail_main),
             };
             // Min/max of the border box along the main axis.
@@ -167,7 +169,7 @@ impl Layouter<'_> {
             // Along a column the height of the content: it is the base size of an `auto` basis, and the automatic
             // minimum of a flexible item (`flex: 1` has a basis of 0, but the item does not get smaller than its content).
             let overflow_visible = matches!(ir.overflow_y, Overflow::Visible);
-            let wants_min = !row && min_s.is_none() && overflow_visible && basis.is_some_and(|v| v <= 0.5 || avail_main.is_some());
+            let wants_min = !row && min_s.is_none() && overflow_visible && basis.is_some_and(|v| v <= 0.5 || avail_main.is_some() || limits.1.is_finite());
             let measured = if !row && (basis.is_none() || wants_min) {
                 // Measure the height at the width the item will get.
                 let cross_w = (w - item.margins(row, false).0 - item.margins(row, false).1).max(0.0);
@@ -233,6 +235,15 @@ impl Layouter<'_> {
             lines.push(cur);
         }
 
+        // A column as high as its content is as high as `min-height` and `max-height` let it, and its items share that
+        // out (Flexbox §9.2 step 4, §9.3 step 5).
+        let avail_main = avail_main.or_else(|| {
+            let [line] = &lines[..] else { return None };
+            let sum = line.iter().map(|&k| items[k].outer(row, items[k].hyp)).sum::<f32>() + main_gap * line.len().saturating_sub(1) as f32;
+            let room = sum.min(limits.1).max(limits.0);
+            (room != sum).then_some(room)
+        });
+
         // Flexible lengths of each line (Flexbox §9.7).
         for line in &lines {
             self.resolve_flexible(&mut items, line, avail_main, main_gap, row);
@@ -287,10 +298,11 @@ impl Layouter<'_> {
             .iter()
             .map(|line| line.iter().map(|&k| items[k].cross).fold(0.0f32, f32::max))
             .collect();
-        if lines.len() == 1 {
+        // Only the line of a container that cannot wrap is as high as the container (CSS Flexbox §9.4 step 8).
+        if lines.len() == 1 && !wrap {
             if let Some(a) = avail_cross {
                 line_cross[0] = a;
-            } else if row && !wrap {
+            } else if row {
                 // The cross size of a single line is clamped to the container's min/max height (CSS Flexbox §9.4 step 8):
                 // `min-height` on an `auto`-height container makes its items stretch to it.
                 let e = crate::block::edges(&style, w);

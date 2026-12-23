@@ -184,6 +184,7 @@ impl Layouter<'_> {
         let own = b.control != Control::None || (!matches!(b.kind, BoxKind::Replaced { .. }) && !clips(r.overflow_x) && !clips(r.overflow_y));
         let first = matches!(r.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid);
         let line = if own { self.line_baseline(id, !first) } else { None };
+        let b = self.tree.get(id);
         let baseline = match line {
             Some(l) => clamp_len(g.margin[0] + g.border[0] + g.padding[0] + l),
             // An empty field stands where its text would (for a font whose letters go 0.9 em up and 0.21 em down).
@@ -197,7 +198,8 @@ impl Layouter<'_> {
 
     /// Baseline of the first (`last` false) or last line in box `id`, in its own inline
     /// content or in that of an in-flow block descendant; relative to its content box.
-    pub(crate) fn line_baseline(&self, id: BoxId, last: bool) -> Option<f32> {
+    pub(crate) fn line_baseline(&mut self, id: BoxId, last: bool) -> Option<f32> {
+        self.settle(id);
         match &self.tree.get(id).children {
             Children::Empty => None,
             Children::Inline(i) => {
@@ -205,15 +207,19 @@ impl Layouter<'_> {
                 if last { lines.last() } else { lines.first() }.map(|l| l.baseline)
             }
             Children::Blocks(list) => {
-                let in_child = |c: &BoxId| {
-                    let child = self.tree.get(*c);
-                    if child.level == Level::OutOfFlow {
+                let n = list.len();
+                (0..n).find_map(|k| {
+                    let Children::Blocks(list) = &self.tree.get(id).children else { return None };
+                    let c = list[if last { n - 1 - k } else { k }];
+                    let child = self.tree.get(c);
+                    // One that its parent does not lay out has no lines, whatever a layout before found.
+                    let skipped = self.reuse && self.worked[id.0 as usize] && !self.asked[c.0 as usize];
+                    if child.level == Level::OutOfFlow || skipped {
                         return None;
                     }
                     let g = child.geo;
-                    self.line_baseline(*c, last).map(|b| g.y + g.border[0] + g.padding[0] + b)
-                };
-                if last { list.iter().rev().find_map(in_child) } else { list.iter().find_map(in_child) }
+                    self.line_baseline(c, last).map(|b| g.y + g.border[0] + g.padding[0] + b)
+                })
             }
         }
     }
@@ -257,22 +263,22 @@ impl Layouter<'_> {
     /// Min- and max-content width of the content box of `id`, once per layout run: the
     /// widest of its block children with their fixed margins, or of its inline content.
     pub(crate) fn content_sizes(&mut self, id: BoxId) -> (f32, f32) {
-        if let Some(&sizes) = self.memo.get(&id) {
+        if let Some(sizes) = self.memo[id.0 as usize] {
             return sizes;
         }
         if self.is_grid(id) {
             let sizes = self.grid_sizes(id);
-            self.memo.insert(id, sizes);
+            self.memo[id.0 as usize] = Some(sizes);
             return sizes;
         }
         if self.is_flex(id) {
             let sizes = self.flex_sizes(id);
-            self.memo.insert(id, sizes);
+            self.memo[id.0 as usize] = Some(sizes);
             return sizes;
         }
         if self.is_table(id) {
             let sizes = self.table_sizes(id);
-            self.memo.insert(id, sizes);
+            self.memo[id.0 as usize] = Some(sizes);
             return sizes;
         }
         let (min, max) = match &self.tree.get(id).children {
@@ -297,7 +303,7 @@ impl Layouter<'_> {
         };
         let min = clamp_len(min).max(0.0);
         let sizes = (min, clamp_len(max).max(min));
-        self.memo.insert(id, sizes);
+        self.memo[id.0 as usize] = Some(sizes);
         sizes
     }
 
@@ -305,7 +311,9 @@ impl Layouter<'_> {
     /// line when it breaks at every opportunity, and when it breaks only where it must.
     fn inline_sizes(&mut self, i: u32, container: BoxId) -> (f32, f32) {
         let (mut mins, mut maxs) = (Vec::new(), Vec::new());
-        for k in 0..self.tree.inlines[i as usize].items.len() {
+        // The ellipsis of a layout before is not content.
+        let count = self.tree.inlines[i as usize].own_counts().0;
+        for k in 0..count {
             let id = match self.tree.inlines[i as usize].items[k].kind {
                 ItemKind::Atomic(id) | ItemKind::Float(id) => id,
                 ItemKind::OutOfFlow(_) => {
@@ -320,12 +328,14 @@ impl Layouter<'_> {
             mins.push([lo + margins, 0.0, 0.0]);
             maxs.push([hi + margins, 0.0, 0.0]);
         }
+        let ellipsis = self.tree.inlines[i as usize].items.split_off(count);
         let content = &self.tree.inlines[i as usize];
         let style = &self.tree.get(container).style.inherited;
         let indent = if content.first_line { len(style.text_indent, 0.0) } else { 0.0 };
         let boxes = &self.tree.inline_boxes;
         let min = break_lines(content, boxes, style.white_space, 0.0, 0.0, indent, &mins).widest;
         let max = break_lines(content, boxes, style.white_space, MAX_LEN, 0.0, indent, &maxs).widest;
+        self.tree.inlines[i as usize].items.extend(ellipsis);
         (min, max)
     }
 
