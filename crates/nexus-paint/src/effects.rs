@@ -181,28 +181,118 @@ fn box_mirrored(src: &[u8], dst: &mut [u8], stride: usize, h: usize, r: usize, a
 
 /// Like [`blur`], but beyond its edges the picture goes on mirrored instead of being transparent.
 pub(crate) fn blur_mirrored(data: &mut [u8], w: usize, h: usize, sigma: f32) {
-    if !(sigma.is_finite() && sigma > 0.05) || w == 0 || h == 0 || data.len() != w * h * 4 {
+    blur_mirrored_by(data, w, h, sigma, sigma);
+}
+
+/// [`blur_mirrored`] with a standard deviation of its own for each direction.
+fn blur_mirrored_by(data: &mut [u8], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
+    let some = |sigma: f32| sigma.is_finite() && sigma > 0.05;
+    if !(some(sigma_x) && some(sigma_y)) || w == 0 || h == 0 || data.len() != w * h * 4 {
         return;
     }
-    let [a, b, c] = box_sizes(sigma.min(500.0)).map(|d| (d - 1) / 2);
     let mut tmp = vec![0u8; data.len()];
     let mut acc = Vec::new();
-    let mut three = |from: &mut [u8], to: &mut [u8], w: usize, h: usize| {
+    let mut three = |from: &mut [u8], to: &mut [u8], w: usize, h: usize, sigma: f32| {
+        let [a, b, c] = box_sizes(sigma.min(500.0)).map(|d| (d - 1) / 2);
         box_mirrored(from, to, w * 4, h, a, &mut acc);
         box_mirrored(to, from, w * 4, h, b, &mut acc);
         box_mirrored(from, to, w * 4, h, c, &mut acc);
     };
     transpose(data, &mut tmp, w, h);
-    three(&mut tmp, data, h, w);
+    three(&mut tmp, data, h, w, sigma_x);
     transpose(data, &mut tmp, h, w);
-    three(&mut tmp, data, w, h);
+    three(&mut tmp, data, w, h, sigma_y);
+}
+
+/// From this standard deviation (px) on a blur is worked out on a smaller picture; there it still has at least half of it.
+const WIDE: f32 = 24.0;
+
+/// Nearly [`blur_mirrored`], at a small part of the cost for a wide blur: nothing finer than the blur is left in its
+/// result, so a picture made smaller, blurred and made larger again is the same to a level or two of 255.
+fn blur_wide(data: &mut [u8], w: usize, h: usize, sigma: f32) {
+    let by = (sigma / (WIDE / 2.0)).floor().min(16.0);
+    if !sigma.is_finite() || sigma < WIDE || w == 0 || h == 0 || data.len() != w * h * 4 {
+        return blur_mirrored(data, w, h, sigma);
+    }
+    let less = |n: usize| ((n as f32 / by).round() as usize).max(1);
+    let (sw, sh) = (less(w), less(h));
+    let (fx, fy) = (w as f32 / sw as f32, h as f32 / sh as f32);
+    // The pixels that the pixel `i` of the small picture stands for, `by` each: from the first to before the last, and how
+    // much of those two counts.
+    let part = |i: usize, by: f32, n: usize| {
+        let (from, to) = (i as f32 * by, ((i + 1) as f32 * by).min(n as f32));
+        let (first, end) = (from as usize, (to.ceil() as usize).min(n));
+        (first, end, 1.0 - (from - first as f32), 1.0 - (end as f32 - to))
+    };
+    let columns: Vec<_> = (0..sw).map(|x| part(x, fx, w)).collect();
+    let mut small = vec![0u8; sw * sh * 4];
+    let mut sums = vec![0f32; w * 4];
+    let mean = 1.0 / (fx * fy);
+    for (y, out) in small.chunks_exact_mut(sw * 4).enumerate() {
+        let (y0, y1, head, tail) = part(y, fy, h);
+        sums.fill(0.0);
+        for (i, line) in data[y0 * w * 4..y1 * w * 4].chunks_exact(w * 4).enumerate() {
+            let much = if i == 0 { head } else if y0 + i + 1 == y1 { tail } else { 1.0 };
+            for (s, v) in sums.iter_mut().zip(line) {
+                *s += *v as f32 * much;
+            }
+        }
+        for (o, &(x0, x1, head, tail)) in out.chunks_exact_mut(4).zip(&columns) {
+            let mut sum = [0f32; 4];
+            for (i, p) in sums[x0 * 4..x1 * 4].chunks_exact(4).enumerate() {
+                let much = if i == 0 { head } else if x0 + i + 1 == x1 { tail } else { 1.0 };
+                sum = [sum[0] + p[0] * much, sum[1] + p[1] * much, sum[2] + p[2] * much, sum[3] + p[3] * much];
+            }
+            for (o, s) in o.iter_mut().zip(sum) {
+                *o = (s * mean + 0.5) as u8;
+            }
+        }
+    }
+    blur_mirrored_by(&mut small, sw, sh, sigma / fx, sigma / fy);
+    // Each pixel lies between two of the small picture, along x and along y: their numbers and how far it is.
+    let between = |n: usize, sn: usize| {
+        (0..n).map(move |i| {
+            let at = ((i as f32 + 0.5) * sn as f32 / n as f32 - 0.5).clamp(0.0, (sn - 1) as f32);
+            let first = at as usize;
+            (first, (first + 1).min(sn - 1), at - first as f32)
+        })
+    };
+    // A row of the small picture as wide as the picture.
+    let across: Vec<_> = between(w, sw).collect();
+    let stretch = |y: usize, out: &mut Vec<f32>| {
+        let line = &small[y * sw * 4..][..sw * 4];
+        out.clear();
+        out.extend(across.iter().flat_map(|&(x0, x1, right)| {
+            let (l, r): ([u8; 4], [u8; 4]) = (std::array::from_fn(|c| line[x0 * 4 + c]), std::array::from_fn(|c| line[x1 * 4 + c]));
+            std::array::from_fn::<f32, 4, _>(|c| l[c] as f32 + (r[c] as f32 - l[c] as f32) * right)
+        }));
+    };
+    // The two rows around the one to fill; whole rows at a time, which the compiler turns into vector code.
+    let (mut above, mut below) = (Vec::with_capacity(w * 4), Vec::with_capacity(w * 4));
+    let mut have = None;
+    // As in `box_v`: the rounded value is in the low bits.
+    const ROUND: f32 = 8_388_608.0;
+    for (line, (y0, y1, down)) in data.chunks_exact_mut(w * 4).zip(between(h, sh)) {
+        if have != Some((y0, y1)) {
+            if have.is_some_and(|(_, last)| last == y0) {
+                std::mem::swap(&mut above, &mut below);
+            } else {
+                stretch(y0, &mut above);
+            }
+            stretch(y1, &mut below);
+            have = Some((y0, y1));
+        }
+        for ((p, a), b) in line.iter_mut().zip(&above).zip(&below) {
+            *p = (a + (b - a) * down + ROUND).to_bits() as u8;
+        }
+    }
 }
 
 /// Applies the `backdrop-filter` operations `ops` like [`apply_filters`]; the picture goes on mirrored at its edges.
 pub(crate) fn apply_backdrop(data: &mut [u8], w: usize, h: usize, ops: &[FilterOpC], scale: f32) {
     for op in ops {
         match op {
-            FilterOpC::Blur(s) => blur_mirrored(data, w, h, s.0 * scale),
+            FilterOpC::Blur(s) => blur_wide(data, w, h, s.0 * scale),
             // Every other one looks at one pixel at a time, or (a shadow) falls on what is opaque anyway.
             _ => apply_filters(data, w, h, std::slice::from_ref(op), scale),
         }
@@ -424,6 +514,60 @@ mod tests {
                 blur_mirrored(&mut got, w, h, sigma);
                 assert!(got == expected, "{w} x {h}, sigma {sigma}");
             }
+        }
+    }
+
+    /// The header of a page: pictures and text go by behind it, small and large, with hard edges.
+    #[test]
+    fn a_wide_blur_looks_like_the_exact_one() {
+        let mut seed = 3u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        for (w, h, sigma) in [(1920usize, 56usize, 48.0f32), (700, 56, 48.0), (311, 97, 12.0), (333, 41, 20.0), (640, 300, 30.0), (90, 7, 60.0), (5, 3, 48.0), (1, 1, 48.0), (400, 200, 150.0)] {
+            let mut data = vec![255u8; w * h * 4];
+            for _ in 0..40 {
+                let (x0, y0, bw, bh) = (next(w), next(h), 1 + next(w), 1 + next(h));
+                let color = [next(256) as u8, next(256) as u8, next(256) as u8, 255];
+                for y in y0..(y0 + bh).min(h) {
+                    for x in x0..(x0 + bw).min(w) {
+                        data[(y * w + x) * 4..][..4].copy_from_slice(&color);
+                    }
+                }
+            }
+            let (mut exact, mut wide) = (data.clone(), data);
+            blur_mirrored(&mut exact, w, h, sigma);
+            blur_wide(&mut wide, w, h, sigma);
+            let off = exact.iter().zip(&wide).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            let mean = exact.iter().zip(&wide).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / exact.len() as f64;
+            println!("{w} x {h}, sigma {sigma}: at most {off}, {mean:.2} on average");
+            assert!(off <= 3, "{w} x {h}, sigma {sigma}: {off} of 255");
+        }
+        // One color stays that color, see-through or not.
+        for color in [[255, 255, 255, 255], [15, 15, 15, 255], [40, 0, 7, 90]] {
+            let mut data = color.repeat(300 * 56);
+            blur_wide(&mut data, 300, 56, 48.0);
+            assert!(data.chunks_exact(4).all(|p| p == color));
+        }
+    }
+
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_a_blur_takes() {
+        let data: Vec<u8> = (0..1920 * 56 * 4).map(|i| (i * 7919 % 251) as u8).collect();
+        for (name, f) in [("exact", blur_mirrored as fn(&mut [u8], usize, usize, f32)), ("wide", blur_wide)] {
+            let mut times: Vec<f64> = (0..200)
+                .map(|_| {
+                    let mut d = data.clone();
+                    let t = std::time::Instant::now();
+                    f(&mut d, 1920, 56, 48.0);
+                    std::hint::black_box(&d);
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!("{name}: {:.2} ms", times[100]);
         }
     }
 

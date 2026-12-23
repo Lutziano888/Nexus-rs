@@ -1,5 +1,6 @@
 //! The frame: one window-sized pixmap that scrolls by shifting rows and painting only the exposed band.
 
+use std::cell::OnceCell;
 use std::path::Path;
 use std::time::Instant;
 
@@ -7,9 +8,9 @@ use nexus_css::Rgba;
 use nexus_text::{Fonts, GlyphCache};
 use tiny_skia::{Color, Pixmap, PixmapMut};
 
-use crate::bands::Painter;
+use crate::bands::{Painter, copy_in_parts};
 use crate::image::{Bitmaps, NoImages};
-use crate::list::{DisplayList, Item};
+use crate::list::{DisplayList, Item, Overlay};
 use crate::raster::{render_range, render_with, snap};
 
 /// The most pixels per side of a frame.
@@ -27,15 +28,39 @@ pub struct FrameStats {
     pub ms: f64,
 }
 
-/// The top and bottom edge in px of what `list` paints, ignoring the markers whose bounds are everywhere.
-fn vertical_extent(list: &DisplayList) -> Option<(f32, f32)> {
-    let mut e: Option<(f32, f32)> = None;
-    for b in &list.bounds {
-        if !(b.height.is_finite() && b.height < 1.0e6) {
-            continue;
+/// A render that moved the rows.
+struct Moved {
+    /// Up by this many rows (down if negative).
+    by: i32,
+    /// The rows (first, end) it painted.
+    painted: Vec<(u32, u32)>,
+    /// What the overlays covered before it.
+    overlays: Vec<[u32; 4]>,
+}
+
+/// RGBA pixels as 0RGB words.
+fn xrgb(out: &mut [u32], data: &[u8]) {
+    for (o, p) in out.iter_mut().zip(data.chunks_exact(4)) {
+        // Read as one word: byte by byte the compiler makes no vector code of it.
+        let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+        *o = (v & 0xff) << 16 | v & 0xff00 | v >> 16 & 0xff;
+    }
+}
+
+/// The edges in px (x0, y0, x1, y1) of what `list` paints and of what its `backdrop-filter`s read, ignoring the markers
+/// whose bounds are everywhere.
+fn extent(list: &DisplayList) -> Option<[f32; 4]> {
+    let mut e: Option<[f32; 4]> = None;
+    for (item, b) in list.items.iter().zip(&list.bounds) {
+        if b.height.is_finite() && b.height < 1.0e6 {
+            let [x0, y0, x1, y1] = e.unwrap_or([b.x, b.y, b.x, b.y]);
+            e = Some([x0.min(b.x), y0.min(b.y), x1.max(b.x + b.width), y1.max(b.y + b.height)]);
         }
-        let (a, z) = (b.y, b.y + b.height);
-        e = Some(e.map_or((a, z), |(y0, y1)| (y0.min(a), y1.max(z))));
+        if let (Item::PushTransform { fx: Some(fx), .. }, Some([x0, _, x1, _])) = (item, &mut e)
+            && !fx.backdrop.is_empty()
+        {
+            (*x0, *x1) = (x0.min(fx.border_box.x), x1.max(fx.border_box.x + fx.border_box.width));
+        }
     }
     e
 }
@@ -51,8 +76,10 @@ fn valid(width: u32, height: u32, scale: f32) -> bool {
 
 pub struct Frame {
     pixmap: Pixmap,
-    /// The page with the overlays of the list painted over it; only while the list has overlays.
+    /// The page with the overlays of the list painted over it, right only in `covered`; only while the list has overlays.
     out: Option<Pixmap>,
+    /// The whole picture, put together when someone asks for it.
+    whole: OnceCell<Pixmap>,
     scale: f32,
     /// The document device row shown in row 0; `None` when the content is not valid.
     top: Option<i32>,
@@ -64,8 +91,10 @@ pub struct Frame {
     painter: Painter,
     /// Rows (first, end) the last render changed in the pixels shown; `None`: all of them.
     changed: Option<Vec<(u32, u32)>>,
-    /// Rows the overlays of the last render covered.
-    covered: Vec<(u32, u32)>,
+    /// What the last render did if it moved the rows; `None` if it did not, or painted everything.
+    moved: Option<Moved>,
+    /// The pixels (x0, y0, x1, y1) the overlays of the last render covered.
+    covered: Vec<[u32; 4]>,
 }
 
 /// Sorts `rows` and joins those that overlap or touch.
@@ -86,7 +115,7 @@ impl Frame {
         if !valid(width, height, scale) {
             return None;
         }
-        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, scale, top: None, shown: None, damage: None, painter: Painter::default(), changed: None, covered: Vec::new() })
+        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, whole: OnceCell::new(), scale, top: None, shown: None, damage: None, painter: Painter::default(), changed: None, moved: None, covered: Vec::new() })
     }
 
     /// Changes size and scale; the content becomes invalid. False (and nothing changed) for a bad
@@ -102,6 +131,9 @@ impl Frame {
         }
         self.scale = scale;
         self.top = None;
+        self.whole.take();
+        self.covered.clear();
+        self.moved = None;
         true
     }
 
@@ -159,6 +191,7 @@ impl Frame {
         images: &dyn Bitmaps,
     ) -> FrameStats {
         let start = Instant::now();
+        self.whole.take();
         let (w, h) = (self.pixmap.width(), self.pixmap.height());
         let t = device_scroll(scroll, self.scale);
         let base = Color::WHITE;
@@ -199,6 +232,14 @@ impl Frame {
             (first < end && !covered).then(|| (first, end - first, t + first as i32))
         });
         // A band that is painted here moved the rows or covers them all.
+        self.moved = match self.top {
+            Some(old) if band.is_some() && !stats.full => Some(Moved {
+                by: t - old,
+                painted: band.iter().chain(&damaged).map(|&(first, rows, _)| (first, first + rows)).collect(),
+                overlays: self.covered.clone(),
+            }),
+            _ => None,
+        };
         self.changed = band.is_none().then(|| damaged.iter().map(|&(first, rows, _)| (first, first + rows)).collect());
         let mut painted = 0;
         for (first, rows, doc_top) in band.into_iter().chain(damaged) {
@@ -221,8 +262,38 @@ impl Frame {
         stats
     }
 
-    /// Paints the overlays of `list` over a copy of the page (`out`), each moved by its anchor for `scroll`; the page
-    /// itself stays as it is, so that scrolling can shift its rows. Without overlays `out` is dropped.
+    /// Like [`Frame::render_with`] for a `window` that holds the pixels of the render before: a render that scrolls moves
+    /// its rows meanwhile and copies what is new after it. The second value is whether it did: if not, `window` is as it
+    /// was (see [`Frame::changed_rows`]).
+    pub fn render_scrolling(
+        &mut self,
+        list: &DisplayList,
+        scroll: f32,
+        fonts: &Fonts,
+        glyphs: &mut GlyphCache,
+        images: &dyn Bitmaps,
+        window: &mut [u32],
+    ) -> (FrameStats, bool) {
+        let (w, h) = (self.pixmap.width() as usize, self.pixmap.height() as usize);
+        let by = self.top.filter(|_| self.shown == Some((list.generation(), list.canvas)) && window.len() == w * h);
+        let by = by.map(|old| device_scroll(scroll, self.scale) as i64 - old as i64).filter(|&by| by != 0 && by.unsigned_abs() < h as u64);
+        let Some(by) = by else { return (self.render_with(list, scroll, fonts, glyphs, images), false) };
+        let rows = by.unsigned_abs() as usize * w;
+        // Moving that much memory takes as long as painting the bars over it.
+        let stats = std::thread::scope(|s| {
+            let window = &mut *window;
+            s.spawn(move || match by > 0 {
+                true => window.copy_within(rows.., 0),
+                false => window.copy_within(..window.len() - rows, rows),
+            });
+            self.render_with(list, scroll, fonts, glyphs, images)
+        });
+        self.copy_new(window);
+        (stats, true)
+    }
+
+    /// Paints the overlays of `list` over a copy of the page (`out`; only the part they cover), each moved by its anchor
+    /// for `scroll`; the page itself stays as it is, so that scrolling can shift its rows. Without overlays `out` is dropped.
     #[allow(clippy::too_many_arguments)]
     fn overlays(
         &mut self,
@@ -237,11 +308,9 @@ impl Frame {
         // Where overlays were, the pixels may be others now, whether there are overlays still or not.
         let before = std::mem::take(&mut self.covered);
         if let Some(changed) = &mut self.changed {
-            changed.extend(before);
+            changed.extend(before.iter().map(|&[_, y0, _, y1]| (y0, y1)));
             merge(changed);
         }
-        // What `out` still shows of the render before; a new one shows nothing yet.
-        let mut stale = self.changed.clone();
         if list.overlays.is_empty() {
             self.out = None;
             return;
@@ -250,52 +319,74 @@ impl Frame {
         let out = match &mut self.out {
             Some(out) if (out.width(), out.height()) == (w, h) => out,
             slot => match Pixmap::new(w, h) {
-                Some(p) => {
-                    stale = None;
-                    slot.insert(p)
-                }
+                Some(p) => slot.insert(p),
                 None => return,
             },
         };
         let view_h = h as f32 / self.scale;
         let stride = w as usize * 4;
-        // Only the rows where the page or an overlay changed: the whole window is several megabytes.
-        for (first, last) in stale.unwrap_or_else(|| vec![(0, h)]) {
-            let rows = first.min(h) as usize * stride..last.min(h) as usize * stride;
-            out.data_mut()[rows.clone()].copy_from_slice(&self.pixmap.data()[rows]);
-        }
-        for ov in &list.overlays {
+        // Only the part an overlay can touch is copied and painted: most overlays are bars or drawers, and the whole
+        // window is several megabytes.
+        let part = |ov: &Overlay| -> Option<[u32; 4]> {
             let moved = snap(ov.anchor.offset(scroll, view_h), self.scale);
-            // Only the rows the overlay can touch are painted (over the page again, too): most overlays are bars
-            // or drawers, and painting the whole window for each one costs more than the page itself.
-            let Some((y0, y1)) = vertical_extent(&ov.list) else { continue };
-            let first = (snap(y0, self.scale) as i64 - 4 - (top as i64 - moved as i64)).clamp(0, h as i64) as u32;
-            let last = (snap(y1, self.scale) as i64 + 4 - (top as i64 - moved as i64)).clamp(0, h as i64) as u32;
-            if last <= first {
+            let [x0, y0, x1, y1] = extent(&ov.list)?;
+            let row = |y: f32, more: i64| (snap(y, self.scale) as i64 + more - (top as i64 - moved as i64)).clamp(0, h as i64) as u32;
+            let column = |x: f32, more: i64| (snap(x, self.scale) as i64 + more).clamp(0, w as i64) as u32;
+            // What the page paints over it may read what is beside it.
+            let reads = list.items.get(ov.at.min(list.items.len())..ov.until.min(list.items.len())).unwrap_or_default();
+            let reads = reads.iter().any(|i| matches!(i, Item::PushTransform { fx: Some(fx), .. } if !fx.backdrop.is_empty()));
+            let (x0, x1) = if reads { (0, w) } else { (column(x0, -4), column(x1, 4)) };
+            let part = [x0, row(y0, -4), x1, row(y1, 4)];
+            (part[0] < part[2] && part[1] < part[3]).then_some(part)
+        };
+        let parts: Vec<_> = list.overlays.iter().map(part).collect();
+        for &[x0, y0, x1, y1] in parts.iter().flatten() {
+            let rows = y0 as usize * stride..y1 as usize * stride;
+            let (to, from) = (&mut out.data_mut()[rows.clone()], &self.pixmap.data()[rows]);
+            if (x0, x1) == (0, w) {
+                copy_in_parts(to, from, 1, |to, from| to.copy_from_slice(from));
                 continue;
             }
-            self.covered.push((first, last));
-            if let Some(changed) = &mut self.changed {
-                changed.push((first, last));
+            let columns = x0 as usize * 4..x1 as usize * 4;
+            for (to, from) in to.chunks_exact_mut(stride).zip(from.chunks_exact(stride)) {
+                to[columns.clone()].copy_from_slice(&from[columns.clone()]);
             }
-            let data = out.data_mut();
-            let slice = &mut data[first as usize * stride..last as usize * stride];
-            let (first, scale) = (first as i32, self.scale);
-            // What the page painted after it in its stacking context goes over it.
-            let over = ov.at.min(list.items.len())..ov.until.min(list.items.len());
-            let mut whole = ov.list.whole_rows(top - moved + first, scale);
-            if !over.is_empty() {
-                whole.extend(list.whole_rows(top + first, scale));
+        }
+        self.covered.extend(parts.iter().flatten());
+        if let Some(changed) = &mut self.changed {
+            changed.extend(self.covered.iter().map(|&[_, y0, _, y1]| (y0, y1)));
+        }
+        let rows = self.covered.iter().fold((h, 0), |(a, z), &[_, y0, _, y1]| (a.min(y0), z.max(y1)));
+        if rows.0 < rows.1 {
+            let (base, scale) = (rows.0, self.scale);
+            // What the page painted after an overlay in its stacking context goes over it.
+            let over = |ov: &Overlay| ov.at.min(list.items.len())..ov.until.min(list.items.len());
+            let shown: Vec<_> = list.overlays.iter().zip(&parts).filter_map(|(ov, part)| Some((ov, (*part)?, snap(ov.anchor.offset(scroll, view_h), scale)))).collect();
+            let mut whole: Vec<_> = shown.iter().flat_map(|(ov, _, moved)| ov.list.whole_rows(top - moved + base as i32, scale)).collect();
+            if shown.iter().any(|(ov, ..)| !over(ov).is_empty()) {
+                whole.extend(list.whole_rows(top + base as i32, scale));
             }
+            // All of them in some of the rows, one after the other: so the threads share the tall ones, and each finds
+            // below it what it is painted on.
             let paint = |target: &mut PixmapMut<'_>, row: u32, glyphs: &mut GlyphCache, images: &dyn Bitmaps| {
-                let first = first + row as i32;
-                let mut items = render_with(&ov.list, target, top - moved + first, scale, fonts, glyphs, images).items;
-                if !over.is_empty() {
-                    items += render_range(list, over.clone(), target, top + first, scale, fonts, glyphs, images).items;
+                let (from, until) = (base + row, base + row + target.height());
+                let mut items = 0;
+                for &(ov, [_, y0, _, y1], moved) in &shown {
+                    let (first, last) = (y0.max(from), y1.min(until));
+                    if first >= last {
+                        continue;
+                    }
+                    let part = (first - from) as usize * stride..(last - from) as usize * stride;
+                    let Some(mut target) = PixmapMut::from_bytes(&mut target.data_mut()[part], w, last - first) else { continue };
+                    items += render_with(&ov.list, &mut target, top - moved + first as i32, scale, fonts, glyphs, images).items;
+                    if !over(ov).is_empty() {
+                        items += render_range(list, over(ov), &mut target, top + first as i32, scale, fonts, glyphs, images).items;
+                    }
                 }
                 items
             };
-            let items = ov.list.items.iter().chain(list.items.get(over.clone()).unwrap_or_default());
+            let items = shown.iter().flat_map(|(ov, ..)| ov.list.items.iter().chain(list.items.get(over(ov)).unwrap_or_default()));
+            let slice = &mut out.data_mut()[base as usize * stride..rows.1 as usize * stride];
             stats.items += self.painter.split(slice, w, &whole, items, glyphs, images, &paint);
         }
         if let Some(changed) = &mut self.changed {
@@ -306,7 +397,18 @@ impl Frame {
 
     /// The pixmap to show: the page, with the overlays if there are any.
     fn shown_pixmap(&self) -> &Pixmap {
-        self.out.as_ref().unwrap_or(&self.pixmap)
+        let Some(out) = self.out.as_ref().filter(|_| !self.covered.is_empty()) else { return &self.pixmap };
+        self.whole.get_or_init(|| {
+            let mut whole = self.pixmap.clone();
+            let stride = self.pixmap.width() as usize * 4;
+            for &[x0, y0, x1, y1] in &self.covered {
+                for y in y0 as usize..y1 as usize {
+                    let part = y * stride + x0 as usize * 4..y * stride + x1 as usize * 4;
+                    whole.data_mut()[part.clone()].copy_from_slice(&out.data()[part]);
+                }
+            }
+            whole
+        })
     }
 
     /// The document device row shown in the first row; `None` before the first render.
@@ -350,9 +452,44 @@ impl Frame {
         if from >= to {
             return;
         }
-        for (o, p) in out[from..to].iter_mut().zip(self.shown_pixmap().data()[from * 4..to * 4].chunks_exact(4)) {
-            *o = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+        copy_in_parts(&mut out[from..to], &self.pixmap.data()[from * 4..to * 4], 4, xrgb);
+        self.copy_overlays(out, first, end);
+    }
+
+    /// The parts of the rows from `first` to before `end` that have overlays over them.
+    fn copy_overlays(&self, out: &mut [u32], first: u32, end: u32) {
+        let Some(over) = &self.out else { return };
+        let width = self.pixmap.width() as usize;
+        for &[x0, y0, x1, y1] in &self.covered {
+            for y in y0.max(first)..y1.min(end) {
+                let row = y as usize * width;
+                let (from, to) = (row + x0 as usize, (row + x1 as usize).min(out.len()));
+                if from < to {
+                    xrgb(&mut out[from..to], &over.data()[from * 4..to * 4]);
+                }
+            }
         }
+    }
+
+    /// After a render that scrolled: copies what is new into `out`, whose rows were moved already.
+    fn copy_new(&self, out: &mut [u32]) {
+        let (w, h) = (self.pixmap.width() as usize, self.pixmap.height());
+        let Some(moved) = &self.moved else { return self.copy_xrgb(out) };
+        // The page where the overlays were (their pixels moved along), unless one is there again.
+        let row = |y: u32| (y as i64 - moved.by as i64).clamp(0, h as i64) as u32;
+        for &[x0, y0, x1, y1] in &moved.overlays {
+            let again = |y: u32| self.covered.iter().any(|&[a, from, z, until]| a <= x0 && x1 <= z && from <= y && y < until);
+            for y in (row(y0)..row(y1)).filter(|&y| !again(y)) {
+                let (from, to) = (y as usize * w + x0 as usize, y as usize * w + x1 as usize);
+                xrgb(&mut out[from..to], &self.pixmap.data()[from * 4..to * 4]);
+            }
+        }
+        for &(first, end) in &moved.painted {
+            let rows = first as usize * w..end as usize * w;
+            copy_in_parts(&mut out[rows.clone()], &self.pixmap.data()[rows.start * 4..rows.end * 4], 4, xrgb);
+        }
+        // Where the overlays are now.
+        self.copy_overlays(out, 0, h);
     }
 
     /// Writes the pixels as a PNG file; the error is the encoder's or the file system's message.

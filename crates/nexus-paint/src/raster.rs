@@ -10,7 +10,7 @@ use crate::border;
 use crate::effects;
 use crate::image::{Bitmaps, NoImages};
 use crate::list::{clamp_len, Deco, DisplayList, Effects, Item, PlacedGlyph, Radii};
-use crate::path::{blend, device_radii, fill_irect, is_square, over, window, DRect, Scratch};
+use crate::path::{blend, device_radii, fill_irect, is_square, over, over_row, window, DRect, Scratch};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderStats {
@@ -59,6 +59,30 @@ pub fn render_with(
     images: &dyn Bitmaps,
 ) -> RenderStats {
     render_range(list, 0..list.items.len(), target, top, scale, fonts, glyphs, images)
+}
+
+const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// Whether the items `range` of a group with the effects `fx` look the same painted straight onto the target: it is mixed
+/// with it as usual, nothing is cut off, and nothing in it looks at what is behind (that ends at the group).
+fn needs_no_layer(list: &DisplayList, range: std::ops::Range<usize>, fx: &Effects) -> bool {
+    let holds = |b: &Rect| match &fx.clip {
+        None => true,
+        Some(crate::list::Clip::Inset { rect, radius }) => {
+            // Within the box without the strips its round corners are in.
+            let r = radius.max(0.0);
+            let inside = |dx: f32, dy: f32| b.x >= rect.x + dx && b.y >= rect.y + dy && b.x + b.width <= rect.x + rect.width - dx && b.y + b.height <= rect.y + rect.height - dy;
+            inside(r, 0.0) || inside(0.0, r)
+        }
+        Some(_) => false,
+    };
+    fx.blend == BlendMode::Normal
+        && fx.filter.is_empty()
+        && range.into_iter().all(|k| match &list.items[k] {
+            Item::PopTransform | Item::PopOpacity | Item::PopClip => true,
+            Item::PushTransform { fx: Some(inner), .. } if inner.blend != BlendMode::Normal || !inner.backdrop.is_empty() => false,
+            _ => list.bounds.get(k).is_some_and(holds),
+        })
 }
 
 /// Like [`render_with`] for the items `range` of the list only. The range should hold whole groups.
@@ -113,8 +137,17 @@ pub(crate) fn render_range(
                 let e = *end as usize;
                 // A bad end: the items are painted as they are.
                 // Without effects, a matrix that moves nothing (`translateZ(0)`) needs no layer: the items are painted
-                // as they are.
-                if e > i && e < n && (fx.is_some() || *m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]) {
+                // as they are. The same goes for effects that do not need the group as one picture.
+                if e > i && e < n && (fx.is_some() || *m != IDENTITY) {
+                    if visible && sf.mul >= 1.0 && *m == IDENTITY && let Some(fx) = fx.as_deref().filter(|fx| needs_no_layer(list, i + 1..e, fx)) {
+                        if !fx.backdrop.is_empty() {
+                            let mut target = sf.target();
+                            let (tw, th) = (target.width() as usize, target.height() as usize);
+                            backdrop_filter(target.data_mut(), tw, th, fx, s, top);
+                        }
+                        i += 1;
+                        continue;
+                    }
                     if visible {
                         let sub = transformed(list, i + 1..e, m, src, fx.as_deref(), &mut sf, top, scale, fonts, glyphs, images);
                         stats.items += sub.items;
@@ -328,19 +361,13 @@ fn transformed(
             }
             let group = &ld[(sy * lw + from - ox) as usize * 4..(sy * lw + to - ox) as usize * 4];
             let row = &mut td[(py * tw + from) as usize * 4..(py * tw + to) as usize * 4];
+            if mode == BlendMode::Normal && mul >= 1.0 {
+                over_row(row, group);
+                continue;
+            }
             for (d, l) in row.chunks_exact_mut(4).zip(group.chunks_exact(4)) {
-                if l[3] == 0 {
-                    continue;
-                }
-                if mode != BlendMode::Normal || mul < 1.0 {
+                if l[3] != 0 {
                     effects::composite(mode, [l[0], l[1], l[2], l[3]].map(|v| v as f32 * mul), d);
-                } else if l[3] == 255 {
-                    d.copy_from_slice(l);
-                } else {
-                    let ia = 255 - l[3] as u32;
-                    for c in 0..4 {
-                        d[c] = (l[c] as u32 + (d[c] as u32 * ia + 127) / 255).min(255) as u8;
-                    }
                 }
             }
         }
@@ -1114,17 +1141,31 @@ impl Raster {
         if vis[2] <= vis[0] || vis[3] <= vis[1] {
             return;
         }
-        let (bx, by) = (vis[0] - pad, vis[1] - pad);
-        let (bw, bh) = ((vis[2] - vis[0] + 2 * pad) as usize, (vis[3] - vis[1] + 2 * pad) as usize);
+        let (mut bx, mut by) = (vis[0] - pad, vis[1] - pad);
+        let (mut bw, mut bh) = ((vis[2] - vis[0] + 2 * pad) as usize, (vis[3] - vis[1] + 2 * pad) as usize);
         if bw == 0 || bh == 0 || bw.saturating_mul(bh) > 16_000_000 {
             return;
         }
         let corners = device_radii(&radii.0, s, w as f64, h as f64);
         let grown = corners.map(|[rx, ry]| if rx > 0.0 && ry > 0.0 { [(rx - sp as f64).max(0.0), (ry - sp as f64).max(0.0)] } else { [0.0; 2] });
-        // The coverage of the shape, blurred afterwards.
-        let mut a = vec![0u8; bw * bh];
+        // The columns (rows) left out of the middle of the buffer, where all are the same: see `Fold`.
+        let (mut fold_x, mut fold_y) = (Fold::default(), Fold::default());
         let rr = grown.iter().fold([0.0f64; 2], |m, c| [m[0].max(c[0]), m[1].max(c[1])]);
         let (rrx, rry) = (rr[0].ceil() as i64 + 1, rr[1].ceil() as i64 + 1);
+        let boxes: Vec<i64> = if bl > 0.0 { boxes_for_gauss(bl / 2.0, 3).into_iter().map(|size| ((size - 1) / 2).max(0)).collect() } else { Vec::new() };
+        let reach: i64 = boxes.iter().sum();
+        let mut sh = sh;
+        if sh[2] > sh[0] && sh[3] > sh[1] {
+            let (fx, fy) = (Fold::of(sh[2] - sh[0], rrx, reach), Fold::of(sh[3] - sh[1], rry, reach));
+            let small = ((sh[2] - sh[0] - fx.left_out + 2 * reach) as usize, (sh[3] - sh[1] - fy.left_out + 2 * reach) as usize);
+            if small.0.saturating_mul(small.1) < bw * bh {
+                (fold_x, fold_y) = (fx, fy);
+                (bx, by, bw, bh) = (sh[0] - reach, sh[1] - reach, small.0, small.1);
+                (sh[2], sh[3]) = (sh[2] - fx.left_out, sh[3] - fy.left_out);
+            }
+        }
+        // The coverage of the shape, blurred afterwards.
+        let mut a = vec![0u8; bw * bh];
         for y in sh[1].max(by)..sh[3].min(by + bh as i64) {
             let row = (y - by) as usize * bw;
             let (x0, x1) = (sh[0].max(bx), sh[2].min(bx + bw as i64));
@@ -1136,10 +1177,9 @@ impl Raster {
         }
         if bl > 0.0 {
             let mut tmp = vec![0u8; a.len()];
-            for size in boxes_for_gauss(bl / 2.0, 3) {
-                let r = ((size - 1) / 2).max(0) as usize;
-                box_pass(&a, &mut tmp, bw, bh, r, true);
-                box_pass(&tmp, &mut a, bw, bh, r, false);
+            for r in boxes {
+                box_pass(&a, &mut tmp, bw, bh, r as usize, true);
+                box_pass(&tmp, &mut a, bw, bh, r as usize, false);
             }
         }
         let rr = corners.iter().fold([0.0f64; 2], |m, c| [m[0].max(c[0]), m[1].max(c[1])]);
@@ -1147,8 +1187,10 @@ impl Raster {
         for y in vis[1]..vis[3] {
             let prow = (oy + y) as usize * pm.width() as usize;
             let corner_row = y < e[1] + rry || y >= e[3] - rry;
+            // Past the buffer the hole does not reach.
+            let row = fold_y.at(y - by, bh).map(|j| &a[j * bw..(j + 1) * bw]);
             for x in vis[0]..vis[2] {
-                let cover = 255 - a[(y - by) as usize * bw + (x - bx) as usize] as u32;
+                let cover = 255 - row.zip(fold_x.at(x - bx, bw)).map_or(0, |(row, i)| row[i] as u32);
                 if cover == 0 {
                     continue;
                 }
@@ -1662,6 +1704,40 @@ mod tests {
                     }
                     let i = (y * 300 + x) as usize;
                     assert_eq!(pm.data()[i * 4 + 3], a[i], "blur {blur} radius {radius} spread {spread} at {x},{y}");
+                }
+            }
+        }
+    }
+
+    /// The same for the shadow inside a box: a search field, a wide one, one with a spread, one without a blur.
+    #[test]
+    fn inset_shadows_of_large_boxes_leave_out_only_what_is_alike() {
+        let (w, h) = (210i64, 140i64);
+        for (blur, radius, spread, off) in [(2.0f64, 19.0f64, 0i64, (0i64, 1i64)), (10.0, 14.0, 0, (0, 0)), (24.0, 13.0, 3, (-4, 5)), (0.0, 9.0, 2, (1, 1)), (6.0, 30.0, -4, (0, 0)), (4.0, 0.0, 100, (0, 0))] {
+            let mut pm = Pixmap::new(300, 260).unwrap();
+            let mut r = Raster { top: 0, scale: 1.0, scratch: Scratch::default(), cmds: Vec::new(), cols: Vec::new(), rows: Default::default() };
+            let black = Rgba { r: 0, g: 0, b: 0, a: 255 };
+            let rect = Rect { x: 50.0, y: 55.0, width: w as f32, height: h as f32 };
+            r.inset_shadow(&mut pm.as_mut(), &rect, &Radii([[radius as f32; 2]; 4]), (off.0 as f32, off.1 as f32), blur as f32, spread as f32, black);
+            let e = [50, 55, 50 + w, 55 + h];
+            let corners = [[radius; 2]; 4];
+            let grown = [[if radius > 0.0 { (radius - spread as f64).max(0.0) } else { 0.0 }; 2]; 4];
+            let sh = [e[0] + off.0 + spread, e[1] + off.1 + spread, e[2] + off.0 - spread, e[3] + off.1 - spread];
+            let inside = |x: i64, y: i64| x >= sh[0] && x < sh[2] && y >= sh[1] && y < sh[3];
+            let mut a: Vec<u8> = (0..300 * 260i64).map(|i| (i % 300, i / 300)).map(|(x, y)| if inside(x, y) { corner_cover(x, y, sh, &grown) as u8 } else { 0 }).collect();
+            if blur > 0.0 {
+                let mut tmp = a.clone();
+                for size in boxes_for_gauss(blur / 2.0, 3) {
+                    box_pass(&a, &mut tmp, 300, 260, (size as usize - 1) / 2, true);
+                    box_pass(&tmp, &mut a, 300, 260, (size as usize - 1) / 2, false);
+                }
+            }
+            for y in 0..260i64 {
+                for x in 0..300i64 {
+                    let i = (y * 300 + x) as usize;
+                    let within = x >= e[0] && x < e[2] && y >= e[1] && y < e[3];
+                    let expected = if within { (255 - a[i] as u32) * corner_cover(x, y, e, &corners) / 255 } else { 0 };
+                    assert_eq!(pm.data()[i * 4 + 3] as u32, expected, "blur {blur} radius {radius} spread {spread} at {x},{y}");
                 }
             }
         }

@@ -26,6 +26,25 @@ fn threads() -> usize {
     })
 }
 
+/// Pixels a thread copies at least: below this it costs more than it saves.
+const MIN_COPY: usize = 400_000;
+
+/// Has `copy` fill `to` from `from`, which holds `each` values for every one of `to`, on several threads if there is much.
+pub(crate) fn copy_in_parts<T: Send>(to: &mut [T], from: &[u8], each: usize, copy: impl Fn(&mut [T], &[u8]) + Copy + Send) {
+    let pixels = to.len() * each / 4;
+    let part = to.len().div_ceil(threads().min(pixels / MIN_COPY).max(1)).max(1).next_multiple_of(4);
+    std::thread::scope(|s| {
+        let mut parts = to.chunks_mut(part).zip(from.chunks(part * each));
+        let mine = parts.next();
+        for (to, from) in parts {
+            s.spawn(move || copy(to, from));
+        }
+        if let Some((to, from)) = mine {
+            copy(to, from);
+        }
+    });
+}
+
 /// Where to cut `rows` rows into at most `n` bands of about the same height, without cutting through one of the
 /// stretches `whole` (from, end): the first rows of the second band and those after it, ascending. A cut that would
 /// lie in a stretch moves to its nearer end.

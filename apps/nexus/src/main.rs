@@ -254,6 +254,8 @@ struct App {
     /// When the last redraw ended and how long it took: a script that keeps changing the page redraws at a pace that
     /// leaves the script most of the time.
     last_redraw: Option<(Instant, Duration)>,
+    /// The pictures of the monitor, counted.
+    beat: Option<nexus_sys::Beat>,
     /// A redraw that waits for its turn after script changes.
     redraw_due: Option<Instant>,
     /// When the players are asked again for pictures and events (while one plays or loads).
@@ -563,6 +565,7 @@ impl App {
             scroll_wish: None,
             script_navs: Vec::new(),
             last_redraw: None,
+            beat: nexus_sys::screen_beat(),
             redraw_due: None,
             media_due: None,
             copied: None,
@@ -1028,14 +1031,15 @@ impl App {
         busy(Some("drawing"));
         let started = Instant::now();
         self.redraw_due = None;
+        let beats = self.beat.as_ref().map_or(0, nexus_sys::Beat::count);
         self.redraw_frame();
         nexus_engine::perf(started, format_args!("frame (all of it)"));
         self.last_redraw = Some((Instant::now(), started.elapsed()));
         // One picture of a glide per picture of the monitor, each at the place that belongs to its time: more would
         // never be seen, and at uneven distances the page stutters.
-        if self.gliding() {
+        if let (true, Some(beat)) = (self.gliding(), &self.beat) {
             let t = Instant::now();
-            nexus_sys::wait_for_screen();
+            beat.after(beats);
             nexus_engine::perf(t, format_args!("wait for the screen"));
         }
     }
@@ -1122,12 +1126,17 @@ impl App {
             && let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display)
         {
             let t = Instant::now();
-            let stats = frame.render_with(list, s.scroll.y(), &self.fonts, &mut self.glyphs, &self.bitmaps);
+            let holds = (s.generation, w, h);
+            // Whether the window shows the picture before this one, and whether it was brought up to date by scrolling.
+            let same = kept && copied == Some(holds);
+            let (stats, scrolled) = match same {
+                true => frame.render_scrolling(list, s.scroll.y(), &self.fonts, &mut self.glyphs, &self.bitmaps, page_buf),
+                false => (frame.render_with(list, s.scroll.y(), &self.fonts, &mut self.glyphs, &self.bitmaps), false),
+            };
             nexus_engine::perf(t, format_args!("draw page: full={} rows={} items={} overlays={}", stats.full, stats.rows, stats.items, list.overlays.len()));
             ms += stats.ms;
             let t = Instant::now();
-            let holds = (s.generation, w, h);
-            match frame.changed_rows().filter(|_| kept && copied == Some(holds)) {
+            match frame.changed_rows().filter(|_| same) {
                 Some(rows) => {
                     let mut rects = vec![window_rows(w, 0, bar_h)];
                     for &(first, end) in rows {
@@ -1136,6 +1145,7 @@ impl App {
                     }
                     damage = Some(rects.into_iter().flatten().collect::<Vec<_>>());
                 }
+                None if scrolled => {}
                 None => frame.copy_xrgb(page_buf),
             }
             self.copied = Some(holds);

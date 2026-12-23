@@ -1,16 +1,18 @@
 //! Small platform helpers (memory readout, clipboard text, the beat of the screen).
 
-/// Waits until the system has put together its next picture, a few milliseconds at most: who draws right after it draws
-/// once per picture of the monitor. False (at once) where that is not known.
+mod beat;
+pub use beat::Beat;
+
+/// The beat of the screen: one per picture the system puts together. `None` where that is not known.
 #[cfg(windows)]
-pub fn wait_for_screen() -> bool {
+pub fn screen_beat() -> Option<Beat> {
     // SAFETY: takes nothing and returns a status.
-    unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() == 0 }
+    Some(Beat::new(|| unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() == 0 }))
 }
 
 #[cfg(not(windows))]
-pub fn wait_for_screen() -> bool {
-    false
+pub fn screen_beat() -> Option<Beat> {
+    None
 }
 
 /// Current working set (resident memory) of this process in bytes.

@@ -162,12 +162,16 @@ pub(crate) fn fill_irect(pm: &mut PixmapMut<'_>, e: [i64; 4], c: Rgba) {
     let (w, x0, x1) = (w as usize * 4, x0 as usize * 4, x1 as usize * 4);
     let color = [c.r, c.g, c.b, 255];
     let (a, ia) = (c.a as u16, 255 - c.a as u16);
-    for row in pm.data_mut()[y0 as usize * w..y1 as usize * w].chunks_exact_mut(w) {
+    let rows = &mut pm.data_mut()[y0 as usize * w..y1 as usize * w];
+    if a == 255 {
+        // The first row, and copies of it.
+        let (first, others) = rows.split_at_mut(w);
+        first[x0..x1].chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&color));
+        others.chunks_exact_mut(w).for_each(|row| row[x0..x1].copy_from_slice(&first[x0..x1]));
+        return;
+    }
+    for row in rows.chunks_exact_mut(w) {
         for p in row[x0..x1].chunks_exact_mut(4) {
-            if a == 255 {
-                p.copy_from_slice(&color);
-                continue;
-            }
             // Like [`blend`], in 16 bits, which the compiler turns into vector code.
             for (p, s) in p.iter_mut().zip(color) {
                 *p = div255(s as u16 * a + *p as u16 * ia + 127);
@@ -450,6 +454,16 @@ pub(crate) fn over(p: &mut [u8], s: [u8; 4]) {
     }
 }
 
+/// [`over`] for all pixels of a row, in 16 bits, which the compiler turns into vector code.
+pub(crate) fn over_row(row: &mut [u8], from: &[u8]) {
+    for (p, s) in row.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+        let ia = 255 - s[3] as u16;
+        for k in 0..4 {
+            p[k] = s[k].saturating_add(div255(p[k] as u16 * ia + 127));
+        }
+    }
+}
+
 /// Source-over of color `c` with alpha `a` (coverage included) on premultiplied RGBA `p`:
 /// dst = (c·a + dst·(255 − a)) / 255.
 pub(crate) fn blend(p: &mut [u8], c: Rgba, a: u32) {
@@ -546,6 +560,33 @@ fn line(acc: &mut [f64], xa: f64, xb: f64, d: f64) {
 mod tests {
     use super::*;
     use tiny_skia::Pixmap;
+
+    #[test]
+    fn a_row_is_mixed_like_its_pixels() {
+        // Every alpha over every value, with colors from 0 to the alpha and beyond.
+        for a in 0..=255u8 {
+            let from: Vec<u8> = (0..256u32).flat_map(|i| [(i * a as u32 / 255) as u8, a, (i % 7) as u8, a]).collect();
+            let mut row: Vec<u8> = (0..256u32).flat_map(|i| [i as u8, 255 - i as u8, (i * 31) as u8, 255]).collect();
+            let mut expected = row.clone();
+            for (p, s) in expected.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+                over(p, [s[0], s[1], s[2], s[3]]);
+            }
+            over_row(&mut row, &from);
+            assert!(row == expected, "alpha {a}");
+        }
+    }
+
+    #[test]
+    fn an_opaque_box_is_filled_to_its_edges() {
+        let mut pm = Pixmap::new(9, 7).unwrap();
+        fill_irect(&mut pm.as_mut(), [-3, 2, 5, 40], Rgba { r: 1, g: 2, b: 3, a: 255 });
+        fill_irect(&mut pm.as_mut(), [7, -2, 8, 1], Rgba { r: 4, g: 5, b: 6, a: 255 });
+        for (i, p) in pm.data().chunks_exact(4).enumerate() {
+            let (x, y) = (i % 9, i / 9);
+            let expected = if x < 5 && y >= 2 { [1, 2, 3, 255] } else if x == 7 && y == 0 { [4, 5, 6, 255] } else { [0; 4] };
+            assert_eq!(p, expected, "{x}, {y}");
+        }
+    }
 
     /// A circle of radius 10 from four cubics and one from eight quads fills about π·100 px.
     #[test]

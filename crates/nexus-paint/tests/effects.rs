@@ -136,6 +136,55 @@ fn backdrop_blur_softens_what_is_behind() {
     assert_eq!(px(&p, 2, 20), [0, 0, 255, 255], "outside the box nothing changes");
 }
 
+/// A group that is only there for its `backdrop-filter`, or whose `clip-path` cuts nothing off, needs no picture of its
+/// own: it looks like its items on what is behind.
+#[test]
+fn a_group_that_changes_nothing_looks_like_its_items() {
+    let glass = Rgba { r: 200, g: 40, b: 90, a: 130 };
+    let list = |fx: Option<Effects>| {
+        let mut l = DisplayList::new();
+        fill(&mut l, 0.0, 0.0, 40.0, 40.0, BLUE);
+        let g = fx.map(|fx| l.push_group(IDENT, Some(fx)));
+        fill(&mut l, 5.0, 5.0, 20.0, 20.0, glass);
+        fill(&mut l, 12.0, 12.0, 20.0, 20.0, glass);
+        if let Some(g) = g {
+            l.pop_transform(g);
+        }
+        draw(&l, 40, 40, 0, 1.0)
+    };
+    let expected = list(None);
+    let mut backdrop = Effects::new(rect(5.0, 5.0, 30.0, 30.0));
+    backdrop.backdrop = vec![FilterOpC::Blur(f(4.0))];
+    let mut clip = Effects::new(rect(0.0, 0.0, 40.0, 40.0));
+    clip.clip = Some(Clip::Inset { rect: rect(1.0, 5.0, 38.0, 30.0), radius: 3.0 });
+    for fx in [backdrop, clip] {
+        assert!(list(Some(fx.clone())).data() == expected.data(), "{fx:?}");
+    }
+    // One pixel less and it does cut.
+    let mut clip = Effects::new(rect(0.0, 0.0, 40.0, 40.0));
+    clip.clip = Some(Clip::Inset { rect: rect(6.0, 5.0, 33.0, 30.0), radius: 0.0 });
+    let p = list(Some(clip));
+    assert_eq!(px(&p, 5, 10), [0, 0, 255, 255]);
+    assert_eq!(px(&p, 6, 10), px(&expected, 6, 10));
+}
+
+/// What is mixed with its backdrop inside such a group sees only the group.
+#[test]
+fn a_group_with_a_backdrop_filter_keeps_blending_inside() {
+    let mut l = DisplayList::new();
+    fill(&mut l, 0.0, 0.0, 40.0, 40.0, BLUE);
+    let mut e = Effects::new(rect(5.0, 5.0, 30.0, 30.0));
+    e.backdrop = vec![FilterOpC::Blur(f(4.0))];
+    let g = l.push_group(IDENT, Some(e));
+    let mut multiply = Effects::new(rect(10.0, 10.0, 10.0, 10.0));
+    multiply.blend = nexus_css::BlendMode::Multiply;
+    let inner = l.push_group(IDENT, Some(multiply));
+    fill(&mut l, 10.0, 10.0, 10.0, 10.0, RED);
+    l.pop_transform(inner);
+    l.pop_transform(g);
+    assert_eq!(px(&draw(&l, 40, 40, 0, 1.0), 15, 15), [255, 0, 0, 255]);
+}
+
 #[test]
 fn bounds_grow_for_blur() {
     let mut e = fx();

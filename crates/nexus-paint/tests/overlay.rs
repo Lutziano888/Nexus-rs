@@ -202,6 +202,34 @@ fn copying_only_the_changed_rows_gives_the_same_window() {
     assert!(partial >= 18, "{partial}");
 }
 
+/// Scrolling moves the rows of the window and copies only what is new: it must come out as a whole copy would, with bars,
+/// a drawer, one that sticks and one that comes and goes.
+#[test]
+fn moving_the_rows_of_the_window_gives_the_same_window() {
+    let stripes: String = (0..150).map(|i| format!("<div style=\"height:7px;background:rgb({},{},{})\"></div>", i * 37 % 256, i * 91 % 256, i * 13 % 256)).collect();
+    let bars = "<div style=\"position:fixed;top:0;left:0;width:100%;height:12px;background:rgba(255,0,0,.5);backdrop-filter:blur(6px)\"></div>\
+                <div style=\"position:fixed;top:20px;left:0;width:20px;height:60px;background:rgba(0,0,255,.5)\"></div>";
+    let sticky = "<div style=\"position:sticky;top:30px;margin-left:50px;width:30px;height:9px;background:#0f0\"></div>";
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut frame = Frame::new(100, 100, 1.0).unwrap();
+    let mut window = vec![0u32; 100 * 100];
+    let mut moved = 0;
+    for html in [format!("{stripes}{bars}"), format!("<div style=\"height:80px\"></div>{sticky}{stripes}{bars}"), stripes.clone()] {
+        let (list, fonts) = build(&html, 100.0, 100.0);
+        for (i, scroll) in [0.0, 3.0, 40.0, 139.0, 138.0, 90.0, 90.0, 95.0, 400.0, 420.0, 0.0].into_iter().enumerate() {
+            if frame.render_scrolling(&list, scroll, &fonts, &mut glyphs, &nexus_paint::NoImages, &mut window).1 {
+                moved += 1;
+            } else {
+                frame.copy_xrgb(&mut window);
+            }
+            let mut whole = vec![0u32; 100 * 100];
+            frame.copy_xrgb(&mut whole);
+            assert!(window == whole, "render {i} at {scroll}");
+        }
+    }
+    assert_eq!(moved, 3 * 7, "every scroll by less than the window");
+}
+
 /// Seven bars over the whole page are copied into the window once, not seven times.
 #[test]
 fn the_changed_rows_do_not_overlap() {
