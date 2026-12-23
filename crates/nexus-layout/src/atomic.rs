@@ -10,7 +10,6 @@ use nexus_text::Fonts;
 use crate::block::{border_box_height, edges, len, max_size, size, Fit};
 use crate::inline::break_lines;
 use crate::layout::Layouter;
-use crate::marker::parse_integer;
 use crate::text::{clamp_len, text_width, MAX_LEN};
 use crate::tree::{BoxId, BoxKind, Children, Control, ImageState, ItemKind, Level, LineMetrics};
 
@@ -31,7 +30,7 @@ pub(crate) fn natural_size(
     let lh = metrics.line_height;
     // A positive integer attribute, else `default`.
     let count = |name: &str, default: i64| {
-        doc.attr(node, name).and_then(parse_integer).filter(|&v| v > 0).unwrap_or(default) as f32
+        doc.attr(node, name).and_then(nexus_css::parse_integer).filter(|&v| v > 0).unwrap_or(default) as f32
     };
     let name = doc.local_name(node).unwrap_or("");
     // A decoded image: its pixels over its density (a bad density counts as 1).
@@ -52,7 +51,7 @@ pub(crate) fn natural_size(
         // The bitmap size: non-negative integer attributes, else 300×150 (HTML §4.12.5).
         "canvas" => {
             let side = |name: &str, default: i64| {
-                doc.attr(node, name).and_then(parse_integer).filter(|&v| v >= 0).unwrap_or(default) as f32
+                doc.attr(node, name).and_then(nexus_css::parse_integer).filter(|&v| v >= 0).unwrap_or(default) as f32
             };
             (side("width", 300), side("height", 150))
         }

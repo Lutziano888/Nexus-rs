@@ -4,13 +4,15 @@ use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::Arc;
 
+use crate::hash::FastBuild;
+
 pub(crate) struct Interner<T: Eq + Hash> {
-    set: HashSet<Arc<T>>,
+    set: HashSet<Arc<T>, FastBuild>,
 }
 
 impl<T: Eq + Hash> Interner<T> {
     pub(crate) fn new() -> Self {
-        Interner { set: HashSet::new() }
+        Interner { set: HashSet::default() }
     }
 
     /// Returns the shared `Arc` for `v`, storing `v` if it is new.

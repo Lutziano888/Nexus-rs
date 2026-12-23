@@ -151,6 +151,20 @@ fn not_and_is_follow_the_classes() {
 }
 
 #[test]
+fn items_are_found_through_display_contents() {
+    let css = ".flex{display:flex} .through{display:contents}";
+    let html = "<div id=box><p class=through><b class=through><i id=i>x</i></b></p></div>";
+    check(html, css, |d| {
+        let b = node(d, "box");
+        d.set_attr(b, "class", "flex");
+    });
+    check(&html.replace("id=box", "id=box class=flex"), css, |d| {
+        let b = node(d, "box");
+        d.set_attr(b, "class", "");
+    });
+}
+
+#[test]
 fn a_subtree_built_apart_and_added_is_styled() {
     let css = "section .x{color:red} section > .y{color:blue} .x:first-child{margin:2px} section::before{content:'a'}";
     check(LIST, css, |d| {

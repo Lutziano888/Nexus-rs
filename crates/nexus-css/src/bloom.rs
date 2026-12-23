@@ -9,6 +9,8 @@ pub(crate) enum Name {
     Id,
     Class,
     Tag,
+    /// The name of an attribute.
+    Attr,
 }
 
 /// FNV-1a of one name, never 0. Tags match case-insensitively, ids and classes exactly.
@@ -48,8 +50,19 @@ impl AncestorFilter {
         }
     }
 
+    /// The names of `el` alone, with those of its attributes.
+    pub(crate) fn of(doc: &Document, el: NodeId) -> Self {
+        let mut own = AncestorFilter::default();
+        own.add(doc, el);
+        for a in doc.element(el).iter().flat_map(|d| &d.attrs) {
+            let (word, bit) = slot(hash(Name::Attr, &a.name.local));
+            own.0[word] |= bit;
+        }
+        own
+    }
+
     /// `false` only if one of `hashes` was certainly never added; 0 marks an unused slot.
-    pub(crate) fn may_contain(&self, hashes: &[u32; 4]) -> bool {
+    pub(crate) fn may_contain(&self, hashes: &[u32]) -> bool {
         hashes.iter().take_while(|&&h| h != 0).all(|&h| {
             let (word, bit) = slot(h);
             self.0[word] & bit != 0

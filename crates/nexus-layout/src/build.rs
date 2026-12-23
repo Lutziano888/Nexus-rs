@@ -312,12 +312,12 @@ impl<'a> Builder<'a, '_> {
     fn pseudo(&mut self, source: Source, style: &'a ComputedStyle) {
         let ContentC::Items(items) = &style.reset.content else { return };
         let mut text = String::new();
-        let only_text = items.iter().all(|part| match part {
-            ContentPart::Text(t) => {
+        let only_text = items.iter().all(|part| match part.text() {
+            Some(t) => {
                 text.push_str(t);
                 true
             }
-            ContentPart::Image(_) => false,
+            None => false,
         });
         let next = if only_text { Next::Text(text) } else { Next::Parts(items.iter().cloned().collect()) };
         let role = role(style);
@@ -812,7 +812,7 @@ fn advance<'a>(frame: &mut Frame<'a>, doc: &Document, flat: &Flat<'_>, styles: &
                 let Some(part) = parts.pop_front() else { return Step::End };
                 frame.next = Next::Parts(parts);
                 return match part {
-                    ContentPart::Text(text) => Step::Text(text.to_string()),
+                    ContentPart::Text(text) | ContentPart::Counter { text, .. } => Step::Text(text.to_string()),
                     ContentPart::Image(url) => Step::Picture(url),
                 };
             }
