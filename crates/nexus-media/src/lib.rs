@@ -21,7 +21,7 @@ pub use audio::AudioMode;
 pub use codec::can_play_type;
 pub use live::Live;
 pub use demux::Demux;
-pub use player::{Fetch, Info, Open, Player, Poll, Snapshot};
+pub use player::{Due, Fetch, Info, Next, Open, Player, Poll, Snapshot, Viewer};
 
 /// One decoded picture: RGBA, 8 bits per channel, row after row, opaque.
 #[derive(Clone, Debug)]

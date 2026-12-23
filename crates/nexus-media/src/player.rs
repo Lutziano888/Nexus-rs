@@ -77,6 +77,63 @@ pub struct Poll {
     pub events: Vec<&'static str>,
 }
 
+/// A picture that was due (see [`Viewer::due`]).
+pub struct Due {
+    /// Its media time, in seconds.
+    pub time: f64,
+    pub frame: Frame,
+    /// How far behind the clock it is, in seconds, and how many pictures were passed over for it.
+    pub late: f64,
+    pub skipped: u32,
+}
+
+/// What a [`Viewer`] has to show next.
+pub enum Next {
+    /// The player is gone.
+    Gone,
+    /// Nothing changes by itself (paused, waiting for data, not loaded).
+    Rest,
+    /// It plays, but the next picture is not decoded yet.
+    Behind,
+    /// The picture at `time` (media time, in seconds), `wait` from now.
+    Picture { time: f64, frame: Frame, wait: Duration },
+}
+
+/// Takes the pictures of a player on another thread, whatever the thread that has the [`Player`] is busy with; see
+/// [`Player::view`].
+#[derive(Clone)]
+pub struct Viewer {
+    s: Arc<Shared>,
+}
+
+impl Viewer {
+    /// The picture to show next, without taking it.
+    pub fn next(&self) -> Next {
+        let g = lock(&self.s);
+        if g.quit {
+            return Next::Gone;
+        }
+        let pos = g.pos();
+        let first = g.vq.iter().take_while(|(t, _)| g.is_due(*t, pos)).last().or_else(|| g.vq.front());
+        match first {
+            Some((t, f)) if g.is_due(*t, pos) => Next::Picture { time: *t, frame: f.clone(), wait: Duration::ZERO },
+            _ if !g.running() => Next::Rest,
+            None => Next::Behind,
+            Some((t, f)) => Next::Picture { time: *t, frame: f.clone(), wait: Duration::from_secs_f64(((t - EARLY - pos) / g.rate).clamp(0.0, 1.0)) },
+        }
+    }
+
+    /// Takes the picture that is due.
+    pub fn due(&self) -> Option<Due> {
+        let mut g = lock(&self.s);
+        let pos = g.pos();
+        g.take_due(pos)
+    }
+}
+
+/// A picture is shown this much before its time (in seconds) rather than a turn later.
+const EARLY: f64 = 0.002;
+
 #[derive(PartialEq)]
 enum Load {
     Loading,
@@ -101,6 +158,8 @@ struct Inner {
     vq: VecDeque<(f64, Frame)>,
     /// A picture was handed out (the first one is shown at once, whatever its time).
     shown: bool,
+    /// A [`Viewer`] takes the pictures, [`Player::poll`] leaves them.
+    viewed: bool,
     /// The decoder is at the end of the file with nothing left to decode.
     eof: bool,
     seek_to: Option<f64>,
@@ -164,6 +223,25 @@ impl Inner {
         }
     }
 
+    fn is_due(&self, t: f64, pos: f64) -> bool {
+        t <= pos + EARLY || !self.shown
+    }
+
+    /// Takes the picture due at `pos` out of the queue: the latest whose time has come.
+    fn take_due(&mut self, pos: f64) -> Option<Due> {
+        let mut due = None;
+        let mut skipped = 0;
+        while let Some(&(t, _)) = self.vq.front() {
+            if !self.is_due(t, pos) {
+                break;
+            }
+            skipped += u32::from(due.is_some());
+            due = self.vq.pop_front();
+            self.shown = true;
+        }
+        due.map(|(time, frame)| Due { time, frame, late: (pos - time).max(0.0), skipped })
+    }
+
     fn emit(&mut self, e: &'static str) {
         self.events.push(e);
     }
@@ -223,6 +301,7 @@ impl Player {
             rate: 1.0,
             vq: VecDeque::new(),
             shown: false,
+            viewed: false,
             eof: false,
             seek_to: None,
             seek_ser: 0,
@@ -357,6 +436,18 @@ impl Player {
         g.load == Load::Loading || g.seeking || (!g.paused && !g.ended) || !g.events.is_empty()
     }
 
+    /// Whether pictures follow each other now: it plays and the first one was handed out.
+    pub fn shows_pictures(&self) -> bool {
+        let g = lock(&self.s);
+        g.running() && g.shown && g.info.has_video
+    }
+
+    /// With `on`, [`Player::poll`] leaves the pictures to the [`Viewer`]s from now on; it still gives the events.
+    pub fn view(&self, on: bool) -> Viewer {
+        lock(&self.s).viewed = on;
+        Viewer { s: self.s.clone() }
+    }
+
     /// The picture that is due and the events since the last call.
     pub fn poll(&self) -> Poll {
         let mut g = lock(&self.s);
@@ -372,24 +463,14 @@ impl Player {
                 }
             }
             let pos = g.pos();
-            // The picture due: the latest whose time has come.
-            let mut due = None;
-            while let Some((t, _)) = g.vq.front() {
-                if *t <= pos + 0.002 || !g.shown {
-                    out.skipped += u32::from(due.is_some());
-                    due = g.vq.pop_front();
-                    g.shown = true;
-                } else {
-                    break;
+            if !g.viewed {
+                if let Some(due) = g.take_due(pos) {
+                    (out.late, out.skipped, out.frame_time) = (due.late, due.skipped, due.time);
+                    out.frame = Some(due.frame);
                 }
-            }
-            if let Some((t, f)) = due {
-                out.late = (pos - t).max(0.0);
-                out.frame_time = t;
-                out.frame = Some(f);
-            }
-            if g.running() && g.rate > 0.0 {
-                out.next = g.vq.front().map(|(t, _)| ((t - 0.002 - pos) / g.rate).max(0.0));
+                if g.running() && g.rate > 0.0 {
+                    out.next = g.vq.front().map(|(t, _)| ((t - EARLY - pos) / g.rate).max(0.0));
+                }
             }
             if g.running() && !g.playing_sent {
                 g.playing_sent = true;

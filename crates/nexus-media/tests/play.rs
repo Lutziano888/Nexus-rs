@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nexus_media::{AudioMode, Frame, Player};
+use nexus_media::{AudioMode, Frame, Next, Player};
 
 fn open(name: &str) -> Player {
     let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -181,4 +181,58 @@ fn the_clock_follows_the_audio_device_when_there_is_one() {
 #[test]
 fn fragmented_mp4_plays_to_the_end() {
     plays_through("test_frag.mp4", true);
+}
+
+/// Another thread takes the pictures while nobody polls for a while (scripts keep the window's thread busy): every one
+/// of them comes, on time, and the events are still there afterwards.
+#[test]
+fn a_viewer_gets_the_pictures_while_nobody_polls() {
+    let p = open("test_h264_aac.mp4");
+    drive(&p, 5.0, |e| e.contains(&"canplay"));
+    assert!(!p.shows_pictures(), "paused");
+    let viewer = p.view(true);
+    assert!(matches!(viewer.next(), Next::Rest));
+    p.play();
+    assert!(p.shows_pictures());
+    let thread = std::thread::spawn(move || {
+        let (mut times, mut late) = (Vec::new(), 0.0f64);
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end {
+            match viewer.next() {
+                Next::Gone => break,
+                Next::Picture { time, wait, .. } if wait.is_zero() => {
+                    let due = viewer.due().expect("it was due");
+                    assert!(due.time >= time);
+                    late = late.max(due.late);
+                    times.push(due.time);
+                }
+                Next::Picture { wait, .. } => std::thread::sleep(wait),
+                _ => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        (times, late)
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    // The events since then, but none of the pictures.
+    let (events, frames) = drive(&p, 5.0, |e| e.contains(&"ended"));
+    assert!(frames.is_empty(), "{} pictures went to the wrong place", frames.len());
+    for name in ["playing", "timeupdate", "ended"] {
+        assert!(events.contains(&name), "no {name} in {events:?}");
+    }
+    drop(p);
+    let (times, late) = thread.join().unwrap();
+    assert!(times.len() >= 45 && times.windows(2).all(|w| w[1] > w[0]), "{times:?}");
+    assert!(late < 0.1, "late by {late}");
+}
+
+/// Without a viewer the pictures come from `poll` again.
+#[test]
+fn pictures_come_back_when_nobody_views() {
+    let p = open("test_h264_aac.mp4");
+    drive(&p, 5.0, |e| e.contains(&"canplay"));
+    p.view(true);
+    p.play();
+    assert!(drive(&p, 0.3, |_| false).1.is_empty());
+    p.view(false);
+    assert!(drive(&p, 0.3, |_| false).1.len() > 2);
 }

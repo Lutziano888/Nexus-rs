@@ -19,7 +19,7 @@ use nexus_engine::{
 use nexus_engine::{frames, ImageEvent, ImageService, ImageSource, MouseKind, NodeId, Js, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
-use nexus_paint::{DisplayList, Frame};
+use nexus_paint::{Before, Bitmaps, DisplayList, Frame, VideoPlace};
 use nexus_sys::{clipboard_text, set_clipboard_text};
 use nexus_text::{Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
 use softbuffer::{Context, Rect, Surface};
@@ -37,6 +37,7 @@ mod classic {
     pub mod menu;
 }
 mod design;
+mod cinema;
 mod drive;
 mod keys;
 mod field;
@@ -294,6 +295,10 @@ struct App {
     redraw_due: Option<Instant>,
     /// When the players are asked again for pictures and events (while one plays or loads).
     media_due: Option<Instant>,
+    /// Shows the pictures of a playing video, where that takes no painting of the page.
+    cinema: Option<cinema::Cinema>,
+    /// Where the last frame found the place of that video, and for what; `None`: to be looked for again.
+    placed: Option<Placed>,
     /// The page (its generation) and the window size whose pixels the window's buffer was last filled with.
     copied: Option<(u64, u32, u32)>,
     /// The menu under the three dots is open; the row under the mouse.
@@ -301,6 +306,16 @@ struct App {
     update: update::State,
     /// Diagnostics: `NEXUS_DRIVE`.
     drive: drive::Drive,
+}
+
+/// The place of a video in the window.
+struct Placed {
+    /// The list of the page, the key of the picture, the first device row of the page, the size of the page area and
+    /// its scale.
+    of: (u64, Arc<str>, i32, (u32, u32), f32),
+    place: Option<Arc<VideoPlace>>,
+    /// Something else may lie over it by now.
+    old: bool,
 }
 
 /// A tab: its session while it is in the background, and the title shown in the strip.
@@ -647,6 +662,8 @@ impl App {
             beat: nexus_sys::screen_beat(),
             redraw_due: None,
             media_due: None,
+            cinema: None,
+            placed: None,
             copied: None,
             menu: None,
             update: update::State::new(),
@@ -1056,6 +1073,9 @@ impl App {
         let answered = (*generation == s.generation).then(|| key.clone());
         // The scripts hear of a picture when the window is drawn.
         let awaited = answered.as_ref().is_some_and(|key| s.page.image_awaited(key) || frames::image_awaited(key));
+        if let Some(placed) = &mut self.placed {
+            placed.old = true;
+        }
         let redraw = apply_image_event(s, s.generation, event, &mut self.bitmaps, &mut self.pending) || awaited;
         if let Some(key) = answered {
             // A bitmap or a broken report ends a decode on its way.
@@ -1380,6 +1400,8 @@ impl App {
         let Some(gfx) = &self.gfx else { return };
         let (size, scale) = (gfx.window.inner_size(), sane_scale(gfx.window.scale_factor()));
         let bar_h = self.bar_height(scale).min(size.height);
+        // (What floats above the page is not in its list.)
+        let video = self.place_video((size.width, size.height - bar_h), scale, menu.is_some() || self.tip);
         let t = Instant::now();
         // Waits for the font scan on the very first draw.
         let bar_stats = if size.width > 0 { self.paint_bar(size.width, bar_h, scale) } else { None };
@@ -1415,6 +1437,8 @@ impl App {
         }
 
         let mut painted = false;
+        // From here to the end of the frame no picture of the video goes into the window but through `buf`.
+        let mut stage = video.as_ref().and_then(|_| self.cinema.as_ref()).map(cinema::Cinema::stage);
         if let Some(s) = &mut self.shown
             && fit(&mut s.frame, w, h - bar_h, scale)
             && let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display)
@@ -1430,6 +1454,7 @@ impl App {
             nexus_engine::perf(t, format_args!("draw page: full={} rows={} items={} overlays={}", stats.full, stats.rows, stats.items, list.overlays.len()));
             ms += stats.ms;
             let t = Instant::now();
+            let mut changed = vec![(0, h - bar_h)];
             match frame.changed_rows().filter(|_| same) {
                 Some(rows) => {
                     let mut rects = vec![window_rows(w, 0, bar_h)];
@@ -1437,10 +1462,14 @@ impl App {
                         frame.copy_xrgb_rows(page_buf, first, end);
                         rects.push(window_rows(w, bar_h + first, bar_h + end));
                     }
+                    changed = rows.to_vec();
                     damage = Some(rects.into_iter().flatten().collect::<Vec<_>>());
                 }
                 None if scrolled => {}
                 None => frame.copy_xrgb(page_buf),
+            }
+            if let (Some(stage), Some(place)) = (&mut stage, &video) {
+                stage.set(place, bar_h, page_buf, w, &changed);
             }
             self.copied = Some(holds);
             nexus_engine::perf(t, format_args!("copy page to the window"));
@@ -1482,6 +1511,7 @@ impl App {
             Some(rects) => buf.present_with_damage(rects),
             None => buf.present(),
         };
+        drop(stage);
         nexus_engine::perf(t, format_args!("present"));
         if self.shown.as_ref().is_some_and(|s| s.scroll.gliding() || s.page.animating() || frames::animating()) {
             gfx.window.request_redraw();
@@ -1490,6 +1520,53 @@ impl App {
             self.first_frame_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
             self.refresh_title();
         }
+    }
+
+    /// Finds where the page area (`size` device px) shows the video that plays, if its pictures can be shown without
+    /// painting the page (never while something is `covered` that is not on the page), and has [`cinema::Cinema`] show
+    /// them, or takes them back.
+    fn place_video(&mut self, size: (u32, u32), scale: f32, covered: bool) -> Option<Arc<VideoPlace>> {
+        let cinema = self.cinema.as_ref()?;
+        let s = self.shown.as_mut()?;
+        let list = s.page.display.as_ref()?;
+        let moving = s.page.media_moving().filter(|_| !covered);
+        if moving.is_none() {
+            // The changes of the page are counted from frame to frame.
+            self.placed = None;
+        }
+        let place = moving.and_then(|key| {
+            let of = (list.generation(), key.clone(), nexus_paint::device_scroll(s.scroll.y(), scale), size, scale);
+            if self.placed.as_ref().is_none_or(|p| p.old || p.of != of) {
+                let t = Instant::now();
+                let last = self.placed.take().filter(|p| (&p.of.1, p.of.3, p.of.4) == (&key, size, scale)).and_then(|p| p.place);
+                let before = s.frame.as_ref().and_then(|f| f.pending(list)).zip(last.as_deref()).map(|(changed, place)| Before {
+                    place,
+                    changed: changed.map(|(y0, y1)| {
+                        let row = |y: i32| (y as i64 - of.2 as i64).clamp(0, size.1 as i64) as u32;
+                        (row(y0), row(y1))
+                    }),
+                });
+                let place = VideoPlace::find(list, &key, s.scroll.y(), size, scale, &self.fonts, &mut self.glyphs, &self.bitmaps, before).map(Arc::new);
+                nexus_engine::perf(t, format_args!("place of the video: {:?}", place.as_ref().map(|p| p.shown())));
+                self.placed = Some(Placed { of, place, old: false });
+            }
+            let place = self.placed.as_ref()?.place.clone()?;
+            if cinema.key().as_ref() != Some(&key) {
+                let bitmap = self.bitmaps.bitmap(&key)?.clone();
+                cinema.open(key.clone(), s.page.media_view(Some(&key))?, place.clone(), bitmap);
+            }
+            Some(place)
+        });
+        if place.is_none() && let Some((key, bitmap)) = cinema.close() {
+            // The page shows the picture itself again, and asks for the next ones.
+            s.page.media_view(None);
+            if let Some(frame) = &mut s.frame {
+                frame.image_arrived(list, &key);
+            }
+            self.bitmaps.insert(key, bitmap);
+            self.media_due = Some(Instant::now());
+        }
+        place
     }
 
     /// What the scripts drew on canvases goes to the pictures the page is painted from.
@@ -1503,6 +1580,9 @@ impl App {
             self.pending = Update::Relayout;
         }
         for (key, bitmap) in new {
+            if let Some(placed) = &mut self.placed {
+                placed.old = true;
+            }
             if let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display) {
                 frame.image_arrived(list, &key);
             }
@@ -1526,6 +1606,9 @@ impl App {
         let tick = s.page.media_tick();
         let draw = !tick.frames.is_empty() || tick.relayout || tick.repaint;
         for (key, bitmap) in tick.frames {
+            if let Some(placed) = &mut self.placed {
+                placed.old = true;
+            }
             if let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display) {
                 frame.image_arrived(list, &key);
             }
@@ -1541,6 +1624,9 @@ impl App {
             self.media_due = Some(Instant::now() + wait);
         }
         if !tick.events.is_empty() {
+            if let Some(cinema) = &self.cinema {
+                cinema.look();
+            }
             busy(Some("media events"));
             let events = tick.events;
             self.with_js(|js, doc| {
@@ -3037,6 +3123,15 @@ impl App {
                 }
             }
             drive::Command::Shot(path) => {
+                // The page itself has not seen the pictures of a video that is shown without it.
+                if let Some((key, bitmap)) = self.cinema.as_ref().and_then(cinema::Cinema::current)
+                    && let Some(s) = &mut self.shown
+                    && let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display)
+                {
+                    frame.image_arrived(list, &key);
+                    self.bitmaps.insert(key, bitmap);
+                    self.redraw();
+                }
                 let saved = self.shown.as_ref().and_then(|s| s.frame.as_ref()).map(|f| f.save_png(&path));
                 eprintln!("drive: shot {} {saved:?}", path.display());
             }
@@ -3265,6 +3360,7 @@ impl ApplicationHandler<UserEvent> for App {
                         RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
                         _ => None,
                     });
+                    self.cinema = handle.and_then(cinema::Cinema::new);
                     handle.and_then(nexus_sys::caption::OwnCaption::new)
                 };
                 self.gfx = Some(Gfx {
@@ -3400,6 +3496,9 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit()
             }
             WindowEvent::Resized(_) => {
+                if let Some(cinema) = &self.cinema {
+                    cinema.hold();
+                }
                 self.sync_size();
                 self.track_bar();
                 self.request_redraw();

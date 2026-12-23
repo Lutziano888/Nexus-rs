@@ -39,7 +39,7 @@ struct Moved {
 }
 
 /// RGBA pixels as 0RGB words.
-fn xrgb(out: &mut [u32], data: &[u8]) {
+pub(crate) fn xrgb(out: &mut [u32], data: &[u8]) {
     for (o, p) in out.iter_mut().zip(data.chunks_exact(4)) {
         // Read as one word: byte by byte the compiler makes no vector code of it.
         let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
@@ -99,6 +99,13 @@ fn extent(list: &DisplayList) -> Option<[f32; 4]> {
     e
 }
 
+/// The canvas color of a page over white.
+pub(crate) fn canvas_color(canvas: Rgba) -> Color {
+    let a = canvas.a as u32;
+    let mix = |v: u8| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+    Color::from_rgba8(mix(canvas.r), mix(canvas.g), mix(canvas.b), 255)
+}
+
 /// The device row at the top of the window for `scroll` px: negative and NaN count as 0.
 pub fn device_scroll(scroll: f32, scale: f32) -> i32 {
     snap(scroll.max(0.0), scale)
@@ -132,7 +139,7 @@ pub struct Frame {
 }
 
 /// Sorts `rows` and joins those that overlap or touch.
-fn merge(rows: &mut Vec<(u32, u32)>) {
+pub(crate) fn merge(rows: &mut Vec<(u32, u32)>) {
     rows.sort_unstable();
     rows.dedup_by(|next, last| {
         let joined = next.0 <= last.1;
@@ -202,6 +209,12 @@ impl Frame {
             self.damage = Some(self.damage.map_or((y0, y1), |(a, z)| (a.min(y0), z.max(y1))));
         }
         self.shown = Some((list.generation(), list.canvas));
+    }
+
+    /// The rows of the document (first, end; in device px) that the next render paints because they changed, at the place
+    /// scrolled to for `list` (its overlays aside). The outer `None`: that may be anything.
+    pub fn pending(&self, list: &DisplayList) -> Option<Option<(i32, i32)>> {
+        (self.top.is_some() && self.shown == Some((list.generation(), list.canvas))).then_some(self.damage)
     }
 
     /// Paints `list` scrolled by `scroll` px. `fonts` and `glyphs` must be the [`Fonts`] the list was built with and
@@ -280,11 +293,7 @@ impl Frame {
             let stride = w as usize * 4;
             let data = self.pixmap.data_mut();
             let slice = &mut data[first as usize * stride..(first + rows) as usize * stride];
-            let canvas = (canvas.a > 0).then(|| {
-                let a = canvas.a as u32;
-                let mix = |v: u8| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
-                Color::from_rgba8(mix(canvas.r), mix(canvas.g), mix(canvas.b), 255)
-            });
+            let canvas = (canvas.a > 0).then(|| canvas_color(canvas));
             stats.items += self.painter.paint(list, slice, w, doc_top, scale, fonts, glyphs, images, base, canvas);
             painted += rows;
             stats.rows = painted;

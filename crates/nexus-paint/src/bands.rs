@@ -18,7 +18,7 @@ const MIN_BAND: u32 = 200;
 const MAX_THREADS: usize = 4;
 
 /// Threads to paint with, the caller's included: one per core, at most four (`NEXUS_PAINT_THREADS` overrides; 1 is off).
-fn threads() -> usize {
+pub(crate) fn threads() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
         let asked = std::env::var("NEXUS_PAINT_THREADS").ok().and_then(|v| v.parse::<usize>().ok());

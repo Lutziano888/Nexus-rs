@@ -61,11 +61,11 @@ pub fn render_with(
     render_range(list, 0..list.items.len(), target, top, scale, fonts, glyphs, images)
 }
 
-const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub(crate) const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// Whether the items `range` of a group with the effects `fx` look the same painted straight onto the target: it is mixed
 /// with it as usual, nothing is cut off, and nothing in it looks at what is behind (that ends at the group).
-fn needs_no_layer(list: &DisplayList, range: std::ops::Range<usize>, fx: &Effects) -> bool {
+pub(crate) fn needs_no_layer(list: &DisplayList, range: std::ops::Range<usize>, fx: &Effects) -> bool {
     let holds = |b: &Rect| match &fx.clip {
         None => true,
         Some(crate::list::Clip::Inset { rect, radius }) => {

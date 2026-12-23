@@ -4,6 +4,8 @@
 mod beat;
 pub mod caption;
 pub use beat::Beat;
+mod painter;
+pub use painter::WindowPainter;
 
 /// The beat of the screen: one per picture the system puts together. `None` where that is not known.
 #[cfg(windows)]
