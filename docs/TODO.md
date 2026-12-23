@@ -17,7 +17,7 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 90). Mit de
 ## Todo
 
 ### A. Angefangenes fertig machen
-1. Kompletten Testlauf auf dem Arbeitszweig machen; auf dem Endstand von Nachtrag 90 steht er noch aus.
+1. Erledigt: Nachtrag 90 ist komplett getestet (1594 grün, dazu nur die 8 alten Fehler mit V8).
 2. `claude/smooth-video` und `claude/faster-styles` prüfen, fertig machen und einzeln in den Arbeitszweig führen, nach jedem testen. Zuerst `claude/faster-styles`. Stand der beiden: Abschnitt „Unfertige Zweige“.
 3. Danach `apps/nexus/src` nach Lazuli übertragen.
 

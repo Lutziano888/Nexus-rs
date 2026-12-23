@@ -1413,7 +1413,7 @@ Vom Eintreffen des Dokuments bis zum ersten Bild, warmer Cache, alt und neu abwe
 
 ### Tests
 - Neu: `crates/nexus-engine/tests/scripts.rs` (10 Fälle zu Reihenfolge, Übergängen, Schriften, `location`), `learning_ch_gives_the_styles_of_a_whole_computation`, `crates/nexus-js/tests/first_look.rs`.
-- Kompletter Lauf vor den letzten zwei Korrekturen (Zeitlimits): Arbeitsbereich 1593 bestanden, 0 rot; mit V8 die 8 bekannten alten Fehler und zwei neue Tests, die nur unter Last an diesen Limits scheiterten. Danach einzeln grün: `scripts.rs` (11) und `first_look.rs`. Der komplette Lauf auf dem Endstand steht noch aus.
+- Kompletter Lauf auf dem Endstand: Arbeitsbereich 1594 bestanden, 0 rot; mit `NEXUS_ENGINE=v8` 451 bestanden und die 8 bekannten alten Fehler.
 
 ### Offen
 - Das Holen von `defer`-, `async`- und Modul-Dateien hält das Laden weiter auf; das zählt vor allem beim ersten Besuch.
