@@ -708,7 +708,16 @@
     if (this !== C) return typeof this === 'function' && !!this.prototype && Object.prototype.isPrototypeOf.call(this.prototype, v);
     return isNode(v) ? test(v) : Object.prototype.isPrototypeOf.call(C.prototype, v) && v !== C.prototype;
   } });
-  const HTMLElement = g.HTMLElement;
+  const newElement = g.__newElement; delete g.__newElement;
+  const HTMLElement = function HTMLElement() {
+    const p = g.__pending, t = new.target;
+    // The element that is being upgraded, unless its constructor makes one of another class.
+    if (p && (!t || Object.getPrototypeOf(p) === t.prototype)) return p;
+    const el = t && t !== HTMLElement ? newElement(t) || p : null;
+    if (!el) throw new TypeError("Failed to construct 'HTMLElement': Illegal constructor");
+    return el;
+  };
+  HTMLElement.prototype = g.HTMLElement.prototype; hide(g, 'HTMLElement', HTMLElement);
   // `Element` is an interface of its own (vmdom.js has one function for both names).
   const Element = function Element() { if (g.__pending) return g.__pending; throw new TypeError("Failed to construct 'Element': Illegal constructor"); }; Element.prototype = NP; instance(Element, isEl); hide(g, 'Element', Element);
   for (const k of Object.keys(TAGS)) {

@@ -1089,16 +1089,24 @@
     flag(el, '__ce', true);
     if (g.__defined) __defined(el);
     Object.setPrototypeOf(el, def.ctor.prototype);
-    g.__pending = el;
+    // The constructor may make other elements of its own.
+    var outer = g.__pending; g.__pending = el;
     try { def.ctor.call(el); } catch (e) {
       // An ES2015 class cannot be called without `new`: construct it; its `super()` is `HTMLElement`, which hands back `el`.
       if (e instanceof TypeError && /\bnew\b/.test(String(e.message)) && g.Reflect && Reflect.construct) {
         try { Reflect.construct(def.ctor, [], def.ctor); } catch (e2) { console.error('custom element ' + el.localName + ' constructor: ' + e2); }
       } else console.error('custom element ' + el.localName + ' constructor: ' + e);
     }
-    g.__pending = null;
+    g.__pending = outer || null;
     for (var i = 0; i < def.observed.length; i++) { var n = def.observed[i]; if (el.hasAttribute(n)) ceCall(el, 'attributeChangedCallback', n, null, el.getAttribute(n)); }
   }
+  // `new Item()` by the page itself: the element of the name the class was defined for (webstd.js).
+  g.__newElement = function (ctor) {
+    for (var n in CE) if (CE[n].ctor === ctor) {
+      var el = origCreate.call(document, n); flag(el, '__ce', true); if (g.__defined) __defined(el); Object.setPrototypeOf(el, ctor.prototype); return el;
+    }
+    return null;
+  };
   function connect(el) { if (el.__ce && !el.__conn && el.isConnected) { flag(el, '__conn', true); ceCall(el, 'connectedCallback'); } }
   function disconnect(el) { if (el.__ce && el.__conn) { flag(el, '__conn', false); ceCall(el, 'disconnectedCallback'); } }
   function ceTree(root, fn) { if (!CEN || !root) return; if (root.nodeType === 1) fn(root); if (root.nodeType === 1 || root.nodeType === 11) { var l = root.__ceFind(); for (var i = 0; i < l.length; i++) fn(l[i]); } }

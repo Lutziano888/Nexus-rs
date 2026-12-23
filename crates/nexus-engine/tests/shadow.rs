@@ -204,3 +204,11 @@ fn sheets_a_script_links_are_loaded_and_say_so() {
     assert_eq!(t.eval("var q=document.createElement('link');q.rel='preload';q.as='style';q.href='data:text/css,p{color:blue}';q.onload=()=>{q.onload=null;q.rel='stylesheet';q.onload=()=>console.log(getComputedStyle(p).color)};document.body.append(q)"), "rgb(0, 0, 255)");
     assert_eq!(t.eval("q.remove();console.log(getComputedStyle(p).color,q.sheet)"), "rgb(0, 128, 0) null");
 }
+
+#[test]
+fn a_page_can_construct_its_own_elements() {
+    let mut t = open!(&with_tools("<script>class A extends HTMLElement{constructor(){super();log.push('a');this.attachShadow({mode:'open'}).innerHTML='<b>x</b>'}connectedCallback(){log.push('in')}}
+        class B extends HTMLElement{constructor(){super();this.a=new A;this.t=document.createElement('x-a');log.push('b')}}customElements.define('x-a',A);customElements.define('x-b',B)</script>"), &[]);
+    assert_eq!(t.eval("var a=new A;console.log(a.localName,a instanceof A,a.matches(':defined'),a.shadowRoot.innerHTML,log.join());log=[];document.body.append(a);console.log(log.join());log=[]"), "x-a true true <b>x</b> a|in");
+    assert_eq!(t.eval("var b=document.createElement('x-b');console.log(b.localName,b.a!==b.t,b.a.localName,b.t.localName,log.join());class C extends HTMLElement{};for(var K of [C,HTMLElement])try{new K}catch(e){console.log(e.name)}"), "x-b true x-a x-a a,a,b|TypeError|TypeError");
+}
