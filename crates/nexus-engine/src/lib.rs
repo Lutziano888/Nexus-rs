@@ -45,7 +45,7 @@ mod scroll;
 mod srcset;
 pub use image_service::{data_url, ImageEvent, ImageService, ImageSource};
 pub use media::{release_media_host, MediaHub, MediaTick};
-pub use nexus_media::{Next as NextPicture, Viewer};
+pub use nexus_media::{Frame as VideoFrame, Next as NextPicture, Viewer};
 pub use images::{ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
 pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
@@ -502,9 +502,9 @@ impl Page {
         self.media.lock().unwrap_or_else(|e| e.into_inner()).moving()
     }
 
-    /// Who shows the pictures of the video `key`, see [`MediaHub::give_view`].
-    pub fn media_view(&self, key: Option<&str>) -> Option<nexus_media::Viewer> {
-        self.media.lock().unwrap_or_else(|e| e.into_inner()).give_view(key)
+    /// Who shows the pictures of the video `key`, see [`MediaHub::view_pictures`].
+    pub fn media_view(&self, key: &str) -> Option<nexus_media::Viewer> {
+        self.media.lock().unwrap_or_else(|e| e.into_inner()).view_pictures(key)
     }
 
     /// Whether a player is playing or loading (the window keeps ticking).

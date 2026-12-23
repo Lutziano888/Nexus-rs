@@ -1437,8 +1437,8 @@ impl App {
         }
 
         let mut painted = false;
-        // From here to the end of the frame no picture of the video goes into the window but through `buf`.
-        let mut stage = video.as_ref().and_then(|_| self.cinema.as_ref()).map(cinema::Cinema::stage);
+        // While it is held no picture of the video goes into the window but through `buf`.
+        let mut stage = None;
         if let Some(s) = &mut self.shown
             && fit(&mut s.frame, w, h - bar_h, scale)
             && let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display)
@@ -1468,8 +1468,8 @@ impl App {
                 None if scrolled => {}
                 None => frame.copy_xrgb(page_buf),
             }
-            if let (Some(stage), Some(place)) = (&mut stage, &video) {
-                stage.set(place, bar_h, page_buf, w, &changed);
+            if let (Some(cinema), Some(place)) = (&self.cinema, &video) {
+                stage.insert(cinema.stage()).set(place, bar_h, page_buf, w, &changed);
             }
             self.copied = Some(holds);
             nexus_engine::perf(t, format_args!("copy page to the window"));
@@ -1547,19 +1547,18 @@ impl App {
                     }),
                 });
                 let place = VideoPlace::find(list, &key, s.scroll.y(), size, scale, &self.fonts, &mut self.glyphs, &self.bitmaps, before).map(Arc::new);
-                nexus_engine::perf(t, format_args!("place of the video: {:?}", place.as_ref().map(|p| p.shown())));
+                nexus_engine::perf(t, format_args!("place of the video: {:?}", place.as_ref().map(|p| p.summary())));
                 self.placed = Some(Placed { of, place, old: false });
             }
             let place = self.placed.as_ref()?.place.clone()?;
             if cinema.key().as_ref() != Some(&key) {
                 let bitmap = self.bitmaps.bitmap(&key)?.clone();
-                cinema.open(key.clone(), s.page.media_view(Some(&key))?, place.clone(), bitmap);
+                cinema.open(key.clone(), s.page.media_view(&key)?, place.clone(), bitmap);
             }
             Some(place)
         });
         if place.is_none() && let Some((key, bitmap)) = cinema.close() {
-            // The page shows the picture itself again, and asks for the next ones.
-            s.page.media_view(None);
+            // The page shows the picture itself again.
             if let Some(frame) = &mut s.frame {
                 frame.image_arrived(list, &key);
             }

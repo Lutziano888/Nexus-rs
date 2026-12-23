@@ -415,16 +415,9 @@ impl MediaHub {
         playing.next().filter(|_| playing.next().is_none()).map(|s| s.key.clone())
     }
 
-    /// The pictures of the video `key` go to the viewer returned, no longer to [`MediaHub::tick`]; those of every other
-    /// video (with `None`: of all) come from there.
-    pub fn give_view(&mut self, key: Option<&str>) -> Option<nexus_media::Viewer> {
-        let mut viewer = None;
-        for slot in self.slots.values() {
-            let on = key == Some(&*slot.key);
-            let v = slot.player.view(on);
-            viewer = if on { Some(v) } else { viewer };
-        }
-        viewer
+    /// The pictures of the video `key` go to the viewer returned, no longer to [`MediaHub::tick`], until it leaves.
+    pub fn view_pictures(&self, key: &str) -> Option<nexus_media::Viewer> {
+        self.slots.values().find(|s| &*s.key == key).map(|s| s.player.view())
     }
 
     /// The layout states of the videos whose size is known (their pictures are painted as images of `key`).

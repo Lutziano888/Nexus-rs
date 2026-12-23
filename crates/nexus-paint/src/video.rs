@@ -19,7 +19,7 @@ use crate::raster::{needs_no_layer, render_range, render_with, snap, tap, Tap, I
 /// More pixels under veils than this: painting them costs as much as painting the page for a picture.
 const MAX_VEIL: usize = 1_000_000;
 /// Pixels a thread scales at least: below this it costs more than it saves.
-const MIN_SCALE: usize = 200_000;
+const MIN_SCALE: usize = 700_000;
 
 /// Which part of the picture at which size, in device px.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,9 +308,10 @@ impl VideoPlace {
         Some(VideoPlace { cut, at, shown, veils, page_top, apart })
     }
 
-    /// What of the page area the picture covers: x0, y0, x1, y1 in device px.
-    pub fn shown(&self) -> [u32; 4] {
-        self.shown
+    /// Diagnostics: what of the page area the picture covers (x0, y0, x1, y1 in device px), and the rows of it with
+    /// something over them.
+    pub fn summary(&self) -> ([u32; 4], Vec<(u32, u32)>) {
+        (self.shown, self.veils.iter().map(|v| v.rows).collect())
     }
 
     /// The columns and the first row of the part of the picture that shows, in the picture.

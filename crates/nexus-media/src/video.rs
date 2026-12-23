@@ -1,5 +1,9 @@
 //! Video decoders (H.264, VP8) behind one type.
 
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+use rusty_h264_common::YuvFrame;
+
 use crate::demux::VideoKind;
 use crate::yuv::i420_to_frame;
 use crate::Frame;
@@ -19,9 +23,64 @@ pub(crate) struct H264 {
     header: Vec<u8>,
     nal_len: usize,
     /// Decoded, not yet in display order: (picture order count, picture).
-    gop: Vec<(i32, rusty_h264_common::YuvFrame)>,
+    gop: Vec<(i32, YuvFrame)>,
     /// Presentation times of the access units fed whose pictures are not out yet, ascending.
     pts: Vec<f64>,
+    colours: Colours,
+}
+
+/// Turns pictures to RGBA on a thread of its own, in the order given, while the next one is decoded: both together
+/// take longer than a picture of 1080p at 60 per second lasts.
+struct Colours {
+    /// `None` if there is no thread: done at once.
+    worker: Option<(Sender<(f64, YuvFrame)>, Receiver<(f64, Option<Frame>, YuvFrame)>)>,
+    /// Pictures given to the thread and not back yet.
+    out: usize,
+}
+
+/// More pictures than this do not wait for their colours (each is 3 MB at 1080p).
+const COLOURS_AHEAD: usize = 2;
+
+fn colour(yuv: &YuvFrame) -> Option<Frame> {
+    i420_to_frame(yuv.width, yuv.height, &yuv.y, &yuv.u, &yuv.v)
+}
+
+impl Colours {
+    fn new() -> Colours {
+        let (jobs, todo) = channel::<(f64, YuvFrame)>();
+        let (done, results) = channel();
+        let work = move || {
+            for (pts, yuv) in todo {
+                if done.send((pts, colour(&yuv), yuv)).is_err() {
+                    break;
+                }
+            }
+        };
+        let worker = std::thread::Builder::new().name("video-colours".into()).spawn(work).ok().map(|_| (jobs, results));
+        Colours { worker, out: 0 }
+    }
+
+    fn give(&mut self, pts: f64, yuv: YuvFrame, dec: &mut rusty_h264_decoder::Decoder, out: &mut Vec<(f64, Frame)>) {
+        match &self.worker {
+            Some((jobs, _)) => self.out += usize::from(jobs.send((pts, yuv)).is_ok()),
+            None => {
+                out.extend(colour(&yuv).map(|f| (pts, f)));
+                dec.recycle_frame(yuv);
+            }
+        }
+    }
+
+    /// Appends what is done to `out`, and waits until at most `keep` pictures are left.
+    fn collect(&mut self, keep: usize, dec: &mut rusty_h264_decoder::Decoder, out: &mut Vec<(f64, Frame)>) {
+        let Some((_, results)) = &self.worker else { return };
+        while self.out > 0 {
+            let next = if self.out > keep { results.recv().ok() } else { results.try_recv().ok() };
+            let Some((pts, frame, yuv)) = next else { break };
+            self.out -= 1;
+            out.extend(frame.map(|f| (pts, f)));
+            dec.recycle_frame(yuv);
+        }
+    }
 }
 
 /// Annex-B parameter sets and the NAL length size of an `avcC` record.
@@ -81,30 +140,26 @@ pub(crate) fn is_key_sample(kind: &VideoKind, sample: &[u8]) -> bool {
 impl H264 {
     fn new(avcc: &[u8]) -> Result<H264, String> {
         let (header, nal_len) = parse_avcc(avcc).ok_or("avcC unlesbar")?;
-        let mut h = H264 { dec: rusty_h264_decoder::Decoder::new(), header, nal_len, gop: Vec::new(), pts: Vec::new() };
+        let mut h = H264 { dec: rusty_h264_decoder::Decoder::new(), header, nal_len, gop: Vec::new(), pts: Vec::new(), colours: Colours::new() };
         h.dec.decode(&h.header).map_err(|e| format!("H.264: {e:?}"))?;
         Ok(h)
     }
 
-    fn emit(&mut self, out: &mut Vec<(f64, Frame)>, mut keep: usize) {
+    fn emit(&mut self, keep: usize, out: &mut Vec<(f64, Frame)>) {
         self.gop.sort_by_key(|(poc, _)| *poc);
         while self.gop.len() > keep {
             let (_, yuv) = self.gop.remove(0);
             let pts = if self.pts.is_empty() { 0.0 } else { self.pts.remove(0) };
-            if let Some(f) = i420_to_frame(yuv.width, yuv.height, &yuv.y, &yuv.u, &yuv.v) {
-                out.push((pts, f));
-            }
-            self.dec.recycle_frame(yuv);
+            self.colours.give(pts, yuv, &mut self.dec, out);
+            self.colours.collect(COLOURS_AHEAD, &mut self.dec, out);
         }
-        keep = 0;
-        let _ = keep;
     }
 
     fn decode(&mut self, pts: f64, sample: &[u8], out: &mut Vec<(f64, Frame)>) -> Result<(), String> {
         let Some(au) = to_annex_b(sample, self.nal_len) else { return Ok(()) };
         // A new IDR ends the group of pictures: everything before it comes out first.
         if rusty_h264_decoder::au_is_idr(&au) {
-            self.emit(out, 0);
+            self.emit(0, out);
         }
         let at = self.pts.partition_point(|&p| p < pts);
         self.pts.insert(at, pts);
@@ -112,7 +167,8 @@ impl H264 {
             Ok(Some(f)) => {
                 let poc = self.dec.last_poc();
                 self.gop.push((poc, f));
-                self.emit(out, REORDER);
+                self.emit(REORDER, out);
+                self.colours.collect(COLOURS_AHEAD, &mut self.dec, out);
                 Ok(())
             }
             Ok(None) => Ok(()),
@@ -168,7 +224,8 @@ impl VideoDecoder {
     /// The pictures still held back at the end of the stream.
     pub fn finish(&mut self, out: &mut Vec<(f64, Frame)>) {
         if let VideoDecoder::H264(h) = self {
-            h.emit(out, 0);
+            h.emit(0, out);
+            h.colours.collect(0, &mut h.dec, out);
         }
     }
 
@@ -177,5 +234,44 @@ impl VideoDecoder {
         if let Ok(d) = VideoDecoder::new(kind) {
             *self = d;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::demux::{Demux, Packet};
+
+    /// Every picture comes out once, in display order, with the colours it has when they are worked out in place, and
+    /// none is left behind at the end.
+    #[test]
+    fn the_colours_worked_out_meanwhile_are_the_same() {
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/test_h264_aac.mp4")).unwrap());
+        let mut demux = Demux::open(bytes, Some("mp4"), None).unwrap();
+        let kind = demux.video.as_ref().unwrap().kind.clone();
+        let mut samples = Vec::new();
+        while let Some(p) = demux.next().unwrap() {
+            if let Packet::Video { pts, data } = p {
+                samples.push((pts, data));
+            }
+        }
+        let run = |here: bool| {
+            let mut dec = VideoDecoder::new(&kind).unwrap();
+            if here && let VideoDecoder::H264(h) = &mut dec {
+                h.colours.worker = None;
+            }
+            let mut out = Vec::new();
+            for (pts, data) in &samples {
+                dec.decode(*pts, data, &mut out).unwrap();
+            }
+            dec.finish(&mut out);
+            out
+        };
+        let (a, b) = (run(true), run(false));
+        assert_eq!(a.len(), samples.len());
+        assert!(b.windows(2).all(|w| w[1].0 > w[0].0));
+        assert!(a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && a.1.rgba == b.1.rgba));
     }
 }

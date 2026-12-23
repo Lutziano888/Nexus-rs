@@ -279,3 +279,35 @@ fn a_seek_beyond_the_data_waits_and_buffered_says_what_is_there() {
     call("mse_reset", usize::MAX, &id);
     assert_eq!(ranges("\t1"), "");
 }
+
+/// The pictures of the one video that plays can be taken by another thread; the page then gives the events only.
+#[test]
+fn the_pictures_of_a_playing_video_go_to_who_views_it() {
+    let page = page("<video src=test_h264_aac.mp4 muted autoplay></video>");
+    assert!(page.media_moving().is_none(), "nothing was shown yet");
+    let mut key = None;
+    wait(&page, |t| {
+        key = t.frames.first().map(|(k, _)| k.clone()).or(key.take());
+        page.media_moving().is_some()
+    });
+    let key = key.unwrap();
+    assert_eq!(page.media_moving(), Some(key.clone()));
+    let viewer = page.media_view(&key).unwrap();
+    let mut taken = 0;
+    let all = wait(&page, |t| {
+        if let NextPicture::Picture { time, wait, .. } = viewer.next() && wait.is_zero() {
+            taken += usize::from(viewer.take(time).is_some());
+        }
+        t.events.iter().any(|e| e.1 == "ended")
+    });
+    assert!(all.iter().all(|t| t.frames.is_empty()) && taken > 20, "{taken}");
+    assert!(page.media_moving().is_none(), "at its end");
+    // Several at once are painted with the page.
+    let two = self::page("<video src=test_h264_aac.mp4 muted autoplay></video><video src=test_vp8_vorbis.webm muted autoplay></video>");
+    let mut keys = std::collections::HashSet::new();
+    wait(&two, |t| {
+        keys.extend(t.frames.iter().map(|(k, _)| k.clone()));
+        keys.len() == 2
+    });
+    assert!(two.media_moving().is_none());
+}

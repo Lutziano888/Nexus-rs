@@ -9,7 +9,7 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use nexus_engine::{NextPicture, Viewer};
+use nexus_engine::{NextPicture, VideoFrame, Viewer};
 use nexus_image::Bitmap;
 use nexus_paint::{VideoPicture, VideoPlace};
 use nexus_sys::WindowPainter;
@@ -74,9 +74,9 @@ impl Cinema {
         Some(Cinema { shared })
     }
 
-    /// The video whose pictures are shown.
+    /// The video whose pictures are shown. (`None` too if its element plays something else by now: that has the same key.)
     pub fn key(&self) -> Option<Arc<str>> {
-        self.shared.lock().show.as_ref().map(|s| s.key.clone())
+        self.shared.lock().show.as_ref().filter(|s| !s.viewer.gone()).map(|s| s.key.clone())
     }
 
     /// Shows the pictures of `viewer` from now on, once [`Stage::set`] was called; `bitmap` is the one in the window.
@@ -84,17 +84,24 @@ impl Cinema {
         let mut state = self.shared.lock();
         state.shows += 1;
         let number = state.shows;
+        if let Some(old) = state.show.take() {
+            old.viewer.leave();
+        }
         state.show = Some(Show { key, number, viewer, place, below: 0, bitmap, picture: VideoPicture::default(), held: true });
     }
 
-    /// Shows no video any more. Returns the key and the picture in the window.
+    /// Shows no video any more: its pictures come from its player again. Returns the key and the picture in the window, unless its element plays something else
+    /// by now.
     pub fn close(&self) -> Option<(Arc<str>, Bitmap)> {
-        self.shared.lock().show.take().map(|s| (s.key, s.bitmap))
+        self.shared.lock().show.take().filter(|s| !s.viewer.gone()).map(|s| {
+            s.viewer.leave();
+            (s.key, s.bitmap)
+        })
     }
 
     /// The picture in the window and its key.
     pub fn current(&self) -> Option<(Arc<str>, Bitmap)> {
-        self.shared.lock().show.as_ref().map(|s| (s.key.clone(), s.bitmap.clone()))
+        self.shared.lock().show.as_ref().filter(|s| !s.viewer.gone()).map(|s| (s.key.clone(), s.bitmap.clone()))
     }
 
     /// The window changed: no picture before the next [`Stage::set`].
@@ -149,14 +156,19 @@ struct Ready {
     picture: VideoPicture,
 }
 
+fn bitmap(frame: VideoFrame) -> Option<Bitmap> {
+    Bitmap::new_opaque(frame.width, frame.height, frame.rgba)
+}
+
 fn run(shared: &Shared, window: WindowPainter) {
+    nexus_sys::prefer_this_thread();
     let mut ready = Ready::default();
     loop {
         let mut state = shared.lock();
         if state.closed {
             return;
         }
-        let Some(show) = state.show.as_mut().filter(|s| !s.held) else {
+        let Some(show) = state.show.as_mut() else {
             drop(shared.news.wait_timeout(state, Duration::from_millis(200)));
             continue;
         };
@@ -172,33 +184,41 @@ fn run(shared: &Shared, window: WindowPainter) {
                 continue;
             }
         };
-        if ready.of != Some((show.number, time)) || !ready.picture.fits(&show.place.cut) {
+        if show.held {
+            // Nobody sees them (a minimized window), but the video goes on to its end.
+            if wait.is_zero() && let Some(bitmap) = show.viewer.take(time).and_then(|due| bitmap(due.frame)) {
+                show.bitmap = bitmap;
+                show.picture = VideoPicture::default();
+            }
+            drop(state);
+            std::thread::sleep(wait.clamp(Duration::from_millis(1), LOOK));
+            continue;
+        }
+        // The one that is ready is shown even if the one after it is due by now: who scales slower than the pictures
+        // follow each other would never show any otherwise.
+        let has = ready.of.filter(|&(number, t)| number == show.number && t <= time && (t == time || wait.is_zero()) && ready.picture.fits(&show.place.cut));
+        let Some((_, time)) = has else {
             let (number, place) = (show.number, show.place.clone());
             drop(state);
             let t = Instant::now();
             ready.of = Some((number, time));
-            match Bitmap::new_opaque(frame.width, frame.height, frame.rgba) {
-                Some(bitmap) => ready.picture.take(&bitmap, &place.cut),
-                None => return,
+            if let Some(bitmap) = bitmap(frame) {
+                ready.picture.take(&bitmap, &place.cut);
             }
             nexus_engine::perf(t, format_args!("video: scale"));
             continue;
-        }
+        };
         if !wait.is_zero() {
             drop(state);
             // (Waiting for a condition would only end with the next tick of the system's clock.)
             std::thread::sleep(wait.min(LOOK));
             continue;
         }
-        let Some(due) = show.viewer.due() else { continue };
-        let Some(bitmap) = Bitmap::new_opaque(due.frame.width, due.frame.height, due.frame.rgba) else { return };
-        // Another one became due this very moment.
-        if due.time != time {
-            ready.picture.take(&bitmap, &show.place.cut);
-        }
+        ready.of = None;
+        let Some(due) = show.viewer.take(time) else { continue };
+        let Some(bitmap) = bitmap(due.frame) else { continue };
         show.bitmap = bitmap;
         std::mem::swap(&mut show.picture, &mut ready.picture);
-        ready.of = None;
         let t = Instant::now();
         let below = show.below;
         let place = show.place.clone();

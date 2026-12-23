@@ -19,6 +19,16 @@ pub fn screen_beat() -> Option<Beat> {
     None
 }
 
+/// Has the system run the calling thread before the ordinary ones: for little work that must be done on time.
+pub fn prefer_this_thread() {
+    #[cfg(windows)]
+    // SAFETY: the handle of the calling thread is a constant that needs no closing.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
 /// Current working set (resident memory) of this process in bytes.
 /// `None` where the platform is unsupported or the query fails.
 #[cfg(windows)]

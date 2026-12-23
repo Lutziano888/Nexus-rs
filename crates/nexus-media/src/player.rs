@@ -77,7 +77,7 @@ pub struct Poll {
     pub events: Vec<&'static str>,
 }
 
-/// A picture that was due (see [`Viewer::due`]).
+/// A picture taken out of the queue (see [`Viewer::take`]).
 pub struct Due {
     /// Its media time, in seconds.
     pub time: f64,
@@ -107,6 +107,16 @@ pub struct Viewer {
 }
 
 impl Viewer {
+    /// Whether the player is gone (the element plays something else by now).
+    pub fn gone(&self) -> bool {
+        lock(&self.s).quit
+    }
+
+    /// The pictures come from [`Player::poll`] again.
+    pub fn leave(&self) {
+        lock(&self.s).viewed = false;
+    }
+
     /// The picture to show next, without taking it.
     pub fn next(&self) -> Next {
         let g = lock(&self.s);
@@ -123,11 +133,15 @@ impl Viewer {
         }
     }
 
-    /// Takes the picture that is due.
-    pub fn due(&self) -> Option<Due> {
+    /// Takes the picture at `time`, which [`Viewer::next`] gave, and those before it out of the queue. `None` if it is
+    /// not there any more (the player was sent somewhere else).
+    pub fn take(&self, time: f64) -> Option<Due> {
         let mut g = lock(&self.s);
-        let pos = g.pos();
-        g.take_due(pos)
+        let at = g.vq.iter().position(|(t, _)| *t == time)?;
+        let late = (g.pos() - time).max(0.0);
+        let (time, frame) = g.vq.drain(..=at).last()?;
+        g.shown = true;
+        Some(Due { time, frame, late, skipped: at as u32 })
     }
 }
 
@@ -442,9 +456,10 @@ impl Player {
         g.running() && g.shown && g.info.has_video
     }
 
-    /// With `on`, [`Player::poll`] leaves the pictures to the [`Viewer`]s from now on; it still gives the events.
-    pub fn view(&self, on: bool) -> Viewer {
-        lock(&self.s).viewed = on;
+    /// [`Player::poll`] leaves the pictures to the viewer returned until that says [`Viewer::leave`]; it still gives the
+    /// events. (Pictures nobody takes hold up the end of the video.)
+    pub fn view(&self) -> Viewer {
+        lock(&self.s).viewed = true;
         Viewer { s: self.s.clone() }
     }
 

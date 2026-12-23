@@ -190,7 +190,7 @@ fn a_viewer_gets_the_pictures_while_nobody_polls() {
     let p = open("test_h264_aac.mp4");
     drive(&p, 5.0, |e| e.contains(&"canplay"));
     assert!(!p.shows_pictures(), "paused");
-    let viewer = p.view(true);
+    let viewer = p.view();
     assert!(matches!(viewer.next(), Next::Rest));
     p.play();
     assert!(p.shows_pictures());
@@ -201,8 +201,9 @@ fn a_viewer_gets_the_pictures_while_nobody_polls() {
             match viewer.next() {
                 Next::Gone => break,
                 Next::Picture { time, wait, .. } if wait.is_zero() => {
-                    let due = viewer.due().expect("it was due");
-                    assert!(due.time >= time);
+                    let due = viewer.take(time).expect("it was due");
+                    assert_eq!(due.time, time);
+                    assert!(viewer.take(time).is_none(), "it is taken");
                     late = late.max(due.late);
                     times.push(due.time);
                 }
@@ -219,7 +220,10 @@ fn a_viewer_gets_the_pictures_while_nobody_polls() {
     for name in ["playing", "timeupdate", "ended"] {
         assert!(events.contains(&name), "no {name} in {events:?}");
     }
+    let other = p.view();
+    assert!(!other.gone());
     drop(p);
+    assert!(other.gone(), "the element plays something else");
     let (times, late) = thread.join().unwrap();
     assert!(times.len() >= 45 && times.windows(2).all(|w| w[1] > w[0]), "{times:?}");
     assert!(late < 0.1, "late by {late}");
@@ -230,9 +234,9 @@ fn a_viewer_gets_the_pictures_while_nobody_polls() {
 fn pictures_come_back_when_nobody_views() {
     let p = open("test_h264_aac.mp4");
     drive(&p, 5.0, |e| e.contains(&"canplay"));
-    p.view(true);
+    let viewer = p.view();
     p.play();
     assert!(drive(&p, 0.3, |_| false).1.is_empty());
-    p.view(false);
+    viewer.leave();
     assert!(drive(&p, 0.3, |_| false).1.len() > 2);
 }
