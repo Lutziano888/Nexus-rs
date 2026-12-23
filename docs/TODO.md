@@ -18,7 +18,7 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 90). Mit de
 
 ### A. Angefangenes fertig machen
 1. Kompletten Testlauf auf dem Arbeitszweig machen; auf dem Endstand von Nachtrag 90 steht er noch aus.
-2. `claude/smooth-video` und `claude/faster-styles` prüfen, fertig machen und einzeln in den Arbeitszweig führen, nach jedem testen. Stand der beiden: Abschnitt „Unfertige Zweige“.
+2. `claude/smooth-video` und `claude/faster-styles` prüfen, fertig machen und einzeln in den Arbeitszweig führen, nach jedem testen. Zuerst `claude/faster-styles`. Stand der beiden: Abschnitt „Unfertige Zweige“.
 3. Danach `apps/nexus/src` nach Lazuli übertragen.
 
 ### B. Neu gewünscht vom Nutzer (23.12.)
@@ -60,7 +60,23 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 90). Mit de
 - Nur unter Windows prüfbar: Titelleiste (`caption.rs`), Bildtakt, Ton, echtes Fenster. Dem Nutzer sagen, was er dort ansehen soll.
 
 ## Unfertige Zweige
-Folgt.
+Beide zweigen von `7134557` ab, also vor Nachtrag 90.
+
+### `claude/smooth-video` (51f435c): **letzter Stand nicht kompiliert**
+- Ursache fürs Ruckeln: Der Fenster-Thread zeigte die Bilder und führte auch Skripte, Layout und Malen aus. Neu zeigt ein eigener Thread die Bilder (`apps/nexus/src/cinema.rs`, `crates/nexus-sys/src/painter.rs`, `crates/nexus-paint/src/video.rs`), nur unter Windows; sonst bleibt der alte Weg.
+- Gemessen mit einem Zwischenstand: 60-fps-Video mit Skriptlast 48 → 60 fps, größte Abstände (p99) 135–138 → 19–20 ms. YouTube beim Laden 10–12 → 57–59 fps, aber nur über 1–3,5 s, dann kam der Cookie-Dialog.
+- 1080p60 ist nicht gelöst (34–45 fps alt, 36–45 neu): Dekodieren 13–14,5 ms und Farben 3,4–4,1 ms bei 16,7 ms je Bild. Die Farben laufen jetzt auf einem eigenen Thread, Wirkung ungemessen.
+- Möglicher Rückschritt: Der Fenster-Thread braucht auf manchen Seiten länger je Bild (1080p60: 11–13 → 19–24 ms). Ursache nicht untersucht.
+- Tests: `nexus-paint --test video` 5 grün, `nexus-media` 35 grün, beide vor den letzten Änderungen. Der neue Test in `nexus-engine/tests/media.rs` und die kompletten Läufe liefen nie.
+- Nächste Schritte: bauen (zuletzt war `MediaHub::view` doppelt, eine davon heißt jetzt `view_pictures`), Tests. **Nur am PC des Nutzers:** 1080p60, Scrollen beim Abspielen, YouTube-Ladezeit, Quellenwechsel, Pause, Spulen, Ende, Menü, Vollbild, Größe ändern, Minimieren, Tabwechsel. Erst danach zusammenführen.
+
+### `claude/faster-styles` (kompiliert)
+- Seiten mit CSS-Zählern (Wikipedia) werden nicht mehr bei jeder Änderung ganz neu berechnet: Zähler sind ein eigener Durchlauf (`crates/nexus-css/src/counters.rs`). Der Regelindex sortiert auch nach Attributen, `:root`, `:is()`/`:where()`; gleiche Elemente teilen sich einen Stil. Dazu zwei Fehler der Teilberechnung behoben und getestet.
+- Vorläufige Zeiten für einen vollen Durchlauf (Zwischenstand, PC unter Last): Wikipedia 39 → 17 ms, GitHub 146 → 52 ms, MDN 47 → 10 ms, News 28 → 10 ms.
+- Tests: css, dom, layout, paint 849 grün; `restyle_fuzz` mit 3000 Startwerten grün. Nicht gelaufen: komplette `nexus-engine`-Tests, V8-Bau, `NEXUS_RESTYLE_CHECK=1` im Browser.
+- Zeitmessung: `cargo run --release -p nexus-css --example style_bench -- corpus/github …`, alt gegen neu abwechselnd. Bringt der Filter mit eigenen Namen (`own_hashes` in `selectors.rs`) nichts, wieder entfernen.
+- Beim Zusammenführen: Konflikte in `cascade.rs` um `self.fonts.used(el, …)` und in `nexus-engine/src/lib.rs`. `uses_counters` gibt es dort nicht mehr, der Arbeitszweig benutzt es noch in `learn_font_units`. Elemente mit `ch`/`ex` dürfen keinen Stil teilen. Danach `restyle_fuzz` und `learning_ch_gives_the_styles_of_a_whole_computation` laufen lassen.
+- Zusammenführen lohnt sich zuerst hier: geht ganz in der Cloud.
 
 ## Plan: Seite übergeben, während `defer`-, Modul- und `async`-Dateien noch unterwegs sind
 
