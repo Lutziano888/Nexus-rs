@@ -1030,31 +1030,31 @@ Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Clo
 Ziel: normale Seiten mit JavaScript sehen richtig aus und funktionieren, nicht nur YouTube. Alles unten gilt für V8 (`--features v8`, `NEXUS_ENGINE=v8`). Keine Sonderfälle für einzelne Seiten; die alten YouTube-Anpassungen in `vmdom.js` blieben.
 
 ### Vorher / nachher
-Textmenge der Seite und Zahl verschiedener Skriptfehler, leeres Profil, etwa 10 s nach dem Öffnen. „Vorher“ = `0eea33b` unter Linux, „nachher“ = Windows-Lauf auf GitHub (Lauf 51227416531, Commit `19728c4`; Tests dort: 1619 bestanden, 0 rot). Ein Teil des Textzuwachses kommt daher, dass Text in Inline-Elementen jetzt mitgemessen wird; ob eine Seite leer ist oder nicht, ändert das nicht.
+Textmenge der Seite und Zahl verschiedener Skriptfehler, leeres Profil, etwa 10 s nach dem Öffnen. „Vorher“ = `0eea33b` unter Linux, „nachher“ = Windows-Lauf auf GitHub (Lauf 51250864408, Commit `2493fdc`; Tests dort: 1634 bestanden, 0 rot, 3 ausgelassen). Ein Teil des Textzuwachses kommt daher, dass Text in Inline-Elementen jetzt mitgemessen wird; ob eine Seite leer ist oder nicht, ändert das nicht.
 
 | Seite | vorher Text / Fehler | nachher Text / Fehler |
 |---|---|---|
-| duckduckgo (Suche) | 0 / 2, weiß | 6359 / 0 |
+| duckduckgo (Suche) | 0 / 2, weiß | 6574 / 0 |
 | … Klick auf Treffer | ging nicht | Wikipedia-Seite, 46638 / 0 |
-| heise.de | 20363 / 1 | 30515 / 0 |
+| heise.de | 20363 / 1 | 30481 / 0 |
 | de.wikipedia.org | 146 / 0 (Wikipedia: „Too many requests“) | 46638 / 0 |
-| github.com | keine Seite (von Linux aus gesperrt) | 6537 / 0 |
-| tagesschau.de | 11236 / 1 | 12781 / 0 |
-| spiegel.de | 10103 / 4 | 30998 / 0 |
-| bbc.com | 7585 / 6 | 8585 / 2 |
+| github.com | keine Seite (von Linux aus gesperrt) | 6480 / 0 |
+| tagesschau.de | 11236 / 1 | 13097 / 0 |
+| spiegel.de | 10103 / 4 | 30707 / 0 |
+| bbc.com | 7585 / 6 | 9195 / 2 |
 | MDN | 4774 / 16 | 6497 / 0 |
-| YouTube-Suche | 785 / 3 | 8896 / 1 (kein ServiceWorker) |
-| twitch.tv | 40 / 0 | 5943 / 0 |
+| YouTube-Suche | 785 / 3 | 8578 / 1 (kein ServiceWorker) |
+| twitch.tv | 40 / 0 | 6649 / 0 |
 | ebay.de | keine Seite | nur Fehlerseite von eBay |
-| amazon.de | 0 / 3 | keine Seite (Bot-Prüfung) |
-| reddit.com | 0 / 1 | Windows-Lauf: keine Seite; von Linux aus 16236 / 1 |
+| amazon.de | 0 / 3 | 0 / 1, leer (Bot-Prüfung) |
+| reddit.com | 0 / 1 | Windows-Lauf: keine Seite; von Linux aus 14619 / 0 |
 | npmjs.com | Bot-Prüfung | Bot-Prüfung |
-| Steam | 7514 / 0 | 9071 / 0 |
-| ikea.com | 7872 / 5 | 10091 / 0 |
+| Steam | 7514 / 0 | 9241 / 0 |
+| ikea.com | 7872 / 5 | 10103 / 0 |
 | w3schools.com | 4337 / 3 | 5433 / 2 |
-| bing.com | 1720 / 1 | 4406 / 0 |
+| bing.com | 1720 / 1 | 4211 / 0 |
 
-Manche Seiten weisen den Rechner ab, von dem die Anfrage kommt: ebay überall, reddit nur auf dem GitHub-Rechner, github nur hier unter Linux. Der Lauf nennt das und wird davon nicht rot. amazon (AWS WAF) und npmjs (Cloudflare) prüfen auf Bots; das wird **nicht umgangen**.
+Manche Seiten weisen den Rechner ab, von dem die Anfrage kommt: ebay überall, reddit nur auf dem GitHub-Rechner, github nur hier unter Linux. Der Lauf nennt das und wird davon nicht rot. Die Fehlerseite von ebay zählt er als „ok“, sie ist aber keine. DuckDuckGo zeigte dem Linux-Rechner nach vielen Aufrufen auch einmal eine Bot-Prüfung; in den Windows-Läufen kam sie nicht. amazon (AWS WAF) und npmjs (Cloudflare) prüfen auf Bots; das wird **nicht umgangen**.
 
 ### Windows-Lauf für echte Seiten
 `tools/smoke/sites.py` mit `tools/smoke/sites.txt`: jede Seite mit leerem Wegwerf-`APPDATA`, Zeitlimit, Textmenge, Bildfüllung, Skriptfehlern; Ergebnis als Hinweise am Lauf, Bilder als Artefakt. `tap <css>` klickt wie die Maus (Suche → Treffer). Neu für `NEXUS_DRIVE`: `tap`, `type <text>`, `key <Name>`.
