@@ -1330,7 +1330,8 @@ Der Browser heißt **Lazuli**, die Engine bleibt **Nexus**. Vorlage ist die egui
 
 ### Wo was steht
 - `apps/nexus/src/design.rs`: die Weiche zwischen beiden (Höhe, Treffer, Menü, Startseite). `classic/bar.rs` und `classic/menu.rs` sind die alten Dateien, bis auf den gemeinsamen Typ `BarPart` unverändert. Neue Teile der Leiste gehören in `bar.rs`, `menu.rs`, `look.rs`.
-- Nur im neuen Design: eigene Startseite (alt: DuckDuckGo), Mond/Sonne, Kurzinfos, Laden abbrechen, wachsende Ladelinie. In beiden: Name Lazuli, Strg+Umschalt+T.
+- Startseite, neuer Tab und Suche sind in beiden Designs `https://start.duckduckgo.com/` (Wunsch des Nutzers, `nav.rs`: `SEARCH`). Die eingebaute Seite gibt es weiter unter `lazuli://start`.
+- Nur im neuen Design: Mond/Sonne, Kurzinfos, Laden abbrechen, wachsende Ladelinie. In beiden: Name Lazuli, Strg+Umschalt+T.
 - `apps/nexus/src/look.rs`: Farben hell/dunkel, Formen (Schatten als CSS), Icons, Schrift Archivo (OFL, `assets/fonts/OFL.txt`), Text mit „…“.
 - `bar.rs`: Tabs oben, darunter runde Knöpfe und Adressfeld (seit der Überarbeitung unten 80 px, altes Design 70). Knöpfe federn. Beim Laden hüpft die Kugel im Tab, und unten an der Leiste wächst eine Linie. Wie weit es ist, weiß niemand, sie nähert sich nur an.
 - `menu.rs`: Menü als Karte und Kurzinfos nach 0,45 s; beide schweben durchscheinend über der Seite (`nexus_paint::paint_over`).
@@ -1356,7 +1357,7 @@ Der Browser heißt **Lazuli**, die Engine bleibt **Nexus**. Vorlage ist die egui
 
 ### Offen
 - Phase 2: Fokus-Taste, Tab-Übersicht mit Vorschaubildern, Verlauf beim Gedrückthalten von „Zurück“. Phase 3: Tracker-Sperre; bis dahin fehlt das Schild mit Absicht.
-- Die eigene Suchmaschine soll wählbar werden. Gesucht wird weiter mit DuckDuckGo.
+- Die eigene Suchmaschine soll wählbar werden. Gesucht wird bis dahin mit DuckDuckGo.
 - `update.rs` und der Installer sagen noch „Nexus“ (gehört der anderen Sitzung).
 - CSS `stroke`, `stroke-width` usw. wirken bei eingebetteten SVGs nicht, nur als Attribut.
 - Ändert sich etwas Schmales, malt der Maler die ganzen Zeilen neu. Nur die Spalten zu malen, würde alle Seiten mit kleinen Animationen beschleunigen.

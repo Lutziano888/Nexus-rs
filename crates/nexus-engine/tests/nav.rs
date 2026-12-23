@@ -32,7 +32,7 @@ fn input_is_interpreted() {
     assert_eq!(t("rust"), Some((Target::Url(search_url("rust")), None)));
     assert_eq!(
         t("Borrow Checker"),
-        Some((target("https://duckduckgo.com/?q=Borrow+Checker"), None))
+        Some((target("https://start.duckduckgo.com/?q=Borrow+Checker"), None))
     );
     let win = r"D:\a b.html";
     assert_eq!(t(win), Some((Target::File(PathBuf::from(win)), None)));

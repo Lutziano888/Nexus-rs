@@ -6,12 +6,12 @@ use url::Url;
 use crate::load::Target;
 
 /// Search engine used for input that is not an address.
-const SEARCH: &str = "https://duckduckgo.com/";
+const SEARCH: &str = "https://start.duckduckgo.com/";
 
 /// What a window and a new tab show before anything is opened: the start page of the search engine.
 pub const HOME: &str = SEARCH;
 
-/// The built-in start page. The address bar is empty there.
+/// The built-in start page, for who opens it by this address. The address bar is empty there.
 pub const START: &str = "lazuli://start";
 
 /// Whether `target` is the built-in start page.

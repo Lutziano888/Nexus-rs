@@ -1,7 +1,6 @@
 //! Which design the window has: the classic one (`classic`), or the new one (`bar`, `menu`, `look`), which is a beta the
 //! user turns on in the menu. Everything that differs between the two is asked here.
 
-use nexus_engine::{HOME, START};
 use nexus_layout::Rect;
 use nexus_paint::DisplayList;
 use nexus_text::Fonts;
@@ -43,14 +42,6 @@ impl Design {
         match self {
             Design::Classic => "Neues Design ausprobieren (Beta)",
             Design::Lazuli => "Zurück zum alten Design",
-        }
-    }
-
-    /// What a window and a new tab show before anything is opened.
-    pub fn home(self) -> &'static str {
-        match self {
-            Design::Classic => HOME,
-            Design::Lazuli => START,
         }
     }
 
@@ -154,10 +145,9 @@ mod tests {
     }
 
     #[test]
-    fn each_design_has_its_own_bar_menu_and_start_page() {
+    fn each_design_has_its_own_bar_and_menu() {
         let (old, new) = (Design::Classic, Design::Lazuli);
         assert_eq!((old.bar_height(), new.bar_height()), (70.0, 80.0));
-        assert_eq!((old.home(), new.home()), (HOME, START));
         // The tabs are below the buttons in the one, above them in the other.
         assert_eq!((old.hit(20.0, 55.0, 800.0, 1, 0), new.hit(20.0, 25.0, 800.0, 1, 0)), (BarPart::Tab(0), BarPart::Tab(0)));
         // The three dots open a menu that hangs below them, and its rows can be hit.

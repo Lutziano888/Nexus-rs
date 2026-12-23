@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use nexus_css::{Cursor, Device};
 use nexus_engine::{
-    control_value, error_page, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
+    control_value, error_page, HOME, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
 use nexus_engine::{frames, ImageEvent, ImageService, ImageSource, MouseKind, NodeId, Js, Target, Update, Url};
@@ -656,7 +656,7 @@ impl App {
 
     /// Shows the start page with the focus in the field and its address, if it has one, selected: typing replaces it.
     fn open_home(&mut self) {
-        self.open(self.bar.design.home());
+        self.open(HOME);
         self.field.select_all();
         self.focused = true;
     }
@@ -735,7 +735,7 @@ impl App {
 
     /// Whether a tab with the address `text` shows nothing but the start page.
     fn is_home(&self, text: &str) -> bool {
-        text.is_empty() || text == self.bar.design.home()
+        text.is_empty() || text == HOME
     }
 
     /// Keeps a closed tab, so that Ctrl+Shift+T can bring it back; one that showed only the start page is not worth it.
@@ -1161,7 +1161,6 @@ impl App {
 
     /// The row of the menu: the window gets the other design at once, and has it the next time too.
     fn switch_design(&mut self) {
-        let was_home = self.is_home(&self.session.bar_text());
         self.bar = Bar::new(self.bar.design.other());
         let design = self.bar.design;
         remember(design_file(), (design != Design::default()).then_some(design.name()));
@@ -1169,9 +1168,6 @@ impl App {
         self.show_caption(self.fullscreen, true);
         self.show_theme();
         self.sync_size();
-        if was_home {
-            self.open_home();
-        }
         self.update_cursor();
         self.request_redraw();
     }
