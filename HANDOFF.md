@@ -1025,21 +1025,82 @@ Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Clo
 4. github.com: `… undefined (reading 'aborted')`, `tool-tip.connectedCallback: … undefined (reading 'call')`.
 5. YouTube: `KeyframeEffect`, `CSS` und canvas `getContext` fehlen.
 
-## Nachtrag 85 – Gewöhnliche Webseiten (22.12.)
+## Nachtrag 85 – Gewöhnliche Webseiten (22./23.12.)
 
-### Plan: echte `<iframe>`s
+Ziel: normale Seiten mit JavaScript sehen richtig aus und funktionieren, nicht nur YouTube. Alles unten gilt für V8 (`--features v8`, `NEXUS_ENGINE=v8`). Keine Sonderfälle für einzelne Seiten; die alten YouTube-Anpassungen in `vmdom.js` blieben.
 
-**Aufbau.** Jeder Rahmen hat eine eigene `Page` (Dokument, Stile, Layout, Anzeigeliste) und einen eigenen Skript-Bereich (V8-Kontext).
-- `crates/nexus-js/src/v8frames.rs`: Der Zustand der Eingebauten (`ST`, `V`, geliehenes Dokument) gehört zu einem Bereich. Ruft ein Skript über die Grenze (`parent.document…`), wird er für diesen einen Aufruf getauscht. Ohne Rahmen kostet das eine Abfrage.
-- `crates/nexus-engine/src/frames.rs`: die Rahmen der gezeigten Seite, ihr Laden, ihre Größe, ihr Bild. Kind zuerst, das Bild geht als verschobene Teilliste in das der Eltern-Seite.
-- Ein Knoten aus einem anderen Dokument wird beim Einhängen übernommen (Kopie in das neue Dokument, der Skript-Griff zeigt danach dorthin).
+### Vorher / nachher
+Textmenge der Seite und Zahl verschiedener Skriptfehler, leeres Profil, etwa 10 s nach dem Öffnen. „Vorher“ = `0eea33b` unter Linux, „nachher“ = Windows-Lauf auf GitHub (Lauf 51227416531, Commit `19728c4`; Tests dort: 1619 bestanden, 0 rot). Ein Teil des Textzuwachses kommt daher, dass Text in Inline-Elementen jetzt mitgemessen wird; ob eine Seite leer ist oder nicht, ändert das nicht.
 
-**Trennung.** Über die Grenze kommt nur, wer dieselbe Herkunft hat; das entscheidet Rust, nicht das Skript. Fremde Rahmen sehen nur `postMessage`, `location =`, `closed`, `length`, `parent`, `top`. Nachrichten gehen als Bytes hinüber (V8-Serialisierung), nie als Objekte. `sandbox`, `X-Frame-Options` und `frame-ancestors` gelten.
+| Seite | vorher Text / Fehler | nachher Text / Fehler |
+|---|---|---|
+| duckduckgo (Suche) | 0 / 2, weiß | 6359 / 0 |
+| … Klick auf Treffer | ging nicht | Wikipedia-Seite, 46638 / 0 |
+| heise.de | 20363 / 1 | 30515 / 0 |
+| de.wikipedia.org | 146 / 0 (Wikipedia: „Too many requests“) | 46638 / 0 |
+| github.com | keine Seite (von Linux aus gesperrt) | 6537 / 0 |
+| tagesschau.de | 11236 / 1 | 12781 / 0 |
+| spiegel.de | 10103 / 4 | 30998 / 0 |
+| bbc.com | 7585 / 6 | 8585 / 2 |
+| MDN | 4774 / 16 | 6497 / 0 |
+| YouTube-Suche | 785 / 3 | 8896 / 1 (kein ServiceWorker) |
+| twitch.tv | 40 / 0 | 5943 / 0 |
+| ebay.de | keine Seite | nur Fehlerseite von eBay |
+| amazon.de | 0 / 3 | keine Seite (Bot-Prüfung) |
+| reddit.com | 0 / 1 | Windows-Lauf: keine Seite; von Linux aus 16236 / 1 |
+| npmjs.com | Bot-Prüfung | Bot-Prüfung |
+| Steam | 7514 / 0 | 9071 / 0 |
+| ikea.com | 7872 / 5 | 10091 / 0 |
+| w3schools.com | 4337 / 3 | 5433 / 2 |
+| bing.com | 1720 / 1 | 4406 / 0 |
 
-**Etappen.**
-1. Bereiche, `contentWindow`/`contentDocument`, `src`/`srcdoc`/`document.write`, `load`, `postMessage`, `parent`/`top`.
-2. Sichtbar: Layout, Malen, Bilder, Rollen, Maus und Links im Rahmen.
-3. Tastatur und Formulare im Rahmen, `MessagePort` über die Grenze; damit Speedometer 3.1.
-4. Offen danach: Video im Rahmen (der Medien-Teil kennt nur die Hauptseite).
+Manche Seiten weisen den Rechner ab, von dem die Anfrage kommt: ebay überall, reddit nur auf dem GitHub-Rechner, github nur hier unter Linux. Der Lauf nennt das und wird davon nicht rot. amazon (AWS WAF) und npmjs (Cloudflare) prüfen auf Bots; das wird **nicht umgangen**.
 
-**Bremsen.** Höchstens 40 Rahmen je Seite, 4 Ebenen tief; geladen wird erst nach der Hauptseite; ein Rahmen ohne Skripte bekommt keinen Bereich, solange ihn niemand anspricht (ein Bereich kostet ~5 ms).
+### Windows-Lauf für echte Seiten
+`tools/smoke/sites.py` mit `tools/smoke/sites.txt`: jede Seite mit leerem Wegwerf-`APPDATA`, Zeitlimit, Textmenge, Bildfüllung, Skriptfehlern; Ergebnis als Hinweise am Lauf, Bilder als Artefakt. `tap <css>` klickt wie die Maus (Suche → Treffer). Neu für `NEXUS_DRIVE`: `tap`, `type <text>`, `key <Name>`.
+
+### Was neu ist
+- **`webstd.js`** (nur V8): Browser-Funktionen nach Standard – `DOMException`, Listen, Formulare, URL, Streams, `fetch`, Speicher, Verlauf, `Range`, Parser, Krypto, Animationen, Beobachter. Gleiche-Herkunft-Regel und CORS, Speicher je Herkunft, `async`/`defer`-Reihenfolge, `load`/`error`.
+- **Eigene Rahmen** (`<iframe>`), siehe unten.
+- **Shadow DOM** mit eigenen Bäumen in Dokument, Kaskade, Layout und Ereignissen; `:has()`, `:scope`, `:lang()`, `:defined`.
+- **`getComputedStyle`** antwortet für den jetzigen Stand; Skripte dürfen messen, so oft es in 1 s passt (vorher 8-mal, danach kamen Nullen).
+- **Stildateien, die Skripte einhängen**, werden geladen; CSSOM-Regeln les- und änderbar.
+- **Canvas 2D** (`canvas.js`, `nexus-paint/src/canvas.rs`), mit Chromium verglichen.
+- **Formularfelder** mit den Maßen von Chrome, Text mittig; Knöpfe sind `inline-block`; Text allein in Flex/Grid ist ein eigenes Element; gestreckte Elemente ordnen ihren Inhalt neu an.
+- **Farben** (`nexus-css/src/color.rs`): `oklch`, `oklab`, `lab`, `lch`, `hwb`, `color()`, `color-mix`, `light-dark` (immer hell), `rgb(from …)`, Systemfarben; dazu `env()`, `cqw` & Co. (nach Fenstergröße), neuere Schlüsselwörter.
+- **`style.x = wert`** wird als CSS gelesen: Offenes wird geschlossen, Ungültiges ändert nichts (heise setzt `calc(100% - 0px` ohne Klammer).
+- **Tastatur:** Seiten bekommen richtige `keyCode`, `code`, `charCode`, `repeat` (vorher `keyCode` 0). Enter/Leertaste drücken den Knopf oder das Häkchen mit dem Fokus.
+- **Absturz behoben:** Tabelle mit leerer Zeilengruppe; ein Panic im Layout beendet das Fenster nicht mehr.
+
+### `<iframe>`s
+Jeder Rahmen hat eine eigene `Page` und einen eigenen V8-Kontext.
+- `crates/nexus-js/src/v8frames.rs`: Bereiche. Ruft ein Skript über die Grenze, wird der Zustand für diesen Aufruf getauscht. Ohne Rahmen kostet das eine Abfrage.
+- `crates/nexus-engine/src/frames.rs`: Laden, Größe, Bild (Kind zuerst, als verschobene Teilliste), Maus, Tastatur, Formulare, Auswahllisten, Rollen.
+- **Trennung:** Nur gleiche Herkunft kommt hinüber, das entscheidet Rust. Fremde Rahmen sehen `postMessage`, `location =`, `closed`, `length`, `parent`, `top`. `sandbox`, `X-Frame-Options`, `frame-ancestors` gelten. Fremde Rahmen bekommen keine Cookies.
+- **Bremsen:** höchstens 40 Rahmen je Seite, 4 Ebenen; geladen nach der Hauptseite; ohne Skripte kein Bereich.
+- **Speedometer 3.1:** alle 31 Teile laufen einzeln bis zum Ende (Linux). Keine Gesamtzahl gemessen.
+- **Offen:** Video im Rahmen; Tab springt nicht von der Hauptseite in einen Rahmen hinein; `transferable` Knoten/Blobs.
+
+### Geschwindigkeit YouTube
+Rechenzeit des Hauptfadens bis zu den Suchergebnissen, alt (`0eea33b`) gegen neu, abwechselnd: 14 Läufe 2940 gegen 2960 ms (Median), davor 9 Läufe 2770 gegen 2920 ms (alt mit zwei Ausreißern um 1170 ms). Der Unterschied liegt in der Streuung (2590–3110 ms). Gemessen am Stand `19728c4`, vor der Tastatur-Änderung.
+
+### Geänderte Tests (Erwartung war falsch oder überholt, geprüft gegen Chromium)
+- `document.all` zählt als falsch (`vm_dom.rs`); Kindlisten sind lebendig, `before.length` 2 → 1 (`v8_engine.rs`); `:has()` (`selectors.rs`); deklarative Schattenwurzeln (`parse.rs`).
+- `oklch(…)` stand in vier Tests als Beispiel für „ungültig“ (`cascade.rs`, `properties.rs`, `stylesheet.rs`, `values.rs`); dort steht jetzt `rgb(1 2, 3)` bzw. `oklch(0.5 0.1)`.
+- Maße und Art von Formularfeldern (`ua.rs`, `atomic.rs`), Text allein in Flex/Grid (`box_tree.rs`).
+
+### Schon vorher rot
+- Mit `NEXUS_ENGINE=v8` oder `vm`: 7 Tests in `nexus-engine/tests/modules.rs` und `page.rs a_click_handler_changes_the_style_after_restyle` (sie verlangen Boa). Ohne die Variable grün.
+- `existing_relative_path_on_the_command_line_opens_the_file`: nur unter Linux rot.
+- `image_service the_latest_requests_come_first…` hängt von der Zeit ab und kann unter Last ausfallen.
+
+### Werkzeuge
+`NEXUS_VMDOM_JS`, `NEXUS_WEBSTD_JS`, `NEXUS_CANVAS_JS` (Skriptdatei ohne Neubau tauschen), `NEXUS_V8_PRELUDE=<datei>` (läuft in jedem Bereich, auch in fremden Rahmen), `NEXUS_V8_FLAGS`, `NEXUS_JS_SAMPLE`, `NEXUS_RESTYLE_CHECK=1`, `NEXUS_FULL_RESTYLE=1`.
+
+### Bekannte Lücken
+- **Seiten:** bbc: Adressen mit `&amp;` im Skript; bing: `AcfBase` fehlt; amazon: `importKey`-Verfahren; w3schools: `qobjects`, XPath.
+- **Netz/Speicher:** CSP (außer `frame-ancestors`), SameSite/Sec-Fetch, ServiceWorker und `caches`, IndexedDB (schlägt ordentlich fehl).
+- **CSS:** `@font-face` in später geladenen Stildateien, `subgrid`, `round()`, `filter`/`clip-path: url()`, `clip-path: path()`, `exportparts`, `linear()` nur ungefähr, `baseline` wie `start`, `getBoundingClientRect` ohne Drehung/Skalierung.
+- **Canvas:** kein WebGL, kein `filter`, keine Videobilder, `captureStream`.
+- **Formulare:** `<select multiple>`/`size` erscheint als Aufklappliste, Dateiauswahl nur als Text, `<button is=…>`.
+- Farbige Emoji unter Linux als Kästchen; Windows nicht geprüft.
