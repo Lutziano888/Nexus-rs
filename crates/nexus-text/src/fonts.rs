@@ -190,7 +190,18 @@ pub struct Fonts {
     /// Resolved fallback faces per (weight, italic).
     fallback_faces: HashMap<(u16, bool), Vec<FaceId>>,
     char_cache: HashMap<(GroupId, char), FaceId>,
+    /// The same of the other pages in use at the same time (frames), by page.
+    beside: HashMap<u64, PageFonts>,
     pub(crate) shaper: crate::shape::Shaper,
+}
+
+/// What [`Fonts`] knows for one page only.
+#[derive(Default)]
+struct PageFonts {
+    css_faces: HashMap<String, Vec<PageFace>>,
+    page_ranges: HashMap<FaceId, Vec<(u32, u32)>>,
+    group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
+    char_cache: HashMap<(GroupId, char), FaceId>,
 }
 
 impl Fonts {
@@ -212,6 +223,7 @@ impl Fonts {
             fallback_names,
             fallback_faces: HashMap::new(),
             char_cache: HashMap::new(),
+            beside: HashMap::new(),
             shaper: Default::default(),
         }
     }
@@ -369,6 +381,10 @@ impl Fonts {
         if self.page == Some(page) {
             return false;
         }
+        if self.beside.contains_key(&page) {
+            return self.begin_page_beside(page);
+        }
+        self.beside.clear();
         self.page = Some(page);
         if !self.css_faces.is_empty() {
             self.css_faces.clear();
@@ -378,6 +394,32 @@ impl Fonts {
             self.shaper.forget();
         }
         true
+    }
+
+    /// Like [`Fonts::begin_page`], but the page before is kept: a page and its frames take turns. Every page has groups
+    /// of its own, so that what was shaped with one page's faces is never shown in another.
+    pub fn begin_page_beside(&mut self, page: u64) -> bool {
+        if self.page == Some(page) {
+            return false;
+        }
+        let known = self.beside.remove(&page);
+        let new = known.is_none();
+        let next = known.unwrap_or_default();
+        let before = PageFonts {
+            css_faces: std::mem::replace(&mut self.css_faces, next.css_faces),
+            page_ranges: std::mem::replace(&mut self.page_ranges, next.page_ranges),
+            group_cache: std::mem::replace(&mut self.group_cache, next.group_cache),
+            char_cache: std::mem::replace(&mut self.char_cache, next.char_cache),
+        };
+        if let Some(p) = self.page.replace(page) {
+            self.beside.insert(p, before);
+        }
+        new
+    }
+
+    /// The page is gone: its faces are not needed any more.
+    pub fn end_page(&mut self, page: u64) {
+        self.beside.remove(&page);
     }
 
     /// Registers a face a page brought with `@font-face` under its CSS family; false when `data` is no font.

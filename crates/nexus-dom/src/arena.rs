@@ -68,6 +68,12 @@ pub struct Document {
     tree_version: u64,
     /// Goes up with every change of an `id` or `name` attribute.
     name_version: u64,
+    /// See [`Document::class_version`].
+    class_version: u64,
+    /// Every `<iframe>` ever made here, in the document or not.
+    frames: Vec<NodeId>,
+    /// Goes up when one of them may show something else.
+    frames_version: u64,
 }
 
 /// A change to the part of the tree that is in the document, as far as styles can depend on it.
@@ -95,7 +101,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0, name_version: 0 };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0, name_version: 0, class_version: 0, frames: Vec::new(), frames_version: 0 };
         doc.create(NodeData::Document);
         doc
     }
@@ -133,6 +139,7 @@ impl Document {
     /// recorded either.
     pub(crate) fn node_data_mut(&mut self, id: NodeId) -> &mut NodeData {
         self.name_version += 1;
+        self.class_version += 1;
         self.untracked(id);
         &mut self.nodes[id.index()].data
     }
@@ -147,6 +154,21 @@ impl Document {
     /// whether an element found by one of them is still the right one.
     pub fn name_version(&self) -> u64 {
         self.name_version
+    }
+
+    /// Changes whenever an element may have got other classes.
+    pub fn class_version(&self) -> u64 {
+        self.class_version
+    }
+
+    /// The `<iframe>`s of this document, those outside the tree included.
+    pub fn frames(&self) -> &[NodeId] {
+        &self.frames
+    }
+
+    /// Changes whenever another set of frames, or other contents for one, may be due (the tree aside).
+    pub fn frames_version(&self) -> u64 {
+        self.frames_version
     }
 
     /// Whether `node` is `ancestor` or somewhere below it.
@@ -165,6 +187,10 @@ impl Document {
     /// Creates a detached node.
     pub fn create(&mut self, data: NodeData) -> NodeId {
         let id = NodeId::from_index(self.nodes.len());
+        if matches!(&data, NodeData::Element(e) if &*e.name.local == "iframe") {
+            self.frames.push(id);
+            self.frames_version += 1;
+        }
         self.nodes.push(Node {
             data,
             parent: None,
@@ -255,8 +281,13 @@ impl Document {
         if self.tracking && self.is_connected(id) && self.attr(id, name) != Some(value) {
             self.note(Change::Attr(id, LocalName::from(name)));
         }
-        if matches!(name, "id" | "name") {
-            self.name_version += 1;
+        match name {
+            "id" | "name" => self.name_version += 1,
+            "class" => self.class_version += 1,
+            _ => {}
+        }
+        if matches!(name, "src" | "srcdoc") && self.local_name(id) == Some("iframe") {
+            self.frames_version += 1;
         }
         let NodeData::Element(e) = &mut self.nodes[id.index()].data else { return false };
         match e.attrs.iter_mut().find(|a| &*a.name.local == name) {
@@ -266,13 +297,26 @@ impl Document {
         true
     }
 
+    /// Gives element `id` another name, with its case, and namespace (`createElementNS`); no name for "none".
+    pub fn rename(&mut self, id: NodeId, namespace: &str, local: &str) {
+        self.tree_version += 1;
+        if let NodeData::Element(e) = &mut self.nodes[id.index()].data {
+            e.name = QualName::new(None, namespace.into(), LocalName::from(local));
+        }
+    }
+
     /// Removes attribute `name` of element `id`.
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
         if self.tracking && self.attr(id, name).is_some() && self.is_connected(id) {
             self.note(Change::Attr(id, LocalName::from(name)));
         }
-        if matches!(name, "id" | "name") {
-            self.name_version += 1;
+        match name {
+            "id" | "name" => self.name_version += 1,
+            "class" => self.class_version += 1,
+            _ => {}
+        }
+        if matches!(name, "src" | "srcdoc") && self.local_name(id) == Some("iframe") {
+            self.frames_version += 1;
         }
         if let NodeData::Element(e) = &mut self.nodes[id.index()].data {
             e.attrs.retain(|a| &*a.name.local != name);

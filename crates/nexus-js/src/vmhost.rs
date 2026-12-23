@@ -29,6 +29,8 @@ struct St {
     live: bool,
     /// The address a script asked to go to; the browser takes it with [`VmScripting::take_navigation`].
     nav: Option<String>,
+    /// The same, asked for before `live`.
+    early: Option<String>,
     /// The form a script sent; the browser takes it with [`VmScripting::take_form`].
     form: Option<crate::modules::FormData>,
     /// The address the page gave itself without leaving (`history.pushState`), and where it scrolled itself to.
@@ -39,11 +41,40 @@ struct St {
     /// Computed values for `getComputedStyle` (see [`VmScripting::set_styles`]) and whether a script asked for them.
     styles: HashMap<u32, std::sync::Arc<Vec<(&'static str, String)>>>,
     wants_styles: bool,
+    /// The address whose origin the page has, where that is not its own (`about:blank` in a frame).
+    site: Option<String>,
+}
+
+impl Default for St {
+    fn default() -> St {
+        St {
+            wrappers: HashMap::default(),
+            proto: None,
+            cdata_proto: None,
+            tag_protos: HashMap::default(),
+            dirty: false,
+            location: "about:blank".into(),
+            rects: HashMap::default(),
+            viewport: (1280.0, 800.0),
+            stale: false,
+            measured: false,
+            live: false,
+            nav: None,
+            early: None,
+            form: None,
+            address: None,
+            scroll_to: None,
+            on_demand: 0,
+            styles: HashMap::default(),
+            wants_styles: false,
+            site: None,
+        }
+    }
 }
 
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
-    static ST: RefCell<St> = RefCell::new(St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: String::new(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, form: None, address: None, scroll_to: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
+    static ST: RefCell<St> = RefCell::new(St::default());
     static LAYOUTER: Cell<Option<*mut (dyn FnMut(&mut Document) -> LayoutOut + 'static)>> = const { Cell::new(None) };
 }
 
@@ -678,6 +709,8 @@ fn navigate_native(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
         let mut s = s.borrow_mut();
         if s.live {
             s.nav = Some(url);
+        } else {
+            s.early = Some(url);
         }
     });
     Ok(Value::Undefined)
@@ -800,7 +833,7 @@ fn http(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
 }
 
 /// Exchanges that finished on a background thread: `(id, encoded result)`.
-static HTTP_DONE: std::sync::Mutex<Vec<(u32, Option<(String, String)>)>> = std::sync::Mutex::new(Vec::new());
+static HTTP_DONE: std::sync::Mutex<Vec<(u32, Option<(String, String)>, u32)>> = std::sync::Mutex::new(Vec::new());
 /// Started exchanges whose result `__httpTake` has not handed out yet.
 static HTTP_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static HTTP_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -831,12 +864,12 @@ fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
             encode_as(bin, crate::modules::http_fetch(&method, &url, &headers, &body))
         };
         if let Ok(mut d) = HTTP_DONE.lock() {
-            d.push((id, r));
+            d.push((id, r, 0));
         }
     });
     if spawned.is_err() {
         if let Ok(mut d) = HTTP_DONE.lock() {
-            d.push((id, None));
+            d.push((id, None, 0));
         }
     }
     Ok(Value::Num(id as f64))
@@ -846,7 +879,7 @@ fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
 fn http_take(vm: &mut Vm, _t: Value, _a: &[Value]) -> Res<Value> {
     let item = HTTP_DONE.lock().ok().and_then(|mut d| if d.is_empty() { None } else { Some(d.remove(0)) });
     Ok(match item {
-        Some((id, r)) => {
+        Some((id, r, _)) => {
             HTTP_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             // `[id, head, body]` (head and body are '' for a failed exchange).
             let (head, body) = r.unwrap_or_default();
@@ -888,20 +921,35 @@ fn global_eval(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
 fn relayout_if_stale() {
     let go = ST.with(|s| {
         let mut s = s.borrow_mut();
-        if s.stale && s.on_demand > 0 {
-            s.on_demand -= 1;
+        // (Frames are small: their layouts are not counted.)
+        if s.stale && (s.on_demand > 0 || s.site.is_some()) {
+            s.on_demand = s.on_demand.saturating_sub(1);
             true
         } else {
             false
         }
     });
-    let (Some(f), doc) = (LAYOUTER.with(Cell::get), DOC.with(Cell::get)) else { return };
-    if !go || doc.is_null() {
-        return;
-    }
-    // Both pointers are set for the duration of one call into the realm (see `with_layouter`); the layouter
-    // works on the document the scripts work on and hands it back.
-    let (rects, viewport) = unsafe { (*f)(&mut *doc) };
+    #[cfg(feature = "v8")]
+    let framed = if go { v8host::frame_layout() } else { None };
+    #[cfg(not(feature = "v8"))]
+    let framed: Option<Option<LayoutOut>> = None;
+    let out = match framed {
+        // The scripts of a frame measure in their own document.
+        Some(out) => match out.filter(|_| go) {
+            Some(out) => out,
+            None => return,
+        },
+        None => {
+            let (Some(f), doc) = (LAYOUTER.with(Cell::get), DOC.with(Cell::get)) else { return };
+            if !go || doc.is_null() {
+                return;
+            }
+            // Both pointers are set for the duration of one call into the realm (see `with_layouter`); the layouter
+            // works on the document the scripts work on and hands it back.
+            unsafe { (*f)(&mut *doc) }
+        }
+    };
+    let (rects, viewport) = out;
     ST.with(|s| {
         let mut s = s.borrow_mut();
         s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
@@ -914,6 +962,10 @@ fn relayout_if_stale() {
 /// `__rect(node)`: `[x, y, width, height]` of the last layout, or `null` for a node without a box.
 fn node_rect(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let Some(n) = node_of(vm, arg(a, 0)) else { return Ok(Value::Null) };
+    // What is not in the document has no box: no reason to lay the page out.
+    if !with_doc(vm, |d| d.is_connected(n))? {
+        return Ok(Value::Null);
+    }
     relayout_if_stale();
     let r = ST.with(|s| s.borrow().rects.get(&(n.index() as u32)).copied());
     Ok(match r {
@@ -1007,10 +1059,12 @@ pub(crate) struct VmRealm {
 }
 
 
-pub(crate) struct Lend;
+pub(crate) struct Lend {
+    before: *mut Document,
+}
 impl Drop for Lend {
     fn drop(&mut self) {
-        DOC.with(|p| p.set(std::ptr::null_mut()));
+        DOC.with(|p| p.set(self.before));
     }
 }
 
@@ -1018,7 +1072,7 @@ impl Drop for Lend {
 impl VmRealm {
     pub fn new() -> VmRealm {
         let mut vm = Vm::new();
-        ST.with(|s| *s.borrow_mut() = St { wrappers: HashMap::default(), proto: None, cdata_proto: None, tag_protos: HashMap::default(), dirty: false, location: "about:blank".into(), rects: HashMap::default(), viewport: (1280.0, 800.0), stale: false, measured: false, live: false, nav: None, form: None, address: None, scroll_to: None, on_demand: 0, styles: HashMap::default(), wants_styles: false });
+        ST.with(|s| *s.borrow_mut() = St::default());
         let proto = vm.plain_object();
         ST.with(|s| s.borrow_mut().proto = Some(proto));
         let getters: [(&str, NativeFn, Option<NativeFn>); 17] = [
@@ -1118,8 +1172,7 @@ impl VmRealm {
     }
 
     pub(crate) fn enter(doc: &mut Document) -> Lend {
-        DOC.with(|p| p.set(doc as *mut Document));
-        Lend
+        Lend { before: DOC.with(|p| p.replace(doc as *mut Document)) }
     }
 
     /// Wraps the document root once so scripts can see `document`.
@@ -1287,7 +1340,7 @@ impl VmRealm {
         }
         self.vm.run_jobs();
         self.refresh_due();
-        // From here on the page may navigate; what it asked for while loading is dropped.
+        // From here on the page may navigate; what it asked for while loading is kept apart.
         ST.with(|s| {
             let mut s = s.borrow_mut();
             s.live = true;
@@ -1426,6 +1479,36 @@ macro_rules! each {
 }
 
 impl VmScripting {
+    /// The scripts of the document `doc` that frame `frame` shows, beside those of the page; only on V8. `site` is the
+    /// address whose origin it has (its own may be `about:blank`, or it has none of its own in a sandbox). The document
+    /// stays where it is for as long as this lives.
+    #[allow(unused_variables)]
+    pub fn for_frame(frame: u32, doc: *mut Document, site: &str) -> Option<VmScripting> {
+        #[cfg(feature = "v8")]
+        if Self::runs_modules() {
+            return Some(VmScripting { inner: Inner::V8(Box::new(v8host::V8Realm::for_frame(frame, doc, site))) });
+        }
+        None
+    }
+
+    /// The number of the realm, for the frames of a page.
+    pub fn realm(&self) -> u32 {
+        match &self.inner {
+            Inner::Nexus(_) => 0,
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.id(),
+        }
+    }
+
+    /// The state behind the following calls is that of this realm until the guard goes.
+    #[cfg(feature = "v8")]
+    fn active(&self) -> Option<v8host::Active> {
+        v8host::activate(self.realm())
+    }
+
+    #[cfg(not(feature = "v8"))]
+    fn active(&self) {}
+
     pub fn new() -> VmScripting {
         if std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "v8") {
             #[cfg(feature = "v8")]
@@ -1573,26 +1656,31 @@ impl VmScripting {
     /// Hands the script realm the boxes of the last layout (`(node index, [x, y, width, height])`) and the viewport.
     /// Whether a script asked for computed values (`getComputedStyle`); the host then calls [`Self::set_styles`].
     pub fn wants_styles(&self) -> bool {
+        let _active = self.active();
         ST.with(|s| s.borrow().wants_styles)
     }
 
     /// Whether computed values were handed over already.
     pub fn has_styles(&self) -> bool {
+        let _active = self.active();
         ST.with(|s| !s.borrow().styles.is_empty())
     }
 
     /// Hands the realm the computed values for `getComputedStyle` (see `Page::style_snapshot`).
     pub fn set_styles(&mut self, styles: Vec<(usize, std::sync::Arc<Vec<(&'static str, String)>>)>) {
+        let _active = self.active();
         ST.with(|s| s.borrow_mut().styles = styles.into_iter().map(|(n, v)| (n as u32, v)).collect());
     }
 
     /// Whether a measurement of the scripts laid this very document out: the layouter restyled and nothing that shows
     /// changed since, so the host does not have to restyle and lay out again before painting.
     pub fn measured_layout_is_current(&self) -> bool {
+        let _active = self.active();
         ST.with(|s| s.borrow().measured)
     }
 
     pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
+        let _active = self.active();
         ST.with(|s| {
             let mut s = s.borrow_mut();
             s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
@@ -1603,6 +1691,7 @@ impl VmScripting {
     }
 
     pub fn take_dirty(&mut self) -> bool {
+        let _active = self.active();
         ST.with(|s| std::mem::take(&mut s.borrow_mut().dirty))
     }
 
@@ -1618,20 +1707,30 @@ impl VmScripting {
 
     /// The address the page gave itself without leaving it (`history.pushState`), if any.
     pub fn take_address(&mut self) -> Option<String> {
+        let _active = self.active();
         ST.with(|s| s.borrow_mut().address.take())
     }
 
     /// Where the page scrolled itself to (`scrollTo`, `scrollIntoView`), if anywhere.
     pub fn take_scroll(&mut self) -> Option<f32> {
+        let _active = self.active();
         ST.with(|s| s.borrow_mut().scroll_to.take())
     }
 
+    /// The address a script asked to navigate to while the page was still loading; the last one counts.
+    pub fn take_early_navigation(&mut self) -> Option<String> {
+        let _active = self.active();
+        ST.with(|s| s.borrow_mut().early.take())
+    }
+
     pub fn take_navigation(&mut self) -> Option<String> {
+        let _active = self.active();
         ST.with(|s| s.borrow_mut().nav.take())
     }
 
     /// The form a script sent since the last call.
     pub fn take_form(&mut self) -> Option<crate::modules::FormData> {
+        let _active = self.active();
         ST.with(|s| s.borrow_mut().form.take())
     }
 

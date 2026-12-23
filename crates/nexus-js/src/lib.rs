@@ -8,6 +8,7 @@ mod bridge;
 mod cors;
 mod dom2;
 mod events;
+mod frame_host;
 mod js;
 mod media_host;
 mod modules;
@@ -20,6 +21,7 @@ pub use nexus_vm::{CodeCacheStats, code_cache_stats, jit_totals, lazy_stats, set
 pub use modules::{set_form_encoder, set_http_fetch, set_module_fetch, FormData, HttpFetch};
 pub use bridge::{set_cookie_hooks, set_storage_dir, Scripting};
 pub use modules::{import_specifiers, ImportMap, ModuleSet};
+pub use frame_host::{About, fire, set_frame_host, with_lent, with_page, FrameHost};
 pub use js::Js;
 pub use media_host::{set_media_host, MediaHost};
 pub use vmhost::{install_layouter, LayoutOut, LayouterGuard, VmScripting};

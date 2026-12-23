@@ -84,6 +84,7 @@ fn resolve_import<'s>(
     referrer: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Module>> {
     v8::callback_scope!(unsafe scope, context);
+    let _active = super::frames::follow(scope);
     let (spec, from) = (spec.to_rust_string_lossy(scope), address_of(scope, referrer));
     let json = wants_json(scope, attributes);
     imported(scope, &spec, from.as_deref(), json)
@@ -140,6 +141,7 @@ fn import_dynamically<'s>(
 /// Fills `import.meta` in.
 unsafe extern "C" fn import_meta(context: v8::Local<v8::Context>, module: v8::Local<v8::Module>, meta: v8::Local<v8::Object>) {
     v8::callback_scope!(unsafe scope, context);
+    let _active = super::frames::follow(scope);
     let Some(address) = address_of(scope, module) else { return };
     let address = string(scope, &address);
     if let Some(k) = v8::String::new(scope, "url") {

@@ -17,6 +17,13 @@ use super::{dirty, dirty_if, kind_of, query, relayout_if_stale, VmRealm, DOC, ST
 mod modules;
 #[path = "v8std.rs"]
 mod standards;
+#[path = "v8frames.rs"]
+mod frames;
+#[path = "v8live.rs"]
+mod live;
+
+pub(crate) use frames::{activate, frame_layout, Active};
+pub use frames::{fire, set_frame_host, with_lent, with_page};
 
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
 type Ret<'s> = v8::ReturnValue<'s, v8::Value>;
@@ -83,11 +90,32 @@ impl Named {
     }
 }
 
+/// The object scripts hold for each node, by the node's number (those are dense).
+#[derive(Default)]
+struct Wrappers(Vec<Option<v8::Global<v8::Object>>>);
+
+impl Wrappers {
+    fn get(&self, n: &u32) -> Option<&v8::Global<v8::Object>> {
+        self.0.get(*n as usize)?.as_ref()
+    }
+
+    fn insert(&mut self, n: u32, object: v8::Global<v8::Object>) {
+        let n = n as usize;
+        if n >= self.0.len() {
+            self.0.resize_with(n + 1, || None);
+        }
+        self.0[n] = Some(object);
+    }
+
+    fn remove(&mut self, n: &u32) -> Option<v8::Global<v8::Object>> {
+        self.0.get_mut(*n as usize)?.take()
+    }
+}
+
 #[derive(Default)]
 struct V8St {
-    wrappers: HashMap<u32, v8::Global<v8::Object>>,
-    /// The `childNodes` (false) and `children` (true) last handed out per node, with the tree version they show.
-    lists: HashMap<(u32, bool), (u64, v8::Global<v8::Array>)>,
+    wrappers: Wrappers,
+    lists: live::Lists,
     template: Option<v8::Global<v8::ObjectTemplate>>,
     proto: Option<v8::Global<v8::Object>>,
     cdata: Option<v8::Global<v8::Object>>,
@@ -99,7 +127,7 @@ struct V8St {
     tags: HashMap<String, v8::Global<v8::Object>>,
     output: Vec<String>,
     modules: modules::Modules,
-    owner: u64,
+    owner: u32,
 }
 
 thread_local! {
@@ -162,7 +190,8 @@ fn arg_str(scope: &mut v8::PinScope, a: &Args, i: i32) -> String {
 
 fn node_of(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<NodeId> {
     let o = v8::Local::<v8::Object>::try_from(v).ok()?;
-    if o.internal_field_count() != 2 {
+    // A node of another document has a number that means nothing here (see `frames::adopt`).
+    if o.internal_field_count() != 3 || frames::foreign(scope, v) {
         return None;
     }
     let m = v8::Local::<v8::Value>::try_from(o.get_internal_field(scope, 1)?).ok()?;
@@ -183,7 +212,7 @@ fn this_node(scope: &mut v8::PinScope, a: &Args) -> Option<NodeId> {
 }
 
 fn arg_node(scope: &mut v8::PinScope, a: &Args, i: i32) -> Option<NodeId> {
-    let n = node_of(scope, a.get(i));
+    let n = if frames::foreign(scope, a.get(i)) { frames::adopt(scope, a.get(i)) } else { node_of(scope, a.get(i)) };
     if n.is_none() {
         let what = a.get(i).to_rust_string_lossy(scope);
         throw(scope, "TypeError", &format!("parameter {} is not of type 'Node' ({what})", i + 1));
@@ -209,6 +238,8 @@ fn wrap<'s>(scope: &mut v8::PinScope<'s, '_>, n: NodeId) -> v8::Local<'s, v8::Va
     obj.set_internal_field(0, i.into());
     let m = v8::Integer::new_from_unsigned(scope, MARKER);
     obj.set_internal_field(1, m.into());
+    let realm = v8::Integer::new_from_unsigned(scope, frames::active());
+    obj.set_internal_field(2, realm.into());
     let g = v8::Global::new(scope, obj);
     V.with(|v| v.borrow_mut().wrappers.insert(idx, g));
     obj.into()
@@ -243,32 +274,6 @@ fn list_proto(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     }
 }
 
-/// Lists kept at most; then they start over.
-const MAX_LISTS: usize = 2048;
-
-/// `childNodes`, or `children` (`elements`): the same array as the time before while the tree stands, as a browser
-/// gives the same collection, and as a loop over `el.children[i]` would else build the whole list for every step.
-fn child_list<'s>(scope: &mut v8::PinScope<'s, '_>, n: NodeId, elements: bool) -> Option<v8::Local<'s, v8::Value>> {
-    let version = doc(|d| d.tree_version())?;
-    let key = (n.index() as u32, elements);
-    let known = V.with(|v| v.borrow().lists.get(&key).filter(|(at, _)| *at == version).map(|(_, l)| v8::Local::new(scope, l)));
-    if let Some(list) = known {
-        return Some(list.into());
-    }
-    let kids = doc(|d| if elements { d.element_children(n).collect::<Vec<_>>() } else { d.children(n).collect() })?;
-    let items: Vec<v8::Local<v8::Value>> = kids.into_iter().map(|c| wrap(scope, c)).collect();
-    let list = list_of(scope, &items);
-    let kept = v8::Global::new(scope, list);
-    V.with(|v| {
-        let lists = &mut v.borrow_mut().lists;
-        if lists.len() >= MAX_LISTS {
-            lists.clear();
-        }
-        lists.insert(key, (version, kept));
-    });
-    Some(list.into())
-}
-
 fn selectors(scope: &mut v8::PinScope, text: &str) -> Option<SelectorList> {
     let r = parse_selector_list(text).ok();
     if r.is_none() {
@@ -278,8 +283,11 @@ fn selectors(scope: &mut v8::PinScope, text: &str) -> Option<SelectorList> {
 }
 
 /// Defines a native: a plain `fn` becomes a property of `target`.
-fn def(scope: &mut v8::PinScope, target: v8::Local<v8::Object>, name: &str, f: impl v8::MapFnTo<v8::FunctionCallback>) {
-    let func = v8::Function::new(scope, f).expect("function");
+fn def<F>(scope: &mut v8::PinScope, target: v8::Local<v8::Object>, name: &str, _f: F)
+where
+    F: Copy + for<'a, 'b, 'c> Fn(&mut v8::PinScope<'a, 'b>, v8::FunctionCallbackArguments<'c>, v8::ReturnValue<'c, v8::Value>),
+{
+    let func = v8::Function::new(scope, frames::native::<F>).expect("function");
     let k = v8::String::new(scope, name).unwrap();
     target.set(scope, k.into(), func.into());
 }
@@ -289,13 +297,113 @@ fn def(scope: &mut v8::PinScope, target: v8::Local<v8::Object>, name: &str, f: i
 fn tag_name(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let name = dd!(scope, |d| match &d.node(n).data {
-        NodeData::Element(_) => d.local_name(n).unwrap_or("").to_uppercase(),
+        NodeData::Element(_) => {
+            let name = d.local_name(n).unwrap_or("");
+            if space_of(d, n) == Some(HTML) { name.to_uppercase() } else { name.to_owned() }
+        }
         NodeData::Text(_) => "#text".into(),
         NodeData::Comment(_) => "#comment".into(),
         NodeData::Document => if n == d.root() { "#document".into() } else { "#document-fragment".into() },
         NodeData::Doctype { name } => name.clone(),
     });
     rv.set(string(scope, &name));
+}
+
+fn is_connected(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let connected = dd!(scope, |d| d.is_connected(n));
+    rv.set_bool(connected);
+}
+
+/// The document a node is of: another one after it moved to a frame's.
+fn owner_document(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let root = dd!(scope, |d| Some(d.root()).filter(|&r| r != n));
+    rv.set(opt_wrap(scope, root));
+}
+
+const HTML: &str = "http://www.w3.org/1999/xhtml";
+const SVG: &str = "http://www.w3.org/2000/svg";
+const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
+
+/// The namespace of element `n`: its own, or for one that came with HTML text the one its place in the tree gives it.
+fn space_of(d: &Document, n: NodeId) -> Option<&str> {
+    let own = |n| d.element(n).map(|e| &*e.name.ns);
+    let ns = own(n)?;
+    if ns != HTML {
+        return Some(ns);
+    }
+    for (i, at) in std::iter::successors(Some(n), |&n| d.node(n).parent).enumerate() {
+        match d.local_name(at) {
+            Some("svg") => return Some(SVG),
+            Some("math") => return Some(MATHML),
+            Some("foreignobject" | "foreignObject") if i > 0 => break,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    Some(ns)
+}
+
+/// 0 for HTML, 1 for SVG, 2 for MathML, else its address or `null`; nothing for a node that is no element.
+fn namespace(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let mut other = None;
+    let known = dd!(scope, |d| space_of(d, n).and_then(|ns| match ns {
+        HTML => Some(0),
+        SVG => Some(1),
+        MATHML => Some(2),
+        ns => {
+            other = Some(ns.to_owned());
+            None
+        }
+    }));
+    match (known, other) {
+        (Some(known), _) => rv.set_uint32(known),
+        (None, Some(ns)) if ns.is_empty() => rv.set_null(),
+        (None, Some(ns)) => rv.set(string(scope, &ns)),
+        (None, None) => {}
+    }
+}
+
+/// `__rename(element, namespace, name)`: what `createElementNS` makes of a new element.
+fn rename(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let Some(n) = arg_node(scope, &a, 0) else { return };
+    let (ns, name) = (arg_str(scope, &a, 1), arg_str(scope, &a, 2));
+    dd!(scope, |d| d.rename(n, &ns, &name));
+}
+
+/// `attrAt.call(element, i)`: the name of its attribute number `i`; without a number how many there are.
+fn attr_at(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    if a.length() == 0 {
+        return rv.set_uint32(dd!(scope, |d| d.element(n).map_or(0, |e| e.attrs.len())) as u32);
+    }
+    let i = a.get(0).uint32_value(scope).unwrap_or(u32::MAX) as usize;
+    if let Some(name) = dd!(scope, |d| d.element(n).and_then(|e| e.attrs.get(i)).map(|a| a.name.local.to_string())) {
+        rv.set(string(scope, &name));
+    }
+}
+
+/// `having.call(node, attribute, up)`: the node and (`up`) those above it that have the attribute; nothing for none.
+fn having(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let (name, up) = (arg_str(scope, &a, 0), a.get(1).boolean_value(scope));
+    let found: Vec<NodeId> = dd!(scope, |d| {
+        let path = std::iter::successors(Some(n), |&n| d.node(n).parent).take(if up { usize::MAX } else { 1 });
+        path.filter(|&n| d.attr(n, &name).is_some()).collect()
+    });
+    if !found.is_empty() {
+        let items: Vec<v8::Local<v8::Value>> = found.into_iter().map(|n| wrap(scope, n)).collect();
+        rv.set(v8::Array::new_with_elements(scope, &items).into());
+    }
+}
+
+fn local_name(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    if let Some(name) = dd!(scope, |d| d.local_name(n).map(str::to_owned)) {
+        rv.set(string(scope, &name));
+    }
 }
 
 fn node_type(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -323,18 +431,12 @@ link!(first_element_child, |d, n| d.element_children(n).next());
 
 fn child_nodes(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    match child_list(scope, n, false) {
-        Some(list) => rv.set(list),
-        None => no_doc(scope),
-    }
+    rv.set(live::list(scope, n, live::Kind::ChildNodes, ""));
 }
 
 fn children(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    match child_list(scope, n, true) {
-        Some(list) => rv.set(list),
-        None => no_doc(scope),
-    }
+    rv.set(live::list(scope, n, live::Kind::Children, ""));
 }
 
 fn get_text(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -601,18 +703,13 @@ fn ce_find(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 fn by_tag(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(root) = this_node(scope, &a) else { return };
     let want = arg_str(scope, &a, 0).to_lowercase();
-    let found = dd!(scope, |d| d.descendants(root).filter(|&n| n != root && d.local_name(n).is_some_and(|t| want == "*" || t == want)).collect::<Vec<_>>());
-    rv.set(wrap_list(scope, found));
+    rv.set(live::list(scope, root, live::Kind::Tag, &want));
 }
 
 fn by_class(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(root) = this_node(scope, &a) else { return };
     let want = arg_str(scope, &a, 0);
-    let found = dd!(scope, |d| d
-        .descendants(root)
-        .filter(|&n| n != root && d.attr(n, "class").is_some_and(|c| want.split_whitespace().all(|w| c.split_whitespace().any(|x| x == w))))
-        .collect::<Vec<_>>());
-    rv.set(wrap_list(scope, found));
+    rv.set(live::list(scope, root, live::Kind::Class, &want));
 }
 
 fn by_id(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -737,6 +834,14 @@ fn location() -> String {
     ST.with(|s| s.borrow().location.clone())
 }
 
+/// The address that says which origin the page is of.
+fn site() -> String {
+    ST.with(|s| {
+        let s = s.borrow();
+        s.site.clone().unwrap_or_else(|| s.location.clone())
+    })
+}
+
 fn location_href(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
     rv.set(string(scope, &location()));
 }
@@ -747,12 +852,12 @@ fn ce_name(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 }
 
 fn cookie_get(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
-    rv.set(string(scope, &crate::bridge::cookie_read(&location())));
+    rv.set(string(scope, &crate::bridge::cookie_read(&site())));
 }
 
 fn cookie_set(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let text = arg_str(scope, &a, 0);
-    crate::bridge::cookie_write(&location(), &text);
+    crate::bridge::cookie_write(&site(), &text);
 }
 
 /// `__tagProto(name, proto)`: elements with this local name get `proto` (it inherits from the node prototype).
@@ -770,6 +875,8 @@ fn navigate(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
         let mut s = s.borrow_mut();
         if s.live {
             s.nav = Some(url);
+        } else {
+            s.early = Some(url);
         }
     });
 }
@@ -777,7 +884,7 @@ fn navigate(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 fn submit_form(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let Some(form) = arg_node(scope, &a, 0) else { return };
     let pressed = node_of(scope, a.get(1));
-    let location = ST.with(|s| s.borrow().location.clone());
+    let location = site();
     let sent = dd!(scope, |d| crate::modules::encode_form(d, &location, form, pressed));
     ST.with(|s| s.borrow_mut().form = sent);
 }
@@ -803,7 +910,7 @@ fn http_args(scope: &mut v8::PinScope, a: &Args) -> (String, String, Vec<(String
 fn how(scope: &mut v8::PinScope, a: &Args) -> crate::cors::How {
     let text = if a.length() > 4 { arg_str(scope, a, 4) } else { String::new() };
     let (mode, credentials) = text.split_once(' ').unwrap_or(("cors", "same-origin"));
-    crate::cors::How { page: location(), mode: mode.into(), credentials: credentials.into() }
+    crate::cors::How { page: site(), mode: mode.into(), credentials: credentials.into() }
 }
 
 fn http(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -822,6 +929,7 @@ fn http_start(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let how = how(scope, &a);
     let id = super::HTTP_NEXT.fetch_add(1, SeqCst);
     super::HTTP_OPEN.fetch_add(1, SeqCst);
+    let realm = frames::active();
     let spawned = std::thread::Builder::new().spawn(move || {
         let r = if method == "@script" {
             crate::modules::fetch_text(&url).map(|t| ("200\n".to_string(), t))
@@ -829,21 +937,29 @@ fn http_start(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
             super::encode_as(bin, crate::cors::exchange(&how, &method, &url, &headers, &body, &crate::modules::http_fetch))
         };
         if let Ok(mut d) = super::HTTP_DONE.lock() {
-            d.push((id, r));
+            d.push((id, r, realm));
         }
     });
     if spawned.is_err() {
         if let Ok(mut d) = super::HTTP_DONE.lock() {
-            d.push((id, None));
+            d.push((id, None, realm));
         }
     }
     rv.set_double(f64::from(id));
 }
 
 fn http_take(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
-    let item = super::HTTP_DONE.lock().ok().and_then(|mut d| if d.is_empty() { None } else { Some(d.remove(0)) });
+    let mine = frames::active();
+    let item = super::HTTP_DONE.lock().ok().and_then(|mut d| {
+        // What a page or frame asked for that is gone.
+        let before = d.len();
+        d.retain(|(_, _, realm)| *realm == mine || frames::waits(*realm));
+        super::HTTP_OPEN.fetch_sub(before - d.len(), std::sync::atomic::Ordering::SeqCst);
+        let at = d.iter().position(|(_, _, realm)| *realm == mine)?;
+        Some(d.remove(at))
+    });
     match item {
-        Some((id, r)) => {
+        Some((id, r, _)) => {
             super::HTTP_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             let (head, body) = r.unwrap_or_default();
             let items = [v8::Number::new(scope, f64::from(id)).into(), string(scope, &head), string(scope, &body)];
@@ -898,6 +1014,10 @@ fn run_script(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 
 fn node_rect(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = node_of(scope, a.get(0)) else { return rv.set_null() };
+    // What is not in the document has no box: no reason to lay the page out.
+    if !dd!(scope, |d| d.is_connected(n)) {
+        return rv.set_null();
+    }
     relayout_if_stale();
     let r = ST.with(|s| s.borrow().rects.get(&(n.index() as u32)).copied());
     match r {
@@ -1043,6 +1163,7 @@ fn run_jobs(scope: &mut v8::PinScope, _a: Args, _rv: Ret) {
 /// `NEXUS_JS_CONSOLE=1`: a promise nobody handled is reported (pages swallow errors this way).
 extern "C" fn promise_rejected(msg: v8::PromiseRejectMessage) {
     v8::callback_scope!(unsafe scope, &msg);
+    let _active = frames::follow(scope);
     let promise = msg.get_promise();
     match msg.get_event() {
         v8::PromiseRejectEvent::PromiseRejectWithNoHandler => {
@@ -1086,18 +1207,38 @@ pub(crate) struct V8Realm {
     context: v8::Global<v8::Context>,
     isolate: *mut v8::OwnedIsolate,
     /// Which realm the thread's host state (`V`) belongs to; a newer realm may have taken it over.
-    id: u64,
+    id: u32,
+    /// False for a handle on a realm that belongs to somebody else.
+    owned: bool,
+    /// The number of the frame it is in; 0 for the page itself.
+    frame: u32,
     /// When the next one-shot timer is due (epoch ms); refreshed after every task.
     due: Option<f64>,
     /// The same, with intervals: what the window wakes for.
     wake: Option<f64>,
 }
 
-static REALM_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static REALM_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+thread_local! {
+    /// How many calls into realms lie on top of each other.
+    static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn earlier(a: Option<std::time::Instant>, b: Option<std::time::Instant>) -> Option<std::time::Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        _ => a.or(b),
+    }
+}
 
 impl Drop for V8Realm {
     fn drop(&mut self) {
         // A page that replaces another creates its realm first and drops the old one after: only the owner clears.
+        if !self.owned {
+            return;
+        }
+        frames::end_frame(self.id);
         V.with(|v| {
             let mut v = v.borrow_mut();
             if v.owner == self.id {
@@ -1128,21 +1269,72 @@ pub(crate) fn report_stuck_script() {
 }
 
 unsafe extern "C" fn print_stack(isolate: v8::UnsafeRawIsolatePtr, _data: *mut std::ffi::c_void) {
-    // V8 calls this on the isolate's thread between two instructions of the script.
+    for (function, script, line, column) in unsafe { stack_of(isolate, 25) } {
+        eprintln!("hang:   {function} ({script}:{line}:{column})");
+    }
+}
+
+/// Function, script, line and column of what runs now, innermost first. V8 calls this on the isolate's thread between
+/// two instructions of the script.
+unsafe fn stack_of(isolate: v8::UnsafeRawIsolatePtr, most: usize) -> Vec<(String, String, usize, usize)> {
     let mut isolate = unsafe { v8::Isolate::from_raw_isolate_ptr(isolate) };
     v8::callback_scope!(unsafe scope, &mut isolate);
     v8::scope!(let hs, scope);
-    let Some(context) = RUNNING.with(|r| r.borrow().as_ref().map(|c| v8::Local::new(hs, c))) else { return };
+    let Some(context) = RUNNING.with(|r| r.borrow().as_ref().map(|c| v8::Local::new(hs, c))) else { return Vec::new() };
     let scope = &mut v8::ContextScope::new(hs, context);
-    let Some(stack) = v8::StackTrace::current_stack_trace(scope, 25) else { return };
+    let Some(stack) = v8::StackTrace::current_stack_trace(scope, most) else { return Vec::new() };
+    let mut out = Vec::new();
     for i in 0..stack.get_frame_count() {
         let Some(frame) = stack.get_frame(scope, i) else { continue };
         let name = |s: Option<v8::Local<v8::String>>, scope: &mut v8::PinScope| s.map(|s| s.to_rust_string_lossy(scope)).unwrap_or_default();
         let function = name(frame.get_function_name(scope), scope);
         let script = name(frame.get_script_name(scope), scope);
         // Addresses without their query: it can hold data of the user.
-        let script = script.split(['?', '#']).next().unwrap_or("");
-        eprintln!("hang:   {function} ({script}:{}:{})", frame.get_line_number(), frame.get_column());
+        let script = script.split(['?', '#']).next().unwrap_or("").to_owned();
+        out.push((function, script, frame.get_line_number(), frame.get_column()));
+    }
+    out
+}
+
+/// Diagnostics (`NEXUS_JS_SAMPLE=<seconds>`): looks every millisecond where the scripts are, and after that time says
+/// in which functions they were most often: at the top, and anywhere on the stack.
+fn sample_scripts(isolate: v8::IsolateHandle) {
+    let Some(seconds) = std::env::var("NEXUS_JS_SAMPLE").ok().and_then(|s| s.parse::<f64>().ok()) else { return };
+    let _ = std::thread::Builder::new().name("js-sample".into()).spawn(move || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);
+        while std::time::Instant::now() < end {
+            if !SAMPLE_DUE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                isolate.request_interrupt(take_sample, std::ptr::null_mut());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let samples = SAMPLES.lock().unwrap_or_else(|e| e.into_inner());
+        for (at, what) in [(0, "at the top"), (1, "on the stack")] {
+            let mut all: Vec<_> = samples.iter().map(|(name, n)| (n[at], name)).filter(|(n, _)| *n > 0).collect();
+            all.sort_by(|a, b| b.cmp(a));
+            all.iter().take(5000).for_each(|(n, name)| eprintln!("sample {what}: {n:5} {name}"));
+        }
+    });
+}
+
+static SAMPLE_DUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SAMPLES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, [u32; 2]>>> = std::sync::LazyLock::new(Default::default);
+
+unsafe extern "C" fn take_sample(isolate: v8::UnsafeRawIsolatePtr, _data: *mut std::ffi::c_void) {
+    SAMPLE_DUE.store(false, std::sync::atomic::Ordering::SeqCst);
+    let frames = unsafe { stack_of(isolate, 60) };
+    let mut samples = SAMPLES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = std::collections::HashSet::new();
+    let short = |f: &(String, String, usize, usize)| format!("{} ({}:{})", f.0, f.1.rsplit('/').next().unwrap_or(""), f.2);
+    if !frames.is_empty() {
+        let path: Vec<String> = frames.iter().map(short).collect();
+        samples.entry(path.join(" < ")).or_default()[0] += 1;
+    }
+    for (i, (function, script, line, _)) in frames.into_iter().enumerate() {
+        let name = format!("{function} ({}:{line})", script.rsplit('/').next().unwrap_or(""));
+        let count = samples.entry(name.clone()).or_default();
+        count[0] += u32::from(i == 0);
+        count[1] += u32::from(seen.insert(name));
     }
 }
 
@@ -1158,6 +1350,7 @@ fn thread_isolate() -> *mut v8::OwnedIsolate {
             isolate.set_promise_reject_callback(promise_rejected);
             modules::install(&mut isolate);
             let _ = STUCK.set(isolate.thread_safe_handle());
+            sample_scripts(isolate.thread_safe_handle());
             c.set(Box::into_raw(Box::new(isolate)));
         }
         c.get()
@@ -1174,49 +1367,69 @@ impl V8Realm {
             v8::Global::new(hs, c)
         };
         let id = REALM_IDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        V.with(|v| *v.borrow_mut() = V8St { owner: id, ..V8St::default() });
-        ST.with(|s| {
-            *s.borrow_mut() = super::St {
-                wrappers: Default::default(),
-                proto: None,
-                cdata_proto: None,
-                tag_protos: Default::default(),
-                dirty: false,
-                location: "about:blank".into(),
-                rects: Default::default(),
-                viewport: (1280.0, 800.0),
-                stale: false,
-                measured: false,
-                live: false,
-                nav: None,
-                form: None,
-                address: None,
-                scroll_to: None,
-                on_demand: 0,
-                styles: Default::default(),
-                wants_styles: false,
-            }
-        });
-        let mut r = V8Realm { context, isolate, id, due: None, wake: None };
+        frames::begin_page(id);
+        let mut r = V8Realm { context, isolate, id, due: None, wake: None, owned: true, frame: 0 };
         r.boot();
         r
     }
 
+    /// The realm of the document `doc` a frame shows, beside that of the page, with the origin of the address `site`
+    /// (its own may be `about:blank`). The caller keeps the document in place
+    /// for as long as the realm lives.
+    pub(crate) fn for_frame(frame: u32, doc: *mut Document, site: &str) -> V8Realm {
+        let isolate = thread_isolate();
+        let context = {
+            v8::scope!(let hs, unsafe { &mut *isolate });
+            let window = frames::take_window(frame, hs).map(|w| v8::Local::new(hs, w).into());
+            let c = v8::Context::new(hs, v8::ContextOptions { global_object: window, ..Default::default() });
+            v8::Global::new(hs, c)
+        };
+        let id = REALM_IDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        frames::begin_frame(id, doc, site);
+        let mut r = V8Realm { context, isolate, id, due: None, wake: None, owned: true, frame };
+        r.boot();
+        r
+    }
+
+    /// A handle on a realm that belongs to somebody else.
+    fn borrowed(context: v8::Global<v8::Context>, id: u32) -> V8Realm {
+        V8Realm { context, isolate: thread_isolate(), id, due: None, wake: None, owned: false, frame: 0 }
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    fn fire(&mut self, node: NodeId, ty: &str) {
+        self.scoped(|scope| {
+            let t = wrap(scope, node);
+            let ty = string(scope, ty);
+            let no: v8::Local<v8::Value> = v8::Boolean::new(scope, false).into();
+            Self::call(scope, "__dispatch", &[t, ty, no]);
+            Self::checkpoint(scope);
+        });
+    }
+
     /// Runs `f` with a scope inside the realm's context.
     fn scoped<R>(&mut self, f: impl FnOnce(&mut v8::PinScope) -> R) -> R {
+        let _active = activate(self.id);
         v8::scope!(let hs, unsafe { &mut *self.isolate });
         let ctx = v8::Local::new(hs, &self.context);
         let before = RUNNING.with(|r| r.replace(Some(self.context.clone())));
         let scope = &mut v8::ContextScope::new(hs, ctx);
+        let depth = DEPTH.with(|d| d.replace(d.get() + 1));
         let out = f(scope);
+        DEPTH.with(|d| d.set(depth));
         RUNNING.with(|r| r.replace(before));
         out
     }
 
     fn boot(&mut self) {
+        let (id, frame) = (self.id, self.frame);
         let errors = self.scoped(|scope| {
+            frames::register(id, frame, scope);
             let tmpl = v8::ObjectTemplate::new(scope);
-            tmpl.set_internal_field_count(2);
+            tmpl.set_internal_field_count(3);
             let proto = v8::Object::new(scope);
             let cdata = v8::Object::new(scope);
             cdata.set_prototype(scope, proto.into());
@@ -1236,6 +1449,13 @@ impl V8Realm {
             let n = v8::Object::new(scope);
             def(scope, n, "tagName", tag_name);
             def(scope, n, "nodeType", node_type);
+            def(scope, n, "isConnected", is_connected);
+            def(scope, n, "namespace", namespace);
+            def(scope, n, "localName", local_name);
+            def(scope, n, "rename", rename);
+            def(scope, n, "attrAt", attr_at);
+            def(scope, n, "having", having);
+            def(scope, n, "ownerDocument", owner_document);
             def(scope, n, "parentNode", parent_node);
             def(scope, n, "parentElement", parent_element);
             def(scope, n, "firstChild", first_child);
@@ -1307,6 +1527,7 @@ impl V8Realm {
             def(scope, g, "__cookieSet", cookie_set);
             def(scope, g, "__tagProto", tag_proto);
             def(scope, g, "__listProto", list_proto);
+            def(scope, g, "__listLength", live::length);
             def(scope, g, "__byName", by_name);
             def(scope, g, "__navigate", navigate);
             def(scope, g, "__submitForm", submit_form);
@@ -1316,6 +1537,7 @@ impl V8Realm {
             def(scope, g, "__resolveUrl", resolve_url);
             def(scope, g, "__urlParts", url_parts);
             standards::install(scope, g);
+            frames::install(scope, g);
 
             let mut errors = Vec::new();
             // Diagnostics: `NEXUS_V8_PRELUDE=<file>` runs a script of yours before the page's (to wrap and log things).
@@ -1354,6 +1576,10 @@ impl V8Realm {
     }
 
     fn checkpoint(scope: &mut v8::PinScope) {
+        // A script is running (it made a frame): its jobs wait for its end.
+        if DEPTH.with(std::cell::Cell::get) > 1 {
+            return;
+        }
         scope.perform_microtask_checkpoint();
         tell_rejected(scope);
     }
@@ -1374,6 +1600,7 @@ impl V8Realm {
     }
 
     fn install_document(&mut self, d: &mut Document) {
+        let _active = activate(self.id);
         let _lend = VmRealm::enter(d);
         let root = d.root();
         self.scoped(|scope| {
@@ -1387,12 +1614,14 @@ impl V8Realm {
     }
 
     pub(crate) fn set_location(&mut self, href: &str) {
+        let _active = activate(self.id);
         ST.with(|s| s.borrow_mut().location = href.to_string());
         let mut parts = vec![("href", href.to_string())];
         if let Some(p) = url_parts_of(href) {
             parts.extend(p.into_iter().filter(|(k, _)| *k != "href" && *k != "port" && *k != "username" && *k != "password"));
         }
         self.scoped(|scope| {
+            frames::set_token(scope);
             let o = object_of(scope, &parts);
             Self::call(scope, "__setLocation", &[o.into()]);
         });
@@ -1411,6 +1640,7 @@ impl V8Realm {
 
     pub(crate) fn set_current_script(&mut self, d: &mut Document, node: Option<usize>) {
         self.ensure_document(d);
+        let _active = activate(self.id);
         let _lend = VmRealm::enter(d);
         self.scoped(|scope| {
             let el: v8::Local<v8::Value> = match node {
@@ -1430,6 +1660,7 @@ impl V8Realm {
         if !has_doc {
             self.install_document(d);
         }
+        let _active = activate(self.id);
         let _lend = VmRealm::enter(d);
         let r = self.scoped(|scope| {
             let name = NEXT_NAME.with(|n| n.borrow_mut().take()).unwrap_or_else(location);
@@ -1442,6 +1673,7 @@ impl V8Realm {
     }
 
     pub(crate) fn run_due_timers_within(&mut self, d: &mut Document, budget: Option<std::time::Duration>) -> usize {
+        let _active = activate(self.id);
         let _lend = VmRealm::enter(d);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
         let limit = budget.map(|b| now + b.as_secs_f64() * 1000.0);
@@ -1464,16 +1696,18 @@ impl V8Realm {
             Self::checkpoint(scope);
             n
         });
+        // The page's frames have their turn; their scripts may reach into this document.
+        let n = n + frames::run_timers(self.frame, budget);
         self.refresh_due();
         n
     }
 
     pub(crate) fn next_timer_due(&self) -> Option<std::time::Instant> {
-        self.instant_of(self.due)
+        earlier(self.instant_of(self.due), frames::next_timer(self.frame, false))
     }
 
     pub(crate) fn next_wakeup(&self) -> Option<std::time::Instant> {
-        self.instant_of(self.wake)
+        earlier(self.instant_of(self.wake), frames::next_timer(self.frame, true))
     }
 
     fn instant_of(&self, at: Option<f64>) -> Option<std::time::Instant> {
@@ -1490,7 +1724,9 @@ impl V8Realm {
     pub(crate) fn next_timer_in(&mut self) -> Option<f64> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
         self.refresh_due();
+        let framed = frames::next_timer(self.frame, false).map(|at| at.saturating_duration_since(std::time::Instant::now()).as_secs_f64() * 1000.0);
         let timer = self.due.map(|at| (at - now).max(0.0));
+        let timer = framed.map_or(timer, |f| Some(timer.map_or(f, |t| t.min(f))));
         if super::http_open() > 0 {
             return Some(timer.map_or(1.0, |t| t.min(1.0)));
         }
@@ -1498,6 +1734,8 @@ impl V8Realm {
     }
 
     pub(crate) fn finish_loading(&mut self, d: &mut Document) {
+        self.ensure_document(d);
+        let _active = activate(self.id);
         let _lend = VmRealm::enter(d);
         self.scoped(|scope| {
             Self::call(scope, "__finishLoading", &[]);
@@ -1506,12 +1744,16 @@ impl V8Realm {
         self.refresh_due();
         ST.with(|s| {
             let mut s = s.borrow_mut();
+            // What the page asked for while it loaded is kept apart; a frame is sent on at once.
+            if s.site.is_none() {
+                s.nav = None;
+            }
             s.live = true;
-            s.nav = None;
         });
     }
 
     pub(crate) fn dispatch(&mut self, d: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool) -> bool {
+        let _active = activate(self.id);
         let _lend = VmRealm::enter(d);
         let r = self.scoped(|scope| {
             let t = Self::target(scope, target, "document");
@@ -1538,6 +1780,7 @@ impl V8Realm {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch_ex(&mut self, d: &mut Document, target: Option<NodeId>, ty: &str, bubbles: bool, class: &str, props: &[(&str, f64)], texts: &[(&str, &str)]) -> bool {
+        let _active = activate(self.id);
         let _lend = VmRealm::enter(d);
         let r = self.scoped(|scope| {
             // `resize` is the window's event; everything else without a node goes to the document.
@@ -1577,6 +1820,7 @@ impl V8Realm {
     }
 
     pub(crate) fn listener_report(&mut self, d: &mut Document, node: usize) -> String {
+        let _active = activate(self.id);
         let _lend = VmRealm::enter(d);
         self.scoped(|scope| {
             let Some(w) = Self::wrapper_of(scope, node) else { return String::new() };
@@ -1585,6 +1829,7 @@ impl V8Realm {
     }
 
     pub(crate) fn fragment(&mut self, d: &mut Document, href: &str) {
+        let _active = activate(self.id);
         let _lend = VmRealm::enter(d);
         self.scoped(|scope| {
             let h = string(scope, href);
@@ -1606,6 +1851,7 @@ impl V8Realm {
     }
 
     pub(crate) fn take_console(&mut self) -> Vec<String> {
+        let _active = activate(self.id);
         V.with(|v| std::mem::take(&mut v.borrow_mut().output))
     }
 }

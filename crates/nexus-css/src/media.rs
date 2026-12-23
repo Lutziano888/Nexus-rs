@@ -2,7 +2,6 @@
 
 use cssparser::{Delimiter, Parser, Token};
 
-use crate::properties::parse_property;
 use crate::selectors::parse_selector_list_from;
 use crate::values::{err, PErr};
 
@@ -501,10 +500,11 @@ fn supports_in_parens<'i>(input: &mut Parser<'i>) -> Result<bool, PErr> {
                 while i.next().is_ok() {}
                 return Ok(true);
             }
-            let mut out = Vec::new();
-            let ok = parse_property(&name, i, &mut out).is_ok();
-            while i.next().is_ok() {}
-            Ok(ok)
+            // Holds when the declaration would be kept in a style sheet (`var()` always would, for a property we know).
+            let start = i.position();
+            while i.next_including_whitespace_and_comments().is_ok() {}
+            let value = i.slice_from(start);
+            Ok(!crate::declarations::parse_declaration_block(&format!("{name}:{value}")).decls.is_empty())
         }),
         Token::Function(ref f) if f.eq_ignore_ascii_case("selector") => {
             input.parse_nested_block(|i| Ok::<_, PErr>(parse_selector_list_from(i).is_ok() && i.is_exhausted()))
@@ -526,6 +526,24 @@ mod tests {
 
     fn matches(query: &str, scale: f32) -> bool {
         parse_media_query_list(query).evaluate(&Device { scale, ..Device::DESKTOP })
+    }
+
+    #[test]
+    fn a_declaration_is_supported_when_a_style_sheet_would_keep_it() {
+        for (condition, want) in [
+            ("(color: red)", true),
+            ("(color: var(--primary))", true),
+            ("(margin: var(--a) 1px)", true),
+            ("(margin-inline: 1px 2px)", true),
+            ("(color: red !important)", true),
+            ("(colour: var(--a))", false),
+            ("(color: red blue)", false),
+            ("(color: 12px)", false),
+            ("(--x: anything at all)", true),
+            ("(display: grid) and (not (display: nonsense))", true),
+        ] {
+            assert_eq!(supports_condition(condition), want, "{condition}");
+        }
     }
 
     #[test]

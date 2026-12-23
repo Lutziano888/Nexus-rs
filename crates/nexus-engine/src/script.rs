@@ -245,6 +245,16 @@ pub(crate) fn uses_vm() -> bool {
     std::env::var("NEXUS_ENGINE").is_ok_and(|v| v == "vm" || v == "v8")
 }
 
+/// Whether frames get scripts: only V8 has realms side by side.
+pub(crate) fn uses_v8() -> bool {
+    uses_vm() && nexus_js::VmScripting::runs_modules()
+}
+
+/// Whether an element has a handler in an attribute (`onclick`).
+pub(crate) fn has_handlers(doc: &Document) -> bool {
+    doc.descendants(doc.root()).filter_map(|n| doc.element(n)).any(|e| e.attrs.iter().any(|a| a.name.local.starts_with("on")))
+}
+
 /// Runs the scripts in a new realm of the Boa engine, in document order.
 pub(crate) fn run_scripts(doc: &mut Document, scripts: Vec<PageScript>, modules: ModuleSet, location: Option<&Url>) -> Option<Scripting> {
     let (sources, nodes): (Vec<String>, Vec<usize>) = scripts.into_iter().filter_map(|s| Some((s.source?, s.node))).unzip();

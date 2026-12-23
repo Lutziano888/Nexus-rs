@@ -92,7 +92,7 @@ def visit(site):
         if os.path.exists(shot):
             os.remove(shot)
     env = dict(os.environ, APPDATA=profile, LOCALAPPDATA=profile, XDG_CONFIG_HOME=profile, XDG_DATA_HOME=profile,
-               NEXUS_ENGINE='v8', NEXUS_JS_CONSOLE='1', NEXUS_DRIVE=drive, NEXUS_MAXIMIZED='1', RUST_BACKTRACE='1')
+               NEXUS_ENGINE='v8', NEXUS_JS_CONSOLE='1', NEXUS_DRIVE=drive, NEXUS_PERF='1', NEXUS_MAXIMIZED='1', RUST_BACKTRACE='1')
     log_path = os.path.join(work, f'{name}.log')
     began = time.time()
     with open(log_path, 'wb') as log:
@@ -160,6 +160,8 @@ def notice(title, lines, kind='notice'):
 
 with open(listed, encoding='utf-8') as f:
     sites = [parse(line.strip()) for line in f if line.strip() and not line.startswith('#')]
+# Windows would write the notices in a code page of its own.
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 only = os.environ.get('SITES_ONLY')
 if only:
     sites = [s for s in sites if re.search(only, s[0])]

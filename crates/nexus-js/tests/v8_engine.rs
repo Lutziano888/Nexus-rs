@@ -44,7 +44,8 @@ fn es2015_class_custom_elements_run_their_constructor_on_the_element() {
 }
 
 /// What the fast paths of the V8 bindings must still do: the child lists follow every change of the tree, and
-/// `contains` answers for the node itself, what is below it and nothing else.
+/// `contains` answers for the node itself, what is below it and nothing else. (`before`, held from before a move, is
+/// live, as in Chrome.)
 #[test]
 fn child_lists_follow_the_tree_and_contains_looks_upwards() {
     if std::env::var("NEXUS_ENGINE").map_or(true, |v| v != "v8") {
@@ -71,7 +72,7 @@ fn child_lists_follow_the_tree_and_contains_looks_upwards() {
     let p = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("out")).unwrap();
     assert_eq!(
         doc.text_content(p),
-        "2/3/0 true true true 1/2/1 2 true 2/3/0 true 1/2/0 0/1/0 2/2/0 true true false true false false false true true false true"
+        "2/3/0 true true true 1/2/1 1 true 2/3/0 true 1/2/0 0/1/0 2/2/0 true true false true false false false true true false true"
     );
 }
 

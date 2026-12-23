@@ -6,6 +6,13 @@ static INIT: Once = Once::new();
 
 pub fn init() {
     INIT.call_once(|| {
+        // Bytecode is made with its source positions at once. V8 otherwise parses a function a second time when somebody
+        // first reads `error.stack` below it; for a bundle in one function (YouTube: 9.8 MB) that took 400 ms.
+        v8::V8::set_flags_from_string("--no-enable-lazy-source-positions");
+        // Diagnostics: V8's own switches, for example `NEXUS_V8_FLAGS="--trace-gc --trace-deopt"`.
+        if let Ok(flags) = std::env::var("NEXUS_V8_FLAGS") {
+            v8::V8::set_flags_from_string(&flags);
+        }
         let platform = v8::new_default_platform(0, false).make_shared();
         v8::V8::initialize_platform(platform);
         v8::V8::initialize();

@@ -14,6 +14,7 @@
   ['getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute', 'getAttributeNames', 'appendChild', 'insertBefore', 'removeChild', 'remove',
    'replaceChild', 'cloneNode', 'querySelector', 'querySelectorAll', 'getElementsByTagName', '__ceFind', 'getElementsByClassName', 'getElementById',
    'matches', 'closest', 'contains', 'createElement', 'createTextNode', 'createComment', 'createDocumentFragment'].forEach(function (n) { NP[n] = N[n]; });
+  g.__nodeBasics = N; // webstd.js takes what it needs
   g.__location = {}; acc(g.__location, 'href', N.locationHref);
 
   // ---- job queue: V8's own microtasks, run by the host (explicit policy) ----

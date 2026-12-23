@@ -17,6 +17,11 @@ pub trait ImageLookup {
     fn media(&self, _node: nexus_dom::NodeId) -> Option<crate::media::MediaView> {
         None
     }
+
+    /// What the `<iframe>` `node` shows, with its top left corner at the origin; `None`: nothing (yet).
+    fn frame(&self, _node: nexus_dom::NodeId) -> Option<Arc<crate::DisplayList>> {
+        None
+    }
 }
 
 /// No images: every background image is unknown.

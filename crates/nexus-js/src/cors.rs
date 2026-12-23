@@ -36,6 +36,9 @@ fn header<'a>(hs: &'a Headers, name: &str) -> Option<&'a str> {
     hs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
 
+/// The scheme of the address that stands for an origin like no other (a sandboxed frame): `null:<number>`.
+pub(crate) const OPAQUE: &str = "null";
+
 /// Headers a page may set on a request to another origin without asking first.
 fn plain_header(name: &str, value: &str) -> bool {
     match name.to_ascii_lowercase().as_str() {
@@ -81,7 +84,7 @@ fn lists(list: Option<&str>, item: &str, with_cookies: bool) -> bool {
 pub(crate) fn exchange(how: &How, method: &str, url: &str, headers: &Headers, body: &[u8], net: &dyn Fn(&str, &str, &Headers, &[u8]) -> Option<Reply>) -> Option<Reply> {
     let mut sent: Vec<(String, String)> = headers.iter().filter(|(k, _)| !forbidden_header(k)).cloned().collect();
     let target = Url::parse(url).ok()?;
-    let page = Url::parse(&how.page).ok().filter(|p| matches!(p.scheme(), "http" | "https"));
+    let page = Url::parse(&how.page).ok().filter(|p| matches!(p.scheme(), "http" | "https" | OPAQUE));
     // Without a web page behind it (a local file, a test) there is no origin to protect the answer from.
     let Some(page) = page else { return net(method, url, &sent, body) };
     let origin = page.origin();

@@ -15,12 +15,19 @@
   const own = (type, f) => { hide(f, '__own', true); g.addEventListener(type, f); };
   const task = (f, ms) => setTimeout(f, ms || 0);
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  // This window: its number, that of the one around it (or -1), its name, the page it was opened from, and
+  // for a frame its origin and what addresses in it are relative to when its own says nothing (`about:blank`).
+  const ME = g.__frameMeta(), originNow = () => ME[4] || here.origin;
+  if (ME[5]) g.__baseHref = ME[5];
+  if (ME[6]) Object.defineProperty(g, '__noScripts', { value: true });
   const isNode = (v) => { try { return v !== null && typeof v === 'object' && typeof v.nodeType === 'number'; } catch (e) { return false; } };
   const need = (v, what) => { if (!isNode(v)) throw new TypeError(`${what}: parameter 1 is not of type 'Node'.`); return v; };
   const toNode = (v) => isNode(v) ? v : g.document.createTextNode(String(v));
 
   // ---- EventTarget: every node, the window and anything a page derives from it ----
-  const ET = function EventTarget() { if (g.__pending) return g.__pending; };
+  // Only a node may be the element that is being upgraded: `new AbortController()` in its constructor is an object of
+  // its own.
+  const ET = function EventTarget() { if (g.__pending && g.Node.prototype.isPrototypeOf(this)) return g.__pending; };
   methods(ET.prototype, { addEventListener: NP.addEventListener, removeEventListener: NP.removeEventListener,
     dispatchEvent(ev) {
       if (!(ev instanceof g.Event)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
@@ -732,19 +739,15 @@
   Object.defineProperty(NP, Symbol.toStringTag, { configurable: true, get() { return isNode(this) ? interfaceOf(this).name : 'HTMLElement'; }, set(v) { hide(this, Symbol.toStringTag, v); } });
 
   // Namespaces: an element is what its place in the parsed tree says, or what `createElementNS` was told.
-  prop(NP, 'namespaceURI', function () {
-    if (this.nodeType !== 1) return undefined;
-    if (this.__ns) return this.__ns;
-    for (let n = this; n && n.nodeType === 1; n = n.parentNode) { const t = n.localName; if (n.__ns) return n.__ns; if (t === 'svg') return SVGNS; if (t === 'math') return MATHNS; if (t === 'foreignobject' && n !== this) return HTMLNS; }
-    return HTMLNS;
-  });
+  const placeOf = g.__nodeBasics.namespace, SPACES = [HTMLNS, SVGNS, MATHNS], { rename, attrAt, having } = g.__nodeBasics;
+  prop(NP, 'namespaceURI', function () { const n = placeOf.call(this); return typeof n === 'number' ? SPACES[n] : n; });
   prop(NP, 'prefix', function () { return null; });
-  const kindTag = Object.getOwnPropertyDescriptor(NP, 'tagName').get;
-  // SVG names keep their case (`linearGradient`); the tree stores them as the parser wrote them.
-  const local = (n) => { const t = kindTag.call(n); return t.toLowerCase(); };
-  prop(NP, 'localName', function () { return this.nodeType === 1 ? this.__ln || local(this) : undefined; });
-  prop(NP, 'tagName', function () { return this.nodeType !== 1 ? undefined : this.__ln ? this.__ln : kindTag.call(this); });
-  prop(NP, 'nodeName', function () { return this.__ln || kindTag.call(this); });
+  prop(NP, 'localName', g.__nodeBasics.localName);
+  const kindTag = Object.getOwnPropertyDescriptor(NP, 'tagName').get; prop(NP, 'nodeName', kindTag);
+  prop(NP, 'tagName', function () { return this.nodeType === 1 ? kindTag.call(this) : undefined; });
+
+  // Asked of the node's own document, which may be a frame's by now.
+  { const N = g.__nodeBasics; delete g.__nodeBasics; prop(NP, 'isConnected', N.isConnected); prop(NP, 'ownerDocument', N.ownerDocument); }
 
   // Attributes are nodes of their own: `el.attributes` is the live view of what the element has now.
   class Attr extends ET {
@@ -762,13 +765,13 @@
     constructor(el) {
       hide(this, '_e', el);
       return new Proxy(this, {
-        get: (t, k) => { if (typeof k === 'string' && /^\d+$/.test(k)) return t.item(+k) || undefined; if (k in t) { const v = Reflect.get(t, k, t); return typeof v === 'function' ? v.bind(t) : v; } return typeof k === 'string' ? t.getNamedItem(k) || undefined : undefined; },
+        get: (t, k) => { if (typeof k === 'string') { const c = k.charCodeAt(0); if (c >= 48 && c <= 57 && /^\d+$/.test(k)) return t.item(+k) || undefined; if (k === 'length') return attrAt.call(t._e); } if (k in t) { const v = Reflect.get(t, k, t); return typeof v === 'function' ? v.bind(t) : v; } return typeof k === 'string' ? t.getNamedItem(k) || undefined : undefined; },
         has: (t, k) => k in t || (typeof k === 'string' && (/^\d+$/.test(k) ? +k < t.length : t._e.hasAttribute(k))),
         ownKeys: (t) => [...Array(t.length).keys()].map(String), getOwnPropertyDescriptor: (t, k) => { const v = typeof k === 'string' && /^\d+$/.test(k) ? t.item(+k) : null; return v ? { value: v, configurable: true, enumerable: true, writable: false } : undefined; }
       });
     }
-    get length() { return this._e.getAttributeNames().length; }
-    item(i) { const n = this._e.getAttributeNames()[i]; return n === undefined ? null : attrNode(this._e, n); }
+    get length() { return attrAt.call(this._e); }
+    item(i) { const n = attrAt.call(this._e, i); return n === undefined ? null : attrNode(this._e, n); }
     getNamedItem(n) { n = String(n); return this._e.hasAttribute(n) ? attrNode(this._e, n) : null; }
     getNamedItemNS(ns, n) { return this.getNamedItem(n); }
     setNamedItem(a) { return this._e.setAttributeNode(a); } setNamedItemNS(a) { return this._e.setAttributeNode(a); }
@@ -864,8 +867,12 @@
   only('origin', 'a area', function () { const p = parseUrl(this.href); return p ? p.origin : ''; });
   only('toString', 'a area', function () { return () => this.href; });
 
-  // Collections: arrays (the host makes them) with the methods of `NodeList` and `HTMLCollection` on a prototype of theirs.
-  const LP = Object.create(Array.prototype);
+  // Collections: arrays or live lists (the host makes them) with the methods of `NodeList` and `HTMLCollection` on a
+  // prototype of theirs. An array has its own `length`. They are no `Array` for pages (`instanceof`); what reads one is
+  // there all the same, for our own scripts.
+  const LP = {}, listLength = g.__listLength; delete g.__listLength;
+  Object.defineProperty(LP, 'length', { configurable: true, enumerable: true, get() { return listLength.call(this); }, set() {} });
+  for (const k of ['at', 'concat', 'every', 'filter', 'find', 'findIndex', 'findLast', 'flatMap', 'forEach', 'includes', 'indexOf', 'join', 'lastIndexOf', 'map', 'reduce', 'slice', 'some', 'entries', 'keys', 'values', Symbol.iterator]) hide(LP, k, Array.prototype[k]);
   methods(LP, { item(i) { const v = this[i >>> 0]; return v === undefined ? null : v; }, namedItem(n) { n = String(n); if (n) for (const e of this) if (e.nodeType === 1 && (e.id === n || e.getAttribute('name') === n)) return e; return null; } });
   if (g.__listProto) { g.__listProto(LP); delete g.__listProto; }
   const asList = (a) => Object.setPrototypeOf(a, LP);
@@ -874,6 +881,13 @@
     C.prototype = LP; Object.defineProperty(C, Symbol.hasInstance, { configurable: true, value: (v) => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === LP }); hide(g, name, C);
   }
   tag({ prototype: LP }, 'NodeList');
+
+  // `document.body` and the like are on the prototype all nodes share here. An element of the page that keeps something
+  // of its own under such a name gets a property, as it would in a browser.
+  for (const k of ['body', 'head', 'documentElement']) {
+    const { get, set } = Object.getOwnPropertyDescriptor(NP, k);
+    prop(NP, k, function () { return isNode(this) && this.nodeType === 9 ? get.call(this) : undefined; }, function (v) { if (isNode(this) && this.nodeType === 9) { if (set) set.call(this, v); } else Object.defineProperty(this, k, { value: v, configurable: true, enumerable: true, writable: true }); });
+  }
 
   // ---- tree methods ----
   const inserted = (nodes) => { if (nodes.length === 1) return toNode(nodes[0]); const f = g.document.createDocumentFragment(); for (const n of nodes) f.appendChild(toNode(n)); return f; };
@@ -1117,7 +1131,7 @@
   hide(g, 'ElementInternals', function ElementInternals() { throw new TypeError('Illegal constructor'); });
 
   // ---- shadow trees ----
-  const attach = g.__attachShadow; delete g.__attachShadow;
+  const attach = g.__attachShadow || (() => g.document.createDocumentFragment()); delete g.__attachShadow;
   const shadowHost = (r) => r.__host;
   const HOSTS = /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
   hide(NP, 'attachShadow', function (init) {
@@ -1133,11 +1147,10 @@
   });
   const rootFor = (host, r, init) => {
     hide(r, '__host', host); hide(r, '__shadow', true); hide(host, '__sr', r);
-    for (const [k, v] of [['mode', init.mode], ['delegatesFocus', !!init.delegatesFocus], ['slotAssignment', init.slotAssignment || 'named'], ['clonable', !!init.clonable], ['serializable', !!init.serializable]]) hide(r, k, v);
+    for (const [k, v] of [['mode', init.mode], ['delegatesFocus', !!init.delegatesFocus], ['slotAssignment', init.slotAssignment || 'named'], ['clonable', !!init.clonable], ['serializable', !!init.serializable]]) hide(r, k, v); hide(r, 'host', host);
     return r;
   };
   prop(NP, 'shadowRoot', function () { const r = this.__sr; return r && r.mode === 'open' ? r : this.nodeType === 1 ? null : undefined; });
-  prop(NP, 'host', function () { return this.nodeType === 11 ? this.__host : undefined; });
   instance(g.ShadowRoot, (v) => v.nodeType === 11 && !!v.__host);
   Object.setPrototypeOf(g.ShadowRoot, g.DocumentFragment);
   // `<template shadowrootmode>` in the page's HTML is the shadow root of its parent.
@@ -1172,28 +1185,38 @@
 
   // ---- the document ----
   const boot = g.__bootDocument;
-  g.__bootDocument = (d) => { boot(d); standards(d); g.__declaredShadows(d); };
+  g.__bootDocument = (d) => { boot(d); standards(d); g.__declaredShadows(d); namedOf(d); };
+  // `document.login` is the form (picture, frame) of that name. Only names the page's HTML has are looked for.
+  const NAMED = ['form', 'img', 'iframe', 'embed', 'object'];
+  const namedOf = (d) => {
+    for (const e of d.querySelectorAll(NAMED.map((t) => t + '[name]').join())) {
+      const name = e.getAttribute('name'); if (!name || name in d) continue;
+      const find = () => { const l = [...d.querySelectorAll(NAMED.map((t) => `${t}[name="${name.replace(/["\\]/g, '\\$&')}"]`).join())]; return l.length > 1 ? asList(l) : l[0] && l[0].localName === 'iframe' ? l[0].contentWindow : l[0]; };
+      Object.defineProperty(d, name, { configurable: true, enumerable: false, get: find, set(v) { Object.defineProperty(d, name, { value: v, configurable: true, enumerable: true, writable: true }); } });
+    }
+  };
   const standards = (d) => {
     for (const k of ['title', 'activeElement', 'contentType', 'characterSet', 'compatMode', 'referrer', 'hidden', 'visibilityState']) delete d[k];
     prop(d, 'title', () => { const t = d.querySelector('title'); return t ? t.textContent.replace(/[\t\n\f\r ]+/g, ' ').trim() : ''; }, (v) => { let t = d.querySelector('title'); if (!t) { if (!d.head) return; t = d.head.appendChild(d.createElement('title')); } t.textContent = String(v); });
     const fixed = (k, v) => prop(d, k, typeof v === 'function' ? v : () => v, () => {});
     fixed('hidden', false); fixed('visibilityState', 'visible'); fixed('characterSet', 'UTF-8'); fixed('charset', 'UTF-8'); fixed('inputEncoding', 'UTF-8'); fixed('contentType', 'text/html'); fixed('compatMode', () => { const t = d.firstChild; return !t || d.childNodes.some((n) => n.nodeType === 10) ? 'CSS1Compat' : 'BackCompat'; });
-    fixed('referrer', () => g.__referrer || ''); fixed('scrollingElement', () => d.documentElement); fixed('fullscreenElement', null); fixed('fullscreenEnabled', false); fixed('pictureInPictureEnabled', false); fixed('pointerLockElement', null); fixed('lastModified', () => new Date().toLocaleString('en-US')); fixed('doctype', () => d.childNodes.find((n) => n.nodeType === 10) || null); fixed('timeline', () => timeline); fixed('featurePolicy', { allowsFeature: () => false, features: () => [], allowedFeatures: () => [], getAllowlistForFeature: () => [] }); fixed('prerendering', false); fixed('wasDiscarded', false);
+    fixed('referrer', () => ME[3] || g.__referrer || ''); fixed('scrollingElement', () => d.documentElement); fixed('fullscreenElement', null); fixed('fullscreenEnabled', false); fixed('pictureInPictureEnabled', false); fixed('pointerLockElement', null); fixed('lastModified', () => new Date().toLocaleString('en-US')); fixed('doctype', () => d.childNodes.find((n) => n.nodeType === 10) || null); fixed('timeline', () => timeline); fixed('featurePolicy', { allowsFeature: () => false, features: () => [], allowedFeatures: () => [], getAllowlistForFeature: () => [] }); fixed('prerendering', false); fixed('wasDiscarded', false);
     fixed('applets', () => asList([])); fixed('plugins', () => d.embeds);
     for (const k of ['forms', 'images', 'links', 'scripts', 'anchors', 'embeds']) { const get = Object.getOwnPropertyDescriptor(d, k).get; prop(d, k, () => { const l = get(); if (k === 'forms' || k === 'images') for (const e of l) for (const n of [e.id, e.getAttribute('name')]) if (n && !(n in l)) hide(l, n, e); return l; }); }
     d.dir = ''; d.designMode = 'off';
     methods(d, {
       createElement(name, o) { name = String(name); if (!/^[A-Za-z_:][^\s/>\0]*$/.test(name)) throw new DOMException(`Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`, 'InvalidCharacterError'); const e = NP.createElement.call(this, name); if (name === 'script' || e.localName === 'script') hide(e, '__made', true); if (o && o.is) e.setAttribute('is', o.is); return e; },
-      createElementNS(ns, name) { ns = ns === null ? null : String(ns); name = String(name); const e = NP.createElement.call(d, name.replace(/^.*:/, '')); if (ns !== HTMLNS) { hide(e, '__ns', ns || ' '); hide(e, '__ln', name.replace(/^.*:/, '')); } return e; },
+      createElementNS(ns, name) { ns = ns === null ? null : String(ns); name = String(name); const e = NP.createElement.call(d, name.replace(/^.*:/, '')); if (ns !== HTMLNS) rename(e, ns || '', name.replace(/^.*:/, '')); return e; },
       createAttribute: (n) => new Attr(String(n).toLowerCase(), ''), createAttributeNS: (ns, n) => new Attr(String(n), ''), createCDATASection: (t) => d.createTextNode(t), createProcessingInstruction: (t, x) => d.createComment(`?${t} ${x}`),
       createEvent(n) { const m = /^(html|svg)?events?$/i.test(n) ? 'Event' : /^customevent$/i.test(n) ? 'CustomEvent' : /^mouseevents?$/i.test(n) ? 'MouseEvent' : /^uievents?$/i.test(n) ? 'UIEvent' : /^keyboardevent$/i.test(n) ? 'KeyboardEvent' : /^messageevent$/i.test(n) ? 'MessageEvent' : /^focusevent$/i.test(n) ? 'FocusEvent' : /^(storage|touch|drag|hashchange|composition|beforeunload|device\w+)event$/i.test(n) ? 'Event' : null; if (!m) throw new DOMException(`Failed to execute 'createEvent' on 'Document': The provided event type ('${n}') is invalid.`, 'NotSupportedError'); return new g[m](''); },
       createRange: () => new Range(), createTreeWalker: (r, w, f) => new TreeWalker(r, w, f), createNodeIterator: (r, w, f) => new NodeIterator(r, w, f), createExpression: () => { throw new DOMException('XPath is not supported', 'NotSupportedError'); }, getSelection: () => selection,
       adoptNode(n) { if (isNode(n) && n.parentNode) n.parentNode.removeChild(n); return n; }, importNode(n, deep) { const r = n.cloneNode(!!deep); g.__upgradeTree(r); return r; },
       getElementsByName: (n) => d.querySelectorAll(`[name="${String(n).replace(/["\\]/g, '\\$&')}"]`), getElementsByTagNameNS: (ns, n) => d.getElementsByTagName(n),
       elementFromPoint(x, y) { return elementsAt(x, y)[0] || null; }, elementsFromPoint: elementsAt, caretRangeFromPoint: () => null,
-      open() { return d; }, close() {}, clear() {}, queryCommandSupported: () => false, queryCommandEnabled: () => false, queryCommandState: () => false, execCommand: () => false, exitFullscreen: () => Promise.resolve(), exitPointerLock() {}, hasStorageAccess: () => Promise.resolve(true), requestStorageAccess: () => Promise.resolve(), getAnimations: () => [], startViewTransition: undefined,
-      // While the page loads, written HTML lands behind the script that writes it; later there is no parser to take it.
-      write(...parts) { const s = d.currentScript, html = parts.join(''); const to = s && s.isConnected ? s : null; const f = scriptsLive(d.createElement('div'), html); if (to) { const ref = to.__wrote && to.__wrote.isConnected ? to.__wrote : to; const last = f.lastChild; ref.parentNode.insertBefore(f, ref.nextSibling); if (last) hide(to, '__wrote', last); } else if (d.body && d.readyState === 'loading') d.body.appendChild(f); },
+      open(...a) { if (a.length > 2) return g.open(...a); if (d.readyState === 'loading') return d; written.clear(); return d; }, close() { written.end(); }, clear() {}, queryCommandSupported: () => false, queryCommandEnabled: () => false, queryCommandState: () => false, execCommand: () => false, exitFullscreen: () => Promise.resolve(), exitPointerLock() {}, hasStorageAccess: () => Promise.resolve(true), requestStorageAccess: () => Promise.resolve(), getAnimations: () => [], startViewTransition: undefined,
+      // While the page loads, written HTML lands behind the script that writes it; later there is no parser to take it,
+      // unless the document was opened again (the document of a frame opens by itself).
+      write(...parts) { const s = d.currentScript, html = parts.join(''); if (written.on || (d.readyState !== 'loading' && ME[0])) { written.add(html); return; } const to = s && s.isConnected ? s : null; const f = scriptsLive(d.createElement('div'), html); if (to) { const ref = to.__wrote && to.__wrote.isConnected ? to.__wrote : to; const last = f.lastChild; ref.parentNode.insertBefore(f, ref.nextSibling); if (last) hide(to, '__wrote', last); } else if (d.body && d.readyState === 'loading') d.body.appendChild(f); },
       writeln(...parts) { d.write(...parts, '\n'); }
     });
     delete d.startViewTransition;
@@ -1204,6 +1227,34 @@
     };
     const FS = class FontFaceSet extends ET { constructor() { super(); hide(this, '_s', new Set()); this.status = 'loaded'; this.ready = Promise.resolve(this); } load() { return Promise.resolve([]); } check() { return true; } add(f) { this._s.add(f); return this; } delete(f) { return this._s.delete(f); } clear() { this._s.clear(); } has(f) { return this._s.has(f); } get size() { return this._s.size; } forEach(f, s) { this._s.forEach(f, s); } values() { return this._s.values(); } [Symbol.iterator]() { return this._s.values(); } };
     handlers(FS.prototype, 'loading loadingdone loadingerror'); d.fonts = new FS();
+  };
+  // What `document.open` and `write` make of a document that is there already.
+  const written = {
+    on: false, text: '', any: false,
+    clear() { this.on = true; this.any = false; this.text = ''; const d = g.document; for (const n of [...d.childNodes]) d.removeChild(n); },
+    add(html) {
+      if (!this.on) this.clear();
+      this.text += html;
+      // Half a tag or a script without its end waits for the rest.
+      if (/<[a-z!/][^>]*$/i.test(this.text) || (this.text.match(/<script\b/gi) || []).length > (this.text.match(/<\/script/gi) || []).length) return;
+      this.flush();
+    },
+    flush() {
+      const d = g.document, html = this.text; this.text = '';
+      if (!html && this.any) return;
+      if (this.any && d.body) { d.body.appendChild(scriptsLive(d.createElement('div'), html)); return; }
+      this.any = true;
+      const x = new g.DOMParser().parseFromString(html, 'text/html'), root = x.documentElement;
+      for (const s of root.querySelectorAll('script')) delete s.__ran;
+      // `parseFromString` marks its scripts for good: the ones that are to run are made anew.
+      for (const s of root.querySelectorAll('script')) { const c = d.createElement('script'); delete c.__made; for (const n of s.getAttributeNames()) c.setAttribute(n, s.getAttribute(n)); c.textContent = s.textContent; s.replaceWith(c); }
+      d.appendChild(root);
+    },
+    end() {
+      if (!this.on) return;
+      this.flush(); this.on = false;
+      task(() => { fireAt(g, 'load'); let e = null; try { e = g.frameElement; } catch (x) { /* the page around is another's */ } if (e) e.dispatchEvent(new e.ownerDocument.defaultView.Event('load')); });
+    }
   };
   // Scripts in written HTML do run, unlike those of `innerHTML`.
   const scriptsLive = (holder, html) => { inner.set.call(holder, html); const f = g.document.createDocumentFragment(); while (holder.firstChild) f.appendChild(holder.firstChild); return f; };
@@ -1246,7 +1297,7 @@
         x.documentElement.remove();
         // The HTML parser reads it: empty elements are closed first, names keep their case beside the tree.
         const h = d.createElement('div'); inner.set.call(h, s.replace(/<\?[\s\S]*?\?>|<!doctype[^>]*>/ig, '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (m, t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;')).replace(/<([\w:.-]+)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)\s*\/>/g, '<$1$2></$1>'));
-        const root = [...h.childNodes].find(isEl); if (root) { x.appendChild(root); for (const e of [root, ...root.querySelectorAll('*')]) if (type !== 'application/xhtml+xml' && e.namespaceURI === HTMLNS) { hide(e, '__ns', ' '); hide(e, '__ln', local(e)); } }
+        const root = [...h.childNodes].find(isEl); if (root) { x.appendChild(root); for (const e of [root, ...root.querySelectorAll('*')]) if (type !== 'application/xhtml+xml' && e.namespaceURI === HTMLNS) rename(e, '', e.localName); }
         else { const e = d.createElement('parsererror'); e.textContent = 'error on line 1 at column 1: Document is empty'; x.appendChild(e); }
       }
       return x;
@@ -1475,8 +1526,8 @@
   hide(g, 'structuredClone', function structuredClone(v, o) { if (!arguments.length) throw new TypeError("Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present."); return clone(v, transferOf(o)); });
   hide(g, 'postMessage', (m, target, transfer) => {
     const o = target !== null && typeof target === 'object' ? target : { targetOrigin: target, transfer }, given = transferOf(o), data = clone(m, given); let to = o.targetOrigin === undefined ? '/' : String(o.targetOrigin);
-    if (to === '/') to = here.origin; else if (to !== '*') { const p = parseUrl(to); if (!p) throw new DOMException(`Failed to execute 'postMessage' on 'Window': Invalid target origin '${to}' in a call to 'postMessage'.`, 'SyntaxError'); to = p.origin; }
-    const origin = here.origin; task(() => { if (to === '*' || to === here.origin) fireAt(g, 'message', g.MessageEvent, { data, origin, source: g, ports: given.filter((p) => p instanceof MessagePort) }); });
+    if (to === '/') to = originNow(); else if (to !== '*') { const p = parseUrl(to); if (!p) throw new DOMException(`Failed to execute 'postMessage' on 'Window': Invalid target origin '${to}' in a call to 'postMessage'.`, 'SyntaxError'); to = p.origin; }
+    const origin = originNow(); task(() => { if (to === '*' || to === originNow()) fireAt(g, 'message', g.MessageEvent, { data, origin, source: g, ports: given.filter((p) => p instanceof MessagePort) }); });
   });
   class MessagePort extends ET {
     constructor() { super(); hide(this, '_o', null); hide(this, '_q', []); hide(this, '_go', false); hide(this, '_x', false); }
@@ -1490,7 +1541,7 @@
   const channels = new Map();
   class BroadcastChannel extends ET {
     constructor(name) { super(); this.name = String(name); const l = channels.get(this.name) || new Set(); channels.set(this.name, l); l.add(this); }
-    postMessage(m) { const data = clone(m); for (const c of channels.get(this.name)) if (c !== this) task(() => { if (channels.get(this.name).has(c)) fireAt(c, 'message', g.MessageEvent, { data, origin: here.origin }); }); } close() { channels.get(this.name).delete(this); }
+    postMessage(m) { const data = clone(m); for (const c of channels.get(this.name)) if (c !== this) task(() => { if (channels.get(this.name).has(c)) fireAt(c, 'message', g.MessageEvent, { data, origin: originNow() }); }); } close() { channels.get(this.name).delete(this); }
   }
   handlers(BroadcastChannel.prototype, 'message messageerror');
   Object.assign(g, { MessagePort, MessageChannel, BroadcastChannel });
@@ -1507,7 +1558,7 @@
   const storage = (kind) => {
     let map = null, dirty = false, origin = '';
     const s = {
-      load() { if (map && origin === here.origin) return map; origin = here.origin; map = new Map(); const t = g.__storeGet ? g.__storeGet(kind, origin) : ''; if (t) try { map = new Map(JSON.parse(t)); } catch (e) {} return map; },
+      load() { if (map && origin === originNow()) return map; origin = originNow(); map = new Map(); const t = g.__storeGet ? g.__storeGet(kind, origin) : ''; if (t) try { map = new Map(JSON.parse(t)); } catch (e) {} return map; },
       // Written once per turn, however often a page stores.
       save() { if (dirty || !g.__storeSet) return; dirty = true; const m = map, o = origin; Promise.resolve().then(() => { dirty = false; g.__storeSet(kind, o, JSON.stringify([...m])); }); }
     };
@@ -1689,18 +1740,25 @@
 
   // ---- `onclick="…"` in the page's HTML: made into a function when the event first gets there ----
   // `dispatch` asks for each node on the way; the handler takes the place of the property (`el.onclick`).
-  const inlineSet = g.__setInline; delete g.__setInline; if (inlineSet) inlineSet((el, type) => {
+  const inlineSet = g.__setInline; delete g.__setInline; if (inlineSet) inlineSet((target, path, ev) => {
+    if (target.nodeType !== 1) { if (!ev.bubbles) return; path = path.slice(1); target = path[0]; if (!target || target.nodeType !== 1) return; }
+    // Those with the attribute now, and those a function was made for (the attribute may be gone).
+    const now = having.call(target, 'on' + ev.type, ev.bubbles); if (now) now.forEach((el) => handlerOf(el, ev.type));
+    if (inlined) for (let q = 0; q < path.length && (q === 0 || ev.bubbles); q++) if (path[q].__inl) handlerOf(path[q], ev.type);
+  });
+  let inlined = false;
+  const handlerOf = (el, type) => {
     const code = el.getAttribute('on' + type), was = el.__inl && el.__inl[type];
     if (was === undefined ? code === null : was === code) return;
-    if (!el.__inl) hide(el, '__inl', {}); el.__inl[type] = code;
-    let f = null; if (code !== null) try { f = new Function('__el', `with (document) with (__el.form || {}) with (__el) return function on${type}(event) {\n${code}\n}`)(el); } catch (e) { report(e); }
+    if (!el.__inl) hide(el, '__inl', {}); el.__inl[type] = code; inlined = true;
+    let f = null; if (code !== null && !g.__noScripts) try { f = new Function('__el', `with (document) with (__el.form || {}) with (__el) return function on${type}(event) {\n${code}\n}`)(el); } catch (e) { report(e); }
     el['on' + type] = f;
-  });
+  };
 
   // An element is a global by its `id` (some also by `name`) where the page has no variable of that name.
   {
     const WP = Object.create(ET.prototype); Object.defineProperty(WP, Symbol.toStringTag, { value: 'Window', configurable: true });
-    const find = (k) => { if (typeof k !== 'string' || k === 'document' || !k || k.startsWith('__')) return null; const d = g.document; if (!d) return null; const e = d.getElementById(k); if (e || !/^[\w$-]+$/.test(k)) return e; return g.__byName(k); };
+    const find = (k) => { if (typeof k !== 'string' || k === 'document' || !k || k.startsWith('__')) return null; const d = g.document; if (!d) return null; if (/^\d+$/.test(k)) return frameAt(+k); const e = d.getElementById(k); if (e || !/^[\w$-]+$/.test(k)) return e; const n = g.__byName(k); return n && n.localName === 'iframe' ? n.contentWindow : n; };
     Object.setPrototypeOf(g, new Proxy(WP, { get(t, k, r) { if (k in t) return Reflect.get(t, k, r); const e = find(k); return e === null ? undefined : e; }, has(t, k) { return k in t || find(k) !== null; } }));
   }
   hide(g, '__scriptsBelow', true);
@@ -1723,8 +1781,62 @@
   g.__unhandled = (promise, reason) => !fireAt(g, 'unhandledrejection', g.PromiseRejectionEvent, { promise, reason, cancelable: true });
   handlers(g, 'unhandledrejection rejectionhandled');
 
+  // ---- frames: the windows beside this one ----
+  // Which window may see which is decided behind the natives (v8frames.rs); a window is named by its number, 0 is the
+  // page's. A window of the same origin is its real global; of another one there is only `far`.
+  const known = new Map(), { __frameOf: frameOf, __frameKids: kidsOf, __frameMeta: metaOf, __frameGlobal: globalOf, __framePost: postTo, __frameWire: wireTo, __frameCaller: caller } = g;
+  const windowOf = (f, away) => {
+    if (f === ME[0]) return g; const p = known.get(f); if (p) return p;
+    const w = away ? null : globalOf(f); if (w) return w;
+    const x = far(f); known.set(f, x); return x;
+  };
+  const frameAt = (i) => { const k = kidsOf(ME[0]); return i < k.length ? windowOf(k[i]) : null; };
+  // What a window shows a page of another origin. When it comes to be of the same one, all of it.
+  const far = (f) => {
+    const deny = (k) => { throw new DOMException(`Failed to read a named property '${String(k)}' from 'Window': Blocked a frame with origin "${here.origin}" from accessing a cross-origin frame.`, 'SecurityError'); };
+    const go = (u) => { const p = parseUrl(String(u), g.document.baseURI); if (!p) throw new DOMException(`Failed to set the 'href' property on 'Location': '${u}' is not a valid URL.`, 'SyntaxError'); g.__frameGo(f, p.href); };
+    const loc = Object.freeze(Object.defineProperty({ replace: go, assign: go }, 'href', { get: () => deny('href'), set: go })), nothing = () => {};
+    const post = (m, t, tr) => sendTo(f, m, t, tr);
+    const self = new Proxy({}, {
+      get(_, k) {
+        const w = globalOf(f); if (w) { const v = w[k]; return v === w ? self : v; }
+        if (k === 'window' || k === 'self' || k === 'frames') return self; if (k === 'postMessage') return post; if (k === 'location') return loc; if (k === 'closed') return w === undefined && !metaOf(f); if (k === 'opener') return null;
+        if (k === 'length') return kidsOf(f).length; if (k === 'top') return windowOf(0); if (k === 'parent') { const m = metaOf(f); return m && m[1] >= 0 ? windowOf(m[1]) : self; }
+        if (k === 'focus' || k === 'blur' || k === 'close') return nothing; if (k === 'then' || typeof k === 'symbol') return undefined;
+        if (/^\d+$/.test(k)) { const l = kidsOf(f); return +k < l.length ? windowOf(l[+k]) : undefined; }
+        return deny(k);
+      },
+      set(_, k, v) { const w = globalOf(f); if (w) { w[k] = v; return true; } if (k === 'location') { go(v); return true; } return deny(k); },
+      has(_, k) { const w = globalOf(f); return w ? k in w : ['window', 'self', 'frames', 'postMessage', 'location', 'closed', 'opener', 'length', 'top', 'parent', 'focus', 'blur', 'close'].includes(k) || (typeof k === 'symbol' || k === 'then' ? false : deny(k)); },
+      ownKeys() { const w = globalOf(f); return w ? Reflect.ownKeys(w) : []; }, deleteProperty(_, k) { const w = globalOf(f); return w ? delete w[k] : deny(k); },
+      getOwnPropertyDescriptor(_, k) { const w = globalOf(f); if (!w) return undefined; const p = Object.getOwnPropertyDescriptor(w, k); if (p) p.configurable = true; return p; },
+      defineProperty(_, k, p) { const w = globalOf(f); if (!w) return deny(k); Object.defineProperty(w, k, p); return true; },
+      getPrototypeOf() { const w = globalOf(f); return w ? Object.getPrototypeOf(w) : null; }, setPrototypeOf: () => false
+    });
+    return self;
+  };
+  // The ends of channels that lead to another window, by the number of the wire.
+  const wires = new Map();
+  const lay = (id, end) => { wires.set(id, end); end._o = { _go: true, get _x() { return false; }, _deliver([data]) { wireTo(id, data); } }; };
+  g.__wire = (id, data) => { const end = wires.get(id); if (!end || end._x) return; if (end._go) end._deliver([data, []]); else end._q.push([data, []]); };
+  const sendTo = (f, m, target, transfer) => {
+    const o = target !== null && typeof target === 'object' ? target : { targetOrigin: target, transfer }, given = transferOf(o), ports = given.filter((p) => p instanceof MessagePort); let to = o.targetOrigin === undefined ? '/' : String(o.targetOrigin);
+    if (to !== '/' && to !== '*') { const p = parseUrl(to); if (!p) throw new DOMException(`Failed to execute 'postMessage' on 'Window': Invalid target origin '${to}' in a call to 'postMessage'.`, 'SyntaxError'); to = p.origin; }
+    const ids = postTo(f, m, to, ports.length) || [];
+    // The other end stays here and talks through the wire; what was said already goes along.
+    ports.forEach((p, i) => { if (ids[i] === undefined) return; const end = p._o, waiting = p._q.splice(0); p._x = true; if (!end) return; lay(ids[i], end); for (const e of waiting) wireTo(ids[i], e[0]); });
+  };
+  g.__receive = (data, origin, source, ids) => { const ports = ids.map((id) => { const p = new MessagePort(); lay(id, p); return p; }); task(() => fireAt(g, 'message', g.MessageEvent, { data, origin, source: windowOf(source), ports })); };
+  { const own = g.postMessage; hide(g, 'postMessage', function postMessage(m, target, transfer) { return caller() === ME[0] ? own(m, target, transfer) : sendTo(ME[0], m, target, transfer); }); }
+  { let up, top, name = ME[2]; const fixedOn = (k, get) => Object.defineProperty(g, k, { get, set(v) { Object.defineProperty(g, k, { value: v, writable: true, configurable: true, enumerable: true }); }, configurable: true, enumerable: true });
+    fixedOn('parent', () => up || (up = ME[1] < 0 ? g : windowOf(ME[1]))); fixedOn('top', () => top || (top = ME[0] ? windowOf(0) : g)); fixedOn('length', () => kidsOf(ME[0]).length); prop(g, 'frameElement', () => g.__frameElement()); prop(g, 'name', () => name, (v) => { name = String(v); }); }
+  { const at = (e) => { if (!e.isConnected) return null; const f = frameOf(e); return f === null ? null : windowOf(Math.abs(f), f < 0); };
+    only('contentWindow', 'iframe', function () { return at(this); });
+    only('contentDocument', 'iframe', function () { if (!this.isConnected) return null; const f = frameOf(this), w = f === null ? null : globalOf(Math.abs(f)); return w ? w.document : null; });
+    only('getSVGDocument', 'iframe', () => () => null); }
+
   // ---- windows, small things every page may ask for ----
-  g.self = g.window = g.frames = g; if (g.parent === undefined) g.parent = g; if (g.top === undefined) g.top = g; g.length = 0; g.name = ''; g.closed = false; g.isSecureContext = true; g.crossOriginIsolated = false; g.origin = undefined; prop(g, 'origin', () => here.origin); g.status = ''; g.event = undefined;
+  g.self = g.window = g.frames = g; g.closed = false; g.isSecureContext = true; g.crossOriginIsolated = false; g.origin = undefined; prop(g, 'origin', () => originNow()); g.status = ''; g.event = undefined;
   prop(g, 'isSecureContext', () => here.protocol === 'https:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(here.hostname) || here.protocol === 'file:');
   g.alert = (m) => { console.info(`alert: ${m}`); }; g.confirm = () => false; g.prompt = () => null; g.print = g.stop = g.focus = g.blur = g.moveTo = g.resizeTo = g.close = () => {};
   g.open = (url) => { if (url && g.__navigate) { const p = parseUrl(String(url), g.document.baseURI); if (p && /^https?:$/.test(p.protocol)) g.__navigate(p.href); } return null; };

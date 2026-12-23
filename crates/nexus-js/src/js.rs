@@ -53,6 +53,15 @@ impl Js {
         }
     }
 
+    /// The address a script asked to navigate to before [`Js::finish_loading`], if any: a page that only passes on to
+    /// another one does so while it loads.
+    pub fn take_early_navigation(&mut self) -> Option<String> {
+        match self {
+            Js::Boa(_) => None,
+            Js::Vm(j) => j.take_early_navigation(),
+        }
+    }
+
     /// The address the page gave itself without leaving it (`history.pushState`), if any.
     pub fn take_address(&mut self) -> Option<String> {
         match self {

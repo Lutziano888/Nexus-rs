@@ -13,7 +13,7 @@ use nexus_engine::{
     control_value, error_page, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
-use nexus_engine::{ImageEvent, ImageService, ImageSource, NodeId, Js, Target, Update, Url};
+use nexus_engine::{frames, ImageEvent, ImageService, ImageSource, NodeId, Js, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
 use nexus_paint::{DisplayList, Frame};
@@ -119,6 +119,8 @@ enum UserEvent {
     ImageReady,
     /// The answer to a script's `fetch`/`XMLHttpRequest`.
     Net { generation: u64, id: u32, result: Result<nexus_engine::NetReply, ()> },
+    /// The document of a frame of the page.
+    Frame { generation: u64, done: nexus_engine::frames::FrameLoaded },
 }
 
 /// The page on screen and everything that belongs to showing it.
@@ -361,7 +363,10 @@ fn apply_image_event(
 ) -> bool {
     match event {
         ImageEvent::Probed { generation: g, key, probe } if g == generation => {
-            let update = shown.page.image_probed(&key, probe);
+            let mut update = shown.page.image_probed(&key, probe);
+            if frames::image_probed(&key, &probe) {
+                update = update.max(Update::Repaint);
+            }
             *pending = pending.max(update);
             tell_loaded_images(shown);
             update != Update::None
@@ -525,6 +530,7 @@ impl App {
         let scroll = self.scroll_y();
         self.session.suspend(scroll);
         self.shown = None;
+        frames::begin(None);
         // The players of the parked page stop with it (the thread keeps no host of a page that is gone).
         nexus_engine::release_media_host();
         self.pending = Update::None;
@@ -702,6 +708,7 @@ impl App {
         // The media of the page come from where its images come from; scripts reach the players from now on.
         page.set_media_source(source.clone());
         page.media_install();
+        frames::begin(Some(&page));
         let mut js = page.run_scripts_live(&mut self.fonts);
         page.media_install();
         page.media_scan(true);
@@ -732,6 +739,7 @@ impl App {
         });
         self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame, refresh }));
         self.pump_net();
+        self.frame_work();
         // Scroll and anchor first: the images due depend on the position.
         self.run(actions);
         self.request_images();
@@ -745,7 +753,8 @@ impl App {
     /// for yet (after a load, a scroll, a resize and a new layout).
     fn request_images(&mut self) {
         if let Some(s) = &mut self.shown {
-            let requests = s.page.image_requests(s.scroll.y());
+            let mut requests = s.page.image_requests(s.scroll.y());
+            requests.extend(frames::image_requests());
             self.images.request(s.generation, requests);
         }
     }
@@ -761,10 +770,14 @@ impl App {
         if self.shown.as_mut().is_some_and(|s| tell_loaded_images(s)) {
             self.after_script();
         }
+        if let Some(s) = &mut self.shown {
+            frames::tell_loaded_images(&mut s.page, &mut self.fonts);
+        }
         let Some(s) = &self.shown else { return };
         // Only the images near the view (the lazy range): all of a long page might not fit the cache.
         let (top, view) = (s.scroll.y(), self.device.height);
-        let wanted = s.page.wanted_sizes_in(self.device.scale, top, top + 2.0 * view);
+        let mut wanted = s.page.wanted_sizes_in(self.device.scale, top, top + 2.0 * view);
+        wanted.extend(frames::wanted_sizes(self.device.scale));
         for (key, width, height) in decodes_wanted(wanted, &self.bitmaps, &mut self.decoding, DECODED_BUDGET) {
             self.images.decode(s.generation, key, width, height);
         }
@@ -935,6 +948,13 @@ impl App {
             self.flush_script();
         }
         self.image_work();
+        // The frames are part of the picture of the page.
+        if let Some(s) = &mut self.shown
+            && frames::draw(&mut s.page, &mut self.fonts)
+        {
+            repaint(s, &self.fonts);
+            self.request_images();
+        }
         let labels = self.tab_labels();
         let Some(gfx) = &mut self.gfx else { return };
         let size = gfx.window.inner_size();
@@ -1016,7 +1036,7 @@ impl App {
             None => buf.present(),
         };
         nexus_engine::perf(t, format_args!("present"));
-        if self.shown.as_ref().is_some_and(|s| s.scroll.gliding() || s.page.animating()) {
+        if self.shown.as_ref().is_some_and(|s| s.scroll.gliding() || s.page.animating() || frames::animating()) {
             gfx.window.request_redraw();
         }
         if painted && self.first_frame_ms.is_none() {
@@ -1098,6 +1118,9 @@ impl App {
     /// Tells the page which element is under the mouse (`:hover`); `None` off the page.
     fn track_hover(&mut self) {
         let node = self.element_under_mouse().map(|(n, ..)| n);
+        if frames::any() && frames::hover(self.frame_under_mouse()) {
+            self.request_redraw();
+        }
         let Some(s) = &mut self.shown else { return };
         let update = s.page.set_hover(node);
         let animating = s.page.animating();
@@ -1183,6 +1206,12 @@ impl App {
         let (x, y) = page_point(self.cursor.0, self.cursor.1, scale, bar_px(scale), scroll);
         // `fixed` and `sticky` boxes are where they are painted for this scroll position.
         let view_h = css_px(gfx.window.inner_size().height as f64 - bar_px(scale) as f64, scale).max(0.0);
+        if frames::any()
+            && let Some(node) = shown.page.element_at_scrolled(x, y, scroll, view_h)
+            && let Some(at) = frames::hit(&shown.page, node, x, y)
+        {
+            return frames::link(at);
+        }
         shown.page.link_at_scrolled(x, y, scroll, view_h)
     }
 
@@ -1266,7 +1295,9 @@ impl App {
     /// consent choice, `location.href = …`). True when the page is being left.
     fn script_navigation(&mut self) -> bool {
         let Some(js) = self.shown.as_mut().and_then(|s| s.js.as_mut()) else { return false };
-        let (form, address) = (js.take_form(), js.take_navigation());
+        // What was asked for while the page loaded came first.
+        let early = js.take_early_navigation();
+        let (form, address) = (js.take_form(), js.take_navigation().or(early));
         let (raw, body) = match (form, address) {
             (Some(form), _) => (form.url, form.body),
             (None, Some(address)) => (address, None),
@@ -1306,6 +1337,41 @@ impl App {
         self.request_redraw();
     }
 
+    /// Looks after the frames of the page: loads what they are to show, takes over what changed in them.
+    fn frame_work(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        let step = frames::step(&mut s.page, &mut self.fonts, s.scroll.y());
+        for load in step.loads {
+            if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+                eprintln!("frame {} loads {}", load.frame, load.url());
+            }
+            let (client, proxy, generation) = (self.client.clone(), self.proxy.clone(), s.generation);
+            let _ = std::thread::Builder::new().name("frame".into()).spawn(move || {
+                let done = load.run(&client);
+                let _ = proxy.send_event(UserEvent::Frame { generation, done });
+            });
+        }
+        if step.changed {
+            self.request_redraw();
+        }
+    }
+
+    /// The document of a frame is there.
+    fn frame_loaded(&mut self, generation: u64, done: nexus_engine::frames::FrameLoaded) {
+        let Some(s) = self.shown.as_mut().filter(|s| s.generation == generation) else { return };
+        s.page.media_install();
+        if frames::loaded(&mut s.page, &mut self.fonts, done) {
+            self.after_script();
+            self.request_redraw();
+        }
+    }
+
+    /// The place in a frame that is under the mouse.
+    fn frame_under_mouse(&self) -> Option<frames::Hit> {
+        let (node, x, y, ..) = self.element_under_mouse()?;
+        frames::hit(&self.shown.as_ref()?.page, node, x, y)
+    }
+
     /// After a script ran: when it changed the document, styles, layout and paint are made again; a selection the
     /// script asked for goes to the caret.
     fn after_script(&mut self) {
@@ -1313,6 +1379,7 @@ impl App {
         if self.script_navigation() {
             return;
         }
+        self.frame_work();
         let selected = self.take_pending_selection();
         if let Some(url) = self.shown.as_mut().and_then(|s| s.js.as_mut()).and_then(Js::take_address).and_then(|a| Url::parse(&a).ok()) {
             self.session.page_address(&url);
@@ -1439,6 +1506,8 @@ impl App {
         let js = s.js.as_mut()?;
         let viewport = (self.device.width as f32, self.device.height as f32);
         let fonts = &mut self.fonts;
+        // For the layouts of frames; they and those of the page never run at the same time.
+        let all_fonts: *mut Fonts = &raw mut *fonts;
         let (images, generation, scroll_y) = (&self.images, s.generation, s.scroll.y());
         // The layout needs the whole page: it takes the document back for a moment (the scripts get it in `doc`).
         let mut doc = std::mem::take(&mut s.page.doc);
@@ -1454,7 +1523,7 @@ impl App {
             std::mem::swap(&mut page.doc, d);
             out
         };
-        let r = js.with_layouter(&mut layouter, |js| f(js, &mut doc));
+        let r = frames::with_fonts(all_fonts, || js.with_layouter(&mut layouter, |js| f(js, &mut doc)));
         s.page.doc = doc;
         Some(r)
     }
@@ -1465,7 +1534,11 @@ impl App {
         // Long batches freeze the window: a page like YouTube has callbacks of 100 ms and more.
         let gliding = self.shown.as_ref().is_some_and(|s| s.scroll.gliding());
         let budget = Duration::from_millis(if gliding { 4 } else { 12 });
-        self.with_js(|js, doc| js.run_due_timers_within(doc, now, Some(budget)));
+        if self.with_js(|js, doc| js.run_due_timers_within(doc, now, Some(budget))).is_none()
+            && let Some(s) = &mut self.shown
+        {
+            frames::run_due(&mut s.page, &mut self.fonts, budget);
+        }
         if now.elapsed() > Duration::from_millis(5) {
             nexus_engine::perf(now, format_args!("timers"));
         }
@@ -1478,7 +1551,10 @@ impl App {
     /// scrolling share one.
     fn next_timer(&self) -> Option<Instant> {
         let s = self.shown.as_ref()?;
-        let due = s.js.as_ref()?.next_wakeup()?;
+        let due = match s.js.as_ref() {
+            Some(js) => js.next_wakeup(),
+            None => frames::next_wakeup(),
+        }?;
         Some(timer_time(due, s.scroll.gliding(), self.timers_ran))
     }
 
@@ -1559,6 +1635,11 @@ impl App {
     /// The `cursor` of the element under the mouse on the shown page; `auto` without one.
     fn cursor_under_mouse(&self) -> Cursor {
         let Some((node, ..)) = self.element_under_mouse() else { return Cursor::Auto };
+        if frames::any()
+            && let Some(at) = self.frame_under_mouse()
+        {
+            return frames::cursor(at);
+        }
         self.shown.as_ref().map_or(Cursor::Auto, |s| s.page.cursor_of(node))
     }
 
@@ -2034,6 +2115,15 @@ impl App {
             }
             drive::Command::Scroll(dy) => {
                 eprintln!("drive: scroll {dy}");
+                if frames::any()
+                    && let Some(at) = self.frame_under_mouse()
+                    && let Some(s) = &mut self.shown
+                    && frames::wheel(&mut s.page, &mut self.fonts, at, dy)
+                {
+                    self.after_script();
+                    self.request_redraw();
+                    return;
+                }
                 if let Some(s) = &mut self.shown
                     && s.scroll.glide_by(dy)
                 {
@@ -2090,6 +2180,23 @@ impl App {
             let mut link = None;
             if let Some((node, px, py, cx, cy)) = self.element_under_mouse() {
                 clicked = Some(node);
+                // A click on a frame belongs to the document in it alone.
+                if let Some(at) = frames::hit(&self.shown.as_ref().expect("an element of a page").page, node, px, py) {
+                    self.focus_node(Some(node));
+                    let to = self.shown.as_mut().and_then(|s| frames::click(&mut s.page, &mut self.fonts, at));
+                    self.after_script();
+                    if let Some(target) = to {
+                        let scroll = self.scroll_y();
+                        let actions = match target {
+                            Target::Url(url) => self.session.link(&url, scroll),
+                            target => self.session.open(target, None, scroll),
+                        };
+                        self.run(actions);
+                        show_address(&mut self.field, self.focused, &self.session.bar_text());
+                    }
+                    self.request_redraw();
+                    return;
+                }
                 if self.is_select(node) {
                     // A click on a select shows its list and takes the focus: no script click, no link.
                     self.focus_node(Some(node));
@@ -2285,6 +2392,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Loaded { .. } => "showing a page",
             UserEvent::ImageReady => "pictures",
             UserEvent::Net { .. } => "an answer from the network",
+            UserEvent::Frame { .. } => "a frame",
         }));
         match event {
             UserEvent::Loaded { generation, result } => {
@@ -2295,6 +2403,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.take_images();
             }
             UserEvent::Net { generation, id, result } => self.net_event(generation, id, result),
+            UserEvent::Frame { generation, done } => self.frame_loaded(generation, done),
         }
     }
 

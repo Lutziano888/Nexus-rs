@@ -145,7 +145,8 @@ impl Document {
         }
     }
 
-    fn import_node(&mut self, from: &Document, id: NodeId) -> NodeId {
+    /// A copy of `id` of the document `from` with all that is below it, attached to nothing yet.
+    pub fn import_node(&mut self, from: &Document, id: NodeId) -> NodeId {
         let copy = self.create(copy_data(&from.node(id).data));
         if let Some(c) = from.element(id).and_then(|e| e.template_contents) {
             let new = self.create(NodeData::Document);

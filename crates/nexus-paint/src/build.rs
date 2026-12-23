@@ -594,6 +594,14 @@ impl Builder<'_> {
                 let (key, clip) = (key.clone(), content);
                 self.list.push(Item::Image { key, tile, repeat: [false; 2], clip, radii: inner, alpha: 1.0, mask: None });
             }
+            if let Source::Element(n) = b.source
+                && doc_name(self.doc, n) == Some("iframe")
+                && let Some(picture) = self.images.frame(n)
+            {
+                let push = self.list.push_clip(content, inner);
+                self.list.append_moved(&picture, 0..picture.items.len(), content.x, content.y);
+                self.list.pop_clip(push);
+            }
             if let Some(n) = media.filter(|&n| self.doc.attr(n, "controls").is_some()) {
                 crate::media::paint(&mut self.list, content, self.images.media(n).as_ref());
             }

@@ -615,3 +615,16 @@ fn search_params_can_be_walked_through() {
     );
     assert_eq!(out, vec!["a,1&b,2 a,b 1,2 2 a=1&b=2 x=1"]);
 }
+
+/// A page that only passes on (`location.replace(…)` in its one script) asks before it is loaded.
+#[test]
+fn what_a_page_asks_for_while_it_loads_is_kept_apart() {
+    let mut doc = parse_html("<p></p>");
+    let mut js = VmScripting::new();
+    js.set_location("https://example.com/l?to=x");
+    js.run(&mut doc, "location.href = '/first'; window.parent.location.replace('https://other.test/x');").unwrap();
+    js.finish_loading(&mut doc);
+    assert_eq!(js.take_navigation(), None);
+    assert_eq!(js.take_early_navigation().as_deref(), Some("https://other.test/x"));
+    assert_eq!(js.take_early_navigation(), None);
+}

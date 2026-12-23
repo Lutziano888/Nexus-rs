@@ -71,7 +71,7 @@
     // Only what hangs in the document reaches the window; a load event of an element does not (its own never leaves the page).
     while (n) { path.push(n); n = n.parentNode || (n === document && ev.type !== 'load' ? g : null); }
     ev._path = path;
-    if (inline) for (var q = 0; q < path.length; q++) if (path[q].nodeType === 1 && (q === 0 || ev.bubbles)) inline(path[q], ev.type);
+    if (inline) inline(target, path, ev);
     ev.eventPhase = 1;
     for (var i = path.length - 1; i > 0 && !ev._stop; i--) fire(path[i], ev, 1);
     ev.eventPhase = 2;
@@ -409,7 +409,7 @@
     dprop('URL', function () { return g.location ? g.location.href : 'about:blank'; });
     dprop('documentURI', function () { return g.location ? g.location.href : 'about:blank'; });
     dprop('baseURI', function () {
-      var b = d.querySelector('base[href]'), loc = g.location ? g.location.href : 'about:blank';
+      var b = d.querySelector('base[href]'), loc = g.__baseHref || (g.location ? g.location.href : 'about:blank');
       if (!b) return loc;
       try { return new g.URL(b.getAttribute('href'), loc).href; } catch (e) { return loc; }
     });
@@ -937,7 +937,7 @@
   g.__brokenScripts = {};
   function runInserted(list) {
     list.forEach(function (n) {
-      if (!n || n.__ran || !n.isConnected) return;
+      if (!n || n.__ran || g.__noScripts || !n.isConnected) return;
       var type = String(n.getAttribute('type') || '').toLowerCase();
       if (type === 'module' && g.__importModule) {
         Object.defineProperty(n, '__ran', { value: true });

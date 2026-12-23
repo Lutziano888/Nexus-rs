@@ -1024,3 +1024,22 @@ Alles auf `main-m5rm6p-wmbmvh-ym60l2` committet und gepusht. Gemessen in der Clo
 3. de.wikipedia.org: `ext.math.mathjax failed to load`, `… undefined (reading 'includes')`.
 4. github.com: `… undefined (reading 'aborted')`, `tool-tip.connectedCallback: … undefined (reading 'call')`.
 5. YouTube: `KeyframeEffect`, `CSS` und canvas `getContext` fehlen.
+
+## Nachtrag 85 – Gewöhnliche Webseiten (22.12.)
+
+### Plan: echte `<iframe>`s
+
+**Aufbau.** Jeder Rahmen hat eine eigene `Page` (Dokument, Stile, Layout, Anzeigeliste) und einen eigenen Skript-Bereich (V8-Kontext).
+- `crates/nexus-js/src/v8frames.rs`: Der Zustand der Eingebauten (`ST`, `V`, geliehenes Dokument) gehört zu einem Bereich. Ruft ein Skript über die Grenze (`parent.document…`), wird er für diesen einen Aufruf getauscht. Ohne Rahmen kostet das eine Abfrage.
+- `crates/nexus-engine/src/frames.rs`: die Rahmen der gezeigten Seite, ihr Laden, ihre Größe, ihr Bild. Kind zuerst, das Bild geht als verschobene Teilliste in das der Eltern-Seite.
+- Ein Knoten aus einem anderen Dokument wird beim Einhängen übernommen (Kopie in das neue Dokument, der Skript-Griff zeigt danach dorthin).
+
+**Trennung.** Über die Grenze kommt nur, wer dieselbe Herkunft hat; das entscheidet Rust, nicht das Skript. Fremde Rahmen sehen nur `postMessage`, `location =`, `closed`, `length`, `parent`, `top`. Nachrichten gehen als Bytes hinüber (V8-Serialisierung), nie als Objekte. `sandbox`, `X-Frame-Options` und `frame-ancestors` gelten.
+
+**Etappen.**
+1. Bereiche, `contentWindow`/`contentDocument`, `src`/`srcdoc`/`document.write`, `load`, `postMessage`, `parent`/`top`.
+2. Sichtbar: Layout, Malen, Bilder, Rollen, Maus und Links im Rahmen.
+3. Tastatur und Formulare im Rahmen, `MessagePort` über die Grenze; damit Speedometer 3.1.
+4. Offen danach: Video im Rahmen (der Medien-Teil kennt nur die Hauptseite).
+
+**Bremsen.** Höchstens 40 Rahmen je Seite, 4 Ebenen tief; geladen wird erst nach der Hauptseite; ein Rahmen ohne Skripte bekommt keinen Bereich, solange ihn niemand anspricht (ein Bereich kostet ~5 ms).

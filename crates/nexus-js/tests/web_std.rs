@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use nexus_js::VmScripting;
 
 const PAGE: &str = "<!doctype html><title> Hallo  Welt </title><body><div id=a class='x y'><p>eins</p>zwei<!--k--></div>\
-    <form id=f><input name=q value=1><select name=s><option value=a>A<option selected value=b>B</select></form></body>";
+    <form id=f name=login><input name=q value=1><select name=s><option value=a>A<option selected value=b>B</select></form></body>";
 
 /// Each expression in the page's realm as JSON (a promise: what it settles to), against what Chrome says.
 fn check(cases: &[(&str, &str)]) {
@@ -98,6 +98,9 @@ fn data_streams_and_crypto() {
 fn styles_and_custom_elements() {
     check(&[
         ("[CSS.supports('display', 'grid'), CSS.supports('display:frob'), CSS.supports('(display:flex) and (color:red)'), CSS.escape('1a.b')]", r#"[true,false,true,"\\31 a\\.b"]"#),
+        // What an element's constructor makes besides itself is no element (YouTube reads attributes in one).
+        ("(() => { let r; class Y extends HTMLElement { constructor() { super(); r = [a.attributes[0].name, new AbortController().signal instanceof HTMLElement, new EventTarget() === this, new Image().localName, this.localName]; } } customElements.define('y-y', Y); document.createElement('y-y'); return r; })()",
+         r#"["id",false,false,"img","y-y"]"#),
         ("(() => { class X extends HTMLElement { static observedAttributes = ['a']; constructor() { super(); this.z = 1; } connectedCallback() { this.textContent = 'c' + this.z; } attributeChangedCallback(n, o, v) { this.w = v; } } customElements.define('x-y', X); const e = document.createElement('x-y'); e.setAttribute('a', '7'); document.body.append(e); return [e.textContent, e.w, e instanceof X]; })()",
          r#"["c1","7",true]"#),
         ("a.animate([{ opacity: 0 }, { opacity: 1 }], 20).finished.then((x) => x.playState)", r#""finished""#),
@@ -117,5 +120,34 @@ fn inserted_scripts_run_but_those_from_a_string_do_not() {
     check(&[
         ("(() => { const d = document.createElement('div'), s = document.createElement('script'); s.textContent = 'globalThis.ran = 1'; d.append(s); document.body.append(d); return globalThis.ran; })()", "1"),
         ("(() => { const d = document.createElement('div'); d.innerHTML = '<script>globalThis.bad = 1<\\/script>'; document.body.append(d); return typeof globalThis.bad; })()", r#""undefined""#),
+    ]);
+}
+
+/// A held list shows the tree as it is now; a loop that empties a node ends (Bing's `sj_appHTML`).
+#[test]
+fn lists_of_nodes_are_live() {
+    check(&[
+        ("(() => { const d = document.createElement('div'), to = document.createDocumentFragment(); d.innerHTML = '<i></i>x<b></b>'; const l = d.childNodes; let n = 0; while (l.length && n++ < 9) to.appendChild(l[0]); return [n, l.length, l[0] === undefined, to.childNodes.length]; })()",
+         "[3,0,true,3]"),
+        ("(() => { const d = document.createElement('div'); const [k, t, c, q] = [d.children, d.getElementsByTagName('P'), d.getElementsByClassName('x y'), d.querySelectorAll('p')]; d.innerHTML = '<p class=\"y z x\"></p>t<p></p>'; const a = [k.length, t.length, c.length, q.length]; d.lastChild.className = 'x y'; a.push(c.length, c[1] === d.lastChild, c[2] === undefined, d.children === k, d.getElementsByTagName('p') === t); return a; })()",
+         "[2,2,1,0,2,true,true,true,true]"),
+        ("(() => { const l = f.children; return [Object.keys(l), 0 in l, 5 in l, [...l].length, Array.from(l).length, [].slice.call(l, 1).length, l.item(1).localName, l.item(7), l.namedItem('q').localName, l instanceof HTMLCollection, Array.isArray(l) || l instanceof Array || document.querySelectorAll('p') instanceof Array, String(document.body.childNodes), JSON.stringify([].map.call(l, (e) => e.name))]; })()",
+         r#"[["0","1"],true,false,2,2,1,"select",null,"input",true,false,"[object NodeList]","[\"q\",\"s\"]"]"#),
+        ("(() => { let r = []; for (const e of f.children) r.push(e.localName); f.childNodes.forEach((e, i) => r.push(i)); return r; })()", r#"["input","select",0,1]"#),
+    ]);
+}
+
+#[test]
+fn forms_are_found_by_name_on_the_document() {
+    check(&[("[document.login === f, document.forms.login === f, 'nobody' in document, (document.login = 5, document.login)]", "[true,true,false,5]")]);
+}
+
+/// Names that belong to the document or to shadow roots are free on elements (YouTube's polyfill keeps a `host`).
+#[test]
+fn elements_keep_what_a_page_puts_on_them() {
+    check(&[
+        ("(() => { const o = Object.create(DocumentFragment.prototype); o.host = a; a.host = 1; a.body = 2; a.head = 3; a.documentElement = 4; return [o.host === a, a.host, a.body, a.head, a.documentElement, f.body === undefined, document.body.localName]; })()",
+         r#"[true,1,2,3,4,true,"body"]"#),
+        ("(() => { const d = document.createElement('div'), r = d.attachShadow({ mode: 'open' }); return [r.host === d, r.mode, d.shadowRoot === r]; })()", r#"[true,"open",true]"#),
     ]);
 }

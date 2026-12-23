@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use nexus_css::{ua_stylesheet, Device};
 use nexus_engine::{
-    load_target, open_file, Client, CorpusLoader, ImageEvent, ImageService, ImageSource, Page, Probe, Target, Update,
+    frames, load_target, open_file, Client, CorpusLoader, ImageEvent, ImageService, ImageSource, Page, Probe, Target, Update,
     Js, NetReply, Url,
 };
 use nexus_image::{DecodedCache, DECODED_BUDGET};
@@ -271,10 +271,21 @@ fn settle(page: &mut Page, js: &mut Js, fonts: &mut Fonts, client: &Client, limi
                 .map_err(|_| ());
             js.net_done(&mut page.doc, id, reply);
         }
+        // The frames: what they are to show is loaded at once, all together.
+        let loads = frames::step(page, fonts, 0.0).loads;
+        let framed = !loads.is_empty();
+        let done: Vec<_> = std::thread::scope(|sc| {
+            let jobs: Vec<_> = loads.into_iter().map(|l| sc.spawn(move || l.run(client))).collect();
+            jobs.into_iter().filter_map(|j| j.join().ok()).collect()
+        });
+        for d in done {
+            frames::loaded(page, fonts, d);
+        }
+        frames::draw(page, fonts);
         t_net += t0.elapsed().as_secs_f64();
         let t0 = Instant::now();
         // A timer may start a request: it is only idle after a round in which no timer ran either.
-        let ran = js.run_due_timers(&mut page.doc, Instant::now());
+        let ran = frames::with_fonts(fonts, || js.run_due_timers(&mut page.doc, Instant::now()));
         t_timers += t0.elapsed().as_secs_f64();
         if report {
             for line in js.take_console() {
@@ -282,7 +293,7 @@ fn settle(page: &mut Page, js: &mut Js, fonts: &mut Fonts, client: &Client, limi
             }
         }
         dirty = js.take_dirty();
-        if idle && ran == 0 && !dirty {
+        if idle && ran == 0 && !dirty && !framed {
             match js.next_timer_due() {
                 Some(due) if due < end => std::thread::sleep(due.saturating_duration_since(Instant::now())),
                 _ => break,
@@ -357,7 +368,10 @@ impl Waiter {
     fn wait(&mut self, page: &mut Page, decoded: &mut DecodedCache, mut pending: HashSet<Arc<str>>) -> Update {
         let t = Instant::now();
         let mut update = Update::None;
-        let mut note = |page: &mut Page, key: &str, probe: Probe| update = update.max(page.image_probed(key, probe));
+        let mut note = |page: &mut Page, key: &str, probe: Probe| {
+            update = update.max(page.image_probed(key, probe));
+            frames::image_probed(key, &probe);
+        };
         while !pending.is_empty() {
             let Ok(event) = self.rx.recv_timeout(IMAGE_WAIT) else {
                 for key in pending.drain() {
@@ -402,16 +416,20 @@ fn load_images(page: &mut Page, fonts: &mut Fonts, source: ImageSource, scroll: 
     let mut decoded = DecodedCache::new(DECODED_BUDGET);
     let mut urls = Vec::new();
     for _ in 0..IMAGE_ROUNDS {
-        let requests = page.image_requests(scroll);
+        let mut requests = page.image_requests(scroll);
+        requests.extend(frames::image_requests());
         let fresh = !requests.is_empty();
         let pending: HashSet<Arc<str>> = requests.iter().map(|r| r.key.clone()).collect();
         urls.extend(requests.iter().map(|r| r.url.to_string()));
         service.request(GENERATION, requests);
         let update = waiter.wait(page, &mut decoded, pending);
         apply(page, fonts, update);
+        if frames::draw(page, fonts) {
+            page.paint(fonts);
+        }
 
         let mut wanted = HashSet::new();
-        for (key, w, h) in page.wanted_sizes_in(scale, scroll, scroll + view) {
+        for (key, w, h) in page.wanted_sizes_in(scale, scroll, scroll + view).into_iter().chain(frames::wanted_sizes(scale)) {
             if decoded.size_of(&key) != Some((w, h)) && !waiter.given_up.contains(&key) {
                 service.decode(GENERATION, key.clone(), w, h);
                 wanted.insert(key);
@@ -501,6 +519,7 @@ fn run(start: Instant) -> Result<(), String> {
         let _ = std::fs::write(f, page.doc.outer_html(root));
     }
     page.layout(&mut fonts);
+    frames::draw(&mut page, &mut fonts);
     // Diagnostics: `NEXUS_DUMP_STYLES=<file>` lists display/position of every element below `ytd-app` that has no box.
     if let Some(f) = std::env::var_os("NEXUS_DUMP_STYLES") {
         let mut out = String::new();

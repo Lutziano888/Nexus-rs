@@ -493,6 +493,79 @@ impl DisplayList {
         self.generation = next_generation();
     }
 
+    /// Appends the items `which` of `other`, moved by (`dx`, `dy`): the picture of a frame inside that of its page. A
+    /// range must not cut a group in two.
+    pub fn append_moved(&mut self, other: &DisplayList, which: Range<usize>, dx: f32, dy: f32) {
+        let which = which.start.min(other.items.len())..which.end.min(other.items.len());
+        let (dx, dy) = (clamp_len(dx), clamp_len(dy));
+        // Only the glyphs these items use come along.
+        let used = other.items[which.clone()].iter().filter_map(|i| match i {
+            Item::Text { glyphs, .. } | Item::TextShadow { glyphs, .. } => Some(glyphs.clone()),
+            _ => None,
+        });
+        let (from, to) = used.fold((u32::MAX, 0), |(a, b), r| (a.min(r.start), b.max(r.end)));
+        let base = self.glyphs.len() as u32;
+        if from < to {
+            self.glyphs.extend_from_slice(&other.glyphs[from as usize..to as usize]);
+        }
+        let first = self.items.len() as i64 - which.start as i64;
+        let r = |r: Rect| clamp_rect(Rect { x: r.x + dx, y: r.y + dy, ..r });
+        let g = |r: Range<u32>| (r.start - from + base)..(r.end - from + base);
+        let e = |end: u32| (i64::from(end) + first).max(0) as u32;
+        for (item, bounds) in other.items[which.clone()].iter().zip(&other.bounds[which]) {
+            let item = match item.clone() {
+                Item::Rect { rect, color, radii } => Item::Rect { rect: r(rect), color, radii },
+                Item::Shadow { rect, radii, dx, dy, blur, spread, color } => Item::Shadow { rect: r(rect), radii, dx, dy, blur, spread, color },
+                Item::InsetShadow { rect, radii, dx, dy, blur, spread, color } => Item::InsetShadow { rect: r(rect), radii, dx, dy, blur, spread, color },
+                Item::Border { rect, widths, styles, colors, radii } => Item::Border { rect: r(rect), widths, styles, colors, radii },
+                Item::Polygon { points, color } => Item::Polygon { points: points.iter().map(|p| [clamp_len(p[0] + dx), clamp_len(p[1] + dy)]).collect(), color },
+                Item::Text { x, y, face, size, color, glyphs } => Item::Text { x: x + dx, y: y + dy, face, size, color, glyphs: g(glyphs) },
+                Item::TextShadow { x, y, face, size, color, glyphs, blur } => Item::TextShadow { x: x + dx, y: y + dy, face, size, color, glyphs: g(glyphs), blur },
+                Item::Decoration { kind, style, x, width, baseline, ascent, font_size, thickness, offset, color } => {
+                    Item::Decoration { kind, style, x: x + dx, width, baseline: baseline + dy, ascent, font_size, thickness, offset, color }
+                }
+                Item::Image { key, tile, repeat, clip, radii, alpha, mask } => Item::Image { key, tile: r(tile), repeat, clip: r(clip), radii, alpha, mask },
+                Item::Gradient { gradient, tile, repeat, clip, radii, alpha } => Item::Gradient { gradient, tile: r(tile), repeat, clip: r(clip), radii, alpha },
+                Item::PushOpacity { alpha, end } => Item::PushOpacity { alpha, end: e(end) },
+                Item::PushTransform { m, src, fx, end } => {
+                    // First back to where the frame painted it, then through the matrix, then to its new place.
+                    let [a, b, c, d, x, y] = m;
+                    let m = [a, b, c, d, x + dx - a * dx - c * dy, y + dy - b * dx - d * dy];
+                    let fx = fx.map(|fx| {
+                        let mut fx = (*fx).clone();
+                        fx.border_box = r(fx.border_box);
+                        fx.clip = fx.clip.map(|c| match c {
+                            Clip::Inset { rect, radius } => Clip::Inset { rect: r(rect), radius },
+                            Clip::Ellipse { cx, cy, rx, ry } => Clip::Ellipse { cx: cx + dx, cy: cy + dy, rx, ry },
+                            Clip::Polygon(points) => Clip::Polygon(points.into_iter().map(|(x, y)| (x + dx, y + dy)).collect()),
+                        });
+                        Arc::new(fx)
+                    });
+                    Item::PushTransform { m, src: r(src), fx, end: e(end) }
+                }
+                Item::PushClip { rect, radii, end } => Item::PushClip { rect: r(rect), radii, end: e(end) },
+                item @ (Item::PopOpacity | Item::PopTransform | Item::PopClip) => item,
+            };
+            self.items.push(item);
+            self.bounds.push(if *bounds == EVERYWHERE { EVERYWHERE } else { r(*bounds) });
+        }
+        self.generation = next_generation();
+    }
+
+    /// The list as a window `width` × `height` px scrolled by `scroll` shows it: one list without overlays, the
+    /// canvas colour painted, with its top left corner at the origin.
+    pub fn flattened(&self, width: f32, height: f32, scroll: f32) -> DisplayList {
+        let mut out = DisplayList::new();
+        out.extent = Rect { x: 0.0, y: 0.0, width, height };
+        out.push(Item::Rect { rect: out.extent, color: self.canvas, radii: Radii::default() });
+        out.append_moved(self, 0..self.items.len(), 0.0, -scroll);
+        for o in &self.overlays {
+            out.append_moved(&o.list, 0..o.list.items.len(), 0.0, o.anchor.offset(scroll, height) - scroll);
+            out.append_moved(self, o.at..o.until, 0.0, -scroll);
+        }
+        out
+    }
+
     /// Appends a text item with `glyphs` (relative to (x, y), the origin on the baseline).
     pub fn push_text(&mut self, x: f32, y: f32, face: FaceId, size: f32, color: Rgba, glyphs: &[PlacedGlyph]) {
         let start = self.glyphs.len();

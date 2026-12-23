@@ -131,5 +131,5 @@ fn store_set(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 
 /// A page reads and writes the storage of its own origin only.
 fn own_origin(origin: &str) -> bool {
-    ST.with(|s| url::Url::parse(&s.borrow().location).is_ok_and(|u| u.origin().ascii_serialization() == origin && u.origin().is_tuple()))
+    ST.with(|s| { let s = s.borrow(); url::Url::parse(s.site.as_deref().unwrap_or(&s.location)).is_ok_and(|u| u.origin().ascii_serialization() == origin && u.origin().is_tuple()) })
 }

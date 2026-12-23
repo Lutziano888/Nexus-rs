@@ -1,0 +1,244 @@
+//! Frames: documents and scripts of their own, kept apart by origin. Only V8 has realms side by side, so without
+//! `NEXUS_ENGINE=v8` there is nothing to test. What is expected is what Chrome does.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use nexus_css::Device;
+use nexus_engine::{frames, Js, MapLoader, Page, Url};
+use nexus_text::Fonts;
+
+struct Tab {
+    page: Page,
+    js: Option<Js>,
+    fonts: Fonts,
+    loader: MapLoader,
+    said: Vec<String>,
+}
+
+fn device() -> Device {
+    Device { width: 800.0, height: 600.0, scale: 1.0 }
+}
+
+impl Tab {
+    /// The page at `https://a.test/` and what lies at the other addresses.
+    fn open(html: &str, others: &[(&str, &str)]) -> Option<Tab> {
+        if std::env::var("NEXUS_ENGINE").as_deref() != Ok("v8") {
+            return None;
+        }
+        let loader = MapLoader(others.iter().map(|(u, b)| (u.to_string(), b.as_bytes().to_vec())).collect::<HashMap<_, _>>());
+        let mut fonts = Fonts::system();
+        let mut page = Page::load(html.as_bytes(), Some("text/html; charset=utf-8"), Some(&Url::parse("https://a.test/").unwrap()), &loader, &device());
+        frames::begin(Some(&page));
+        let js = page.run_scripts_live(&mut fonts);
+        page.layout(&mut fonts);
+        page.paint(&fonts);
+        let mut tab = Tab { page, js, fonts, loader, said: Vec::new() };
+        tab.settle();
+        Some(tab)
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..30 {
+            let step = frames::step(&mut self.page, &mut self.fonts, 0.0);
+            for load in step.loads {
+                let done = load.run_with(&self.loader);
+                frames::loaded(&mut self.page, &mut self.fonts, done);
+            }
+            let (page, js) = (&mut self.page, &mut self.js);
+            if let Some(js) = js {
+                frames::with_fonts(&mut self.fonts, || js.run_due_timers(&mut page.doc, std::time::Instant::now() + Duration::from_millis(1)));
+                // The window asks when to wake up; that covers the frames.
+                let _ = (js.next_wakeup(), js.next_timer_due());
+                self.said.extend(js.take_console());
+                if js.take_dirty() {
+                    page.restyle();
+                    page.layout(&mut self.fonts);
+                }
+            } else {
+                frames::run_due(page, &mut self.fonts, Duration::from_millis(50));
+            }
+            if frames::draw(page, &mut self.fonts) {
+                page.paint(&self.fonts);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn eval(&mut self, src: &str) -> String {
+        let js = self.js.as_mut().unwrap();
+        let r = frames::with_fonts(&mut self.fonts, || js.run(&mut self.page.doc, src));
+        if let Err(e) = r {
+            self.said.push(e);
+        }
+        self.settle();
+        std::mem::take(&mut self.said).join("|")
+    }
+}
+
+macro_rules! open {
+    ($($a:expr),*) => {
+        match Tab::open($($a),*) {
+            Some(t) => t,
+            None => return,
+        }
+    };
+}
+
+const OWN: &str = "https://a.test/f.html";
+const OTHER: &str = "https://b.test/f.html";
+
+#[test]
+fn a_frame_of_the_same_origin_is_open_to_the_page() {
+    let mut t = open!(
+        "<iframe id=f name=kid src=f.html></iframe><script>f.onload=()=>console.log('load',f.contentDocument.title,f.contentWindow.x)</script>",
+        &[(OWN, "<title>in</title><p id=p>text</p><script>var x=42;parent.fromChild=location.href</script>")]
+    );
+    assert_eq!(t.eval("console.log(fromChild)"), "load in 42|https://a.test/f.html");
+    let w = "var w=f.contentWindow;";
+    assert_eq!(t.eval(&format!("{w}console.log(w===frames[0],w===window.kid,w.parent===window,w.top===window,length,w.frameElement===f,w.document.defaultView===w,w.self===w,w.name)")), "true true true true 1 true true true kid");
+    // Every window has its own built-ins, and what is said inside stays inside.
+    assert_eq!(t.eval(&format!("{w}console.log(w.Array===Array,w.document===document,w.document.querySelector('p').textContent,w.location.pathname)")), "false false text /f.html");
+}
+
+#[test]
+fn a_frame_of_another_origin_shows_only_what_it_must() {
+    let mut t = open!(
+        "<iframe id=f src=https://b.test/f.html></iframe><script>addEventListener('message',e=>console.log(e.data.a,e.origin,e.source===f.contentWindow))</script>",
+        &[(OTHER, "<script>var secret=1;let r;try{r=parent.document.title}catch(e){r=e.name}parent.postMessage({a:r},'*');onmessage=e=>parent.postMessage({a:'got '+e.data+' from '+e.origin},e.origin)</script>")]
+    );
+    assert_eq!(t.eval("0"), "SecurityError https://b.test true");
+    assert_eq!(t.eval("var w=f.contentWindow;for(const k of ['document','secret','eval','localStorage']){try{w[k];console.log('open '+k)}catch(e){console.log(e.name)}}"), ["SecurityError"; 4].join("|"));
+    assert_eq!(t.eval("console.log(f.contentDocument,f.contentWindow.length,f.contentWindow.closed,f.contentWindow.parent===window)"), "null 0 false true");
+    assert_eq!(t.eval("try{f.contentWindow.location.href}catch(e){console.log(e.name)}"), "SecurityError");
+    assert_eq!(t.eval("f.contentWindow.postMessage('hi','https://b.test')"), "got hi from https://a.test https://b.test true");
+    assert_eq!(t.eval("f.contentWindow.postMessage('hi','https://c.test')"), "", "a message for somebody else is not delivered");
+}
+
+#[test]
+fn a_window_kept_from_before_does_not_open_another_origin() {
+    // The empty document a frame starts with has the page's origin; the window object stays when the frame moves on.
+    let mut t = open!(
+        "<script>f=document.createElement('iframe');document.documentElement.append(f);w=f.contentWindow;d=f.contentDocument;console.log(typeof w.document);f.src='https://b.test/f.html'</script>",
+        &[(OTHER, "<script>var secret=1</script>")]
+    );
+    assert_eq!(t.eval("for(const g of [()=>w.document,()=>w.secret,()=>w.eval('1'),()=>Object.getPrototypeOf(w).constructor,()=>w.Array]){try{const v=g();console.log(v===undefined||v===null?'nothing':'open')}catch(e){console.log('shut')}}"), "object|shut|shut|shut|shut|shut");
+    assert_eq!(t.eval("console.log(d.nodeType)"), "9", "the old document is still there");
+}
+
+#[test]
+fn a_hidden_frame_can_send_the_page_on() {
+    // How a search engine leaves its page: through a frame of its own.
+    let mut t = open!(
+        "<script>onclick=()=>{const f=document.createElement('iframe');f.src='/post.html';f.onload=()=>f.contentWindow.postMessage('ddg:https://target.test/x',location.origin);document.body.append(f)}</script><p>hit",
+        &[("https://a.test/post.html", "<script src=/p.js></script>"), ("https://a.test/p.js", "onmessage=e=>{if(e.origin===location.origin&&e.data.startsWith('ddg:'))parent.window.location.href=e.data.slice(4)}")]
+    );
+    t.eval("onclick()");
+    assert_eq!(t.js.as_mut().unwrap().take_navigation().as_deref(), Some("https://target.test/x"));
+}
+
+#[test]
+fn a_page_writes_into_its_frame() {
+    let mut t = open!(
+        "<iframe id=f></iframe><script>const d=f.contentWindow.document;d.open();d.write('<title>w</title><p>one</p><scr'+'ipt>parent.ran=(parent.ran||0)+1</scr'+'ipt>');d.write('<b>two</b>');d.close();console.log(ran,d.title,d.body.innerHTML.replace(/<script.*script>/,''))</script>",
+        &[]
+    );
+    assert_eq!(t.eval("console.log(ran)"), "1 w <p>one</p><b>two</b>|1");
+}
+
+#[test]
+fn srcdoc_and_blank_belong_to_the_page_and_a_sandbox_does_not() {
+    let mut t = open!(
+        "<iframe id=a srcdoc='<p>doc</p><script>parent.a1=origin+location.href</script>'></iframe><iframe id=b sandbox=allow-scripts srcdoc='<script>try{parent.x=1}catch(e){parent.postMessage(e.name+origin,\"*\")}</script>'></iframe><iframe id=c sandbox srcdoc='<script>parent.postMessage(1,\"*\")</script>'></iframe><script>onmessage=e=>console.log(e.data,e.origin)</script>",
+        &[]
+    );
+    assert_eq!(t.eval("console.log(a1,a.contentDocument.querySelector('p').textContent,b.contentDocument)"), "SecurityErrornull null|https://a.testabout:srcdoc doc null");
+}
+
+#[test]
+fn a_sandbox_without_scripts_can_still_let_the_page_in() {
+    // YouTube takes an untouched `history` from such a frame.
+    let mut t = open!(
+        "<script>f=document.createElement('iframe');f.sandbox='allow-same-origin';document.documentElement.append(f);console.log(typeof f.contentWindow.history.pushState)</script>",
+        &[]
+    );
+    assert_eq!(
+        t.eval("var d=f.contentDocument;parent.no=0;d.body.innerHTML='<p onclick=\"parent.no=1\">';d.body.firstChild.click();var s=d.createElement('script');s.textContent='parent.no=2';d.body.append(s);console.log(no,d.querySelectorAll('p').length)"),
+        "function|0 1"
+    );
+}
+
+#[test]
+fn nodes_move_between_documents() {
+    let mut t = open!("<iframe id=f></iframe><div id=d><i>in</i></div><script></script>", &[]);
+    assert_eq!(
+        t.eval("var d=document.getElementById('d');const b=f.contentDocument.body,i=d.firstChild;b.append(d);console.log(d.isConnected,d.ownerDocument===f.contentDocument,b.innerHTML,document.getElementById('d'),i.parentNode===d,i.textContent);i.textContent='x';console.log(b.textContent)"),
+        "true true <div id=\"d\"><i>in</i></div> null true in|x"
+    );
+    assert_eq!(t.eval("const e=f.contentDocument.createElement('p');e.textContent='back';document.body.append(e);console.log(document.querySelector('p').textContent,e.ownerDocument===document)"), "back true");
+}
+
+#[test]
+fn timers_channels_and_changes_reach_across() {
+    let mut t = open!(
+        "<iframe id=f src=https://b.test/f.html></iframe><script>const c=new MessageChannel();c.port1.onmessage=e=>console.log('port',e.data);f.onload=()=>f.contentWindow.postMessage('p','*',[c.port2]);</script>",
+        &[(OTHER, "<script>onmessage=e=>{const p=e.ports[0];p.onmessage=m=>setTimeout(()=>p.postMessage(m.data+1),3);p.postMessage('open')}</script>")]
+    );
+    assert_eq!(t.eval("c.port1.postMessage(41)"), "port open|port 42");
+}
+
+#[test]
+fn a_removed_frame_is_gone() {
+    let mut t = open!("<iframe id=f src=f.html></iframe><script></script>", &[(OWN, "<script>setInterval(()=>parent.n=(parent.n||0)+1,1)</script>")]);
+    assert_eq!(t.eval("var e=f;e.remove();globalThis.m=n;console.log(length,e.contentWindow,n>0)"), "0 null true");
+    assert_eq!(t.eval("console.log(n-m<3)"), "true");
+}
+
+#[test]
+fn a_frame_is_laid_out_in_its_own_size_and_painted_in_place() {
+    let mut t = open!(
+        "<style>body{margin:0}iframe{border:0;width:300px;height:100px;margin:50px 0 0 20px;display:block}</style><iframe id=f src=f.html></iframe><script></script>",
+        &[(OWN, "<style>body{margin:0;background:#ff0000}div{height:400px;background:#0000ff}@media(width:300px){div{width:50%}}</style><div>x</div><script>w=innerWidth;h=innerHeight;d=document.querySelector('div').getBoundingClientRect().width</script>")]
+    );
+    assert_eq!(t.eval("var w=f.contentWindow;console.log(w.w,w.h,w.d,w.document.documentElement.scrollHeight)"), "300 100 150 400");
+    let list = t.page.display.as_ref().unwrap();
+    let blue = list.items.iter().find_map(|i| match i {
+        nexus_paint::Item::Rect { rect, color, .. } if color.b == 255 && color.r == 0 => Some(*rect),
+        _ => None,
+    });
+    let blue = blue.expect("the frame is in the picture");
+    assert_eq!((blue.x, blue.y, blue.width, blue.height), (20.0, 50.0, 150.0, 400.0));
+    assert!(list.items.iter().any(|i| matches!(i, nexus_paint::Item::PushClip { rect, .. } if rect.width == 300.0 && rect.height == 100.0)));
+    // A measurement inside after a change lays the frame out anew.
+    assert_eq!(t.eval("const e=w.document.querySelector('div');e.style.width='70px';console.log(e.getBoundingClientRect().width,e.offsetWidth)"), "70 70");
+    // The mouse finds what is under it, the wheel scrolls the frame first.
+    let iframe = t.page.doc.find_first("iframe").unwrap();
+    let hit = frames::hit(&t.page, iframe, 25.0, 60.0).unwrap();
+    assert_eq!((hit.x, hit.y), (5.0, 10.0));
+    assert!(frames::wheel(&mut t.page, &mut t.fonts, hit, 120.0));
+    let hit = frames::hit(&t.page, iframe, 25.0, 60.0).unwrap();
+    assert_eq!(hit.y, 130.0);
+    t.settle();
+    assert!(t.page.display.as_ref().unwrap().items.iter().any(|i| matches!(i, nexus_paint::Item::Rect { rect, color, .. } if color.b == 255 && color.r == 0 && rect.y == -70.0)));
+}
+
+#[test]
+fn a_click_in_a_frame_stays_there() {
+    let mut t = open!(
+        "<style>body{margin:0}iframe{border:0}</style><iframe id=f src=f.html></iframe><script>f.onload=()=>console.log('at '+f.contentWindow.location.pathname);onclick=()=>console.log('outer')</script>",
+        &[(OWN, "<style>body,p{margin:0}a{display:block;height:20px}</style><a href=/g.html onclick='parent.console.log(event.clientY)'>go</a><a target=_top href=/h.html>top</a>"), ("https://a.test/g.html", "<p>g")]
+    );
+    let iframe = t.page.doc.find_first("iframe").unwrap();
+    let hit = frames::hit(&t.page, iframe, 5.0, 25.0).unwrap();
+    let to = frames::click(&mut t.page, &mut t.fonts, hit);
+    assert!(matches!(to, Some(nexus_engine::Target::Url(u)) if u.as_str() == "https://a.test/h.html"));
+    let hit = frames::hit(&t.page, iframe, 5.0, 5.0).unwrap();
+    assert!(frames::click(&mut t.page, &mut t.fonts, hit).is_none());
+    assert_eq!(t.eval("0"), "at /f.html|5|at /g.html");
+}
+
+#[test]
+fn a_page_with_a_foreign_base_keeps_its_own_origin() {
+    let mut t = open!("<base href=https://b.test/x/><iframe id=f src=/f.html></iframe><script></script>", &[(OTHER, "<p>b")]);
+    assert_eq!(t.eval("console.log(origin,location.href,document.baseURI,f.contentDocument)"), "https://a.test https://a.test/ https://b.test/x/ null");
+}

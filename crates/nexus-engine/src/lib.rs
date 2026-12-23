@@ -22,6 +22,7 @@ mod anim;
 mod edit;
 mod focus;
 mod form;
+pub mod frames;
 mod image_service;
 mod select;
 mod images;
@@ -212,6 +213,10 @@ pub struct Page {
     unpainted: Update,
     /// The boxes are those of the current styles (a restyle that did not say otherwise has been laid out).
     boxes_current: bool,
+    /// The address of the page itself: what its scripts see as `location` and what its origin is.
+    pub address: Option<Url>,
+    /// The number of the frame it is shown in; 0 for a page of its own.
+    pub(crate) frame: u32,
     /// The document base URL (the first `<base href>`, else the page URL), for resolving links.
     pub base: Option<Url>,
     /// The page's images: chosen sources, requests and what their headers said.
@@ -319,6 +324,8 @@ impl Page {
             layout_count: 0,
             unpainted: Update::None,
             boxes_current: false,
+            address: base_url.cloned(),
+            frame: 0,
             base,
             images,
             media: Arc::new(Mutex::new(MediaHub::new(id))),
@@ -347,7 +354,7 @@ impl Page {
 
     /// Has `fonts` hold the faces the page brought along.
     fn use_fonts(&self, fonts: &mut Fonts) {
-        if fonts.begin_page(self.id) {
+        if if self.frame == 0 { fonts.begin_page(self.id) } else { fonts.begin_page_beside(self.id) } {
             for f in &self.page_fonts {
                 fonts.add_face(&f.family, f.weight, f.italic, f.ranges.clone(), f.data.clone());
             }
@@ -457,7 +464,7 @@ impl Page {
         let t = Instant::now();
         let mut list = {
             let media = self.media.lock().unwrap_or_else(|e| e.into_inner());
-            build_display_list_with(&self.doc, tree, fonts, &MediaLookup { images: &self.images, media: &media })
+            build_display_list_with(&self.doc, tree, fonts, &MediaLookup { images: &self.images, media: &media, frame: self.frame })
         };
         // The selection lies under the text of its field; the caret is a hairline over it.
         if let Some(selection) = &self.selection_paint {
@@ -566,16 +573,24 @@ impl Page {
         if !nexus_js::VmScripting::runs_modules() {
             modules = nexus_js::ModuleSet::default();
         }
-        if scripts.is_empty() && modules.is_empty() {
+        // A page can do without a `<script>` and still have handlers in its attributes.
+        if scripts.is_empty() && modules.is_empty() && !(script::uses_v8() && script::has_handlers(&self.doc)) {
             return None;
         }
         let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
         let started = Instant::now();
         nexus_js::set_form_encoder(form::encode_for_script);
-        let mut js = nexus_js::VmScripting::new();
-        if let Some(l) = self.base.as_ref() {
-            js.set_location(l.as_str());
-        }
+        let mut js = if self.frame == 0 {
+            // The scripts of the page before must not find frames of this one, nor the other way round.
+            frames::begin(Some(self));
+            let mut js = nexus_js::VmScripting::new();
+            if let Some(l) = self.address.as_ref().or(self.base.as_ref()) {
+                js.set_location(l.as_str());
+            }
+            js
+        } else {
+            frames::scripts_for(self.frame)?
+        };
         js.set_modules(&mut modules, self.base.clone());
         self.restyle_quiet();
         self.layout(fonts);
@@ -1845,6 +1860,8 @@ impl Imports {
 struct MediaLookup<'a> {
     images: &'a PageImages,
     media: &'a MediaHub,
+    /// The number of the frame the page is in.
+    frame: u32,
 }
 
 impl ImageLookup for MediaLookup<'_> {
@@ -1854,5 +1871,9 @@ impl ImageLookup for MediaLookup<'_> {
 
     fn media(&self, node: NodeId) -> Option<nexus_paint::MediaView> {
         self.media.view(node)
+    }
+
+    fn frame(&self, node: NodeId) -> Option<Arc<DisplayList>> {
+        frames::picture(self.frame, node)
     }
 }
