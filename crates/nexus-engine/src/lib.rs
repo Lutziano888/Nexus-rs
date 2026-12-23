@@ -171,6 +171,17 @@ pub struct Timings {
     pub paint_ms: f64,
 }
 
+/// The scripts a page lets wait: `defer`, modules and `async` do not stand in the way of its first picture.
+struct Rest {
+    parsed: Vec<PageScript>,
+    whenever: Vec<PageScript>,
+    modules: nexus_js::ModuleSet,
+    module_nodes: Vec<usize>,
+    /// How many scripts ran before them.
+    ran: usize,
+    started: Instant,
+}
+
 /// A font file a page brought with `@font-face`, with the family and descriptors it stands for.
 #[derive(Clone)]
 pub struct PageFont {
@@ -222,6 +233,8 @@ pub struct Page {
     boxes_current: bool,
     /// The address of the page itself: what its scripts see as `location` and what its origin is.
     pub address: Option<Url>,
+    /// The `#part` it was opened with (without the `#`), for `location`; set before its scripts start.
+    pub fragment: Option<String>,
     /// The number of the frame it is shown in; 0 for a page of its own.
     pub(crate) frame: u32,
     /// The document base URL (the first `<base href>`, else the page URL), for resolving links.
@@ -233,6 +246,10 @@ pub struct Page {
     pub(crate) canvases: canvas::CanvasHub,
     /// The text of the page's classic scripts, fetched but not run yet: see [`Page::run_scripts`].
     pub scripts: Vec<PageScript>,
+    /// What is left to run once the page was painted: see [`Page::start_scripts`].
+    rest: Option<Rest>,
+    /// Nobody saw or asked for the styles so far, so no transition starts from them.
+    unseen: bool,
     /// The page's module scripts and what they import.
     pub modules: nexus_js::ModuleSet,
     /// The arena index of the element of each entry of `modules`.
@@ -287,6 +304,7 @@ impl Page {
         doc.adopt_shadow_roots();
         script::drop_noscript_content(&mut doc);
         let parse_ms = ms_since(t);
+        perf(t, format_args!("load: parsed ({} bytes)", html.len()));
 
         let t = Instant::now();
         {
@@ -294,7 +312,10 @@ impl Page {
             loader.prefetch_page(&linked_sheets(&doc, base.as_ref(), device), &script::classic_script_urls(&doc, base.as_ref()));
         }
         let scripts = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader);
+        perf(t, format_args!("load: {} scripts here", scripts.len()));
+        let t_modules = Instant::now();
         let (modules, module_nodes) = script::collect_modules(&doc, document_base(&doc, base_url).as_ref(), loader);
+        perf(t_modules, format_args!("load: {} modules here", modules.entries.len()));
         let js_ms = ms_since(t);
 
         let t = Instant::now();
@@ -302,10 +323,12 @@ impl Page {
         let sheet_sources = collect_stylesheets(&doc, base.as_ref(), loader, device);
         let stylesheets: Vec<Stylesheet> = sheet_sources.iter().flat_map(|s| s.sheets.iter().cloned()).collect();
         let css_ms = ms_since(t);
+        perf(t, format_args!("load: {} sheets here", stylesheets.len()));
 
         let t = Instant::now();
         let page_fonts = load_fonts(&stylesheets, base.as_ref(), loader, device);
         let fonts_ms = ms_since(t);
+        perf(t, format_args!("load: {} fonts here", page_fonts.len()));
 
         let t = Instant::now();
         for s in &sheet_sources {
@@ -315,11 +338,16 @@ impl Page {
         }
         let mut shadow_sheets = shadow_sheets::ShadowSheets::default();
         shadow_sheets.refresh(&doc, device, base.as_ref());
-        let mut styles = styles_for(&doc, &stylesheets, &shadow_sheets.scopes, device, Interaction::default());
+        let mut rules = None;
+        let index = rule_index(&mut rules, &doc, &stylesheets, device);
+        let mut styles = compute_styles_indexed(&doc, index, &shadow_sheets.scopes, device, Interaction::default());
+        // The next restyle goes on from these styles.
+        doc.track_changes();
         let mut anim = anim::Animator::new();
         // What the page starts with: no transition leads to it.
         anim.update(&mut styles, Instant::now(), false, &doc, &[&stylesheets, &shadow_sheets.keyframes], device);
         let style_ms = ms_since(t);
+        perf(t, format_args!("load: styled"));
         let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
         let id = PAGE_IDS.fetch_add(1, Ordering::Relaxed);
 
@@ -327,8 +355,11 @@ impl Page {
             doc,
             styles,
             stylesheets,
-            rules: None,
-            styled_ix: None,
+            rules,
+            styled_ix: Some(Interaction::default()),
+            unseen: false,
+            rest: None,
+            fragment: None,
             sheet_sources,
             sheets_seen: None,
             shadow_sheets,
@@ -387,9 +418,27 @@ impl Page {
         if !units.learn(|style| nexus_layout::font_measure(fonts, style)) {
             return false;
         }
+        let t = Instant::now();
         let ix = self.interaction();
+        let mut users = units.take_users();
+        let same_rules = self.rules.as_ref().is_some_and(|(d, _)| *d == self.device);
+        // The root's font size is what `rem` is, and a partial computation does not carry counters over.
+        let everywhere = users.iter().any(|&n| self.doc.parent_element(n).is_none()) || uses_counters(&self.styles) || forced_full_restyle();
         let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
-        self.styles = compute_styles_indexed(&self.doc, index, &self.shadow_sheets.scopes, &self.device, ix);
+        let scopes = &self.shadow_sheets.scopes;
+        if everywhere || !same_rules || self.styles.len() != self.doc.len() {
+            self.styles = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix);
+            perf(t, format_args!("styles again for ch and ex"));
+            return true;
+        }
+        // What moves holds its animated value; the animator wants the cascade's.
+        users.extend(self.anim.nodes());
+        self.styles = recompute_styles(&self.doc, index, scopes, &self.device, ix, &self.styles, &users);
+        if restyle_check() {
+            let full = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix);
+            report_differences(&self.doc, &self.styles, &full, users.len());
+        }
+        perf(t, format_args!("styles again for ch and ex ({} elements)", users.len()));
         true
     }
 
@@ -589,6 +638,33 @@ impl Page {
         self.run_scripts().map(Js::from)
     }
 
+    /// Like [`Page::run_scripts_live`], but stops where a browser may show the page: once it is parsed and the scripts
+    /// in the parser's way ran. With [`Page::scripts_left`] then lay it out, paint it and call [`Page::finish_scripts`].
+    pub fn start_scripts(&mut self, fonts: &mut Fonts) -> Option<Js> {
+        if !script::uses_vm() {
+            return self.run_scripts().map(Js::from);
+        }
+        let mut js = self.begin_vm(fonts)?;
+        if self.rest.as_ref().is_some_and(|r| r.parsed.is_empty() && r.whenever.is_empty() && r.modules.is_empty()) {
+            self.end_vm(&mut js, fonts, true);
+        }
+        js.take_dirty();
+        self.restyle_quiet();
+        Some(Js::from(js))
+    }
+
+    /// Runs what [`Page::start_scripts`] left. What it changed is still to be styled: [`Page::restyle_changes`].
+    pub fn finish_scripts(&mut self, js: &mut Js, fonts: &mut Fonts) {
+        let Js::Vm(js) = js else { return };
+        // What was hidden after the scripts measured is not in their layout.
+        if self.end_vm(js, fonts, true) && js.measured_layout_is_current() {
+            if self.restyle_changes(fonts) == Update::Relayout {
+                self.layout(fonts);
+            }
+            js.set_layout(self.node_rects(), self.viewport);
+        }
+    }
+
     /// Runs one script of the page and tells its element how that went.
     fn run_one(&mut self, js: &mut nexus_js::VmScripting, fonts: &mut Fonts, i: usize, s: &PageScript, report: bool) {
         let t = Instant::now();
@@ -615,7 +691,8 @@ impl Page {
                 eprintln!("js: {line}");
             }
         }
-        if js.take_dirty() {
+        // The page itself is styled and laid out when a script measures (see `live`) or it is shown.
+        if self.frame != 0 && js.take_dirty() {
             self.restyle_quiet();
             self.layout(fonts);
             js.set_layout(self.node_rects(), self.viewport);
@@ -625,6 +702,15 @@ impl Page {
     /// `live`: the window keeps the realm and goes on with the timers itself, a bit each frame, so the first paint
     /// does not wait for the page to settle; otherwise the timers run here until the page is quiet or the budget ends.
     fn run_vm(&mut self, fonts: &mut Fonts, live: bool) -> Option<nexus_js::VmScripting> {
+        let mut js = self.begin_vm(fonts)?;
+        self.end_vm(&mut js, fonts, live);
+        js.take_dirty();
+        self.restyle_quiet();
+        Some(js)
+    }
+
+    /// The scripts that stand in the parser's way; the others are left in `rest`.
+    fn begin_vm(&mut self, fonts: &mut Fonts) -> Option<nexus_js::VmScripting> {
         let scripts = std::mem::take(&mut self.scripts);
         let module_nodes = std::mem::take(&mut self.module_nodes);
         let mut modules = std::mem::take(&mut self.modules);
@@ -642,7 +728,10 @@ impl Page {
             // The scripts of the page before must not find frames of this one, nor the other way round.
             frames::begin(Some(self));
             let mut js = nexus_js::VmScripting::new();
-            if let Some(l) = self.address.as_ref().or(self.base.as_ref()) {
+            if let Some(mut l) = self.address.clone().or_else(|| self.base.clone()) {
+                if self.fragment.is_some() {
+                    l.set_fragment(self.fragment.as_deref());
+                }
                 js.set_location(l.as_str());
             }
             js
@@ -650,9 +739,15 @@ impl Page {
             frames::scripts_for(self.frame)?
         };
         js.set_modules(&mut modules, self.base.clone());
-        self.restyle_quiet();
-        self.layout(fonts);
-        js.set_layout(self.node_rects(), self.viewport);
+        if self.frame == 0 {
+            js.set_viewport(self.viewport);
+            // Until a script asks for styles or places, or the page is shown.
+            self.unseen = true;
+        } else {
+            self.restyle_quiet();
+            self.layout(fonts);
+            js.set_layout(self.node_rects(), self.viewport);
+        }
         // Diagnostics: `NEXUS_JS_PRELUDE=<file>` runs before the page's scripts, to hook what they call.
         if let Some(code) = std::env::var_os("NEXUS_JS_PRELUDE").and_then(|f| std::fs::read_to_string(f).ok()) {
             if let Err(e) = js.run_script(&mut self.doc, &code, None) {
@@ -666,6 +761,16 @@ impl Page {
         for (i, s) in now.iter().enumerate() {
             self.run_one(&mut js, fonts, i, s, report);
         }
+        perf(started, format_args!("scripts: {} in the parser's way done", now.len()));
+        self.rest = Some(Rest { parsed, whenever, modules, module_nodes, ran: now.len(), started });
+        Some(js)
+    }
+
+    /// Runs what [`Page::begin_vm`] left and tells the scripts that the page is there. True if a `<noscript>` they
+    /// brought was hidden after that.
+    fn end_vm(&mut self, js: &mut nexus_js::VmScripting, fonts: &mut Fonts, live: bool) -> bool {
+        let Some(Rest { parsed, whenever, modules, module_nodes, ran, started }) = self.rest.take() else { return false };
+        let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
         self.live(fonts, &mut |_| (), |doc| js.parsed(doc));
         let mut deferred: Vec<(usize, Result<&PageScript, &String>)> = parsed.iter().map(|s| (s.node, Ok(s))).collect();
         deferred.extend(modules.entries.iter().enumerate().map(|(i, key)| (module_nodes.get(i).copied().unwrap_or(usize::MAX), Err(key))));
@@ -673,12 +778,13 @@ impl Page {
         deferred.sort_by_key(|(node, _)| *node);
         for (i, (node, what)) in deferred.into_iter().enumerate() {
             match what {
-                Ok(s) => self.run_one(&mut js, fonts, now.len() + i, s, report),
+                Ok(s) => self.run_one(js, fonts, ran + i, s, report),
                 Err(key) => {
                     let t = Instant::now();
                     let r = self.live(fonts, &mut |_| (), |doc| js.run_module(doc, key));
                     if node != usize::MAX && !key.contains("#inline-module-") {
-                        js.dispatch(&mut self.doc, Some(NodeId::from_index(node)), if r.is_ok() { "load" } else { "error" }, false);
+                        let ty = if r.is_ok() { "load" } else { "error" };
+                        self.live(fonts, &mut |_| (), |doc| js.dispatch(doc, Some(NodeId::from_index(node)), ty, false));
                     }
                     if report {
                         match r {
@@ -686,14 +792,16 @@ impl Page {
                             Err(e) => eprintln!("run[vm]: module {key} ERROR {e}"),
                         }
                     }
-                    self.after_script_run(&mut js, fonts, report);
+                    self.after_script_run(js, fonts, report);
                 }
             }
         }
+        perf(started, format_args!("scripts: deferred ones and modules done"));
         for (i, s) in whenever.iter().enumerate() {
-            self.run_one(&mut js, fonts, now.len() + parsed.len() + i, s, report);
+            self.run_one(js, fonts, ran + parsed.len() + i, s, report);
         }
         self.live(fonts, &mut |_| (), |doc| js.finish_loading(doc));
+        perf(started, format_args!("scripts: all {} done", ran + parsed.len() + whenever.len()));
         let mut relayouts = 0;
         // How long scripts may keep running after the page loaded (NEXUS_JS_BUDGET_MS overrides, for measuring).
         let budget = Duration::from_millis(std::env::var("NEXUS_JS_BUDGET_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8000));
@@ -701,7 +809,16 @@ impl Page {
         let mut last_change = Duration::ZERO;
         let mut idle = Duration::ZERO;
         let mark = std::env::var("NEXUS_MARK").ok();
-        while started.elapsed() < budget {
+        // Observers and timers look at the places of the page, also if no script changed or measured anything.
+        if !live && self.frame == 0 {
+            js.take_dirty();
+            self.restyle_quiet();
+            self.layout(fonts);
+            js.set_layout(self.node_rects(), self.viewport);
+        }
+        // The page is there: its own loading, slow on a busy machine, does not count.
+        let settling = Instant::now();
+        while settling.elapsed() < budget {
             if js.take_dirty() && relayouts < 200 {
                 relayouts += 1;
                 last_change = started.elapsed();
@@ -716,7 +833,7 @@ impl Page {
                     break;
                 }
             }
-            if js.run_due_timers(&mut self.doc) == 0 {
+            if self.live(fonts, &mut |_| (), |doc| js.run_due_timers(doc)) == 0 {
                 // Nothing due: wait for the next one-shot timer (pages chain delayed jobs), else the page is idle.
                 match js.next_timer_in() {
                     Some(ms) => {
@@ -734,7 +851,7 @@ impl Page {
         }
         // Diagnostics: `NEXUS_EVAL=<file>` runs a script after the page settled; its console output is printed.
         if let Some(src) = std::env::var_os("NEXUS_EVAL").and_then(|f| std::fs::read_to_string(f).ok()) {
-            if let Err(e) = js.run(&mut self.doc, &src) {
+            if let Err(e) = self.live(fonts, &mut |_| (), |doc| js.run(doc, &src)) {
                 eprintln!("eval: {e}");
             }
             for line in js.take_console() {
@@ -747,13 +864,17 @@ impl Page {
             }
             eprintln!("run[vm]: total {:.0} ms (waiting {:.0} ms), {relayouts} layouts, last change at {:.0} ms", ms_since(started), idle.as_secs_f64() * 1000.0, last_change.as_secs_f64() * 1000.0);
         }
-        let noscripts: Vec<_> = self.doc.descendants(self.doc.root()).filter(|&n| self.doc.local_name(n) == Some("noscript")).collect();
-        for n in noscripts {
+        let noscripts: Vec<_> = self.doc.descendants(self.doc.root()).filter(|&n| self.doc.local_name(n) == Some("noscript") && self.doc.attr(n, "hidden").is_none()).collect();
+        for &n in &noscripts {
             self.doc.set_attr(n, "hidden", "");
         }
         self.timings.js_ms += ms_since(started);
-        self.restyle_quiet();
-        Some(js)
+        !noscripts.is_empty()
+    }
+
+    /// Whether scripts of the page wait for its first picture: see [`Page::start_scripts`].
+    pub fn scripts_left(&self) -> bool {
+        self.rest.is_some()
     }
 
     /// Computes the styles again from the stored sheets (the document changed); call [`Page::layout`] and
@@ -808,6 +929,15 @@ impl Page {
 
     /// What a script asks of the page while it runs.
     pub(crate) fn answer(&mut self, fonts: &mut Fonts, ask: &nexus_js::Ask) -> nexus_js::Answer {
+        // The first question about a place, before the page was laid out at all.
+        if self.boxes.is_none() && (matches!(ask, nexus_js::Ask::Hit { .. }) || matches!(ask, nexus_js::Ask::Style(s) if s.name == "transform")) {
+            self.restyle_changes(fonts);
+            self.layout(fonts);
+        }
+        // Another page, that of a frame say, may have used its own fonts since; or this one was never laid out.
+        if matches!(ask, nexus_js::Ask::Canvas(_)) {
+            self.use_fonts(fonts);
+        }
         match ask {
             nexus_js::Ask::Style(ask) => nexus_js::Answer::Text(self.computed(fonts, ask)),
             nexus_js::Ask::Hit { x, y, scroll } => nexus_js::Answer::Node(self.element_at_scrolled(*x, *y, *scroll, self.viewport.1)),
@@ -857,6 +987,7 @@ impl Page {
     /// With `fonts`, text that only changes its digits is exchanged in the boxes (see [`BoxTree::retext`]).
     fn restyle_with(&mut self, now: Instant, transitions: bool, mut fonts: Option<&mut Fonts>) -> Update {
         let t = Instant::now();
+        let transitions = !std::mem::take(&mut self.unseen) && transitions;
         let boxes_current = std::mem::replace(&mut self.boxes_current, false);
         // Reading all sheets of a large page takes longer than most restyles.
         let seen = Some((self.doc.sheets_version(), self.device, self.base.clone()));
@@ -872,6 +1003,12 @@ impl Page {
         let changes = self.doc.take_changes();
         let same_rules = self.rules.as_ref().is_some_and(|(d, _)| *d == self.device);
         let same_state = self.styled_ix == Some(ix);
+        // Nothing changed since the boxes were made (a page with counters is styled as a whole otherwise).
+        let unchanged = same_rules && same_state && !new_sheets && changes.as_ref().is_some_and(Vec::is_empty);
+        if boxes_current && unchanged && self.caret.is_none() && self.select_node.is_none() && self.anim.nodes().is_empty() {
+            self.boxes_current = true;
+            return Update::None;
+        }
         let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
         let scopes = &self.shadow_sheets.scopes;
         let mut partial = None;
@@ -915,17 +1052,7 @@ impl Page {
                 old = Some(std::mem::replace(&mut self.styles, new)).filter(|_| quiet);
                 if restyle_check() {
                     let full = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix);
-                    let wrong = (0..self.doc.len())
-                        .map(NodeId::from_index)
-                        .filter(|&n| self.styles.get(n) != full.get(n) || self.styles.before(n) != full.before(n) || self.styles.after(n) != full.after(n))
-                        .collect::<Vec<_>>();
-                    eprintln!("restyle check: {} dirty, {} different", dirty.len(), wrong.len());
-                    for n in wrong.iter().take(5) {
-                        eprintln!("  different: <{}> id={:?} class={:?}", self.doc.local_name(*n).unwrap_or("-"), self.doc.attr(*n, "id"), self.doc.attr(*n, "class"));
-                        let (a, b) = (format!("{:?}", self.styles.get(*n)), format!("{:?}", full.get(*n)));
-                        let fields: Vec<_> = a.split(", ").zip(b.split(", ")).filter(|(x, y)| x != y).take(4).collect();
-                        eprintln!("    now {fields:?}");
-                    }
+                    report_differences(&self.doc, &self.styles, &full, dirty.len());
                 }
             }
             None => self.styles = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix),
@@ -1656,6 +1783,21 @@ fn uses_counters(styles: &StyleMap) -> bool {
             !s.reset.counter_reset.is_empty() || !s.reset.counter_increment.is_empty() || !s.reset.counter_set.is_empty()
         })
     })
+}
+
+/// Diagnostics: where the styles of a partial computation (`now`) are not those of a `full` one.
+fn report_differences(doc: &Document, now: &StyleMap, full: &StyleMap, dirty: usize) {
+    let wrong = (0..doc.len())
+        .map(NodeId::from_index)
+        .filter(|&n| now.get(n) != full.get(n) || now.before(n) != full.before(n) || now.after(n) != full.after(n))
+        .collect::<Vec<_>>();
+    eprintln!("restyle check: {dirty} dirty, {} different", wrong.len());
+    for n in wrong.iter().take(5) {
+        eprintln!("  different: <{}> id={:?} class={:?}", doc.local_name(*n).unwrap_or("-"), doc.attr(*n, "id"), doc.attr(*n, "class"));
+        let (a, b) = (format!("{:?}", now.get(*n)), format!("{:?}", full.get(*n)));
+        let fields: Vec<_> = a.split(", ").zip(b.split(", ")).filter(|(x, y)| x != y).take(4).collect();
+        eprintln!("    now {fields:?}");
+    }
 }
 
 /// `NEXUS_FULL_RESTYLE=1`: always style everything again (to compare against the partial restyle).

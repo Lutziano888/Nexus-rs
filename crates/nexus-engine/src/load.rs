@@ -162,6 +162,7 @@ fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadE
     }
     .map_err(|e| LoadError::new(url.as_str(), e.message()))?;
     let net_ms = ms_since(t);
+    crate::perf(t, format_args!("load: document here ({} bytes)", res.body.len()));
     if !is_page(res.content_type.as_deref(), &res.body) {
         return Err(LoadError::new(url.as_str(), NOT_A_PAGE));
     }

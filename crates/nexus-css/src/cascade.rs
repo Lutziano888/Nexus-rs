@@ -1704,7 +1704,7 @@ impl<'d> Styler<'d> {
         let own_size = inh.font_size.0;
         let root_size = if is_root { own_size } else { self.root_font_size.unwrap_or(16.0) };
         if take_font_units_used() {
-            self.fonts.used(&pi, self.units);
+            self.fonts.used(el, &pi, self.units);
         }
         // `ch` and `ex` are measures of the element's own font, which its weight and style belong to.
         let font = if self.fonts.is_empty() {
@@ -1819,7 +1819,7 @@ impl<'d> Styler<'d> {
         }
         let inherited = if inh == *pi { pi } else { self.inherited.intern(inh) };
         if take_font_units_used() {
-            self.fonts.used(&inherited, self.units);
+            self.fonts.used(el, &inherited, self.units);
         }
         let reset = self.resets.intern(reset);
         (ComputedStyle { inherited, reset, custom }, own)

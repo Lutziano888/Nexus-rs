@@ -43,6 +43,9 @@ struct St {
     /// The document changed since styles were computed; how long scripts may still have them computed in this call.
     restyle: bool,
     restyle_for: std::time::Duration,
+    /// Nobody asked for styles or for places yet: having them the first time is not charged to a script.
+    first_styles: bool,
+    first_places: bool,
     /// Computed values for `getComputedStyle` (see [`VmScripting::set_styles`]) and whether a script asked for them.
     styles: HashMap<u32, std::sync::Arc<Vec<(&'static str, String)>>>,
     wants_styles: bool,
@@ -73,6 +76,8 @@ impl Default for St {
             on_demand: 0.0,
             restyle: false,
             restyle_for: std::time::Duration::ZERO,
+            first_styles: false,
+            first_places: false,
             styles: HashMap::default(),
             wants_styles: false,
             site: None,
@@ -215,7 +220,9 @@ fn computed(node: NodeId, pseudo: Pseudo, name: &str) -> Result<Option<String>, 
             let mut s = s.borrow_mut();
             s.restyle = false;
             // A script that changes and asks in turns for long goes on with older values.
-            s.restyle_for = s.restyle_for.saturating_sub(started.elapsed());
+            if !std::mem::take(&mut s.first_styles) {
+                s.restyle_for = s.restyle_for.saturating_sub(started.elapsed());
+            }
         });
     }
     Ok(out)
@@ -1076,7 +1083,13 @@ fn relayout_if_stale() {
             // works on the document the scripts work on and hands it back.
             let t = std::time::Instant::now();
             let out = unsafe { (*f)(&mut *doc) };
-            ST.with(|s| s.borrow_mut().on_demand -= t.elapsed().as_secs_f64() * 1000.0);
+            ST.with(|s| {
+                let mut s = s.borrow_mut();
+                s.first_styles = false;
+                if !std::mem::take(&mut s.first_places) {
+                    s.on_demand -= t.elapsed().as_secs_f64() * 1000.0;
+                }
+            });
             out
         }
     };
@@ -1819,6 +1832,19 @@ impl VmScripting {
         ST.with(|s| s.borrow().measured)
     }
 
+    /// Tells the realm the size of the window before the page was laid out: the first measurement has that done.
+    pub fn set_viewport(&mut self, viewport: (f32, f32)) {
+        let _active = self.active();
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.viewport = viewport;
+            s.stale = true;
+            s.restyle = true;
+            s.first_styles = true;
+            s.first_places = true;
+        });
+    }
+
     pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
         let _active = self.active();
         ST.with(|s| {
@@ -1827,6 +1853,8 @@ impl VmScripting {
             s.viewport = viewport;
             s.stale = false;
             s.restyle = false;
+            s.first_styles = false;
+            s.first_places = false;
         });
         each!(self, r => r.layout_done());
     }

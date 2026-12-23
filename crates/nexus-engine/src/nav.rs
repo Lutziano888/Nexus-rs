@@ -443,6 +443,11 @@ impl Session {
         }])
     }
 
+    /// The `#part` of the current entry, without the `#`.
+    pub fn fragment(&self) -> Option<&str> {
+        self.history.current()?.fragment.as_deref()
+    }
+
     /// The text for the address bar: the loaded URL of the displayed page plus the fragment of the current entry;
     /// while loading, the requested target. Empty for the start page.
     pub fn bar_text(&self) -> String {

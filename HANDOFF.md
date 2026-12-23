@@ -1,5 +1,7 @@
 # Zuerst lesen (Stand 21.12.2026): häufige Fehler
 
+**Aktueller Stand, Zweige und Todo-Liste (23.12.): [docs/TODO.md](docs/TODO.md).** Was in diesem Abschnitt steht, ist älter.
+
 ## Für dich am Morgen (PowerShell, im Ordner `D:\ZMC\Nexus-rs`)
 Nexus vorher schließen, sonst kann die `nexus.exe` nicht überschrieben werden. Die Arbeit aus der Cloud ist erst nach dem Holen und Bauen in deiner `nexus.exe`.
 
@@ -1376,3 +1378,43 @@ Der Browser heißt **Lazuli**, die Engine bleibt **Nexus**. Vorlage ist die egui
 - Der Browser (`apps/nexus`) liegt mit seinem Verlauf auch in https://github.com/Lutziano888/Lazuli und holt die Engine von hier (`main`, per git). Neuere Engine dort: `cargo update -p nexus-engine`.
 - `apps/nexus` bleibt vorerst auch hier, weil Tests, Probeseiten und Installer es brauchen. Änderungen am Browser müssen bis dahin in beide Repos.
 - Offen: Lazuli heißt als Programm noch `nexus.exe`, sucht Updates bei Nexus-rs und hat noch keine Läufe auf GitHub.
+
+## Nachtrag 90 – Erstes Bild vor den wartenden Skripten (23.12.)
+
+### Ursache
+- Bis zum ersten Bild liefen alle Skripte der Seite, auch `defer`, Module und `async`. Edge malt vorher: im Versuch 27 ms bis zum ersten Bild, die wartenden Skripte liefen ab 303 ms.
+- Dazu doppelte Arbeit: Stile bis zu dreimal vor dem ersten Skript, danach nach jedem Skript ganz neu mit Layout.
+
+### Jetzt
+- `Page::start_scripts` führt nur aus, was dem Parser im Weg steht. Das Fenster malt, dann folgt `Page::finish_scripts` (am Ende von `redraw`, spätestens nach 100 ms aus `new_events`). `Page::scripts_left` sagt, ob noch etwas wartet. `run_scripts_live` macht wie bisher alles auf einmal.
+- Beim Laden wird die Seite nur noch gestylt und gelegt, wenn ein Skript misst oder sie gezeigt wird. Rahmen (iframes) machen es wie vorher.
+- `Page::load` behält seine Regeln, der erste Restyle ist also ein Teil-Restyle. Nach dem Messen von `ch`/`ex` werden nur die Elemente neu berechnet, die sie benutzen.
+- Übergänge: Was Skripte ändern, bevor jemand hingesehen hat, startet keinen (`unseen`). Hingesehen heißt: Bild gezeigt, oder ein Skript fragt nach Stil oder Ort.
+- Sprungmarke und gemerkte Stelle gelten nach den wartenden Skripten noch einmal, wenn seitdem niemand gescrollt hat. `<meta refresh>` zählt erst nach ihnen.
+- `location` hat das `#teil` jetzt schon beim ersten Skript, auch nach „Zurück“ (`Page::fragment`). Vorher kam es erst nach allen Skripten, mit einem `hashchange`, das Edge beim Laden nicht feuert.
+- Eine Leinwand misst Text immer mit den Schriften ihrer Seite, auch wenn inzwischen ein Rahmen gelegt wurde.
+
+- Die ersten Stile und das erste Layout zählen nicht mehr gegen die Zeit, die ein Skript zum Ändern und Messen hat (40 ms und 1 s). Sonst bekam ein Skript auf großen Seiten nach der ersten Frage nur noch alte Werte.
+- Ohne Fenster (nexus-shot) zählen die 8 s für Timer ab dem Ende des Ladens, wie es der Kommentar immer sagte.
+
+### Gemessen
+Vom Eintreffen des Dokuments bis zum ersten Bild, warmer Cache, alt und neu abwechselnd, 5 Runden, Mitte; zeitweise baute eine andere Sitzung:
+
+| Seite | alt | neu |
+|---|---|---|
+| Wikipedia (Berlin) | 1786 ms | 1088 ms |
+| GitHub (Repo) | 1700 ms | 492 ms |
+| heise | 1294 ms | 744 ms |
+| MDN | 760 ms | 316 ms |
+| YouTube (Start) | 674 ms | 543 ms |
+
+- YouTube-Suche, bis 5 Treffer stehen, 9 Paare ohne fremde Last: 2342 alt, 2351 ms neu, also gleich. Die Server antworteten langsamer als am Nachmittag, die Zahlen sind nicht mit denen aus Nachtrag 89 vergleichbar.
+- `NEXUS_PERF=1` zeigt jetzt auch die Schritte des Ladens („load: …“, „scripts: …“).
+
+### Tests
+- Neu: `crates/nexus-engine/tests/scripts.rs` (10 Fälle zu Reihenfolge, Übergängen, Schriften, `location`), `learning_ch_gives_the_styles_of_a_whole_computation`, `crates/nexus-js/tests/first_look.rs`.
+- Kompletter Lauf vor den letzten zwei Korrekturen (Zeitlimits): Arbeitsbereich 1593 bestanden, 0 rot; mit V8 die 8 bekannten alten Fehler und zwei neue Tests, die nur unter Last an diesen Limits scheiterten. Danach einzeln grün: `scripts.rs` (11) und `first_look.rs`. Der komplette Lauf auf dem Endstand steht noch aus.
+
+### Offen
+- Das Holen von `defer`-, `async`- und Modul-Dateien hält das Laden weiter auf; das zählt vor allem beim ersten Besuch.
+- `<noscript>` bekommt bei uns `hidden`, in Edge nicht (alte Abweichung).

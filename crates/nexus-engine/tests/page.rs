@@ -900,3 +900,30 @@ fn ch_and_ex_are_measures_of_the_font() {
     assert_eq!(width_in_test_font("font-size: 2ch; width: 1em"), 40.0, "in font-size the parent's font");
     assert_eq!(width_in_test_font("width: 10ch; transition: width 1s"), 200.0, "learning the measure is no transition");
 }
+
+/// Learning what `ch` is computes only the styles again that lacked it, and what inherits from them.
+#[test]
+fn learning_ch_gives_the_styles_of_a_whole_computation() {
+    let pages = [
+        "#a { width: 3ch } #a::before { content: 'x'; margin-left: 2ex } p { color: red }",
+        "#a { font-size: 2ch } #b { width: 2em } #a::after { content: 'y'; width: 1ch }",
+        "#a { --w: 4ch; line-height: 3ch } #b { width: var(--w); font-size: 10px }",
+        "html { font-size: 2ch } #b { width: 3rem }",
+        "body { counter-reset: n } p { counter-increment: n } p::before { content: counter(n); width: 2ch }",
+    ];
+    for css in pages {
+        let html = format!("<style>body {{ font: 20px Test }} {css}</style><p>1<div id=a>x<div id=b>y<i>z</i></div></div><p>2");
+        let mut p = load(&html, &[]);
+        let mut fonts = test_fonts();
+        p.layout(&mut fonts);
+        let ids: Vec<_> = p.doc.descendants(p.doc.root()).collect();
+        let styles = |p: &Page| ids.iter().map(|&n| format!("{:?} {:?} {:?}", p.styles.get(n), p.styles.before(n), p.styles.after(n))).collect::<Vec<_>>();
+        let learned = styles(&p);
+        // Another width and back: everything is computed anew, the measure is known by now.
+        let device = p.device;
+        for width in [500.0, device.width] {
+            p.resize(&Device { width, ..device }, &mut fonts);
+        }
+        assert_eq!(learned, styles(&p), "{css}");
+    }
+}

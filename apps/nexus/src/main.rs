@@ -137,6 +137,8 @@ const TIP_AFTER: Duration = Duration::from_millis(450);
 /// The tabs closed last that can be opened again.
 const CLOSED_TABS: usize = 10;
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
+/// How long the scripts that wait for the first picture of a page wait at most.
+const REST_WAIT: Duration = Duration::from_millis(100);
 /// How often players are asked for pictures and events at least.
 const MEDIA_EVERY: Duration = Duration::from_millis(16);
 /// The rows from `first` to before `end` of a window `width` px wide; `None` if there are none.
@@ -179,6 +181,21 @@ struct Shown {
     frame: Option<Frame>,
     /// When the page wants to move on by itself and where to (`None`: load it again); see [`Page::refresh`].
     refresh: Option<(Instant, Option<Url>)>,
+}
+
+/// How a page was shown the first time, while scripts of it waited for that.
+#[derive(Default)]
+struct Landed {
+    /// The place it was scrolled to, and what for.
+    y: f32,
+    actions: Vec<Action>,
+    at: Option<Instant>,
+}
+
+/// When and where a page shown at `at` wants to move on by itself; an error page stays.
+fn refresh_due(page: &Page, error: bool, at: Instant) -> Option<(Instant, Option<Url>)> {
+    let (after, url) = page.refresh().filter(|_| !error)?;
+    Some((at + if url.is_none() { after.max(SHORTEST_REFRESH) } else { after }, url))
 }
 
 /// Where on the page the mouse button went down.
@@ -281,6 +298,10 @@ struct App {
     timers_ran: Option<(Instant, Duration)>,
     /// A script changed the document since the last frame: restyle and layout happen once, before the next frame.
     script_dirty: bool,
+    /// Scripts of the page wait for its first picture, but not longer than this (a minimized window draws none).
+    rest_due: Option<Instant>,
+    /// Where the page was scrolled to for its first picture, and what for.
+    landed: Landed,
     /// Where the page scrolled itself to; done once the layout its script made is there.
     scroll_wish: Option<f32>,
     /// When a script last navigated (`location.reload()`): one navigation per few seconds stops reload loops.
@@ -641,6 +662,8 @@ impl App {
             last_flush: None,
             timers_ran: None,
             script_dirty: false,
+            rest_due: None,
+            landed: Landed::default(),
             scroll_wish: None,
             script_navs: Vec::new(),
             last_redraw: None,
@@ -911,7 +934,8 @@ impl App {
         page.set_media_source(source.clone());
         page.media_install();
         frames::begin(Some(&page));
-        let mut js = page.run_scripts_live(&mut self.fonts);
+        page.fragment = self.session.fragment().map(str::to_owned);
+        let mut js = page.start_scripts(&mut self.fonts);
         page.media_install();
         page.media_scan(true);
         // Styled for the viewport when the load started: a new width restyles, lays out and paints.
@@ -935,10 +959,8 @@ impl App {
         self.pending = Update::None;
         self.script_dirty = false;
         self.decoding.clear();
-        let refresh = page.refresh().filter(|_| error.is_none()).map(|(after, url)| {
-            let after = if url.is_none() { after.max(SHORTEST_REFRESH) } else { after };
-            (Instant::now() + after, url)
-        });
+        // Scripts that wait for the first picture may still change it: see `finish_scripts`.
+        let refresh = refresh_due(&page, error.is_some(), Instant::now()).filter(|_| !page.scripts_left());
         self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame, refresh }));
         // The screen was given to the page before; a button that is still down was pressed there.
         if self.fullscreen {
@@ -949,12 +971,63 @@ impl App {
         self.pump_net();
         self.frame_work();
         // Scroll and anchor first: the images due depend on the position.
-        self.run(actions);
+        let left = self.shown.as_ref().is_some_and(|s| s.page.scripts_left());
+        self.rest_due = left.then(|| Instant::now() + REST_WAIT);
+        if left {
+            // The rest of the page may still move the place, or bring it: see `finish_scripts`.
+            self.land(&actions);
+            self.landed = Landed { y: self.scroll_y(), at: Some(Instant::now()), actions };
+            self.request_redraw();
+        } else {
+            self.run(actions);
+        }
         self.request_images();
         show_address(&mut self.field, self.focused, &self.session.bar_text());
         self.refresh_title();
         self.update_cursor();
         self.script_navigation();
+    }
+
+    /// Scrolls to where `actions` say, as far as that is there already.
+    fn land(&mut self, actions: &[Action]) {
+        for action in actions {
+            let y = match action {
+                Action::ScrollTo(y) => Some(*y),
+                Action::ScrollToAnchor(fragment) => self.shown.as_ref().and_then(|s| s.page.anchor_top(fragment)),
+                Action::Load { .. } => None,
+            };
+            if let Some(y) = y {
+                self.scroll_with(|s| s.to(y));
+            }
+        }
+    }
+
+    /// Runs the scripts of the page that waited for its first picture (`defer`, modules, `async`).
+    fn finish_scripts(&mut self) {
+        self.rest_due = None;
+        let Some(s) = self.shown.as_mut().filter(|s| s.page.scripts_left()) else { return };
+        let Some(js) = &mut s.js else { return };
+        busy(Some("the scripts of a page"));
+        let landed = std::mem::take(&mut self.landed);
+        s.page.media_install();
+        let fonts = &mut self.fonts;
+        let all_fonts: *mut Fonts = &raw mut *fonts;
+        frames::with_fonts(all_fonts, || s.page.finish_scripts(js, fonts));
+        s.page.media_install();
+        s.page.media_scan(true);
+        if let Some(at) = landed.at {
+            s.refresh = refresh_due(&s.page, s.error.is_some(), at);
+        }
+        self.script_dirty = true;
+        self.after_script();
+        // Neither the user nor a script went elsewhere meanwhile: the place may be there only now.
+        let stayed = self.scroll_y() == landed.y && !self.shown.as_ref().is_some_and(|s| s.scroll.gliding()) && self.scroll_wish.is_none() && !self.session.loading();
+        self.flush_script();
+        if stayed {
+            self.land(&landed.actions);
+        }
+        self.request_images();
+        self.request_redraw();
     }
 
     /// Asks the image service for the images of the shown page that are due at its scroll position and not asked
@@ -1342,6 +1415,9 @@ impl App {
         self.redraw_frame();
         nexus_engine::perf(started, format_args!("frame (all of it)"));
         self.last_redraw = Some((Instant::now(), started.elapsed()));
+        if self.rest_due.is_some() {
+            self.finish_scripts();
+        }
         // One picture of a glide per picture of the monitor, each at the place that belongs to its time: more would
         // never be seen, and at uneven distances the page stutters.
         if let (true, Some(beat)) = (self.gliding(), &self.beat) {
@@ -3333,6 +3409,9 @@ impl ApplicationHandler<UserEvent> for App {
             self.redraw_due = None;
             self.request_redraw();
         }
+        if self.rest_due.is_some_and(|t| t <= Instant::now()) {
+            self.finish_scripts();
+        }
         busy(Some("events"));
         self.refresh_page();
         let mut wake = Instant::now() + TITLE_REFRESH;
@@ -3343,6 +3422,9 @@ impl ApplicationHandler<UserEvent> for App {
             wake = wake.min(t);
         }
         if let Some(t) = self.redraw_due {
+            wake = wake.min(t);
+        }
+        if let Some(t) = self.rest_due {
             wake = wake.min(t);
         }
         while let Some(command) = self.drive.due(Instant::now()) {
