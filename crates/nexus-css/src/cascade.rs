@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use cssparser::{Parser, Token};
-use nexus_dom::{Change, Document, NodeId};
+use nexus_dom::{Change, Document, NodeId, NodeMap, NodeSet};
 
 use crate::{ShadowC, TransformOp, TransformOpC};
 use crate::bloom::AncestorFilter;
@@ -86,11 +86,11 @@ fn apply_counters(
 #[derive(Clone)]
 pub struct StyleMap {
     styles: Vec<Option<ComputedStyle>>,
-    before: HashMap<NodeId, ComputedStyle>,
-    after: HashMap<NodeId, ComputedStyle>,
-    placeholder: HashMap<NodeId, ComputedStyle>,
+    before: NodeMap<ComputedStyle>,
+    after: NodeMap<ComputedStyle>,
+    placeholder: NodeMap<ComputedStyle>,
     /// `::selection` styles, only present when a rule sets one.
-    selection: HashMap<NodeId, ComputedStyle>,
+    selection: NodeMap<ComputedStyle>,
     /// What each `:has()` said when these styles were computed (see [`has_changed_nodes`]).
     has: HasMemo,
 }
@@ -253,7 +253,7 @@ pub fn recompute_styles(
     old: &StyleMap,
     dirty: &[NodeId],
 ) -> StyleMap {
-    let set: HashSet<NodeId> = dirty.iter().copied().collect();
+    let set: NodeSet = dirty.iter().copied().collect();
     compute_impl(doc, index, scopes, device, ix, Some((old, &set)))
 }
 
@@ -264,7 +264,7 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
     struct Dirty<'d> {
         doc: &'d Document,
         flat: nexus_dom::Flat<'d>,
-        seen: HashSet<NodeId>,
+        seen: NodeSet,
         out: Vec<NodeId>,
     }
     impl Dirty<'_> {
@@ -290,7 +290,7 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
         /// `p` may have become empty or not empty (`:empty`), unless it has a child that was there before and is
         /// not empty: then it matches as it did. If it may have, what it matches reaches below it and, with `+`
         /// and `~`, after it.
-        fn emptiness(&mut self, p: NodeId, touched: &HashSet<NodeId>, siblings: bool) {
+        fn emptiness(&mut self, p: NodeId, touched: &NodeSet, siblings: bool) {
             if self.doc.element(p).is_none() {
                 return;
             }
@@ -323,9 +323,9 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
             }
         }
     }
-    let mut d = Dirty { doc, flat: doc.flat(), seen: HashSet::new(), out: Vec::new() };
+    let mut d = Dirty { doc, flat: doc.flat(), seen: NodeSet::default(), out: Vec::new() };
     // What was added or had its text changed: these are not what a parent's emptiness stood on before.
-    let touched: HashSet<NodeId> = if reach.empty {
+    let touched: NodeSet = if reach.empty {
         changes
             .iter()
             .filter_map(|c| match *c {
@@ -334,7 +334,7 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
             })
             .collect()
     } else {
-        HashSet::new()
+        NodeSet::default()
     };
     let siblings_after = reach.sibling_combinator || reach.nth_from_start;
     let siblings_before = reach.nth_from_end || reach.last_child;
@@ -445,7 +445,7 @@ pub fn state_changed_nodes(
     }
     // The elements whose own state flips: the chains from each changed element up.
     let chain = |n: Option<NodeId>| n.map(|n| flat_chain(doc, n)).unwrap_or_default();
-    let mut flipped: HashSet<NodeId> = HashSet::new();
+    let mut flipped: NodeSet = NodeSet::default();
     for (a, b) in [(before.hover, after.hover), (before.active, after.active), (before.focus, after.focus)] {
         if a != b {
             let (ca, cb) = (chain(a), chain(b));
@@ -480,7 +480,7 @@ pub fn state_changed_nodes(
     }
     // Candidates: each flipped element, what is below it and the siblings after it with what is below them.
     let mut candidates: Vec<NodeId> = Vec::new();
-    let mut seen: HashSet<NodeId> = HashSet::new();
+    let mut seen: NodeSet = NodeSet::default();
     let flat = doc.flat();
     let mut add_subtree = |root: NodeId, out: &mut Vec<NodeId>| {
         for n in flat.descendants(root) {
@@ -528,7 +528,7 @@ pub fn has_changed_nodes(doc: &Document, styles: &mut StyleMap, reaches: &[&Reac
         return Vec::new();
     }
     // Everything around what changed: only there can an answer be another one.
-    let mut around: HashSet<NodeId> = HashSet::new();
+    let mut around: NodeSet = NodeSet::default();
     for change in changes.unwrap_or_default() {
         let from = match *change {
             Change::Attr(n, ref name) => {
@@ -607,16 +607,16 @@ fn compute_impl(
     scopes: &Scopes,
     device: &Device,
     ix: Interaction,
-    partial: Option<(&StyleMap, &HashSet<NodeId>)>,
+    partial: Option<(&StyleMap, &NodeSet)>,
 ) -> StyleMap {
     let mut styler = Styler::new(doc, device);
     let mut cx = ix.context();
     let mut map = StyleMap {
         styles: vec![None; doc.len()],
-        before: HashMap::new(),
-        after: HashMap::new(),
-        placeholder: HashMap::new(),
-        selection: HashMap::new(),
+        before: NodeMap::default(),
+        after: NodeMap::default(),
+        placeholder: NodeMap::default(),
+        selection: NodeMap::default(),
         has: HasMemo::new(),
     };
     let flat = doc.flat();
@@ -630,6 +630,9 @@ fn compute_impl(
     };
     if let Some((old, _)) = partial {
         cx.has = old.has.clone();
+        // Those of what is computed anew or no longer shown are taken out again.
+        (map.before, map.after) = (old.before.clone(), old.after.clone());
+        (map.placeholder, map.selection) = (old.placeholder.clone(), old.selection.clone());
     }
     // Whether the children of each element are items of a flex or grid container (`display: contents` passes it on).
     let mut items = vec![false; doc.len()];
@@ -640,7 +643,7 @@ fn compute_impl(
     // Counter values of each element, for its children and its `::before`/`::after`.
     let mut counters: Vec<Option<CounterScope>> = vec![None; doc.len()];
     // The names on each element and its ancestors, to reject selectors for its children early.
-    let mut filters = vec![AncestorFilter::default(); doc.len()];
+    let mut filters = Filters { made: vec![AncestorFilter::default()], at: vec![0; doc.len()] };
     // Partial: which elements got another style than before (their children inherit it).
     let mut changed = vec![false; doc.len()];
     // Custom property sets already compared (a page has a thousand of them on most elements, shared by many).
@@ -672,25 +675,21 @@ fn compute_impl(
         placeholder.clear();
         selection.clear();
         cx.clear_memo();
-        let mut filter = parent_node.map(|p| filters[p.index()]).unwrap_or_default();
         if let Some((old, dirty)) = partial {
             let parent_changed = parent_node.is_some_and(|p| changed[p.index()]);
             // Not shown before (in no slot, say): it has no style to keep.
             let new = shadows && old.get(el).is_none();
             if !(dirty.contains(&el) || parent_changed || new) {
                 // Not touched: as it was.
-                filter.add(doc, el);
-                filters[el.index()] = filter;
                 map.styles[el.index()] = old.styles.get(el.index()).cloned().flatten();
                 items[el.index()] = map.styles[el.index()].as_ref().is_some_and(|s| makes_items(s, parent_node.is_some_and(|p| items[p.index()])));
-                for (from, to) in [(&old.before, &mut map.before), (&old.after, &mut map.after), (&old.placeholder, &mut map.placeholder), (&old.selection, &mut map.selection)] {
-                    if let Some(s) = from.get(&el) {
-                        to.insert(el, s.clone());
-                    }
-                }
                 continue;
             }
+            for pseudo in [&mut map.before, &mut map.after, &mut map.placeholder, &mut map.selection] {
+                pseudo.remove(&el);
+            }
         }
+        let filter = parent_node.map(|p| filters.below(doc, &flat, p)).unwrap_or_default();
         if shadows {
             // The rules of the element's own tree are stronger than those of the shadow trees it is a host or a slotted
             // child in.
@@ -702,8 +701,6 @@ fn compute_impl(
         } else {
             index.collect(doc, el, &filter, &mut cx, &mut matched);
         }
-        filter.add(doc, el);
-        filters[el.index()] = filter;
         for &r in &matched {
             match r.selector().pseudo_element() {
                 None => main.push(r),
@@ -752,8 +749,40 @@ fn compute_impl(
         }
         map.styles[el.index()] = Some(style);
     }
+    if partial.is_some() {
+        let styles = &map.styles;
+        for pseudo in [&mut map.before, &mut map.after, &mut map.placeholder, &mut map.selection] {
+            pseudo.retain(|el, _| styles[el.index()].is_some());
+        }
+    }
     map.has = cx.has;
     map
+}
+
+/// The names above each element, made when they are first asked for: few are when little changed.
+struct Filters {
+    made: Vec<AncestorFilter>,
+    /// Per node, its place in `made`; 0: not made yet.
+    at: Vec<u32>,
+}
+
+impl Filters {
+    /// The names of `el` and all that is above it.
+    fn below(&mut self, doc: &Document, flat: &nexus_dom::Flat, el: NodeId) -> AncestorFilter {
+        let mut missing = Vec::new();
+        let mut cur = Some(el);
+        while let Some(n) = cur.filter(|n| self.at[n.index()] == 0) {
+            missing.push(n);
+            cur = flat.parent_element(n);
+        }
+        let mut filter = cur.map(|n| self.made[self.at[n.index()] as usize]).unwrap_or_default();
+        for n in missing.into_iter().rev() {
+            filter.add(doc, n);
+            self.at[n.index()] = self.made.len() as u32;
+            self.made.push(filter);
+        }
+        filter
+    }
 }
 
 /// Whether the children of an element with `style` are flex or grid items; `outer`: it is itself where such are.

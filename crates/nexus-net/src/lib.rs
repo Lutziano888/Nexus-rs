@@ -496,7 +496,15 @@ impl Client {
 
     /// The source of a script a page loads while it runs, through the disk cache; `None` unless the status is 2xx.
     pub fn module_text(&self, url: &Url) -> Option<String> {
-        let res = self.fetch(url, Kind::Script).ok().filter(|r| (200..300).contains(&r.status))?;
+        let res = self.fetch(url, Kind::Script);
+        if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+            match &res {
+                Ok(r) if (200..300).contains(&r.status) => {}
+                Ok(r) => eprintln!("load: {url} -> {}", r.status),
+                Err(e) => eprintln!("load: {url} -> {e:?}"),
+            }
+        }
+        let res = res.ok().filter(|r| (200..300).contains(&r.status))?;
         Some(text_of(res.body))
     }
 

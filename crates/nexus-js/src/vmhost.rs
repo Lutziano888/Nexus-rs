@@ -1033,14 +1033,19 @@ fn global_eval(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     }
 }
 
-/// When the scripts changed the document since the last layout and the host gave them a layouter, lays the page out
-/// again, so a measurement right after a change (a dialog that was just shown) sees the real boxes.
-fn relayout_if_stale() {
-    let go = ST.with(|s| {
+/// Whether the places are those of before a change and a new layout may be asked for.
+fn would_relayout() -> bool {
+    ST.with(|s| {
         let s = s.borrow();
         // (Frames are small: their layouts are not counted.)
         s.stale && (s.on_demand > 0.0 || s.site.is_some())
-    });
+    })
+}
+
+/// When the scripts changed the document since the last layout and the host gave them a layouter, lays the page out
+/// again, so a measurement right after a change (a dialog that was just shown) sees the real boxes.
+fn relayout_if_stale() {
+    let go = would_relayout();
     #[cfg(feature = "v8")]
     let framed = if go { v8host::frame_layout() } else { None };
     #[cfg(not(feature = "v8"))]

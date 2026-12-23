@@ -146,6 +146,9 @@ impl TreeSink for DomSink {
 
     fn add_attrs_if_missing(&self, target: &NodeId, attrs: Vec<Attribute>) {
         let mut doc = self.doc.borrow_mut();
+        for a in attrs.iter().filter(|a| matches!(&*a.name.local, "id" | "name")) {
+            doc.note_name(&a.value);
+        }
         if let NodeData::Element(e) = doc.node_data_mut(*target) {
             for a in attrs.into_iter().map(to_attr) {
                 if !e.attrs.iter().any(|x| x.name == a.name) {

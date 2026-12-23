@@ -294,6 +294,24 @@ fn a_select_in_a_frame_opens_its_list() {
     assert_eq!(t.eval("console.log(f.contentDocument.getElementById('s').selectedIndex)"), "1");
 }
 
+/// What a promise of the page goes on with may run right after a script of a frame; `import()` is the page's all the
+/// same: a module it knows already does not run a second time.
+#[test]
+fn a_page_imports_its_modules_whoever_ran_before() {
+    let mut t = open!("<iframe id=f src=f.html></iframe><script></script>", &[(OWN, "<script>var go;const p=new Promise(r=>go=r);parent.wait=p</script>")]);
+    assert_eq!(t.eval("var u=URL.createObjectURL(new Blob(['export const n=(globalThis.runs=(globalThis.runs||0)+1)'],{type:'text/javascript'}));import(u).then(m=>console.log(m.n))"), "1");
+    assert_eq!(t.eval("wait.then(()=>import(u)).then(m=>console.log(m.n));f.contentWindow.setTimeout('go()',0)"), "1");
+}
+
+/// A frame that loads has modules of its own; those of the page stay.
+#[test]
+fn a_frame_leaves_the_modules_of_the_page_alone() {
+    let map = |n: u32| format!("<script type=importmap>{{\"imports\":{{\"x\":\"data:text/javascript,export const n={n}\"}}}}</script>");
+    let inside = format!("{}<script type=module>import{{n}}from'x';parent.inside=n</script>", map(2));
+    let mut t = open!(&format!("{}<iframe id=f src=f.html></iframe><script></script>", map(1)), &[(OWN, &inside)]);
+    assert_eq!(t.eval("import('x').then(m=>console.log(m.n,inside))"), "1 2");
+}
+
 #[test]
 fn a_page_with_a_foreign_base_keeps_its_own_origin() {
     let mut t = open!("<base href=https://b.test/x/><iframe id=f src=/f.html></iframe><script></script>", &[(OTHER, "<p>b")]);

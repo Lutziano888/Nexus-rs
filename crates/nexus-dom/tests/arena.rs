@@ -112,3 +112,111 @@ fn parent_element_skips_document_root() {
     assert_eq!(kids, ["head", "body"]);
     assert_eq!(body.index(), body.index());
 }
+
+/// Whether `f` made the style sheets of the document worth another look.
+fn sheets_touched(d: &mut Document, f: impl FnOnce(&mut Document)) -> bool {
+    let before = d.sheets_version();
+    f(d);
+    d.sheets_version() != before
+}
+
+#[test]
+fn the_sheets_version_goes_up_with_the_sheets_and_with_nothing_else() {
+    let mut d = Document::new();
+    let root = d.root();
+    let (body, style, css, out) = (el(&mut d, "body"), el(&mut d, "style"), text(&mut d, "a{}"), el(&mut d, "div"));
+    let (link, inner) = (el(&mut d, "link"), el(&mut d, "p"));
+    d.append(root, body);
+    // Everything else a page does.
+    assert!(!sheets_touched(&mut d, |d| {
+        d.append(body, out);
+        d.set_attr(out, "style", "color:red");
+        d.set_attr(out, "class", "x");
+        d.set_text_content(out, "one");
+        d.set_text_content(out, "");
+        d.append(out, inner);
+        d.remove_attr(out, "class");
+        d.detach(inner);
+        // Not in the document yet.
+        d.append(style, css);
+        d.append(inner, style);
+        d.set_attr(link, "href", "x.css");
+        d.append(inner, link);
+    }));
+    // A tree with sheets somewhere in it comes, moves and goes.
+    assert!(sheets_touched(&mut d, |d| d.append(out, inner)));
+    assert!(sheets_touched(&mut d, |d| d.insert_before(out, inner)));
+    assert!(sheets_touched(&mut d, |d| d.detach(inner)));
+    assert!(sheets_touched(&mut d, |d| d.append(body, inner)));
+    assert!(sheets_touched(&mut d, |d| {
+        d.set_text_data(css, "b{}");
+    }));
+    assert!(sheets_touched(&mut d, |d| d.set_text_content(css, "c{}")));
+    assert!(sheets_touched(&mut d, |d| d.set_text_content(style, "d{}")));
+    assert!(sheets_touched(&mut d, |d| {
+        let more = text(d, "e{}");
+        d.append(style, more);
+    }));
+    assert!(sheets_touched(&mut d, |d| {
+        d.set_attr(link, "href", "y.css");
+    }));
+    assert!(sheets_touched(&mut d, |d| d.remove_attr(link, "href")));
+    assert!(sheets_touched(&mut d, |d| {
+        d.node_mut(body);
+    }));
+    assert!(!sheets_touched(&mut d, |d| {
+        d.set_attr(inner, "class", "y");
+    }));
+}
+
+#[test]
+fn sheets_in_shadow_trees_count_and_so_do_adopted_ones() {
+    let mut d = Document::new();
+    let root = d.root();
+    let (body, host, tree) = (el(&mut d, "body"), el(&mut d, "x-a"), el(&mut d, "div"));
+    let (style, second, bare) = (el(&mut d, "style"), el(&mut d, "x-a"), el(&mut d, "div"));
+    d.append(root, body);
+    assert!(sheets_touched(&mut d, |d| d.attach_shadow(host, tree)), "the first shadow tree of all");
+    assert!(!sheets_touched(&mut d, |d| d.append(tree, style)));
+    assert!(sheets_touched(&mut d, |d| d.append(body, host)));
+    assert!(sheets_touched(&mut d, |d| d.set_text_content(style, "a{}")));
+    assert!(!sheets_touched(&mut d, |d| {
+        d.append(body, second);
+        d.attach_shadow(second, bare);
+    }));
+    assert!(sheets_touched(&mut d, |d| d.adopt_sheets(bare, vec![1])));
+    assert!(sheets_touched(&mut d, |d| d.set_sheet_text(1, "b{}")));
+    assert!(sheets_touched(&mut d, |d| d.detach(second)));
+    assert!(sheets_touched(&mut d, |d| d.append(body, second)));
+}
+
+#[test]
+fn links_are_told_once_each_time_they_change() {
+    let mut d = Document::new();
+    let root = d.root();
+    let link = el(&mut d, "link");
+    d.set_attr(link, "href", "a.css");
+    assert_eq!(d.links_due(), []);
+    d.append(root, link);
+    assert_eq!(d.links_due(), [link]);
+    assert_eq!(d.links_due(), []);
+    d.detach(link);
+    d.set_attr(link, "href", "b.css");
+    assert_eq!(d.links_due(), []);
+    d.append(root, link);
+    assert_eq!(d.links_due(), [link]);
+}
+
+#[test]
+fn a_name_is_known_however_an_element_got_it() {
+    let mut d = parse_html("<body id=a><body name=b><p id=c><template><i id=d></i></template><form name=e></form>");
+    for n in ["a", "b", "c", "d", "e"] {
+        assert!(d.ever_named(n), "{n}");
+    }
+    assert!(!d.ever_named("f") && !d.ever_named("p"));
+    let p = d.find_first("p").unwrap();
+    d.set_attr(p, "class", "f");
+    assert!(!d.ever_named("f"));
+    d.set_attr(p, "id", "f");
+    assert!(d.ever_named("f"));
+}

@@ -1432,6 +1432,15 @@
   // `<link>`s: sheets that come after the page are loaded here, and each is told when it is there.
   const linkTexts = new WeakMap(), linkText = (el) => linkTexts.get(el) || '';
   const getText = (url) => new Promise((ok) => { if (/^(data|blob):/i.test(url)) return ok(g.__localText(url)); send('@script', url, {}, null, (r) => ok(r ? r.text : null)); });
+  // What `import()` needs and is not here: each file is fetched once, the whole graph side by side; then it runs.
+  const needsOf = g.__moduleNeeds, whole = g.__modulesWhole, moduleFiles = new Map(); delete g.__moduleNeeds; delete g.__modulesWhole;
+  const moduleFile = (u) => { if (!moduleFiles.has(u)) moduleFiles.set(u, (async () => { const n = needsOf(u); if (n) return n; const t = await getText(u); return t === null ? [] : needsOf(u, t); })()); return moduleFiles.get(u); };
+  hide(g, '__moduleGraph', async (url, json) => {
+    const seen = new Set([url]);
+    const visit = async (u) => { const more = (await moduleFile(u)).filter((n) => !seen.has(n)); for (const n of more) seen.add(n); await Promise.all(more.map(visit)); };
+    await visit(url); whole([...seen]);
+    return json ? import(url, { with: { type: 'json' } }) : import(url);
+  });
   // The sheet with those it imports, as address and text in turn.
   const loadSheet = async (url, depth) => {
     const css = await getText(url); if (css === null) return null;
@@ -2021,9 +2030,12 @@
     }
     for (const o of [...sights]) if (o.q.length) { try { o.cb.call(o, o.takeRecords(), o); } catch (e) { report(e); } g.__runJobs(); }
   };
-  const lookAll = () => { due = false; if (sizes.size) lookSizes(); if (sights.size) lookSights(); looked = Date.now(); };
-  const lookSoon = () => { if (due || !(sizes.size || sights.size)) return; due = true; task(() => { if (due) lookAll(); }); };
-  g.__layoutDone = lookSoon;
+  // Right after a change the places are old, and asking would lay the page out just for this. The layout that comes
+  // after the scripts anyway is waited for (not for ever: a page may change something every time).
+  const lookDue = () => { if (due) lookAll(); }, oldPlaces = g.__placesOld; delete g.__placesOld; let waited = 0;
+  const lookAll = () => { if (waited < 3 && oldPlaces()) { waited++; due = true; task(lookDue, 4); return; } waited = 0; due = false; if (sizes.size) lookSizes(); if (sights.size) lookSights(); looked = Date.now(); };
+  const lookSoon = () => { if (due || !(sizes.size || sights.size)) return; due = true; task(lookDue); };
+  g.__layoutDone = () => { if (due) task(lookDue); else lookSoon(); };
   // Looked at before any timer of the page gets its turn; while the page glides, right after the scroll event.
   const timers = g.__runTimers; g.__runTimers = (now, limit) => { if (due) lookAll(); return timers(now, limit); };
   for (const name of ['__dispatch', '__dispatchEx']) { const send = g[name]; g[name] = (t, type, ...rest) => { const moved = type === 'scroll' || type === 'resize'; if (moved) lookSoon(); const r = send(t, type, ...rest); if (moved && due && Date.now() - looked >= 120) lookAll(); return r; }; }

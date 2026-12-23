@@ -1081,8 +1081,26 @@ Jeder Rahmen hat eine eigene `Page` und einen eigenen V8-Kontext.
 - **Speedometer 3.1:** alle 31 Teile laufen einzeln bis zum Ende (Linux). Keine Gesamtzahl gemessen.
 - **Offen:** Video im Rahmen; Tab springt nicht von der Hauptseite in einen Rahmen hinein; `transferable` Knoten/Blobs.
 
+### Module erst laden, wenn sie gebraucht werden (nach Nachtrag-Stand `e48b172`)
+- **Ursache (Steam blieb im Windows-Lauf 51230530859 leer):** Vor dem ersten Bild wurden auch alle Module geholt, die nur in `import("…")` stehen, bei Steam 846 Dateien.
+- **Jetzt (nur V8):** Vorab kommen nur die festen Importe (`static_imports`). `import()` holt den Rest im Hintergrund, jede Datei einmal, alle nebeneinander (`__moduleGraph` in `webstd.js`, `is_missing`/`module_needs` in `v8modules.rs`). Steam: erstes Bild nach 1,2 statt 4,3 s (Linux, erster Aufruf). Test: `nexus-js/tests/module_graph.rs`.
+- **Zwei alte Fehler dabei gefunden:** Ein ladender Rahmen löschte die Module und die `importmap` der Hauptseite (`set_modules` wechselte den Bereich nicht), und `import()` konnte im falschen Bereich laufen. Tests in `nexus-engine/tests/frames.rs`.
+
 ### Geschwindigkeit YouTube
-Rechenzeit des Hauptfadens bis zu den Suchergebnissen, alt (`0eea33b`) gegen neu, abwechselnd: 14 Läufe 2940 gegen 2960 ms (Median), davor 9 Läufe 2770 gegen 2920 ms (alt mit zwei Ausreißern um 1170 ms). Der Unterschied liegt in der Streuung (2590–3110 ms). Gemessen am Stand `19728c4`, vor der Tastatur-Änderung.
+Suchseite, Linux, alt (`0eea33b`) gegen neu, Reihenfolge gemischt, Median:
+
+| | alt | neu |
+|---|---|---|
+| Zeit bis 5 Treffer stehen, 24 Läufe | 2749 ms | 2674 ms |
+| dieselbe Messung, letzter Stand, 14 Läufe | 2838 ms | 2928 ms |
+| Rechenzeit Hauptfaden nach 3,9 s, 24 Läufe | 2445 ms | 2485 ms |
+| Rechenzeit Hauptfaden nach 8,3 s, 11 Läufe | 2940 ms | 3500 ms |
+| dieselbe Messung, letzter Stand, 10 Läufe | 3080 ms | 4215 ms |
+
+- **Bis zu den Treffern** liegt der Unterschied in der Streuung (einzelne Läufe 2,2–4,5 s).
+- **Danach rechnet der neue Stand mehr**, je nach Messreihe 20–35 %. Hauptgrund laut Profil: YouTube richtet jetzt auf der Suchseite seinen Player ein (`initPlayer_`, im alten Stand kam das nicht vor) und fragt dabei oft nach Größen; jede Frage nach einer Änderung kostet ein Layout der ganzen Seite (~7 ms). **Nächster Schritt wäre ein Layout nur für den geänderten Teil.**
+- **Schon beschleunigt:** Stildateien werden nur neu gelesen, wenn sich eine geändert haben kann (`Document::sheets_version`); vergebliche globale Namen durchsuchen nicht mehr das Dokument (`Document::ever_named`); kleine Stiländerungen kosten in der Kaskade ~0,5 ms (`Filters` in `cascade.rs`); Größen-Beobachter erzwingen kein eigenes Layout mehr (`nexus-js/tests/watched_sizes.rs`).
+- Geprüft mit `NEXUS_RESTYLE_CHECK=1` auf sechs Seiten: 354 von 357 Teilberechnungen gleich der vollen. Die 3 übrigen betreffen einen bewegten Knopf bei IKEA; dieselbe Abweichung gab es schon vor der Beschleunigung.
 
 ### Geänderte Tests (Erwartung war falsch oder überholt, geprüft gegen Chromium)
 - `document.all` zählt als falsch (`vm_dom.rs`); Kindlisten sind lebendig, `before.length` 2 → 1 (`v8_engine.rs`); `:has()` (`selectors.rs`); deklarative Schattenwurzeln (`parse.rs`).

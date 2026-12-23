@@ -1,7 +1,8 @@
 //! ES modules on V8. The page's module graph is fetched up front (see `modules.rs`); `import` finds its modules there,
-//! and one nobody saw coming (a computed `import()`, a lazy route) is fetched when it is asked for.
+//! and what `import()` asks for is fetched then, with all it imports, beside the script thread (`__moduleGraph` in
+//! webstd.js).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nexus_v8::v8;
 use url::Url;
@@ -14,6 +15,8 @@ use crate::vmhost::VmRealm;
 #[derive(Default)]
 pub(super) struct Modules {
     sources: HashMap<String, String>,
+    /// The modules that are here with everything they import (or cannot be had): these can run.
+    whole: HashSet<String>,
     map: ImportMap,
     base: Option<Url>,
     /// Every module is compiled once: by its address.
@@ -30,7 +33,7 @@ fn compile<'s>(scope: &mut v8::PinScope<'s, '_>, key: &str, json: bool) -> Optio
         return Some(v8::Local::new(scope, &m));
     }
     let known = V.with(|v| v.borrow().modules.sources.get(key).cloned());
-    let known = known.or_else(|| key.starts_with("http").then(|| fetch_text(key)).flatten());
+    let known = known.or_else(|| (key.starts_with("http") && !V.with(|v| v.borrow().modules.whole.contains(key))).then(|| fetch_text(key)).flatten());
     // `data:` and `blob:` addresses are the business of webstd.js.
     let known = known.or_else(|| {
         let key = string(scope, key);
@@ -60,14 +63,18 @@ fn address_of(scope: &mut v8::PinScope, module: v8::Local<v8::Module>) -> Option
     same.into_iter().find(|(m, _)| v8::Local::new(scope, m) == module).map(|(_, address)| address)
 }
 
-/// The module `spec` names when `referrer` imports it. `None`: an exception is pending.
-fn imported<'s>(scope: &mut v8::PinScope<'s, '_>, spec: &str, referrer: Option<&str>, json: bool) -> Option<v8::Local<'s, v8::Module>> {
-    let url = V.with(|v| {
+/// The address `spec` names when `referrer` imports it.
+fn resolved(spec: &str, referrer: Option<&str>) -> Option<Url> {
+    V.with(|v| {
         let m = &v.borrow().modules;
         let from = referrer.and_then(|r| Url::parse(r).ok()).or_else(|| m.base.clone());
         m.map.resolve(spec, from.as_ref())
-    });
-    let Some(url) = url else {
+    })
+}
+
+/// The module `spec` names when `referrer` imports it. `None`: an exception is pending.
+fn imported<'s>(scope: &mut v8::PinScope<'s, '_>, spec: &str, referrer: Option<&str>, json: bool) -> Option<v8::Local<'s, v8::Module>> {
+    let Some(url) = resolved(spec, referrer) else {
         throw(scope, "TypeError", &format!("Failed to resolve module specifier \"{spec}\""));
         return None;
     };
@@ -117,6 +124,8 @@ fn import_dynamically<'s>(
     spec: v8::Local<'s, v8::String>,
     attributes: v8::Local<'s, v8::FixedArray>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
+    // The jobs of all realms share a queue: another one may be active.
+    let _active = super::frames::follow(scope);
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     let spec = spec.to_rust_string_lossy(scope);
@@ -124,6 +133,11 @@ fn import_dynamically<'s>(
     let json = wants_json(scope, attributes);
     v8::tc_scope!(let tc, scope);
     let done = (|| {
+        if let Some(url) = resolved(&spec, from.as_deref()).filter(|u| is_missing(u.as_str())) {
+            // First it is fetched, with all it needs; then this comes again and finds it.
+            let (url, json) = (string(tc, url.as_str()), v8::Boolean::new(tc, json).into());
+            return V8Realm::call(tc, "__moduleGraph", &[url, json]);
+        }
         let module = imported(tc, &spec, from.as_deref(), json)?;
         let ran = run(tc, module)?;
         // The namespace, once the module has run.
@@ -143,6 +157,45 @@ fn import_dynamically<'s>(
         }
     };
     Some(promise)
+}
+
+/// Whether something is still to be fetched before the module at `key` can run.
+fn is_missing(key: &str) -> bool {
+    key.starts_with("http")
+        && crate::modules::fetches_modules()
+        && V.with(|v| {
+            let m = &v.borrow().modules;
+            !m.whole.contains(key) && !m.compiled.contains_key(key)
+        })
+}
+
+/// `__moduleNeeds(address, text)`: the addresses of the modules it imports that are not here yet, or null when the
+/// module itself is not. A `text` is that of the module, just fetched.
+pub(super) fn module_needs(scope: &mut v8::PinScope, a: super::Args, mut rv: super::Ret) {
+    let key = super::arg_str(scope, &a, 0);
+    if a.get(1).is_string() {
+        let text = super::arg_str(scope, &a, 1);
+        V.with(|v| v.borrow_mut().modules.sources.insert(key.clone(), text));
+    }
+    if !is_missing(&key) {
+        rv.set(v8::Array::new(scope, 0).into());
+        return;
+    }
+    let Some(text) = V.with(|v| v.borrow().modules.sources.get(&key).cloned()) else { return rv.set(v8::null(scope).into()) };
+    let specs = if Url::parse(&key).is_ok_and(|u| u.path().ends_with(".json")) { Vec::new() } else { crate::modules::static_imports(&text) };
+    let needs: Vec<_> = specs.iter().filter_map(|s| resolved(s, Some(&key))).filter(|u| is_missing(u.as_str())).map(|u| string(scope, u.as_str())).collect();
+    rv.set(v8::Array::new_with_elements(scope, &needs).into());
+}
+
+/// `__modulesWhole(addresses)`: these are here with all they import, or cannot be had.
+pub(super) fn modules_whole(scope: &mut v8::PinScope, a: super::Args, _rv: super::Ret) {
+    let Ok(list) = v8::Local::<v8::Array>::try_from(a.get(0)) else { return };
+    for i in 0..list.length() {
+        if let Some(key) = list.get_index(scope, i) {
+            let key = key.to_rust_string_lossy(scope);
+            V.with(|v| v.borrow_mut().modules.whole.insert(key));
+        }
+    }
 }
 
 /// Fills `import.meta` in.
@@ -193,9 +246,11 @@ pub(super) fn install(isolate: &mut v8::OwnedIsolate) {
 impl V8Realm {
     /// What `import` resolves against, before any script runs.
     pub(crate) fn set_modules(&mut self, set: &mut ModuleSet, base: Option<Url>) {
+        let _active = super::activate(self.id);
         V.with(|v| {
             let m = &mut v.borrow_mut().modules;
             m.sources = std::mem::take(&mut set.sources);
+            m.whole = m.sources.keys().cloned().collect();
             m.map = ImportMap::parse(set.import_map.as_deref().unwrap_or(""), base.clone());
             m.base = base;
         });

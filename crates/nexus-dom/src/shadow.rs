@@ -1,21 +1,20 @@
 //! Shadow trees and the flat tree: what a page shows is the document with each host's children replaced by its
 //! shadow tree, and each `<slot>` there by the children of the host given to it.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::{Document, NodeId};
+use crate::{Document, NodeId, NodeMap};
 
 /// The shadow roots of a document and the slots in them.
 #[derive(Debug, Default)]
 pub(crate) struct Shadows {
     /// Host → root, and back.
-    roots: HashMap<NodeId, NodeId>,
-    hosts: HashMap<NodeId, NodeId>,
+    roots: NodeMap<NodeId>,
+    hosts: NodeMap<NodeId>,
     /// The hosts in the order they came.
     order: Vec<NodeId>,
     /// Host → the `<template>` its shadow tree was written in.
-    declared: HashMap<NodeId, NodeId>,
+    declared: NodeMap<NodeId>,
     /// The slotting last worked out, with the versions of the document it holds for.
     slots: Mutex<Option<((u64, u64), Arc<Slots>)>>,
 }
@@ -23,11 +22,11 @@ pub(crate) struct Shadows {
 /// Which children of the hosts are shown in which `<slot>`.
 #[derive(Debug, Default)]
 pub struct Slots {
-    slot_of: HashMap<NodeId, NodeId>,
+    slot_of: NodeMap<NodeId>,
     /// Slot → the first node given to it.
-    first: HashMap<NodeId, NodeId>,
+    first: NodeMap<NodeId>,
     /// A given node → the one given to the same slot after it.
-    next: HashMap<NodeId, NodeId>,
+    next: NodeMap<NodeId>,
 }
 
 impl Slots {
@@ -50,7 +49,7 @@ impl Slots {
             if names.is_empty() {
                 continue;
             }
-            let mut last: HashMap<NodeId, NodeId> = HashMap::new();
+            let mut last: NodeMap<NodeId> = NodeMap::default();
             for c in doc.children(host) {
                 let name = match &doc.node(c).data {
                     crate::NodeData::Element(_) => doc.attr(c, "slot").unwrap_or(""),
@@ -72,11 +71,15 @@ impl Slots {
 impl Document {
     /// Makes `root` (a detached fragment) the shadow root of `host`.
     pub fn attach_shadow(&mut self, host: NodeId, root: NodeId) {
+        if self.shadows.roots.is_empty() {
+            self.sheets.version += 1;
+        }
         self.shadows.roots.insert(host, root);
         self.shadows.hosts.insert(root, host);
         self.shadows.order.push(host);
         // The children of the host are no longer shown where they were.
         self.shadow_attached(host);
+        self.sheets_moved(host, root);
     }
 
     pub(crate) fn declare_shadow(&mut self, host: NodeId, template: NodeId) {

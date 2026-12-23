@@ -53,6 +53,9 @@ impl Named {
 
     /// The first element that is a global by its `name`.
     fn by_name(&mut self, d: &Document, name: &str) -> Option<NodeId> {
+        if !d.ever_named(name) {
+            return None;
+        }
         self.check(d);
         // No `id` a page asks for starts with a zero character.
         let key = format!("\0{name}");
@@ -65,6 +68,9 @@ impl Named {
     }
 
     fn by_id(&mut self, d: &Document, id: &str) -> Option<NodeId> {
+        if !d.ever_named(id) {
+            return None;
+        }
         self.check(d);
         if let Some(all) = &self.all {
             return all.get(id).copied();
@@ -1101,6 +1107,11 @@ fn node_rect(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     }
 }
 
+/// `__placesOld()`: whether a question for the place of an element would lay the page out first.
+fn places_old(_scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
+    rv.set_bool(super::would_relayout());
+}
+
 fn computed_all(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = node_of(scope, a.get(0)) else { return rv.set_null() };
     let mut items: Vec<v8::Local<v8::Value>> = Vec::new();
@@ -1680,7 +1691,10 @@ impl V8Realm {
             def(scope, g, "__httpTake", http_take);
             def(scope, g, "__runScript", run_script);
             def(scope, g, "__addModule", modules::add_module);
+            def(scope, g, "__moduleNeeds", modules::module_needs);
+            def(scope, g, "__modulesWhole", modules::modules_whole);
             def(scope, g, "__rect", node_rect);
+            def(scope, g, "__placesOld", places_old);
             def(scope, g, "__computedAll", computed_all);
             def(scope, g, "__cookieGet", cookie_get);
             def(scope, g, "__cookieSet", cookie_set);

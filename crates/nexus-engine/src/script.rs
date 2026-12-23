@@ -24,7 +24,7 @@ fn is_classic(t: Option<&str>) -> bool {
 }
 
 /// Modules fetched per page.
-const MAX_MODULES: usize = 400;
+const MAX_MODULES: usize = 2000;
 
 /// The page's `<script type="module">`s with every module they import (fetched through `loader`) and its import map.
 /// The second part is the arena index of the element of each entry.
@@ -40,6 +40,9 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
     }
     let map = ImportMap::parse(set.import_map.as_deref().unwrap_or(""), base.cloned());
     let home = base.cloned().or_else(|| Url::parse("https://nexus.invalid/").ok());
+    // What `import()` names is fetched when it is asked for, if that can be done: a store has hundreds of such files,
+    // and the page would wait for all of them.
+    let needed = if uses_v8() && nexus_js::fetches_modules() { nexus_js::static_imports } else { nexus_js::import_specifiers };
     let mut queue: Vec<Url> = Vec::new();
     for (i, &n) in scripts.iter().enumerate() {
         if !doc.attr(n, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module")) {
@@ -57,7 +60,7 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
                 let Some(mut key) = home.clone() else { continue };
                 key.set_fragment(Some(&format!("inline-module-{i}")));
                 let text = doc.text_content(n);
-                for spec in nexus_js::import_specifiers(&text) {
+                for spec in needed(&text) {
                     if let Some(u) = map.resolve(&spec, Some(&key)) {
                         queue.push(u);
                     }
@@ -86,7 +89,7 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
                 eprintln!("load: module {url} ({} bytes)", bytes.len());
             }
             if !url.path().ends_with(".json") {
-                for spec in nexus_js::import_specifiers(&text) {
+                for spec in needed(&text) {
                     if let Some(u) = map.resolve(&spec, Some(&url)) {
                         queue.push(u);
                     }

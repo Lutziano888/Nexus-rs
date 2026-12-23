@@ -14,6 +14,6 @@ pub use sink::parse_html;
 pub use fragment::parse_fragment;
 pub use sheets::LinkState;
 pub use shadow::{Deep, Flat, FlatDescendants, Slots};
-pub use arena::{Attr, Change, Descendants, Document, ElementData, Node, NodeData, NodeId};
+pub use arena::{Attr, Change, Descendants, Document, ElementData, Node, NodeData, NodeHasher, NodeId, NodeMap, NodeSet};
 pub use html5ever::tree_builder::QuirksMode;
 pub use html5ever::{local_name, ns, LocalName, QualName};

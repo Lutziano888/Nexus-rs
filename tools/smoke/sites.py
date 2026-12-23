@@ -40,7 +40,7 @@ probe_file = os.path.join(work, 'probe.js')
 with open(probe_file, 'w', encoding='utf-8') as f:
     f.write(PROBE)
 
-BLOCKED = re.compile(r'captcha|just a moment|nur einen moment|are you a (?:human|robot)|not a (?:robot|bot)|kein (?:roboter|bot)|unusual traffic|'
+BLOCKED = re.compile(r'captcha|complete the following challenge|absolviere die folgende challenge|just a moment|nur einen moment|are you a (?:human|robot)|not a (?:robot|bot)|kein (?:roboter|bot)|unusual traffic|'
                      r'ungewöhnlichen datenverkehr|access denied|zugriff verweigert|attention required|verify (?:that )?you are (?:a )?human|'
                      r'security verification|blocked by network security|bots use duckduckgo|enable javascript and cookies to continue', re.I)
 # What pages log themselves about their own state is not a fault of the browser.

@@ -22,6 +22,29 @@ impl NodeId {
     }
 }
 
+/// Hashes a [`NodeId`]: it is a small number, no text a stranger chose, so one multiplication spreads it well enough.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NodeHasher(u64);
+
+impl std::hash::Hasher for NodeHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(u32::from(b));
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(n)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+pub type NodeMap<V> = std::collections::HashMap<NodeId, V, std::hash::BuildHasherDefault<NodeHasher>>;
+pub type NodeSet = std::collections::HashSet<NodeId, std::hash::BuildHasherDefault<NodeHasher>>;
+
 /// What a node is. Elements are boxed to keep every node small.
 #[derive(Debug)]
 pub enum NodeData {
@@ -68,6 +91,8 @@ pub struct Document {
     tree_version: u64,
     /// Goes up with every change of an `id` or `name` attribute.
     name_version: u64,
+    /// Every `id` and `name` an element was ever given (see [`Document::ever_named`]).
+    names: std::collections::HashSet<Box<str>>,
     /// See [`Document::class_version`].
     class_version: u64,
     /// Every `<iframe>` ever made here, in the document or not.
@@ -109,7 +134,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0, name_version: 0, class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
         doc.create(NodeData::Document);
         doc
     }
@@ -127,6 +152,7 @@ impl Document {
     pub fn node_mut(&mut self, id: NodeId) -> &mut Node {
         self.untracked(id);
         self.tree_version += 1;
+        self.sheets_unknown(id);
         &mut self.nodes[id.index()]
     }
 
@@ -148,6 +174,7 @@ impl Document {
     pub(crate) fn node_data_mut(&mut self, id: NodeId) -> &mut NodeData {
         self.name_version += 1;
         self.class_version += 1;
+        self.sheets_unknown(id);
         self.untracked(id);
         &mut self.nodes[id.index()].data
     }
@@ -162,6 +189,18 @@ impl Document {
     /// whether an element found by one of them is still the right one.
     pub fn name_version(&self) -> u64 {
         self.name_version
+    }
+
+    /// Whether any element ever had `name` as its `id` or `name`. Scripts ask for names no element has all the time
+    /// (every global a page looks for in vain is one): then nobody has to walk over the document.
+    pub fn ever_named(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    pub(crate) fn note_name(&mut self, name: &str) {
+        if !self.names.contains(name) {
+            self.names.insert(name.into());
+        }
     }
 
     /// Changes whenever an element may have got other classes.
@@ -202,6 +241,12 @@ impl Document {
         if matches!(&data, NodeData::Element(e) if &*e.name.local == "link") {
             self.sheets.links.push(id);
         }
+        if let NodeData::Element(e) = &data {
+            for a in e.attrs.iter().filter(|a| matches!(&*a.name.local, "id" | "name")) {
+                self.note_name(&a.value);
+            }
+        }
+        self.sheets.holds.push(matches!(&data, NodeData::Element(e) if matches!(&*e.name.local, "style" | "link")));
         self.nodes.push(Node {
             data,
             parent: None,
@@ -282,6 +327,7 @@ impl Document {
             None => self.raw_mut(parent).first_child = Some(child),
         }
         self.raw_mut(parent).last_child = Some(child);
+        self.sheets_moved(parent, child);
     }
 
     /// Inserts `new` directly before `sibling`, detaching it first if needed.
@@ -307,6 +353,9 @@ impl Document {
                 }
             }
         }
+        if let Some(p) = parent {
+            self.sheets_moved(p, new);
+        }
     }
 
     /// Sets attribute `name` of element `id` (added when missing); false when `id` is no element.
@@ -315,7 +364,11 @@ impl Document {
             self.note(Change::Attr(id, LocalName::from(name)));
         }
         match name {
-            "id" | "name" | "slot" => self.name_version += 1,
+            "id" | "name" => {
+                self.name_version += 1;
+                self.note_name(value);
+            }
+            "slot" => self.name_version += 1,
             "class" => self.class_version += 1,
             _ => {}
         }
@@ -327,6 +380,7 @@ impl Document {
             Some(a) => a.value = value.into(),
             None => e.attrs.push(Attr { name: QualName::new(None, ns!(), LocalName::from(name)), value: value.into() }),
         }
+        self.sheet_changed(id);
         true
     }
 
@@ -335,6 +389,10 @@ impl Document {
         self.tree_version += 1;
         if let NodeData::Element(e) = &mut self.nodes[id.index()].data {
             e.name = QualName::new(None, namespace.into(), LocalName::from(local));
+        }
+        self.sheets.version += 1;
+        if matches!(local, "style" | "link") {
+            self.holds_sheets(id);
         }
     }
 
@@ -354,6 +412,7 @@ impl Document {
         if let NodeData::Element(e) = &mut self.nodes[id.index()].data {
             e.attrs.retain(|a| &*a.name.local != name);
         }
+        self.sheet_changed(id);
     }
 
     /// Sets the text of a text node or comment; false for any other node. Whether it changed is up to the caller.
@@ -365,6 +424,7 @@ impl Document {
                     if self.tracking && self.is_connected(id) {
                         self.note(Change::Text(id));
                     }
+                    self.sheet_text_changed(id);
                 }
                 true
             }
@@ -387,6 +447,7 @@ impl Document {
                 if self.tracking && self.is_connected(id) {
                     self.note(Change::Text(id));
                 }
+                self.sheet_text_changed(id);
                 return;
             }
             NodeData::Element(_) | NodeData::Document => {}
@@ -403,6 +464,9 @@ impl Document {
 
     /// Unlinks a node from its parent and siblings. Its own children stay attached.
     pub fn detach(&mut self, id: NodeId) {
+        if let Some(p) = self.node(id).parent {
+            self.sheets_moved(p, id);
+        }
         if self.tracking {
             if let Some(p) = self.nodes[id.index()].parent {
                 if self.is_connected(p) {

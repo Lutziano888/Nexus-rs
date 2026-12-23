@@ -94,6 +94,15 @@ impl ImportMap {
 /// The string literals that follow `from`, `import` and `import(` in `src`: a rough scan that may name a few modules
 /// too many (strings and comments are not told apart) but never misses a static or literal dynamic import.
 pub fn import_specifiers(src: &str) -> Vec<String> {
+    scan_imports(src, true)
+}
+
+/// Like [`import_specifiers`], without `import("…")`: what a module needs before it can run.
+pub fn static_imports(src: &str) -> Vec<String> {
+    scan_imports(src, false)
+}
+
+fn scan_imports(src: &str, dynamic: bool) -> Vec<String> {
     let b = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -117,6 +126,10 @@ pub fn import_specifiers(src: &str) -> Vec<String> {
             j += 1;
         }
         if is_import && b.get(j) == Some(&b'(') {
+            if !dynamic {
+                i = j;
+                continue;
+            }
             j += 1;
             while j < b.len() && b[j].is_ascii_whitespace() {
                 j += 1;
@@ -183,6 +196,11 @@ pub fn set_form_encoder(encode: FormEncoder) {
 
 pub(crate) fn encode_form(doc: &nexus_dom::Document, location: &str, form: nexus_dom::NodeId, pressed: Option<nexus_dom::NodeId>) -> Option<FormData> {
     FORM_ENCODER.get().and_then(|f| f(doc, location, form, pressed))
+}
+
+/// Whether a module can be fetched when a script asks for it.
+pub fn fetches_modules() -> bool {
+    MODULE_FETCH.get().is_some()
 }
 
 /// The text at `url` through the host's blocking fetch, when one is installed.

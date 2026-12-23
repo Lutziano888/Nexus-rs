@@ -196,6 +196,8 @@ pub struct Page {
     /// Where each of `stylesheets` came from (document order), so `<style>`s the scripts add, change or remove can
     /// be picked up again without loading the linked sheets a second time.
     sheet_sources: Vec<SheetSource>,
+    /// What the document's sheets, the device and the base address were when the sheets were last picked up.
+    sheets_seen: Option<(u64, Device, Option<Url>)>,
     /// The sheets inside shadow trees.
     shadow_sheets: shadow_sheets::ShadowSheets,
     /// The `@font-face` files of the page, registered in [`Page::layout`].
@@ -326,6 +328,7 @@ impl Page {
             rules: None,
             styled_ix: None,
             sheet_sources,
+            sheets_seen: None,
             shadow_sheets,
             page_fonts,
             timings: Timings { parse_ms, js_ms, css_ms, fonts_ms, style_ms, ..Timings::default() },
@@ -835,8 +838,14 @@ impl Page {
     fn restyle_with(&mut self, now: Instant, transitions: bool, fonts: Option<&mut Fonts>) -> Update {
         let t = Instant::now();
         let boxes_current = std::mem::replace(&mut self.boxes_current, false);
-        let mut new_sheets = self.refresh_stylesheets();
-        let rehosted = self.shadow_sheets.refresh(&self.doc, &self.device, self.base.as_ref());
+        // Reading all sheets of a large page takes longer than most restyles.
+        let seen = Some((self.doc.sheets_version(), self.device, self.base.clone()));
+        let (mut new_sheets, mut rehosted) = (false, Vec::new());
+        if self.sheets_seen != seen {
+            new_sheets = self.refresh_stylesheets();
+            rehosted = self.shadow_sheets.refresh(&self.doc, &self.device, self.base.as_ref());
+            self.sheets_seen = seen;
+        }
         new_sheets |= !rehosted.is_empty();
         let ix = self.interaction();
         // What the document changed since the styles were computed, if that is known (see `Document::take_changes`).
