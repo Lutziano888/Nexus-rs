@@ -1493,7 +1493,7 @@ impl VmRealm {
         let cls = self.vm.str_value(class);
         let obj = self.vm.plain_object();
         for (k, v) in props {
-            self.vm.set_field(obj, k, Value::Num(*v));
+            self.vm.set_field(obj, k, if crate::js::is_flag(k) { Value::Bool(*v != 0.0) } else { Value::Num(*v) });
         }
         for (k, v) in texts {
             let v = self.vm.str_value(v);

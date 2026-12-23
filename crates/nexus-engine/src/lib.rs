@@ -31,7 +31,7 @@ mod load;
 mod media;
 mod script;
 
-pub use activate::{activate, is_clickable};
+pub use activate::{activate, is_clickable, pressed_by};
 pub use edit::{control_value, edit, is_text_control, Caret, Edit, Edited, Move};
 pub use focus::focus_order;
 pub use form::{announce_submit, invalid_control, submission, submitter};
@@ -1313,6 +1313,19 @@ impl Page {
         self.select_node = node;
         self.open_select = None;
         self.select_display = None;
+    }
+
+    /// Picks `option` in its select and closes the list; returns the select, which `input` and `change` go to.
+    pub fn choose_option(&mut self, option: NodeId) -> Option<NodeId> {
+        let doc = &mut self.doc;
+        let select = std::iter::successors(Some(option), |&n| doc.node(n).parent).find(|&n| doc.local_name(n) == Some("select"))?;
+        let others: Vec<NodeId> = doc.descendants(select).filter(|&n| n != option && doc.local_name(n) == Some("option")).collect();
+        for n in others {
+            doc.remove_attr(n, "selected");
+        }
+        doc.set_attr(option, "selected", "");
+        self.set_open_select(None);
+        Some(select)
     }
 
     /// Where the caret goes in the picture: the text color (`caret-color`) at the value's caret on its line.

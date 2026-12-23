@@ -1,7 +1,8 @@
 //! Diagnostics: `NEXUS_DRIVE=<file>` drives the window without a mouse, for tests on a real desktop. One step per
 //! line, `<seconds after start> <command>`: `click <x> <y>` (CSS px in the page's viewport), `move <x> <y>` (the mouse,
 //! without a click), `scroll <dy>` (like the wheel), `tap <css selector>` (scrolls to the first shown element that
-//! matches and clicks it like the mouse), `shot <file.png>`
+//! matches and clicks it like the mouse), `type <text>` and `key <name>` (`Enter`, `Tab`; like the keyboard),
+//! `shot <file.png>`
 //! (the page as it was last drawn), `eval <file.js>` (runs on the shown page, console printed)
 //! or `quit`. Lines that do not parse are skipped; `#` starts a comment.
 //!
@@ -20,6 +21,10 @@ pub enum Command {
     /// Like the mouse wheel: CSS px, down is positive.
     Scroll(f32),
     Tap(String),
+    /// Types the text where the keyboard is.
+    Type(String),
+    /// Presses a key by its name in scripts.
+    Key(String),
     Shot(PathBuf),
     Eval(PathBuf),
     Quit,
@@ -74,6 +79,8 @@ fn step(line: &str, start: Instant) -> Option<(Instant, Command)> {
         }
         "scroll" => Command::Scroll(arg.trim().parse().ok()?),
         "tap" if !arg.is_empty() => Command::Tap(arg.trim().to_string()),
+        "type" if !arg.is_empty() => Command::Type(arg.to_string()),
+        "key" if !arg.is_empty() => Command::Key(arg.trim().to_string()),
         "shot" if !arg.is_empty() => Command::Shot(PathBuf::from(arg.trim())),
         "eval" if !arg.is_empty() => Command::Eval(PathBuf::from(arg.trim())),
         "quit" => Command::Quit,

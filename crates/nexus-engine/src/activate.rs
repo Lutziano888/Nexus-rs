@@ -85,6 +85,24 @@ pub fn activate(doc: &mut Document, node: NodeId) -> Option<NodeId> {
     None
 }
 
+/// Whether Enter (or Space) on the focused `node` is a click on it: links take Enter, checkboxes and radio buttons
+/// Space, buttons and `<summary>` both.
+pub fn pressed_by(doc: &Document, node: NodeId, space: bool) -> bool {
+    if doc.attr(node, "disabled").is_some() {
+        return false;
+    }
+    match doc.local_name(node) {
+        Some("button" | "summary") => true,
+        Some("a" | "area") => !space && doc.attr(node, "href").is_some(),
+        Some("input") => match doc.attr(node, "type").unwrap_or("").to_ascii_lowercase().as_str() {
+            "submit" | "button" | "reset" | "image" => true,
+            "checkbox" | "radio" => space,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Whether a click on `node` does something the mouse pointer should show: a link, button, label, form control or
 /// summary around it, or one with an `onclick` attribute.
 pub fn is_clickable(doc: &Document, node: NodeId) -> bool {

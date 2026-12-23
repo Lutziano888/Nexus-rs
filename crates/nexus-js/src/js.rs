@@ -23,6 +23,11 @@ impl From<VmScripting> for Js {
     }
 }
 
+/// Whether a property of an event given as a number is true or false for scripts (`ctrlKey`, `repeat`).
+pub(crate) fn is_flag(name: &str) -> bool {
+    matches!(name, "ctrlKey" | "altKey" | "shiftKey" | "metaKey" | "repeat")
+}
+
 impl Js {
     pub fn run(&mut self, doc: &mut Document, source: &str) -> Result<(), String> {
         match self {

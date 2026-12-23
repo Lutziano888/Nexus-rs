@@ -20,15 +20,17 @@ use nexus_paint::{DisplayList, Frame};
 use nexus_sys::{clipboard_text, set_clipboard_text};
 use nexus_text::{Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
 use softbuffer::{Context, Rect, Surface};
+use keys::Press;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 mod bar;
 mod drive;
+mod keys;
 mod field;
 mod input;
 
@@ -1611,22 +1613,10 @@ impl App {
     /// Sets option `option` selected in its select, closes the list and tells the page's scripts.
     fn choose_option(&mut self, option: NodeId) {
         let Some(s) = &mut self.shown else { return };
-        let doc = &mut s.page.doc;
-        let select = std::iter::successors(Some(option), |&n| doc.node(n).parent)
-            .find(|&n| doc.local_name(n) == Some("select"));
-        let Some(select) = select else { return };
-        let others: Vec<NodeId> = doc
-            .descendants(select)
-            .filter(|&n| n != option && doc.local_name(n) == Some("option"))
-            .collect();
-        for n in others {
-            doc.remove_attr(n, "selected");
-        }
-        doc.set_attr(option, "selected", "");
-        s.page.set_open_select(None);
+        let Some(select) = s.page.choose_option(option) else { return };
         self.with_js(|js, doc| {
             for ty in ["input", "change"] {
-                js.dispatch(doc, Some(option), ty, true, "Event", &[]);
+                js.dispatch(doc, Some(select), ty, true, "Event", &[]);
             }
         });
         self.relayout_now();
@@ -1634,6 +1624,10 @@ impl App {
 
     /// Closes an open select list; true when one was open.
     fn close_select(&mut self) -> bool {
+        if frames::close_select() {
+            self.request_redraw();
+            return true;
+        }
         if self.shown.as_ref().is_none_or(|s| s.page.open_select().is_none()) {
             return false;
         }
@@ -1710,7 +1704,7 @@ impl App {
     /// A key press: Alt+←/→ step through the history; Ctrl+L selects the address; otherwise the page's scripts see
     /// `keydown`, `keypress` (printable keys) and `keyup` when the page has the focus, and the key does its default
     /// action unless a handler called `preventDefault`. Holding Enter or Alt+←/→ acts once.
-    fn key(&mut self, event: &KeyEvent) {
+    fn key(&mut self, event: &Press) {
         // Debugging: F9 runs the script in `NEXUS_JS_EVAL` on the shown page and prints its result (and the console).
         if event.logical_key == Key::Named(NamedKey::F9) && !event.repeat {
             if let (Some(code), Some(s)) = (std::env::var_os("NEXUS_JS_EVAL"), &mut self.shown) {
@@ -1736,7 +1730,7 @@ impl App {
                 Key::Character(c) => Some(c.as_str()),
                 _ => None,
             };
-            let text = event.text.as_ref().map(|t| t.as_str());
+            let text = event.text.as_deref();
             self.field_key(&event.logical_key, classify_key(ctrl, alt, logical, text));
             return;
         }
@@ -1744,7 +1738,7 @@ impl App {
         key_log(format_args!(
             "{:?} text={:?} bar={} allowed={allowed} caret={:?}",
             event.logical_key,
-            event.text.as_ref().map(|t| t.to_string()),
+            event.text,
             self.focused,
             self.shown.as_ref().and_then(|s| s.page.caret)
         ));
@@ -1762,7 +1756,7 @@ impl App {
 
     /// The default action of a key press on the page: close a select, step the focus or the history, edit a field,
     /// activate the focused control, or scroll.
-    fn key_default(&mut self, event: &KeyEvent) {
+    fn key_default(&mut self, event: &Press) {
         if event.logical_key == Key::Named(NamedKey::Escape) && self.close_select() {
             return;
         }
@@ -1779,7 +1773,7 @@ impl App {
             Key::Character(c) => Some(c.as_str()),
             _ => None,
         };
-        let text = event.text.as_ref().map(|t| t.as_str());
+        let text = event.text.as_deref();
         if classify_key(ctrl, alt, logical, text) == FieldKey::Shortcut('l') {
             self.focused = true;
             self.field.select_all();
@@ -1798,6 +1792,12 @@ impl App {
     /// Tab moves the focus to the next (or previous) element the page lets Tab reach; a text control gets the caret
     /// at the end of its value, as in Chrome.
     fn tab_focus(&mut self, backward: bool) {
+        if let Some(s) = &mut self.shown
+            && frames::tab(&mut s.page, &mut self.fonts, backward)
+        {
+            self.leave_frame(None);
+            return;
+        }
         let Some(s) = &self.shown else { return };
         let Some(tree) = s.page.boxes.as_ref() else { return };
         let order = nexus_engine::focus_order(&s.page.doc, tree);
@@ -1825,7 +1825,18 @@ impl App {
     }
 
     /// Enter or Space on the focused element without a caret: a select shows its list, Enter follows a link.
-    fn focused_control_key(&mut self, event: &KeyEvent) -> bool {
+    fn focused_control_key(&mut self, event: &Press) -> bool {
+        let space = event.logical_key == Key::Named(NamedKey::Space);
+        let presses = (space || event.logical_key == Key::Named(NamedKey::Enter)) && !event.repeat;
+        if frames::has_keyboard() {
+            let Some(s) = self.shown.as_mut().filter(|_| presses) else { return false };
+            let Some(to) = frames::press(&mut s.page, &mut self.fonts, space) else { return false };
+            self.leave_frame(to);
+            return true;
+        }
+        if presses && self.press_control(space) {
+            return true;
+        }
         enum What {
             None,
             Select(NodeId),
@@ -1857,19 +1868,67 @@ impl App {
         }
     }
 
+    /// Enter or Space on the focused button, checkbox or `<summary>` of the page: a click on it.
+    fn press_control(&mut self, space: bool) -> bool {
+        let Some(s) = &self.shown else { return false };
+        let Some(node) = s.page.focus.filter(|&n| nexus_engine::pressed_by(&s.page.doc, n, space)) else { return false };
+        let link = s.page.link_of_node(node);
+        let go_on = self.with_js(|js, doc| js.dispatch(doc, Some(node), "click", true, "MouseEvent", &[])).unwrap_or(true);
+        self.after_script();
+        if !go_on {
+            return true;
+        }
+        let Some(s) = &mut self.shown else { return true };
+        if let Some(button) = nexus_engine::submitter(&s.page.doc, node) {
+            self.submit(button, Some(button));
+        } else if let Some(changed) = nexus_engine::activate(&mut s.page.doc, node) {
+            self.with_js(|js, doc| js.dispatch(doc, Some(changed), "change", true, "Event", &[]));
+            self.after_script();
+            self.relayout_now();
+        } else if let Some(url) = link {
+            self.follow(&url);
+        }
+        true
+    }
+
+    /// After something was done in a frame: its scripts are heard, its picture is drawn, and the page goes to `to`.
+    fn leave_frame(&mut self, to: Option<Target>) {
+        self.after_script();
+        if let Some(target) = to {
+            let scroll = self.scroll_y();
+            let actions = match target {
+                Target::Url(url) => self.session.link(&url, scroll),
+                target => self.session.open(target, None, scroll),
+            };
+            self.run(actions);
+            show_address(&mut self.field, self.focused, &self.session.bar_text());
+        }
+        self.request_redraw();
+    }
+
     /// A key press with the focus in a text control of the page: edits its value, the selection or the caret. False
     /// for keys that do not edit, so that the page and the scroll can take them.
-    fn page_text_key(&mut self, event: &KeyEvent) -> bool {
-        let Some(caret) = self.shown.as_ref().and_then(|s| s.page.caret) else {
-            key_log(format_args!("text key without a caret"));
-            return false;
+    fn page_text_key(&mut self, event: &Press) -> bool {
+        let multiline = if frames::has_keyboard() {
+            let Some(multiline) = frames::field() else { return false };
+            if !multiline && event.logical_key == Key::Named(NamedKey::Enter) {
+                let to = self.shown.as_mut().and_then(|s| frames::enter(&mut s.page, &mut self.fonts));
+                self.leave_frame(to);
+                return true;
+            }
+            multiline
+        } else {
+            let Some(caret) = self.shown.as_ref().and_then(|s| s.page.caret) else {
+                key_log(format_args!("text key without a caret"));
+                return false;
+            };
+            let multiline = self.shown.as_ref().is_some_and(|s| s.page.doc.local_name(caret.node) == Some("textarea"));
+            // Enter in a one-line field sends its form (implicit submission).
+            if !multiline && event.logical_key == Key::Named(NamedKey::Enter) {
+                return self.submit(caret.node, None);
+            }
+            multiline
         };
-        let node = caret.node;
-        let multiline = self.shown.as_ref().is_some_and(|s| s.page.doc.local_name(node) == Some("textarea"));
-        // Enter in a one-line field sends its form (implicit submission).
-        if !multiline && event.logical_key == Key::Named(NamedKey::Enter) {
-            return self.submit(node, None);
-        }
         let shift = self.modifiers.shift_key();
         let edit = match &event.logical_key {
             Key::Named(NamedKey::Backspace) => Edit::Backspace,
@@ -1884,7 +1943,7 @@ impl App {
                     Key::Character(c) => Some(c.as_str()),
                     _ => None,
                 };
-                let text = event.text.as_ref().map(|t| t.as_str());
+                let text = event.text.as_deref();
                 match classify_key(self.modifiers.control_key(), self.modifiers.alt_key(), logical, text) {
                     FieldKey::Insert(t) => Edit::Insert(t),
                     FieldKey::Shortcut('a') => Edit::SelectAll,
@@ -1895,13 +1954,18 @@ impl App {
                 }
             }
         };
-        key_log(format_args!("edit {edit:?} on {:?}", node));
+        key_log(format_args!("edit {edit:?}"));
         self.apply_edit(edit)
     }
 
     /// Applies `edit` to the focused text control, tells the page's scripts and shows the result.
     fn apply_edit(&mut self, edit: Edit) -> bool {
         let Some(s) = &mut self.shown else { return false };
+        if frames::has_keyboard() {
+            let done = frames::edit(&mut s.page, &mut self.fonts, edit);
+            self.leave_frame(None);
+            return done;
+        }
         let Some(caret) = s.page.caret else { return false };
         let node = caret.node;
         let Some(out) = nexus_engine::edit(&mut s.page.doc, node, caret.anchor, caret.head, edit) else { return false };
@@ -1923,14 +1987,19 @@ impl App {
     fn copy_selection(&mut self, cut: bool) -> bool {
         let text = {
             let Some(s) = &self.shown else { return false };
-            let Some(caret) = s.page.caret else { return false };
-            let doc = &s.page.doc;
-            if doc.attr(caret.node, "type").is_some_and(|t| t.eq_ignore_ascii_case("password")) {
-                return false;
+            if frames::has_keyboard() {
+                let Some(text) = frames::selected_text() else { return false };
+                text
+            } else {
+                let Some(caret) = s.page.caret else { return false };
+                let doc = &s.page.doc;
+                if doc.attr(caret.node, "type").is_some_and(|t| t.eq_ignore_ascii_case("password")) {
+                    return false;
+                }
+                let (Some(range), Some(value)) = (caret.selection(), control_value(doc, caret.node)) else { return false };
+                let Some(text) = value.get(range) else { return false };
+                text.to_owned()
             }
-            let (Some(range), Some(value)) = (caret.selection(), control_value(doc, caret.node)) else { return false };
-            let Some(text) = value.get(range) else { return false };
-            text.to_owned()
         };
         if !set_clipboard_text(&text) {
             return false;
@@ -1945,8 +2014,13 @@ impl App {
     fn paste(&mut self) -> bool {
         let Some(text) = clipboard_text() else { return false };
         let Some(s) = self.shown.as_ref() else { return false };
-        let Some(caret) = s.page.caret else { return false };
-        let text = if s.page.doc.local_name(caret.node) == Some("textarea") {
+        let multiline = if frames::has_keyboard() {
+            frames::field()
+        } else {
+            s.page.caret.map(|c| s.page.doc.local_name(c.node) == Some("textarea"))
+        };
+        let Some(multiline) = multiline else { return false };
+        let text = if multiline {
             text
         } else {
             text.replace(['\r', '\n'], " ")
@@ -2010,22 +2084,28 @@ impl App {
 
     /// Sends `ty` (`keydown`, `keypress` or `keyup`) to the focused element, or to the body without one; true when
     /// no handler called `preventDefault`.
-    fn page_key(&mut self, ty: &str, event: &KeyEvent) -> bool {
-        let key = match &event.logical_key {
-            Key::Character(c) => c.to_string(),
-            Key::Named(n) => format!("{n:?}"),
-            _ => return true,
-        };
-        let key = if key == "Space" { " ".to_string() } else { key };
+    fn page_key(&mut self, ty: &str, event: &Press) -> bool {
+        let Some(key) = event.name() else { return true };
+        let code = event.code_name();
+        let (down, char) = if ty == "keypress" { (event.char_code(), event.char_code()) } else { (event.key_code(), 0) };
         let (ctrl, alt, shift) = (self.modifiers.control_key(), self.modifiers.alt_key(), self.modifiers.shift_key());
+        let flag = |b: bool| f64::from(u8::from(b));
+        let props = [
+            ("ctrlKey", flag(ctrl)), ("altKey", flag(alt)), ("shiftKey", flag(shift)), ("metaKey", flag(self.modifiers.super_key())),
+            ("repeat", flag(event.repeat && ty != "keyup")), ("keyCode", f64::from(down)), ("which", f64::from(down)), ("charCode", f64::from(char)),
+        ];
         let Some(s) = &mut self.shown else { return true };
+        if frames::has_keyboard() {
+            let ok = frames::key(&mut s.page, &mut self.fonts, ty, (&key, &code), &props);
+            self.after_script();
+            return ok;
+        }
         if s.js.is_none() {
             return true;
         }
         let target = s.page.focus.or_else(|| s.page.doc.find_first("body"));
-        let props = [("ctrlKey", f64::from(u8::from(ctrl))), ("altKey", f64::from(u8::from(alt))), ("shiftKey", f64::from(u8::from(shift)))];
         let ok = self
-            .with_js(|js, doc| js.dispatch_ex(doc, target, ty, true, "KeyboardEvent", &props, &[("key", &key), ("code", &key)]))
+            .with_js(|js, doc| js.dispatch_ex(doc, target, ty, true, "KeyboardEvent", &props, &[("key", &key), ("code", &code)]))
             .unwrap_or(true);
         self.after_script();
         ok
@@ -2092,6 +2172,22 @@ impl App {
     /// A key press without the focus in the field: scrolls the page.
     fn scroll_key(&mut self, key: &Key) {
         let shift = self.modifiers.shift_key();
+        let of_frame = match key {
+            Key::Named(NamedKey::ArrowUp) => Some((0.0, -Scroll::LINE)),
+            Key::Named(NamedKey::ArrowDown) => Some((0.0, Scroll::LINE)),
+            Key::Named(NamedKey::PageUp) => Some((-0.875, 0.0)),
+            Key::Named(NamedKey::PageDown) => Some((0.875, 0.0)),
+            Key::Named(NamedKey::Space) => Some((if shift { -0.875 } else { 0.875 }, 0.0)),
+            Key::Named(NamedKey::Home) => Some((0.0, -1e9)),
+            Key::Named(NamedKey::End) => Some((0.0, 1e9)),
+            _ => None,
+        };
+        if let (Some((heights, px)), Some(s)) = (of_frame, &mut self.shown)
+            && frames::scroll(&mut s.page, &mut self.fonts, heights, px)
+        {
+            self.leave_frame(None);
+            return;
+        }
         match key {
             Key::Named(NamedKey::ArrowUp) => self.scroll_with(|s| s.by(-Scroll::LINE)),
             Key::Named(NamedKey::ArrowDown) => self.scroll_with(|s| s.by(Scroll::LINE)),
@@ -2155,6 +2251,18 @@ impl App {
                 eprintln!("drive: tap {selector}");
                 self.run_drive(event_loop, drive::Command::Click(px, py));
             }
+            drive::Command::Type(text) => {
+                eprintln!("drive: type {text}");
+                for press in Press::typing(&text) {
+                    self.key(&press);
+                }
+            }
+            drive::Command::Key(name) => {
+                eprintln!("drive: key {name}");
+                if let Some(press) = Press::named(&name) {
+                    self.key(&press);
+                }
+            }
             drive::Command::Shot(path) => {
                 let saved = self.shown.as_ref().and_then(|s| s.frame.as_ref()).map(|f| f.save_png(&path));
                 eprintln!("drive: shot {} {saved:?}", path.display());
@@ -2201,18 +2309,11 @@ impl App {
                 if let Some(at) = frames::hit(&self.shown.as_ref().expect("an element of a page").page, node, px, py) {
                     self.focus_node(Some(node));
                     let to = self.shown.as_mut().and_then(|s| frames::click(&mut s.page, &mut self.fonts, at));
-                    self.after_script();
-                    if let Some(target) = to {
-                        let scroll = self.scroll_y();
-                        let actions = match target {
-                            Target::Url(url) => self.session.link(&url, scroll),
-                            target => self.session.open(target, None, scroll),
-                        };
-                        self.run(actions);
-                        show_address(&mut self.field, self.focused, &self.session.bar_text());
-                    }
-                    self.request_redraw();
+                    self.leave_frame(to);
                     return;
+                }
+                if let Some(s) = &mut self.shown {
+                    frames::blur(&mut s.page, &mut self.fonts);
                 }
                 if self.is_select(node) {
                     // A click on a select shows its list and takes the focus: no script click, no link.
@@ -2352,6 +2453,7 @@ impl App {
                 // Clicking the address bar takes the focus off the page, as in Chrome.
                 let blurred = self.focus_node(None);
                 if let Some(s) = &mut self.shown {
+                    frames::blur(&mut s.page, &mut self.fonts);
                     s.page.set_open_select(None);
                 }
                 if blurred {
@@ -2552,7 +2654,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.request_redraw();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(&event),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(&Press::from(&event)),
             _ => {}
         }
     }
@@ -2570,7 +2672,7 @@ fn allows_keypress(key: &Key, ctrl: bool, alt: bool) -> bool {
     if ctrl || alt {
         return false;
     }
-    matches!(key, Key::Character(_) | Key::Named(NamedKey::Enter))
+    matches!(key, Key::Character(_) | Key::Named(NamedKey::Enter | NamedKey::Space))
 }
 
 /// The HTTP client with the saved cookies loaded; `document.cookie` reads and writes the same jar.

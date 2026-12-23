@@ -1015,7 +1015,9 @@ pub fn hit(page: &Page, node: NodeId, x: f32, y: f32) -> Option<Hit> {
             return found;
         }
         let (fx, fy) = (cx, cy + f.scroll.get());
-        let Some(n) = f.page().element_at_scrolled(fx, fy, f.scroll.get(), at.height) else { return found };
+        // Where nothing lies the root of the frame's document does.
+        let n = f.page().element_at_scrolled(fx, fy, f.scroll.get(), at.height).or_else(|| f.page().doc.find_first("html"));
+        let Some(n) = n else { return found };
         found = Some(Hit { frame: f.id, node: n, x: fx, y: fy, client_y: cy });
         (parent, node, x, y) = (f.id, n, fx, fy);
     }
@@ -1085,6 +1087,25 @@ fn scroll_to(f: &Frame, y: f32) -> bool {
 /// `target=_top`).
 pub fn click(page: &mut Page, fonts: &mut Fonts, at: Hit) -> Option<Target> {
     let f = frame(at.frame)?;
+    if let Some(open) = f.page().open_select() {
+        // The list takes the click: a row is picked, elsewhere it closes.
+        let inside = |r: &nexus_layout::Rect| at.x >= r.x && at.x < r.x + r.width && at.y >= r.y && at.y < r.y + r.height;
+        let (row, of) = (open.options.iter().find(|(_, r)| inside(r)).map(|o| o.0), open.node);
+        f.page().set_open_select(None);
+        f.dirty.set(true);
+        if let Some(select) = row.and_then(|o| f.page().choose_option(o)) {
+            with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || {
+                f.with_js(|js, doc| {
+                    for ty in ["input", "change"] {
+                        js.dispatch(doc, Some(select), ty, true, "Event", &[]);
+                    }
+                })
+            }));
+        }
+        if row.is_some() || of == at.node {
+            return None;
+        }
+    }
     let (x, y, cy) = (f64::from(at.x), f64::from(at.y), f64::from(at.client_y));
     let props = [("clientX", x), ("clientY", cy), ("screenX", x), ("screenY", cy), ("pageX", x), ("pageY", y), ("button", 0.0), ("which", 1.0), ("detail", 1.0)];
     let down = [props.as_slice(), &[("buttons", 1.0)]].concat();
@@ -1100,12 +1121,13 @@ pub fn click(page: &mut Page, fonts: &mut Fonts, at: Hit) -> Option<Target> {
     }))
     .unwrap_or(true);
     FOCUS.with(|c| c.set(Some(f.id)));
-    let old = f.page().focus;
     let new = f.page().click_focus(at.node);
-    if old != new {
-        f.with_js(|js, doc| js.focus_change(doc, old, new));
-        f.page().set_focus(new);
+    with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || focus(&f, new)));
+    if f.page().doc.local_name(at.node) == Some("select") && f.page().doc.attr(at.node, "disabled").is_none() {
+        f.page().set_open_select(Some(at.node));
+        f.page().boxes = None;
         f.dirty.set(true);
+        return None;
     }
     if crate::is_text_control(&f.page().doc, at.node) {
         let head = f.page().caret_at(at.node, at.x, at.y, fonts);
@@ -1116,19 +1138,173 @@ pub fn click(page: &mut Page, fonts: &mut Fonts, at: Hit) -> Option<Target> {
     if !go_on {
         return None;
     }
-    if let Some(button) = crate::submitter(&f.page().doc, at.node) {
-        return submit(&f, button, Some(button));
+    with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || act(&f, at.node)))
+}
+
+/// What a click on `node` does by itself: sends a form, switches a control or follows a link.
+fn act(f: &Rc<Frame>, node: NodeId) -> Option<Target> {
+    if let Some(button) = crate::submitter(&f.page().doc, node) {
+        return submit(f, button, Some(button));
     }
-    if let Some(changed) = crate::activate(&mut f.page().doc, at.node) {
+    if let Some(changed) = crate::activate(&mut f.page().doc, node) {
         f.with_js(|js, doc| js.dispatch(doc, Some(changed), "change", true, "Event", &[]));
         f.dirty.set(true);
         return None;
     }
-    let url = f.page().link_of_node(at.node)?;
+    let url = f.page().link_of_node(node)?;
     let doc = &f.page().doc;
-    let anchor = doc.around(at.node).into_iter().find(|&n| doc.attr(n, "href").is_some());
+    let anchor = doc.around(node).into_iter().find(|&n| doc.attr(n, "href").is_some());
     let target = anchor.and_then(|a| doc.attr(a, "target")).unwrap_or("").to_ascii_lowercase();
-    send(&f, &target, Target::Url(url))
+    send(f, &target, Target::Url(url))
+}
+
+/// Moves the focus within the frame and tells its scripts.
+fn focus(f: &Frame, new: Option<NodeId>) {
+    let old = f.page().focus;
+    if old != new {
+        f.with_js(|js, doc| js.focus_change(doc, old, new));
+        f.page().set_focus(new);
+        f.dirty.set(true);
+    }
+}
+
+// ---- keyboard --------------------------------------------------------------------------------------------------
+
+fn keyboard() -> Option<Rc<Frame>> {
+    focused().and_then(frame)
+}
+
+/// Closes the open list of a select in the frame with the keyboard; true when there was one.
+pub fn close_select() -> bool {
+    let Some(f) = keyboard().filter(|f| f.page().open_select().is_some()) else { return false };
+    f.page().set_open_select(None);
+    f.dirty.set(true);
+    true
+}
+
+/// Whether the keys go to a frame.
+pub fn has_keyboard() -> bool {
+    keyboard().is_some()
+}
+
+/// The page itself gets the keyboard back: something else in it was clicked, or Tab left the frame.
+pub fn blur(page: &mut Page, fonts: &mut Fonts) {
+    if let Some(f) = keyboard() {
+        with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || focus(&f, None)));
+    }
+    FOCUS.with(|c| c.set(None));
+}
+
+/// Sends `keydown`, `keypress` or `keyup` (`key` and `code` as scripts read them) to the frame with the keyboard; false when a handler called
+/// `preventDefault`.
+pub fn key(page: &mut Page, fonts: &mut Fonts, ty: &str, (key, code): (&str, &str), props: &[(&str, f64)]) -> bool {
+    let Some(f) = keyboard() else { return true };
+    let target = f.page().focus.or_else(|| f.page().doc.find_first("body"));
+    with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || {
+        f.with_js(|js, doc| js.dispatch_ex(doc, target, ty, true, "KeyboardEvent", props, &[("key", key), ("code", code)]))
+    }))
+    .unwrap_or(true)
+}
+
+/// The text field with the caret in the frame with the keyboard: whether it has several lines.
+pub fn field() -> Option<bool> {
+    let f = keyboard()?;
+    let caret = f.page().caret?;
+    Some(f.page().doc.local_name(caret.node) == Some("textarea"))
+}
+
+/// The selected text of that field; a password field gives none away.
+pub fn selected_text() -> Option<String> {
+    let f = keyboard()?;
+    let caret = f.page().caret?;
+    let doc = &f.page().doc;
+    if doc.attr(caret.node, "type").is_some_and(|t| t.eq_ignore_ascii_case("password")) {
+        return None;
+    }
+    crate::control_value(doc, caret.node)?.get(caret.selection()?).map(str::to_owned)
+}
+
+/// Edits that field and tells the scripts of the frame. False: there is nothing to type into.
+pub fn edit(page: &mut Page, fonts: &mut Fonts, edit: crate::Edit) -> bool {
+    let Some(f) = keyboard() else { return false };
+    let Some(caret) = f.page().caret else { return false };
+    let Some(out) = crate::edit(&mut f.page().doc, caret.node, caret.anchor, caret.head, edit) else { return false };
+    f.page().caret = Some(out.caret);
+    if out.text_changed {
+        with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || {
+            f.with_js(|js, doc| {
+                js.set_selection(Some(out.caret.node), out.caret.anchor, out.caret.head);
+                js.dispatch(doc, Some(caret.node), "input", true, "Event", &[]);
+            })
+        }));
+    }
+    f.page().boxes = None;
+    f.dirty.set(true);
+    true
+}
+
+/// Enter in a field of one line sends its form.
+pub fn enter(page: &mut Page, fonts: &mut Fonts) -> Option<Target> {
+    let f = keyboard()?;
+    let node = f.page().caret?.node;
+    with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || submit(&f, node, None)))
+}
+
+/// Enter or Space on a focused link or control of the frame, which is a click on it. `None`: it is none that takes
+/// the key.
+pub fn press(page: &mut Page, fonts: &mut Fonts, space: bool) -> Option<Option<Target>> {
+    let f = keyboard()?;
+    let node = f.page().focus?;
+    if f.page().doc.local_name(node) == Some("select") {
+        f.page().set_open_select(Some(node));
+        f.page().boxes = None;
+        f.dirty.set(true);
+        return Some(None);
+    }
+    if !crate::pressed_by(&f.page().doc, node, space) {
+        return None;
+    }
+    Some(with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || {
+        let go_on = f.with_js(|js, doc| js.dispatch(doc, Some(node), "click", true, "MouseEvent", &[]));
+        if go_on.unwrap_or(true) { act(&f, node) } else { None }
+    })))
+}
+
+/// Tab inside the frame. False: there is nothing more in this direction, the page goes on.
+pub fn tab(page: &mut Page, fonts: &mut Fonts, backward: bool) -> bool {
+    let Some(f) = keyboard() else { return false };
+    if f.page().boxes.is_none() {
+        draw(page, fonts);
+        // The window still has to hear of it.
+        f.dirty.set(true);
+    }
+    let order = f.page().boxes.as_ref().map(|t| crate::focus_order(&f.page().doc, t)).unwrap_or_default();
+    let at = f.page().focus.and_then(|c| order.iter().position(|&n| n == c));
+    let next = match at {
+        Some(i) if backward => i.checked_sub(1),
+        Some(i) => Some(i + 1),
+        None if backward => order.len().checked_sub(1),
+        None => Some(0),
+    };
+    let Some(&next) = next.and_then(|i| order.get(i)) else {
+        blur(page, fonts);
+        return false;
+    };
+    with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || focus(&f, Some(next))));
+    if crate::is_text_control(&f.page().doc, next) {
+        let len = crate::control_value(&f.page().doc, next).map_or(0, |v| v.len());
+        f.page().caret = Some(crate::Caret { node: next, anchor: len, head: len });
+        f.page().boxes = None;
+    }
+    true
+}
+
+/// Scrolls the frame with the keyboard by so many of its heights and px. False: it is the page's turn.
+pub fn scroll(page: &mut Page, fonts: &mut Fonts, heights: f32, px: f32) -> bool {
+    let Some(f) = keyboard() else { return false };
+    let size = f.size.get().1;
+    let at = Hit { frame: f.id, node: f.page().doc.root(), x: 0.0, y: 0.0, client_y: 0.0 };
+    wheel(page, fonts, at, heights * size + px)
 }
 
 /// Sends the form of `control`; its scripts have their say first.

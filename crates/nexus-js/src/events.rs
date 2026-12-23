@@ -419,7 +419,8 @@ impl Scripting {
             let p = JsObject::with_object_proto(self.cx.intrinsics());
             p.set(js_string!("__class"), JsString::from(class), false, &mut self.cx)?;
             for (k, v) in props {
-                p.set(JsString::from(*k), *v, false, &mut self.cx)?;
+                let v: JsValue = if crate::js::is_flag(k) { (*v != 0.0).into() } else { (*v).into() };
+                p.set(JsString::from(*k), v, false, &mut self.cx)?;
             }
             for (k, v) in texts {
                 p.set(JsString::from(*k), JsString::from(*v), false, &mut self.cx)?;

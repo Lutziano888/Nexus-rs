@@ -1955,10 +1955,10 @@ impl V8Realm {
             let b: v8::Local<v8::Value> = v8::Boolean::new(scope, bubbles).into();
             let cls = string(scope, class);
             let obj = v8::Object::new(scope);
-            for (k, v) in props {
-                let k = v8::String::new(scope, k).unwrap();
-                let v = v8::Number::new(scope, *v);
-                obj.set(scope, k.into(), v.into());
+            for (name, v) in props {
+                let k = v8::String::new(scope, name).unwrap();
+                let v: v8::Local<v8::Value> = if crate::js::is_flag(name) { v8::Boolean::new(scope, *v != 0.0).into() } else { v8::Number::new(scope, *v).into() };
+                obj.set(scope, k.into(), v);
             }
             for (k, v) in texts {
                 let k = v8::String::new(scope, k).unwrap();

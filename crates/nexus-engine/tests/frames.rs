@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use nexus_css::Device;
-use nexus_engine::{frames, Js, MapLoader, Page, Url};
+use nexus_engine::{frames, Edit, Js, MapLoader, Page, Url};
 use nexus_text::Fonts;
 
 struct Tab {
@@ -58,7 +58,7 @@ impl Tab {
             } else {
                 frames::run_due(page, &mut self.fonts, Duration::from_millis(50));
             }
-            if frames::draw(page, &mut self.fonts) {
+            if frames::draw(page, &mut self.fonts) || page.display.is_none() {
                 page.paint(&self.fonts);
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -235,6 +235,63 @@ fn a_click_in_a_frame_stays_there() {
     let hit = frames::hit(&t.page, iframe, 5.0, 5.0).unwrap();
     assert!(frames::click(&mut t.page, &mut t.fonts, hit).is_none());
     assert_eq!(t.eval("0"), "at /f.html|5|at /g.html");
+}
+
+#[test]
+fn the_keyboard_goes_to_the_frame_that_was_clicked() {
+    let mut t = open!(
+        "<style>body{margin:0}iframe{border:0}</style><iframe id=f src=f.html></iframe><script>addEventListener('keydown',()=>console.log('outer'))</script>",
+        &[(OWN, "<style>body{margin:0}input,button{display:block;height:20px}</style><form action=/g.html><input id=a name=a><input id=p type=password><input id=c type=checkbox name=c><button id=b onclick='parent.console.log(1);return false'>b</button></form><p style='height:900px'><script>const say=parent.console.log;for(const t of ['keydown','input','change','focusin','submit'])addEventListener(t,e=>say(t+' '+(e.target.id||e.target.localName)+(e.key?[e.key,e.code,e.keyCode,e.which,e.ctrlKey,e.shiftKey].join():'')))</script>"), ("https://a.test/g.html?a=hey&c=on", "<p>g")]
+    );
+    let iframe = t.page.doc.find_first("iframe").unwrap();
+    let hit = frames::hit(&t.page, iframe, 5.0, 10.0).unwrap();
+    assert!(!frames::has_keyboard() && !frames::edit(&mut t.page, &mut t.fonts, Edit::SelectAll));
+    frames::click(&mut t.page, &mut t.fonts, hit);
+    assert_eq!((frames::has_keyboard(), frames::field()), (true, Some(false)));
+    assert!(frames::key(&mut t.page, &mut t.fonts, "keydown", ("h", "KeyH"), &[("keyCode", 72.0), ("which", 72.0), ("ctrlKey", 0.0), ("shiftKey", 1.0)]));
+    assert!(frames::edit(&mut t.page, &mut t.fonts, Edit::Insert("hey".into())) && frames::edit(&mut t.page, &mut t.fonts, Edit::SelectAll));
+    assert_eq!(frames::selected_text().as_deref(), Some("hey"));
+    assert_eq!(t.eval("console.log(f.contentDocument.getElementById('a').value)"), "focusin a|keydown ah,KeyH,72,72,false,true|input a|hey");
+    // Tab goes on, a password is not copied, Space switches the box and clicks the button.
+    assert!(frames::tab(&mut t.page, &mut t.fonts, false) && frames::edit(&mut t.page, &mut t.fonts, Edit::Insert("x".into())) && frames::edit(&mut t.page, &mut t.fonts, Edit::SelectAll));
+    assert_eq!((frames::selected_text(), frames::press(&mut t.page, &mut t.fonts, true).is_some()), (None, false));
+    assert!(frames::tab(&mut t.page, &mut t.fonts, false) && frames::press(&mut t.page, &mut t.fonts, false).is_none() && frames::press(&mut t.page, &mut t.fonts, true).is_some());
+    assert!(frames::tab(&mut t.page, &mut t.fonts, false) && frames::press(&mut t.page, &mut t.fonts, false).is_some());
+    assert_eq!(t.eval("0"), "focusin p|input p|focusin c|change c|focusin b|1");
+    assert!(frames::scroll(&mut t.page, &mut t.fonts, 0.5, 0.0) && frames::scroll(&mut t.page, &mut t.fonts, -9.0, 0.0));
+    // Back to the first field: Enter sends the form.
+    for _ in 0..3 {
+        assert!(frames::tab(&mut t.page, &mut t.fonts, true));
+    }
+    assert!(frames::enter(&mut t.page, &mut t.fonts).is_none());
+    assert_eq!(t.eval("0"), "focusin c|focusin p|focusin a|submit form");
+    assert_eq!(t.eval("console.log(f.contentWindow.location.href)"), "https://a.test/g.html?a=hey&c=on");
+    // Behind the last one the page gets the keyboard back.
+    assert!(!frames::tab(&mut t.page, &mut t.fonts, false) && !frames::has_keyboard());
+}
+
+#[test]
+fn a_select_in_a_frame_opens_its_list() {
+    let mut t = open!(
+        "<style>body{margin:0}iframe{border:0}</style><iframe id=f src=f.html></iframe><script></script>",
+        &[(OWN, "<style>body{margin:0}select{display:block;height:20px;width:80px}</style><select id=s><option>a<option>b<option>c</select><script>s.onchange=e=>parent.console.log(e.type,e.target.id,s.value)</script>")]
+    );
+    let iframe = t.page.doc.find_first("iframe").unwrap();
+    let click = |t: &mut Tab, y: f32| {
+        let hit = frames::hit(&t.page, iframe, 5.0, y).unwrap();
+        frames::click(&mut t.page, &mut t.fonts, hit);
+        t.eval("0")
+    };
+    assert_eq!(click(&mut t, 5.0), "");
+    let list = t.page.display.as_ref().unwrap().items.len();
+    // The second row of the list below the select.
+    let row = 48.0;
+    assert_eq!(click(&mut t, row), "change s b");
+    assert!(t.page.display.as_ref().unwrap().items.len() < list);
+    // Opened again and closed by Escape and by a click beside it.
+    click(&mut t, 5.0);
+    assert!(frames::close_select() && !frames::close_select());
+    assert_eq!(t.eval("console.log(f.contentDocument.getElementById('s').selectedIndex)"), "1");
 }
 
 #[test]
