@@ -2061,10 +2061,10 @@ fn set_value(
         P::BorderRightColor(c) => reset.border_color[1] = c.in_scheme(color.dark),
         P::BorderBottomColor(c) => reset.border_color[2] = c.in_scheme(color.dark),
         P::BorderLeftColor(c) => reset.border_color[3] = c.in_scheme(color.dark),
-        P::BorderTopLeftRadius(v) => reset.border_radius[0] = lp(v),
-        P::BorderTopRightRadius(v) => reset.border_radius[1] = lp(v),
-        P::BorderBottomRightRadius(v) => reset.border_radius[2] = lp(v),
-        P::BorderBottomLeftRadius(v) => reset.border_radius[3] = lp(v),
+        P::BorderTopLeftRadius(v) => reset.border_radius[0] = [lp(&v[0]), lp(&v[1])],
+        P::BorderTopRightRadius(v) => reset.border_radius[1] = [lp(&v[0]), lp(&v[1])],
+        P::BorderBottomRightRadius(v) => reset.border_radius[2] = [lp(&v[0]), lp(&v[1])],
+        P::BorderBottomLeftRadius(v) => reset.border_radius[3] = [lp(&v[0]), lp(&v[1])],
         P::BackgroundColor(c) => reset.background_color = c.resolve(color),
         P::BackgroundImage(v) => {
             reset.background_image = v.iter().map(|l| l.clone().filter(|u| !u.starts_with(crate::GRADIENT_MARK))).collect();

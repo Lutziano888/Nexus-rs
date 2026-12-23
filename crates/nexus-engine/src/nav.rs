@@ -11,6 +11,14 @@ const SEARCH: &str = "https://duckduckgo.com/";
 /// What a window and a new tab show before anything is opened: the start page of the search engine.
 pub const HOME: &str = SEARCH;
 
+/// The built-in start page. The address bar is empty there.
+pub const START: &str = "lazuli://start";
+
+/// Whether `target` is the built-in start page.
+fn is_start(target: &Target) -> bool {
+    matches!(target, Target::Url(url) if url.as_str() == START)
+}
+
 /// The search page for `query`.
 pub fn search_url(query: &str) -> Url {
     let mut url = Url::parse(SEARCH).expect("constant URL");
@@ -94,6 +102,9 @@ pub fn interpret_input(input: &str) -> Option<(Target, Option<String>)> {
     if is_windows_path(input) {
         return Some((Target::File(input.into()), None));
     }
+    if input == START {
+        return Some((Target::Url(Url::parse(START).expect("constant URL")), None));
+    }
     if let Ok(url) = Url::parse(input) {
         if matches!(url.scheme(), "http" | "https" | "file") {
             let (bare, fragment) = split_fragment(&url);
@@ -157,6 +168,12 @@ impl History {
 
     pub fn current(&self) -> Option<&Entry> {
         self.entries.get(self.index)
+    }
+
+    /// Drops the current entry and those after it: the entry pushed next takes its place.
+    fn leave(&mut self) {
+        self.entries.truncate(self.index);
+        self.index = self.index.saturating_sub(1);
     }
 
     /// Remembers the scroll position of the current entry.
@@ -403,6 +420,10 @@ impl Session {
         self.shown = Some(Shown { target: target.clone(), load_url, doc_url });
         let from_history = match pending.slot {
             Slot::New => {
+                // The empty start page is no place to go back to.
+                if self.history.current().is_some_and(|e| is_start(&e.target)) {
+                    self.history.leave();
+                }
                 self.history.push(target, pending.fragment);
                 false
             }
@@ -423,7 +444,7 @@ impl Session {
     }
 
     /// The text for the address bar: the loaded URL of the displayed page plus the fragment of the current entry;
-    /// while loading, the requested target.
+    /// while loading, the requested target. Empty for the start page.
     pub fn bar_text(&self) -> String {
         let (mut text, fragment) = match (&self.pending, &self.shown) {
             (Some(p), _) => (target_text(&p.target), p.fragment.as_deref()),
@@ -436,6 +457,9 @@ impl Session {
                 None => return String::new(),
             },
         };
+        if text == START {
+            return String::new();
+        }
         if let Some(fragment) = fragment {
             text.push('#');
             text.push_str(fragment);
@@ -466,6 +490,12 @@ impl Session {
 
     pub fn loading(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// The user stops the running load; the displayed page stays. False if there is no page to stay on.
+    pub fn stop(&mut self) -> bool {
+        self.cancel_load();
+        self.shown.is_some()
     }
 
     pub fn can_back(&self) -> bool {

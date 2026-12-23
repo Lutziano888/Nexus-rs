@@ -48,7 +48,7 @@ pub use media::{release_media_host, MediaHub, MediaTick};
 pub use images::{ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
 pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
-    fragment_only, interpret_input, link_allowed, search_url, split_fragment, HOME, Action, Entry, History, Navigator, Session,
+    fragment_only, interpret_input, link_allowed, search_url, split_fragment, HOME, START, Action, Entry, History, Navigator, Session,
 };
 pub use nexus_net::Client;
 pub use script::{PageScript, When};

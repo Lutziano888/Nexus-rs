@@ -1241,7 +1241,7 @@
   const sides = (v) => v[1] === v[3] ? v[0] === v[2] ? v[0] === v[1] ? v[0] : `${v[0]} ${v[1]}` : `${v[0]} ${v[1]} ${v[2]}` : v.join(' ');
   const SHORT = {
     overflow: (s) => { const x = s('overflow-x'), y = s('overflow-y'); return x === y ? x : `${x} ${y}`; }, gap: (s) => { const x = s('row-gap'), y = s('column-gap'); return x === y ? x : `${x} ${y}`; },
-    'border-radius': (s) => sides(CORNERS.map(s)), inset: (s) => sides(SIDES.map(s)), flex: (s) => `${s('flex-grow')} ${s('flex-shrink')} ${s('flex-basis')}`, 'flex-flow': (s) => `${s('flex-direction')} ${s('flex-wrap')}`,
+    'border-radius': (s) => { const c = CORNERS.map((k) => s(k).split(' ')), h = sides(c.map((p) => p[0])), v = sides(c.map((p) => p[1] || p[0])); return h === v ? h : `${h} / ${v}`; }, inset: (s) => sides(SIDES.map(s)), flex: (s) => `${s('flex-grow')} ${s('flex-shrink')} ${s('flex-basis')}`, 'flex-flow': (s) => `${s('flex-direction')} ${s('flex-wrap')}`,
     outline: (s) => `${s('outline-color')} ${s('outline-style')} ${s('outline-width')}`, 'text-decoration': (s) => `${s('text-decoration-line')} ${s('text-decoration-style')} ${s('text-decoration-color')}`.replace(/^none .*/, 'none'),
     font: (s) => `${s('font-style') === 'normal' ? '' : s('font-style') + ' '}${s('font-weight') === '400' ? '' : s('font-weight') + ' '}${s('font-size')} / ${s('line-height')} ${s('font-family')}`,
     transition: (s) => `${s('transition-property')} ${s('transition-duration')} ${s('transition-timing-function')} ${s('transition-delay')}`, 'list-style': (s) => `${s('list-style-position')} none ${s('list-style-type')}`,

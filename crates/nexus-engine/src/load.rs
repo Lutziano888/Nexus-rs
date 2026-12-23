@@ -16,6 +16,8 @@ use crate::{looks_binary, ms_since, open_path, FileError, ImageSource, NoLoader,
 const FILE_UNREADABLE: &str = "Die Datei kann nicht gelesen werden.";
 /// Shown for content that is not HTML (images, PDF, …).
 const NOT_A_PAGE: &str = "Diese Art von Inhalt kann Nexus nicht anzeigen.";
+/// The page at [`crate::START`].
+const START_PAGE: &str = include_str!("start.html");
 /// Heading of the error page.
 const ERROR_TITLE: &str = "Seite kann nicht geladen werden";
 
@@ -65,6 +67,10 @@ pub fn load_target(target: &Target, device: &Device, client: &Client) -> Result<
             Ok(path) => load_file(&path, url.as_str(), url.query(), device, client),
             Err(()) => Err(LoadError::new(url.as_str(), FILE_UNREADABLE)),
         },
+        Target::Url(url) if url.as_str() == crate::START => {
+            let page = Page::load(START_PAGE.as_bytes(), Some("text/html; charset=utf-8"), Some(url), &NoLoader, device);
+            Ok(Loaded { page, load_url: url.clone(), doc_url: url.clone(), encoding: "UTF-8", images: ImageSource::default() })
+        }
         Target::Url(url) => load_url(url, device, client),
         Target::Post { url, body } => load_post(url, body, device, client),
     }

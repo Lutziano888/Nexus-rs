@@ -1027,9 +1027,8 @@ pub(crate) fn fade(c: Rgba, alpha: f32) -> Rgba {
 pub(crate) fn radii(style: &ComputedStyle, w: f32, h: f32, keep: [bool; 4]) -> Radii {
     let (w, h) = (w.max(0.0) as f64, h.max(0.0) as f64);
     let mut c = [[0.0f64; 2]; 4];
-    for (i, lp) in style.reset.border_radius.iter().enumerate() {
-        let (px, pct) = (lp.px.0 as f64, lp.pct.0 as f64);
-        let (rx, ry) = (px + pct * w / 100.0, px + pct * h / 100.0);
+    for (i, [rx, ry]) in style.reset.border_radius.iter().enumerate() {
+        let (rx, ry) = (rx.px.0 as f64 + rx.pct.0 as f64 * w / 100.0, ry.px.0 as f64 + ry.pct.0 as f64 * h / 100.0);
         if keep[i] && rx > 0.0 && ry > 0.0 && rx.is_finite() && ry.is_finite() {
             c[i] = [rx, ry];
         }

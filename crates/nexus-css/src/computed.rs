@@ -242,7 +242,8 @@ pub struct ResetStyle {
     pub border_style: [BorderStyle; 4],
     /// Kept as specified (`currentcolor` stays a keyword); see [`ComputedStyle::border_color`].
     pub border_color: [Color; 4],
-    pub border_radius: [LP; 4],
+    /// Horizontal and vertical radius of each corner: top left, top right, bottom right, bottom left.
+    pub border_radius: [[LP; 2]; 4],
     pub background_color: Rgba,
     /// `appearance`: `none` turns off the browser's own look of a form control.
     pub appearance: Appearance,
@@ -617,7 +618,7 @@ impl ResetStyle {
             border_width: [F32(3.0); 4],
             border_style: [BorderStyle::None; 4],
             border_color: [Color::CurrentColor; 4],
-            border_radius: [LP::ZERO; 4],
+            border_radius: [[LP::ZERO; 2]; 4],
             background_color: Rgba::TRANSPARENT,
             line_clamp: 0,
             text_decoration_color: Color::CurrentColor,
@@ -821,6 +822,11 @@ fn fmt_lp(lp: LP) -> String {
     }
 }
 
+/// One value for a round corner, two for an elliptical one.
+fn fmt_corner([h, v]: [LP; 2]) -> String {
+    if h == v { fmt_lp(h) } else { format!("{} {}", fmt_lp(h), fmt_lp(v)) }
+}
+
 fn fmt_size(s: SizeC) -> String {
     match s {
         SizeC::Auto => "auto".into(),
@@ -983,10 +989,10 @@ impl ComputedStyle {
             "border-right-color" => rgb(self.border_color(1)),
             "border-bottom-color" => rgb(self.border_color(2)),
             "border-left-color" => rgb(self.border_color(3)),
-            "border-top-left-radius" => fmt_lp(r.border_radius[0]),
-            "border-top-right-radius" => fmt_lp(r.border_radius[1]),
-            "border-bottom-right-radius" => fmt_lp(r.border_radius[2]),
-            "border-bottom-left-radius" => fmt_lp(r.border_radius[3]),
+            "border-top-left-radius" => fmt_corner(r.border_radius[0]),
+            "border-top-right-radius" => fmt_corner(r.border_radius[1]),
+            "border-bottom-right-radius" => fmt_corner(r.border_radius[2]),
+            "border-bottom-left-radius" => fmt_corner(r.border_radius[3]),
             "outline-style" => r.outline_style.as_str().into(),
             "outline-width" => px(r.outline_width),
             "outline-color" => rgb(self.outline_color()),

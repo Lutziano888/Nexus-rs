@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use nexus_css::{Cursor, Device};
 use nexus_engine::{
-    control_value, error_page, HOME, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
+    control_value, error_page, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
 use nexus_engine::{frames, ImageEvent, ImageService, ImageSource, MouseKind, NodeId, Js, Target, Update, Url};
@@ -32,14 +32,21 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Theme, Window, WindowId};
 
 mod bar;
+mod classic {
+    pub mod bar;
+    pub mod menu;
+}
+mod design;
 mod drive;
 mod keys;
 mod field;
 mod input;
+mod look;
 mod menu;
 mod update;
 
-use bar::{hit as bar_hit, Bar, BarPart, BarView, BAR_HEIGHT};
+use bar::{BarPart, BarView, TabLabel};
+use design::{Bar, Design};
 use field::{classify_key, FieldKey, TextField};
 use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, reload_key, Step};
 
@@ -52,6 +59,8 @@ const DOUBLE_CLICK: (Duration, f32) = (Duration::from_millis(500), 4.0);
 
 const BACKGROUND: u32 = 0x00FF_FFFF;
 const DARK_BACKGROUND: u32 = 0x0012_1212;
+/// The blue of [`look::BLUE`] in the pixels of the window.
+const LINE_COLOR: u32 = 0x001D_10FF;
 
 /// While a wheel glide runs, the page's timers get a turn at most this often, and a short one. Without any, someone who
 /// keeps scrolling sees no new pictures; each turn costs a hitch.
@@ -122,6 +131,11 @@ fn watch_for_hangs() {
         }
     });
 }
+/// The time between two pictures of a bar that moves, and how long the mouse rests on a button before its tip shows.
+const BAR_EVERY: Duration = Duration::from_millis(16);
+const TIP_AFTER: Duration = Duration::from_millis(450);
+/// The tabs closed last that can be opened again.
+const CLOSED_TABS: usize = 10;
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
 /// How often players are asked for pictures and events at least.
 const MEDIA_EVERY: Duration = Duration::from_millis(16);
@@ -191,6 +205,10 @@ struct App {
     session: Session,
     tabs: Vec<Tab>,
     active: usize,
+    /// The sessions of the tabs closed last, the newest at the end.
+    closed: Vec<Tab>,
+    /// Tabs opened so far.
+    tab_count: u64,
     /// Fetches and decodes the images of the page shown; its results come back as [`UserEvent::Image`].
     images: ImageService,
     /// Results of the image service not yet applied. They are taken before the timers run: a script batch can take
@@ -214,6 +232,19 @@ struct App {
     /// The bar's display list as last rastered.
     bar_list: Option<DisplayList>,
     bar_frame: Option<Frame>,
+    icons: look::Icons,
+    /// The part of the bar under the mouse, since when, and whether the button went down on it (then it has no tip).
+    bar_hover: (BarPart, Instant),
+    bar_pressed: bool,
+    /// The left button went down on the bar and is down still.
+    bar_down: bool,
+    /// The tip of that part shows.
+    tip: bool,
+    /// When the bar last moved, and when it moves on: its buttons are springs, and a load has a ball that jumps.
+    bar_moved: Instant,
+    bar_due: Option<Instant>,
+    /// Dark or light as the user chose it with the moon; `None`: as the system.
+    dark: Option<bool>,
     gfx: Option<Gfx>,
     modifiers: ModifiersState,
     /// The mouse position in device px.
@@ -264,7 +295,6 @@ struct App {
     copied: Option<(u64, u32, u32)>,
     /// The menu under the three dots is open; the row under the mouse.
     menu: Option<Option<usize>>,
-    menu_frame: Option<Frame>,
     update: update::State,
     /// Diagnostics: `NEXUS_DRIVE`.
     drive: drive::Drive,
@@ -274,11 +304,13 @@ struct App {
 struct Tab {
     session: Session,
     title: String,
+    /// A number of its own: it chooses the little sign before the title.
+    id: u64,
 }
 
 impl Tab {
-    fn new() -> Tab {
-        Tab { session: Session::new(), title: String::new() }
+    fn new(id: u64) -> Tab {
+        Tab { session: Session::new(), title: String::new(), id }
     }
 }
 
@@ -304,9 +336,9 @@ fn sane_scale(scale: f64) -> f32 {
     if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
 }
 
-/// Height of the bar in device px: `round(40 · scale)`.
-fn bar_px(scale: f32) -> u32 {
-    (BAR_HEIGHT * scale).round() as u32
+/// Height of the bar in device px.
+fn bar_px(design: Design, scale: f32) -> u32 {
+    (design.bar_height() * scale).round() as u32
 }
 
 /// Device px to CSS px.
@@ -315,13 +347,13 @@ fn css_px(v: f64, scale: f32) -> f32 {
 }
 
 /// Whether the device row `y` lies in the bar.
-fn in_bar(y: f64, scale: f32) -> bool {
-    y < bar_px(scale) as f64
+fn in_bar(design: Design, y: f64, scale: f32) -> bool {
+    y < bar_px(design, scale) as f64
 }
 
 /// The page viewport in CSS px for a window of `width` × `height` device px: everything below the bar.
-fn page_device(width: u32, height: u32, scale: f32) -> Device {
-    Device { width: width as f32 / scale, height: height.saturating_sub(bar_px(scale)) as f32 / scale, scale, dark: false }
+fn page_device(design: Design, width: u32, height: u32, scale: f32) -> Device {
+    Device { width: width as f32 / scale, height: height.saturating_sub(bar_px(design, scale)) as f32 / scale, scale, dark: false }
 }
 
 /// Whether pages and the bar are dark: as the user set it in the system (`theme`), or as `NEXUS_THEME` says (`dark` or
@@ -335,13 +367,42 @@ fn prefers_dark(theme: Option<Theme>) -> bool {
     }
 }
 
+/// The file that remembers a choice of dark or light.
+fn look_file() -> Option<std::path::PathBuf> {
+    data_dir().map(|d| d.join("look.txt"))
+}
+
+/// The file that remembers which design the user chose; without it the window has the classic one.
+fn design_file() -> Option<std::path::PathBuf> {
+    data_dir().map(|d| d.join("design.txt"))
+}
+
+/// Writes `text` into a file of the browser's own data; `None` removes it. Where that fails, a choice holds until the
+/// window closes.
+fn remember(file: Option<std::path::PathBuf>, text: Option<&str>) {
+    let Some(file) = file else { return };
+    let _ = match text {
+        Some(text) => file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, text)),
+        None => std::fs::remove_file(&file),
+    };
+}
+
+/// Dark or light as `text`, the content of that file, says.
+fn chosen_look(text: &str) -> Option<bool> {
+    match text.trim() {
+        "dark" => Some(true),
+        "light" => Some(false),
+        _ => None,
+    }
+}
+
 /// The page viewport for a window of `width` × `height` device px at `scale` if it differs from `current`; `None`
 /// for a 0×0 (minimised) window, which keeps viewport, layout and scroll as they are.
-fn new_viewport(current: Device, width: u32, height: u32, scale: f32) -> Option<Device> {
+fn new_viewport(design: Design, current: Device, width: u32, height: u32, scale: f32) -> Option<Device> {
     if width == 0 || height == 0 {
         return None;
     }
-    let device = Device { dark: current.dark, ..page_device(width, height, scale) };
+    let device = Device { dark: current.dark, ..page_device(design, width, height, scale) };
     (device != current).then_some(device)
 }
 
@@ -522,15 +583,22 @@ impl App {
             // A closed event loop wants no images any more.
             let _ = proxy.send_event(UserEvent::ImageReady);
         };
+        let mut fonts = Fonts::system();
+        look::add_fonts(&mut fonts);
+        let forced = std::env::var_os("NEXUS_THEME").is_some();
+        let dark = look_file().filter(|_| !forced).and_then(|f| chosen_look(&std::fs::read_to_string(f).ok()?));
+        let design = design_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Design::Classic, |t| Design::named(&t));
         App {
             start,
-            fonts: Fonts::system(),
+            fonts,
             glyphs: GlyphCache::new(DEFAULT_GLYPH_BUDGET),
             client: browser_client(),
             proxy,
             session: Session::new(),
-            tabs: vec![Tab::new()],
+            tabs: vec![Tab::new(0)],
             active: 0,
+            closed: Vec::new(),
+            tab_count: 1,
             images: ImageService::new(Box::new(notify)),
             inbox,
             bitmaps: DecodedCache::new(DECODED_BUDGET),
@@ -541,9 +609,17 @@ impl App {
             device: Device::DESKTOP,
             field: TextField::new(),
             focused: false,
-            bar: Bar::new(),
+            bar: Bar::new(design),
             bar_list: None,
             bar_frame: None,
+            icons: look::Icons::default(),
+            bar_hover: (BarPart::None, start),
+            bar_pressed: false,
+            bar_down: false,
+            tip: false,
+            bar_moved: start,
+            bar_due: None,
+            dark,
             gfx: None,
             modifiers: ModifiersState::empty(),
             cursor: (0.0, 0.0),
@@ -570,15 +646,14 @@ impl App {
             media_due: None,
             copied: None,
             menu: None,
-            menu_frame: None,
             update: update::State::new(),
             drive: drive::Drive::from_env(start),
         }
     }
 
-    /// Shows the start page with the focus in the field and its address selected: typing replaces it.
+    /// Shows the start page with the focus in the field and its address, if it has one, selected: typing replaces it.
     fn open_home(&mut self) {
-        self.open(HOME);
+        self.open(self.bar.design.home());
         self.field.select_all();
         self.focused = true;
     }
@@ -594,8 +669,8 @@ impl App {
         self.start = process_start;
     }
 
-    /// The tab strip's labels: the title of each tab and whether it is the active one.
-    fn tab_labels(&self) -> Vec<(String, bool)> {
+    /// What the tab strip shows of each tab.
+    fn tab_labels(&self) -> Vec<TabLabel> {
         (0..self.tabs.len())
             .map(|i| {
                 let (title, address) = if i == self.active {
@@ -603,7 +678,7 @@ impl App {
                 } else {
                     (Some(self.tabs[i].title.clone()).filter(|t| !t.is_empty()), self.tabs[i].session.bar_text())
                 };
-                (title.unwrap_or_else(|| tab_fallback(&address)), i == self.active)
+                TabLabel { title: title.unwrap_or_else(|| tab_fallback(&address)), active: i == self.active, sign: self.tabs[i].id }
             })
             .collect()
     }
@@ -649,10 +724,40 @@ impl App {
         self.request_redraw();
     }
 
+    /// An empty tab with a number of its own.
+    fn fresh_tab(&mut self) -> Tab {
+        self.tab_count += 1;
+        Tab::new(self.tab_count - 1)
+    }
+
+    /// Whether a tab with the address `text` shows nothing but the start page.
+    fn is_home(&self, text: &str) -> bool {
+        text.is_empty() || text == self.bar.design.home()
+    }
+
+    /// Keeps a closed tab, so that Ctrl+Shift+T can bring it back; one that showed only the start page is not worth it.
+    fn keep_closed(&mut self, tab: Tab) {
+        if self.is_home(&tab.session.bar_text()) {
+            return;
+        }
+        if self.closed.len() == CLOSED_TABS {
+            self.closed.remove(0);
+        }
+        self.closed.push(tab);
+    }
+
+    /// Opens the tab closed last again, after the active one.
+    fn reopen_tab(&mut self) {
+        let Some(tab) = self.closed.pop() else { return };
+        self.tabs.insert(self.active + 1, tab);
+        self.switch_tab(self.active + 1);
+    }
+
     /// Opens an empty tab after the active one and puts the focus into the address field.
     fn new_tab(&mut self) {
         self.park_active();
-        self.tabs.insert(self.active + 1, Tab::new());
+        let tab = self.fresh_tab();
+        self.tabs.insert(self.active + 1, tab);
         self.active += 1;
         self.session = Session::new();
         self.open_home();
@@ -667,12 +772,15 @@ impl App {
         }
         if self.tabs.len() == 1 {
             self.park_active();
-            self.tabs[0] = Tab::new();
+            let tab = self.fresh_tab();
+            let old = std::mem::replace(&mut self.tabs[0], tab);
+            self.keep_closed(old);
             self.session = Session::new();
             self.open_home();
         } else if i == self.active {
             self.park_active();
-            self.tabs.remove(i);
+            let old = self.tabs.remove(i);
+            self.keep_closed(old);
             self.active = i.min(self.tabs.len() - 1);
             self.session = std::mem::take(&mut self.tabs[self.active].session);
             let actions = self.session.resume();
@@ -680,7 +788,8 @@ impl App {
             self.focused = self.session.bar_text().is_empty();
             self.field.set(&self.session.bar_text());
         } else {
-            self.tabs.remove(i);
+            let old = self.tabs.remove(i);
+            self.keep_closed(old);
             if i < self.active {
                 self.active -= 1;
             }
@@ -690,7 +799,8 @@ impl App {
         self.request_redraw();
     }
 
-    /// Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+1…9; true if the key was one of them.
+    /// Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9 and, for the look, Ctrl+Shift+D; true if the key
+    /// was one of them.
     fn tab_key(&mut self, key: &Key) -> bool {
         if !self.modifiers.control_key() || self.modifiers.alt_key() {
             return false;
@@ -702,7 +812,9 @@ impl App {
                 self.switch_tab(next);
             }
             Key::Character(c) => match c.as_str() {
+                "t" | "T" if self.modifiers.shift_key() => self.reopen_tab(),
                 "t" | "T" => self.new_tab(),
+                "d" | "D" if self.modifiers.shift_key() && self.bar.design == Design::Lazuli => self.toggle_dark(),
                 "w" | "W" => self.close_tab(self.active),
                 d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => {
                     // Ctrl+9 is the last tab, as in Chrome.
@@ -782,6 +894,8 @@ impl App {
         let net = matches!(load_url.scheme(), "http" | "https");
         let name = page_name(&load_url);
         let Some(actions) = self.session.loaded(generation, load_url, doc_url) else { return };
+        // The first picture of the page brings the bar along: until then its scripts are not interrupted for it.
+        self.bar_due = None;
         let (mut page, error, source) = match result {
             Ok(l) => (l.page, None, l.images),
             Err(e) => {
@@ -955,9 +1069,9 @@ impl App {
 
     fn title(&self) -> String {
         let ram = nexus_sys::working_set_bytes().unwrap_or(0) as f64 / (1024.0 * 1024.0);
-        let Some(s) = &self.shown else { return format!("Nexus — RAM {ram:.1} MB") };
+        let Some(s) = &self.shown else { return format!("Lazuli — RAM {ram:.1} MB") };
         if let Some(e) = &s.error {
-            return format!("Nexus — Fehler: {e}");
+            return format!("Lazuli — Fehler: {e}");
         }
         let first = self.first_frame_ms.map_or(String::from("…"), |ms| format!("{ms:.0} ms"));
         let net = s.net_ms.map_or(String::new(), |ms| format!(" — Netz {ms:.0} ms"));
@@ -980,7 +1094,7 @@ impl App {
             };
             format!(" — {engine}")
         };
-        format!("Nexus — {} — RAM {ram:.1} MB — Bild {:.1} ms — erstes Bild {first}{net}{mem}", s.name, self.frame_ms)
+        format!("Lazuli — {} — RAM {ram:.1} MB — Bild {:.1} ms — erstes Bild {first}{net}{mem}", s.name, self.frame_ms)
     }
 
     fn refresh_title(&self) {
@@ -1003,10 +1117,10 @@ impl App {
         let Some(gfx) = &self.gfx else { return };
         let size = gfx.window.inner_size();
         let scale = sane_scale(gfx.window.scale_factor());
-        let wanted = Device { dark: prefers_dark(gfx.window.theme()), ..self.device };
+        let wanted = Device { dark: self.chosen_dark().unwrap_or_else(|| prefers_dark(gfx.window.theme())), ..self.device };
         // Without the bar its height belongs to the page too.
-        let height = if self.fullscreen { size.height.saturating_add(bar_px(scale)) } else { size.height };
-        let device = new_viewport(wanted, size.width, height, scale).unwrap_or(wanted);
+        let height = if self.fullscreen { size.height.saturating_add(bar_px(self.bar.design, scale)) } else { size.height };
+        let device = new_viewport(self.bar.design, wanted, size.width, height, scale).unwrap_or(wanted);
         if device == self.device {
             return;
         }
@@ -1022,6 +1136,167 @@ impl App {
                 self.with_js(|js, doc| js.dispatch(doc, None, "resize", false, "Event", &[]));
                 self.after_script();
             }
+        }
+    }
+
+    /// The moon or the sun: the window and its pages turn dark or light, and stay so the next time. Back at what the system
+    /// says they follow the system again.
+    fn toggle_dark(&mut self) {
+        let Some(gfx) = &self.gfx else { return };
+        let dark = !self.device.dark;
+        self.dark = (dark != prefers_dark(gfx.window.theme())).then_some(dark);
+        remember(look_file(), self.dark.map(|d| if d { "dark" } else { "light" }));
+        self.show_theme();
+        self.sync_size();
+        self.request_redraw();
+    }
+
+    /// Dark or light as the user chose it. Only the new design has the moon for it: the classic one is as the system.
+    fn chosen_dark(&self) -> Option<bool> {
+        self.dark.filter(|_| self.bar.design == Design::Lazuli)
+    }
+
+    /// The row of the menu: the window gets the other design at once, and has it the next time too.
+    fn switch_design(&mut self) {
+        let was_home = self.is_home(&self.session.bar_text());
+        self.bar = Bar::new(self.bar.design.other());
+        let design = self.bar.design;
+        remember(design_file(), (design != Design::default()).then_some(design.name()));
+        (self.bar_list, self.bar_frame, self.copied, self.menu) = (None, None, None, None);
+        self.show_theme();
+        self.sync_size();
+        if was_home {
+            self.open_home();
+        }
+        self.update_cursor();
+        self.request_redraw();
+    }
+
+    /// The title bar of the window goes with the choice.
+    fn show_theme(&self) {
+        if let Some(gfx) = &self.gfx {
+            gfx.window.set_theme(self.chosen_dark().map(|d| if d { Theme::Dark } else { Theme::Light }));
+        }
+    }
+
+    /// The part of the bar under the mouse.
+    fn bar_part(&self) -> BarPart {
+        let Some((x, y, width)) = self.mouse_in_window() else { return BarPart::None };
+        let scale = self.gfx.as_ref().map_or(1.0, |g| sane_scale(g.window.scale_factor()));
+        if !self.in_bar(scale) || y < 0.0 {
+            return BarPart::None;
+        }
+        self.bar.design.hit(x, y, width, self.tabs.len(), self.active)
+    }
+
+    /// Notes which part of the bar is under the mouse: it shows that, and after a moment its tip.
+    fn track_bar(&mut self) {
+        let part = if self.menu.is_some() { BarPart::None } else { self.bar_part() };
+        if part == self.bar_hover.0 {
+            return;
+        }
+        self.bar_hover = (part, Instant::now());
+        self.bar_pressed = false;
+        self.bar_due = Some(Instant::now());
+        self.hide_tip();
+    }
+
+    fn hide_tip(&mut self) {
+        if std::mem::take(&mut self.tip) {
+            self.request_redraw();
+        }
+    }
+
+    /// When the tip of the part under the mouse is to appear, if it has one and does not show yet.
+    fn tip_due(&self) -> Option<Instant> {
+        let (part, since) = self.bar_hover;
+        let wanted = !self.tip && !self.bar_pressed && self.menu.is_none() && self.bar.design.has_tip(part);
+        wanted.then(|| since + TIP_AFTER)
+    }
+
+    /// Paints the bar for a window `w` px wide into its frame; the rows that changed, 0 if none. `None`: there is no bar.
+    fn paint_bar(&mut self, w: u32, bar_h: u32, scale: f32) -> Option<nexus_paint::FrameStats> {
+        self.bar_due = None;
+        if bar_h == 0 {
+            return None;
+        }
+        let labels = self.tab_labels();
+        let now = Instant::now();
+        let view = BarView {
+            dark: self.device.dark,
+            field: &self.field,
+            focused: self.focused,
+            can_back: self.session.can_back(),
+            can_forward: self.session.can_forward(),
+            loading: self.session.loading(),
+            tabs: &labels,
+            hover: self.bar_hover.0,
+            down: self.bar_down,
+            time: now.duration_since(self.start).as_secs_f64(),
+        };
+        if self.bar.step(&view, now.duration_since(self.bar_moved).as_secs_f32()) {
+            self.bar_due = Some(now + BAR_EVERY);
+        }
+        self.bar_moved = now;
+        let list = self.bar.build(&view, css_px(w as f64, scale), &mut self.fonts);
+        self.icons.fit(scale);
+        if !fit(&mut self.bar_frame, w, bar_h, scale) {
+            return None;
+        }
+        match &self.bar_list {
+            Some(old) if same_list(old, &list) => {}
+            old => {
+                // Only the rows that changed are painted: a ball that jumps is in those of the tabs.
+                if let (Some(old), Some(frame)) = (old, &mut self.bar_frame) {
+                    frame.list_changed(&list, old);
+                }
+                self.bar_list = Some(list);
+            }
+        }
+        Some(self.bar_frame.as_mut()?.render_with(self.bar_list.as_ref()?, 0.0, &self.fonts, &mut self.glyphs, &self.icons))
+    }
+
+    /// Puts the bar as last painted into the top rows `out` of a window `w` px wide, and while a page loads the line that
+    /// grows along its lower edge.
+    fn copy_bar(frame: &Frame, out: &mut [u32], w: u32, scale: f32, loading: Option<f64>) {
+        frame.copy_xrgb(out);
+        if let Some(time) = loading {
+            let (rows, columns) = ((bar::LOAD_LINE * scale).round() as usize, (w as f32 * bar::load_share(time)) as usize);
+            for row in out.rchunks_exact_mut(w as usize).take(rows) {
+                row[..columns].fill(LINE_COLOR);
+            }
+        }
+    }
+
+    /// How long the active tab has been loading; `None` if it does not, and in the classic design, whose line is still.
+    fn loading_for(&self) -> Option<f64> {
+        (self.bar.design == Design::Lazuli && self.session.loading()).then(|| self.start.elapsed().as_secs_f64())
+    }
+
+    /// Draws only the bar, whose buttons move: the page below it stays in the window as it is, and its scripts are not
+    /// kept waiting. Where the window does not hold the last picture any more, all of it is drawn.
+    fn redraw_bar(&mut self) {
+        let Some(gfx) = &self.gfx else { return };
+        let (size, scale) = (gfx.window.inner_size(), sane_scale(gfx.window.scale_factor()));
+        let bar_h = self.bar_height(scale).min(size.height);
+        if self.copied.is_none_or(|(_, w, h)| (w, h) != (size.width, size.height)) {
+            self.bar_due = None;
+            return self.request_redraw();
+        }
+        let Some(stats) = self.paint_bar(size.width, bar_h, scale) else { return };
+        let loading = self.loading_for();
+        let (Some(gfx), Some(frame)) = (&mut self.gfx, &self.bar_frame) else { return };
+        if stats.rows == 0 && loading.is_none() {
+            return;
+        }
+        let Ok(mut buf) = gfx.surface.buffer_mut() else { return };
+        if buf.age() != 1 {
+            drop(buf);
+            return gfx.window.request_redraw();
+        }
+        App::copy_bar(frame, &mut buf[..(size.width * bar_h) as usize], size.width, scale, loading);
+        if let Some(rows) = window_rows(size.width, 0, bar_h) {
+            let _ = buf.present_with_damage(&[rows]);
         }
     }
 
@@ -1068,10 +1343,17 @@ impl App {
             repaint(s, &self.fonts);
             self.request_images();
         }
-        let labels = self.tab_labels();
         let menu = self.menu.map(|hover| (self.menu_rows(), hover));
+        self.tip |= self.tip_due().is_some_and(|t| t <= Instant::now());
+        let Some(gfx) = &self.gfx else { return };
+        let (size, scale) = (gfx.window.inner_size(), sane_scale(gfx.window.scale_factor()));
+        let bar_h = self.bar_height(scale).min(size.height);
+        let t = Instant::now();
+        // Waits for the font scan on the very first draw.
+        let bar_stats = if size.width > 0 { self.paint_bar(size.width, bar_h, scale) } else { None };
+        nexus_engine::perf(t, format_args!("window bar"));
+        let loading = self.loading_for();
         let Some(gfx) = &mut self.gfx else { return };
-        let size = gfx.window.inner_size();
         // Minimized windows report 0×0; softbuffer needs non-zero sizes.
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return;
@@ -1080,9 +1362,7 @@ impl App {
             return;
         }
         let Ok(mut buf) = gfx.surface.buffer_mut() else { return };
-        let scale = sane_scale(gfx.window.scale_factor());
         let (w, h) = (w.get(), h.get());
-        let bar_h = if self.fullscreen { 0 } else { bar_px(scale).min(h) };
         // Whether the buffer still holds what was put there the last time.
         let kept = buf.age() == 1;
         let copied = self.copied.take();
@@ -1092,33 +1372,15 @@ impl App {
         let (bar_buf, page_buf) = buf.split_at_mut(w as usize * bar_h as usize);
         let mut ms = 0.0;
 
-        let view = BarView {
-            dark: self.device.dark,
-            field: &self.field,
-            focused: self.focused,
-            can_back: self.session.can_back(),
-            can_forward: self.session.can_forward(),
-            loading: self.session.loading(),
-            tabs: &labels,
-        };
-        let list = self.bar.build(&view, css_px(w as f64, scale), &mut self.fonts);
-        if !self.bar_list.as_ref().is_some_and(|old| same_list(old, &list)) {
-            self.bar_list = Some(list);
-        }
-        let t = Instant::now();
-        let ready = fit(&mut self.bar_frame, w, bar_h, scale);
-        if let (true, Some(frame), Some(list)) = (ready, &mut self.bar_frame, &self.bar_list) {
-            let stats = frame.render(list, 0.0, &self.fonts, &mut self.glyphs);
+        if let (Some(stats), Some(frame)) = (bar_stats, &self.bar_frame) {
             ms += stats.ms;
             // The window has it already, unless the bar changed.
-            if stats.rows > 0 || !kept || copied.is_none_or(|(_, cw, ch)| (cw, ch) != (w, h)) {
-                frame.copy_xrgb(bar_buf);
+            if stats.rows > 0 || loading.is_some() || !kept || copied.is_none_or(|(_, cw, ch)| (cw, ch) != (w, h)) {
+                App::copy_bar(frame, bar_buf, w, scale, loading);
             }
         } else {
             bar_buf.fill(empty);
         }
-        // Waits for the font scan on the very first draw.
-        nexus_engine::perf(t, format_args!("window bar"));
 
         let mut painted = false;
         if let Some(s) = &mut self.shown
@@ -1155,19 +1417,30 @@ impl App {
         if !painted {
             page_buf.fill(empty);
         }
-        if let Some((rows, hover)) = menu {
-            let place = menu::place(rows.len(), css_px(w as f64, scale));
-            let px = |v: f32| (v * scale).round() as u32;
-            let list = menu::build(&rows, hover, self.device.dark, &mut self.fonts);
-            if fit(&mut self.menu_frame, px(place.width), px(place.height), scale)
-                && let Some(frame) = &mut self.menu_frame
-            {
-                frame.render(&list, 0.0, &self.fonts, &mut self.glyphs);
-                let mut pixels = vec![0; (frame.width() * frame.height()) as usize];
-                frame.copy_xrgb(&mut pixels);
-                menu::put(&mut buf, w as usize, &pixels, frame.width() as usize, px(place.x) as usize, px(place.y) as usize);
+        let width = css_px(w as f64, scale);
+        let floating = match menu {
+            Some((rows, hover)) if self.bar.design == Design::Classic => {
+                let list = classic::menu::build(&rows, hover, self.device.dark, &mut self.fonts);
+                let place = classic::menu::place(rows.len(), width);
+                let px = |v: f32| (v * scale).round() as usize;
+                let (part_w, c) = (px(place.width), list.canvas);
+                let mut part = vec![u32::from_be_bytes([0, c.r, c.g, c.b]); part_w * px(place.height)];
+                nexus_paint::paint_over(&mut part, part_w as u32, list.extent, &list, scale, &self.fonts, &mut self.glyphs, &self.icons);
+                classic::menu::put(&mut buf, w as usize, &part, part_w, px(place.x), px(place.y));
+                // The page below it is not in the buffer: the next frame fills it in again.
+                self.copied = None;
+                damage = None;
+                None
             }
-            // The page below the menu is not in the buffer: the next frame fills it in again.
+            Some((rows, hover)) => Some(menu::build(&rows, hover, self.device.dark, width, &mut self.fonts)),
+            None if self.tip && !self.fullscreen => {
+                design::tip(self.bar_hover.0, self.device.dark, self.session.loading(), width, self.tabs.len(), self.active, &mut self.fonts)
+            }
+            None => None,
+        };
+        if let Some((list, region)) = floating {
+            nexus_paint::paint_over(&mut buf, w, region, &list, scale, &self.fonts, &mut self.glyphs, &self.icons);
+            // The page below it is not in the buffer: the next frame fills it in again.
             self.copied = None;
             damage = None;
         }
@@ -1296,12 +1569,12 @@ impl App {
 
     /// The height of the bar in device px; a page that has the whole screen has no bar above it.
     fn bar_height(&self, scale: f32) -> u32 {
-        if self.fullscreen { 0 } else { bar_px(scale) }
+        if self.fullscreen { 0 } else { bar_px(self.bar.design, scale) }
     }
 
     /// Whether the mouse is over the bar.
     fn in_bar(&self, scale: f32) -> bool {
-        if self.fullscreen { self.cursor.1 < 0.0 } else { in_bar(self.cursor.1, scale) }
+        if self.fullscreen { self.cursor.1 < 0.0 } else { in_bar(self.bar.design, self.cursor.1, scale) }
     }
 
     /// Gives the page the whole screen (`requestFullscreen`), or shows it below the bar again. The page hears of it with
@@ -1414,6 +1687,9 @@ impl App {
     /// The left button is up again: where it went down on the page and is released there, that is a click, with what
     /// follows from it (a link, a control, a form).
     fn release(&mut self) {
+        if std::mem::take(&mut self.bar_down) {
+            self.bar_due = Some(Instant::now());
+        }
         let held = self.held.take();
         let clicks = self.clicks.map_or(1, |(.., n)| n);
         if let Some(held) = held {
@@ -1968,12 +2244,11 @@ impl App {
     /// Sets the mouse cursor icon for the mouse position; the window is only touched when the icon changes. While a
     /// load is pending the page still shown answers.
     fn update_cursor(&mut self) {
+        self.track_bar();
         let Some(gfx) = &self.gfx else { return };
         let scale = sane_scale(gfx.window.scale_factor());
         let icon = if self.in_bar(scale) {
-            let width = css_px(gfx.window.inner_size().width as f64, scale);
-            let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width, self.tabs.len());
-            bar_cursor(part, self.session.can_back(), self.session.can_forward())
+            bar_cursor(self.bar_part(), self.session.can_back(), self.session.can_forward())
         } else if self.over_text_control() {
             // A text field shows the I-beam, whatever its CSS `cursor` says (Chrome does the same).
             CursorIcon::Text
@@ -2010,9 +2285,19 @@ impl App {
         show_address(&mut self.field, self.focused, &self.session.bar_text());
     }
 
-    /// The rows of the menu: updates, and which version this is.
+    /// The user stops the load: the page shown stays; where there is none yet, the start page comes.
+    fn stop(&mut self) {
+        if !self.session.stop() {
+            return self.open_home();
+        }
+        show_address(&mut self.field, self.focused, &self.session.bar_text());
+        self.request_redraw();
+    }
+
+    /// The rows of the menu: updates, the other design, and which version this is.
     fn menu_rows(&self) -> Vec<menu::Row> {
-        vec![self.update.label(), (format!("Nexus {}", update::VERSION), false)]
+        let design = (self.bar.design.switch_label().to_owned(), true);
+        vec![self.update.label(), design, (format!("Lazuli {}, Engine Nexus", update::VERSION), false)]
     }
 
     /// The mouse in CSS px of the window, and the window's width.
@@ -2029,10 +2314,12 @@ impl App {
         }
         let Some((x, y, width)) = self.mouse_in_window() else { return false };
         let rows = self.menu_rows();
-        if menu::hit(x, y, &rows, width) == Some(0) {
-            self.update_step();
-        } else if !menu::covers(x, y, rows.len(), width) {
-            self.menu = None;
+        let design = self.bar.design;
+        match design.menu_hit(x, y, &rows, width) {
+            Some(0) => self.update_step(),
+            Some(_) => self.switch_design(),
+            None if !design.menu_covers(x, y, rows.len(), width) => self.menu = None,
+            None => {}
         }
         self.request_redraw();
         true
@@ -2041,13 +2328,14 @@ impl App {
     /// Marks the row of the open menu under the mouse. True if the mouse is over the menu, not the page.
     fn menu_hover(&mut self) -> bool {
         let (Some(before), Some((x, y, width))) = (self.menu, self.mouse_in_window()) else { return false };
+        self.track_bar();
         let rows = self.menu_rows();
-        let row = menu::hit(x, y, &rows, width);
+        let row = self.bar.design.menu_hit(x, y, &rows, width);
         if row != before {
             self.menu = Some(row);
             self.request_redraw();
         }
-        let over = menu::covers(x, y, rows.len(), width);
+        let over = self.bar.design.menu_covers(x, y, rows.len(), width);
         if over {
             let icon = if row.is_some() { CursorIcon::Pointer } else { CursorIcon::Default };
             if icon != self.icon && let Some(gfx) = &self.gfx {
@@ -2696,6 +2984,13 @@ impl App {
                 let saved = self.shown.as_ref().and_then(|s| s.frame.as_ref()).map(|f| f.save_png(&path));
                 eprintln!("drive: shot {} {saved:?}", path.display());
             }
+            drive::Command::Window(path) => {
+                // Before the first picture the window has no pixels.
+                let Some(gfx) = self.gfx.as_mut().filter(|_| self.bar_list.is_some()) else { return };
+                let width = gfx.window.inner_size().width;
+                let saved = gfx.surface.buffer_mut().map_err(|e| e.to_string()).and_then(|b| nexus_paint::save_window(&b, width, &path));
+                eprintln!("drive: window {} {saved:?}", path.display());
+            }
             drive::Command::Eval(path) => {
                 let Ok(code) = std::fs::read_to_string(&path) else { return eprintln!("drive: cannot read {}", path.display()) };
                 if let Some(Err(e)) = self.with_js(|js, doc| js.run(doc, &code)) {
@@ -2734,7 +3029,6 @@ impl App {
     fn press_at(&mut self) {
         let Some(gfx) = &self.gfx else { return };
         let scale = sane_scale(gfx.window.scale_factor());
-        let width = css_px(gfx.window.inner_size().width as f64, scale);
         let (x, y) = (css_px(self.cursor.0, scale), css_px(self.cursor.1, scale));
         if !self.in_bar(scale) {
             self.focused = false;
@@ -2843,17 +3137,24 @@ impl App {
             }
         } else {
             self.pressed = false;
-            let part = bar_hit(x, y, width, self.tabs.len());
+            let part = self.bar_part();
+            (self.bar_down, self.bar_pressed) = (true, true);
+            self.hide_tip();
             if let BarPart::Tab(i) = part {
                 self.switch_tab(i);
             } else if let BarPart::CloseTab(i) = part {
                 self.close_tab(i);
-            } else if part == BarPart::NewTab {
+            } else if matches!(part, BarPart::NewTab | BarPart::Add) {
                 self.new_tab();
+            } else if part == BarPart::Mode {
+                self.toggle_dark();
+            } else if part == BarPart::Reload && self.session.loading() && self.bar.design == Design::Lazuli {
+                self.stop();
             } else if part == BarPart::Reload {
                 self.reload();
             } else if part == BarPart::Menu {
                 self.menu = Some(None);
+                self.track_bar();
             } else if part == BarPart::Field {
                 self.focused = true;
                 let at = self.bar.caret_at(x, &self.field, &mut self.fonts);
@@ -2883,6 +3184,7 @@ impl ApplicationHandler<UserEvent> for App {
         let attrs = Window::default_attributes()
             .with_active(!self.drive.on)
             .with_title(self.title())
+            .with_window_icon(winit::window::Icon::from_rgba(include_bytes!("../assets/icon_128.rgba").to_vec(), 128, 128).ok())
             .with_inner_size(LogicalSize::new(1280.0, 800.0));
         // Diagnostics: a driven window can be measured at the size someone really uses.
         let attrs = if self.drive.on && std::env::var_os("NEXUS_MAXIMIZED").is_some() { attrs.with_maximized(true) } else { attrs };
@@ -2898,6 +3200,7 @@ impl ApplicationHandler<UserEvent> for App {
         match surface {
             Ok(surface) => {
                 self.gfx = Some(Gfx { window, surface });
+                self.show_theme();
                 self.sync_size();
                 self.start_session();
                 self.refresh_title();
@@ -2990,6 +3293,18 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(t) = self.mouse_due.filter(|_| !self.gliding()) {
             wake = wake.min(t);
         }
+        if self.bar_due.is_some_and(|t| t <= Instant::now()) {
+            busy(Some("the bar"));
+            self.redraw_bar();
+        }
+        match self.tip_due() {
+            Some(t) if t <= Instant::now() => self.request_redraw(),
+            Some(t) => wake = wake.min(t),
+            None => {}
+        }
+        if let Some(t) = self.bar_due {
+            wake = wake.min(t);
+        }
         if let Some(t) = self.redraw_due {
             wake = wake.min(t);
         }
@@ -3014,6 +3329,7 @@ impl ApplicationHandler<UserEvent> for App {
             // The size that goes with the new scale arrives later (`Resized`, or unchanged): the frame syncs then.
             WindowEvent::ScaleFactorChanged { .. } => self.request_redraw(),
             WindowEvent::ThemeChanged(_) => {
+                self.show_theme();
                 self.sync_size();
                 self.request_redraw();
             }
@@ -3039,15 +3355,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // The middle button closes the tab under it; the right one does nothing.
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Middle, .. } => {
-                if let Some(gfx) = &self.gfx {
-                    let scale = sane_scale(gfx.window.scale_factor());
-                    if self.in_bar(scale) {
-                        let width = css_px(gfx.window.inner_size().width as f64, scale);
-                        let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width, self.tabs.len());
-                        if let BarPart::Tab(i) | BarPart::CloseTab(i) = part {
-                            self.close_tab(i);
-                        }
-                    }
+                if let BarPart::Tab(i) | BarPart::CloseTab(i) = self.bar_part() {
+                    self.close_tab(i);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
@@ -3233,41 +3542,81 @@ mod tests {
     use nexus_image::Bitmap;
     use nexus_text::testfont;
 
+    const OLD: Design = Design::Classic;
+    const NEW: Design = Design::Lazuli;
+
     #[test]
     fn bar_height_in_device_px() {
-        assert_eq!(bar_px(1.0), 70);
-        assert_eq!(bar_px(1.25), 88);
-        assert_eq!(bar_px(1.5), 105);
-        assert_eq!(bar_px(2.0), 140);
+        assert_eq!(bar_px(OLD, 1.0), 70);
+        assert_eq!(bar_px(OLD, 1.25), 88);
+        assert_eq!(bar_px(OLD, 1.5), 105);
+        assert_eq!(bar_px(OLD, 2.0), 140);
     }
 
     #[test]
     fn page_viewport_lies_below_the_bar() {
-        assert_eq!(page_device(1280, 800, 1.0), Device { width: 1280.0, height: 730.0, scale: 1.0, dark: false });
-        assert_eq!(page_device(1600, 1000, 1.25), Device { width: 1280.0, height: 912.0 / 1.25, scale: 1.25, dark: false });
-        assert_eq!(page_device(1600, 1000, 1.25).scale, 1.25);
+        assert_eq!(page_device(OLD, 1280, 800, 1.0), Device { width: 1280.0, height: 730.0, scale: 1.0, dark: false });
+        assert_eq!(page_device(OLD, 1600, 1000, 1.25), Device { width: 1280.0, height: 912.0 / 1.25, scale: 1.25, dark: false });
+        assert_eq!(page_device(OLD, 1600, 1000, 1.25).scale, 1.25);
         // At 1.1 the bar is 77 device px: (800 − 77) / 1.1 CSS px.
-        assert_eq!(page_device(1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 723.0 / 1.1, scale: 1.1, dark: false });
+        assert_eq!(page_device(OLD, 1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 723.0 / 1.1, scale: 1.1, dark: false });
         // A window lower than the bar leaves no page.
-        assert_eq!(page_device(800, 30, 1.0), Device { width: 800.0, height: 0.0, scale: 1.0, dark: false });
+        assert_eq!(page_device(OLD, 800, 30, 1.0), Device { width: 800.0, height: 0.0, scale: 1.0, dark: false });
     }
 
     #[test]
     fn viewport_follows_only_real_changes() {
-        let current = page_device(1280, 800, 1.0);
-        assert_eq!(new_viewport(current, 1280, 800, 1.0), None);
-        assert_eq!(new_viewport(current, 0, 0, 1.0), None);
-        assert_eq!(new_viewport(current, 1280, 0, 1.0), None);
-        assert_eq!(new_viewport(current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 830.0, scale: 1.0, dark: false }));
+        let current = page_device(OLD, 1280, 800, 1.0);
+        assert_eq!(new_viewport(OLD, current, 1280, 800, 1.0), None);
+        assert_eq!(new_viewport(OLD, current, 0, 0, 1.0), None);
+        assert_eq!(new_viewport(OLD, current, 1280, 0, 1.0), None);
+        assert_eq!(new_viewport(OLD, current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 830.0, scale: 1.0, dark: false }));
         // Moving to a 125% monitor: winit keeps the logical size, so the CSS viewport stays the same, but the scale
         // is new (`resolution` queries): a real change. Once it is known, the same size is no change any more.
-        let moved = new_viewport(current, 1600, 1000, 1.25).expect("scale changed");
+        let moved = new_viewport(OLD, current, 1600, 1000, 1.25).expect("scale changed");
         assert_eq!((moved.width, moved.height, moved.scale), (1280.0, 912.0 / 1.25, 1.25));
-        assert_eq!(new_viewport(moved, 1600, 1000, 1.25), None);
+        assert_eq!(new_viewport(OLD, moved, 1600, 1000, 1.25), None);
         // Inside `ScaleFactorChanged` the size is still the old one: that would be a different (wrong) width.
-        assert_eq!(new_viewport(current, 1280, 800, 1.25).map(|d| d.width), Some(1024.0));
+        assert_eq!(new_viewport(OLD, current, 1280, 800, 1.25).map(|d| d.width), Some(1024.0));
         // A scale change without a new physical size (no `Resized` follows) is a real change, synced by the frame.
-        assert_eq!(new_viewport(current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 330.0, scale: 2.0, dark: false }));
+        assert_eq!(new_viewport(OLD, current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 330.0, scale: 2.0, dark: false }));
+    }
+
+    #[test]
+    fn bar_height_in_device_px_in_the_new_design() {
+        assert_eq!(bar_px(NEW, 1.0), 108);
+        assert_eq!(bar_px(NEW, 1.25), 135);
+        assert_eq!(bar_px(NEW, 1.5), 162);
+        assert_eq!(bar_px(NEW, 2.0), 216);
+    }
+
+    #[test]
+    fn page_viewport_lies_below_the_bar_in_the_new_design() {
+        assert_eq!(page_device(NEW, 1280, 800, 1.0), Device { width: 1280.0, height: 692.0, scale: 1.0, dark: false });
+        assert_eq!(page_device(NEW, 1600, 1000, 1.25), Device { width: 1280.0, height: 865.0 / 1.25, scale: 1.25, dark: false });
+        assert_eq!(page_device(NEW, 1600, 1000, 1.25).scale, 1.25);
+        // At 1.1 the bar is 119 device px: (800 − 119) / 1.1 CSS px.
+        assert_eq!(page_device(NEW, 1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 681.0 / 1.1, scale: 1.1, dark: false });
+        // A window lower than the bar leaves no page.
+        assert_eq!(page_device(NEW, 800, 30, 1.0), Device { width: 800.0, height: 0.0, scale: 1.0, dark: false });
+    }
+
+    #[test]
+    fn viewport_follows_only_real_changes_in_the_new_design() {
+        let current = page_device(NEW, 1280, 800, 1.0);
+        assert_eq!(new_viewport(NEW, current, 1280, 800, 1.0), None);
+        assert_eq!(new_viewport(NEW, current, 0, 0, 1.0), None);
+        assert_eq!(new_viewport(NEW, current, 1280, 0, 1.0), None);
+        assert_eq!(new_viewport(NEW, current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 792.0, scale: 1.0, dark: false }));
+        // Moving to a 125% monitor: winit keeps the logical size, so the CSS viewport stays the same, but the scale
+        // is new (`resolution` queries): a real change. Once it is known, the same size is no change any more.
+        let moved = new_viewport(NEW, current, 1600, 1000, 1.25).expect("scale changed");
+        assert_eq!((moved.width, moved.height, moved.scale), (1280.0, 865.0 / 1.25, 1.25));
+        assert_eq!(new_viewport(NEW, moved, 1600, 1000, 1.25), None);
+        // Inside `ScaleFactorChanged` the size is still the old one: that would be a different (wrong) width.
+        assert_eq!(new_viewport(NEW, current, 1280, 800, 1.25).map(|d| d.width), Some(1024.0));
+        // A scale change without a new physical size (no `Resized` follows) is a real change, synced by the frame.
+        assert_eq!(new_viewport(NEW, current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 292.0, scale: 2.0, dark: false }));
     }
 
     #[test]
@@ -3284,10 +3633,12 @@ mod tests {
     #[test]
     fn clicks_map_to_css_px() {
         assert_eq!(css_px(500.0, 1.25), 400.0);
-        assert!(in_bar(0.0, 1.0) && in_bar(69.9, 1.0) && !in_bar(70.0, 1.0));
-        assert!(in_bar(87.9, 1.25) && !in_bar(88.0, 1.25));
-        // The bottom device row of the bar maps into the bar's 40 CSS px.
-        assert!(css_px(87.0, 1.25) < BAR_HEIGHT);
+        assert!(in_bar(OLD, 0.0, 1.0) && in_bar(OLD, 69.9, 1.0) && !in_bar(OLD, 70.0, 1.0));
+        assert!(in_bar(OLD, 87.9, 1.25) && !in_bar(OLD, 88.0, 1.25));
+        assert!(in_bar(NEW, 0.0, 1.0) && in_bar(NEW, 107.9, 1.0) && !in_bar(NEW, 108.0, 1.0));
+        assert!(in_bar(NEW, 134.9, 1.25) && !in_bar(NEW, 135.0, 1.25));
+        // The bottom device row of the bar maps into the bar's CSS px.
+        assert!(css_px(87.0, 1.25) < OLD.bar_height() && css_px(134.0, 1.25) < NEW.bar_height());
         assert_eq!(sane_scale(0.0), 1.0);
         assert_eq!(sane_scale(f64::NAN), 1.0);
         assert_eq!(sane_scale(1.5), 1.5);
@@ -3322,6 +3673,12 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_of_dark_or_light_is_read_back() {
+        assert_eq!((chosen_look("dark"), chosen_look("light\n")), (Some(true), Some(false)));
+        assert_eq!((chosen_look(""), chosen_look("blue")), (None, None));
+    }
+
+    #[test]
     fn page_names() {
         let file = requested_url(&Target::File("Cargo.toml".into()));
         assert_eq!(page_name(&file), "Cargo.toml");
@@ -3333,17 +3690,19 @@ mod tests {
         let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
         let mut field = TextField::new();
         field.set("https://example.com/");
-        let mut bar = Bar::new();
-        let mut view = BarView { dark: false, field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[] };
-        let a = bar.build(&view, 800.0, &mut fonts);
-        let b = bar.build(&view, 800.0, &mut fonts);
-        assert_ne!(a.generation(), b.generation());
-        assert!(same_list(&a, &b));
-        view.focused = true;
-        assert!(!same_list(&a, &bar.build(&view, 800.0, &mut fonts)));
-        view.focused = false;
-        view.loading = true;
-        assert!(!same_list(&a, &bar.build(&view, 800.0, &mut fonts)));
+        for design in [OLD, NEW] {
+            let mut bar = Bar::new(design);
+            let mut view = BarView { dark: false, field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[], hover: BarPart::None, down: false, time: 0.0 };
+            let a = bar.build(&view, 800.0, &mut fonts);
+            let b = bar.build(&view, 800.0, &mut fonts);
+            assert_ne!(a.generation(), b.generation());
+            assert!(same_list(&a, &b));
+            view.focused = true;
+            assert!(!same_list(&a, &bar.build(&view, 800.0, &mut fonts)));
+            view.focused = false;
+            view.loading = true;
+            assert!(!same_list(&a, &bar.build(&view, 800.0, &mut fonts)));
+        }
     }
 
     #[test]

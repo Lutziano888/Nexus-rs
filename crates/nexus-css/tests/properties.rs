@@ -147,7 +147,7 @@ fn longhand_metadata() {
     assert!(!LonghandId::Display.inherited());
 }
 
-fn corners(css: &str) -> Vec<LengthPercentage> {
+fn corners(css: &str) -> Vec<[LengthPercentage; 2]> {
     decls(css)
         .into_iter()
         .map(|d| match d.decl {
@@ -162,11 +162,22 @@ fn corners(css: &str) -> Vec<LengthPercentage> {
 
 #[test]
 fn border_radius_shorthand_takes_one_value_per_corner() {
-    assert_eq!(corners("border-radius: 10px 20px"), [px(10.0), px(20.0), px(10.0), px(20.0)]);
-    assert_eq!(corners("border-radius: 4px 0 0 4px"), [px(4.0), px(0.0), px(0.0), px(4.0)]);
-    assert_eq!(corners("border-radius: 8px 8px 0 0"), [px(8.0), px(8.0), px(0.0), px(0.0)]);
-    assert_eq!(corners("border-radius: 1px 2px 3px 4px / 5px"), [px(1.0), px(2.0), px(3.0), px(4.0)]);
-    assert_eq!(corners("border-radius: 50%"), [const { LengthPercentage::Percent(50.0) }; 4]);
+    let round = |v: [f32; 4]| v.map(|v| [px(v), px(v)]);
+    assert_eq!(corners("border-radius: 10px 20px"), round([10.0, 20.0, 10.0, 20.0]));
+    assert_eq!(corners("border-radius: 4px 0 0 4px"), round([4.0, 0.0, 0.0, 4.0]));
+    assert_eq!(corners("border-radius: 8px 8px 0 0"), round([8.0, 8.0, 0.0, 0.0]));
+    assert_eq!(corners("border-radius: 50%"), [const { [const { LengthPercentage::Percent(50.0) }; 2] }; 4]);
+}
+
+#[test]
+fn corners_can_be_elliptical() {
+    let of = |h: [f32; 4], v: [f32; 4]| std::array::from_fn::<_, 4, _>(|i| [px(h[i]), px(v[i])]);
+    assert_eq!(corners("border-radius: 1px 2px 3px 4px / 5px"), of([1.0, 2.0, 3.0, 4.0], [5.0; 4]));
+    assert_eq!(corners("border-radius: 9px/1px 2px 3px"), of([9.0; 4], [1.0, 2.0, 3.0, 2.0]));
+    assert_eq!(corners("border-top-right-radius: 7px 8px"), [[px(7.0), px(8.0)]]);
+    for bad in ["1px /", "/ 1px", "1px / 2px / 3px", "1px 2px 3px 4px 5px", "1px / -2px"] {
+        assert!(corners(&format!("border-radius: {bad}")).is_empty(), "{bad}");
+    }
 }
 
 fn background_color(css: &str) -> Color {

@@ -1287,3 +1287,43 @@ Drei Läufe abwechselnd, YouTube-Suche, großes Fenster:
 - Es fehlen noch `wheel` und `contextmenu` für Seiten, F11, `KeyboardEvent.view`.
 - `max-height`, `left`, `visibility`, `box-shadow`, Rahmen, Abstände usw. springen weiter sofort auf den neuen Wert (`anim.rs`: `WAITED`); nur ihr Übergang wird gemeldet.
 - Skripte und Malen teilen sich weiter einen Faden: Lädt YouTube nach, kann ein Bild ausfallen.
+
+## Nachtrag 89 – Lazuli: Leiste, Tabs, Farben und Startseite nach dem Entwurf des Nutzers (23.12.)
+
+Der Browser heißt **Lazuli**, die Engine bleibt **Nexus**. Vorlage ist die egui-App des Nutzers (`lazuli-browser.zip`). Ihr Aussehen ist direkt in das Fenster von Nexus gebaut, ohne egui: dieselben Maße, Farben und Schatten, gemalt vom Maler für Webseiten. Die Leiste wird künftig nach diesem Entwurf weitergebaut, nicht neu gestaltet.
+
+**Standard ist weiter das alte Design.** Das neue ist eine Beta: drei Punkte → „Neues Design ausprobieren (Beta)“, zurück mit „Zurück zum alten Design“. Es wechselt sofort, die Wahl steht in `design.txt` im Datenordner (fehlt sie: altes Design).
+
+### Wo was steht
+- `apps/nexus/src/design.rs`: die Weiche zwischen beiden (Höhe, Treffer, Menü, Startseite). `classic/bar.rs` und `classic/menu.rs` sind die alten Dateien, bis auf den gemeinsamen Typ `BarPart` unverändert. Neue Teile der Leiste gehören in `bar.rs`, `menu.rs`, `look.rs`.
+- Nur im neuen Design: eigene Startseite (alt: DuckDuckGo), Mond/Sonne, Kurzinfos, Laden abbrechen, wachsende Ladelinie. In beiden: Name Lazuli, Strg+Umschalt+T.
+- `apps/nexus/src/look.rs`: Farben hell/dunkel, Formen (Schatten als CSS), Icons, Schrift Archivo (OFL, `assets/fonts/OFL.txt`), Text mit „…“.
+- `bar.rs`: Tabs oben, darunter runde Knöpfe und Adressfeld (108 px statt 70). Knöpfe federn. Beim Laden hüpft die Kugel im Tab, und unten an der Leiste wächst eine Linie. Wie weit es ist, weiß niemand, sie nähert sich nur an.
+- `menu.rs`: Menü als Karte und Kurzinfos nach 0,45 s; beide schweben durchscheinend über der Seite (`nexus_paint::paint_over`).
+- `crates/nexus-engine/src/start.html`: Startseite `lazuli://start` als normales HTML, ohne Netz. Das Feld bleibt dort leer, Webseiten können nicht dorthin verlinken, und sie ist kein Ziel für „Zurück“.
+- Mond/Sonne und Strg+Umschalt+D (gemerkt in `look.txt` im Datenordner; gleich wie das System heißt: folgt wieder dem System), Strg+Umschalt+T öffnet den zuletzt geschlossenen Tab.
+- `NEXUS_DRIVE`: `window <datei.png>` speichert das ganze Fenster mit Leiste. Punkte in der Leiste haben ein negatives `y` (0 ist der obere Rand der Seite).
+
+### Dabei in der Engine behoben (je mit Test, Aussehen gegen Edge)
+- `border-radius: a / b` und zwei Werte je Ecke: Der senkrechte Radius wurde verworfen.
+- Verlauf mit allen Stopps an einer Stelle (`linear-gradient(#fff 1px, transparent 1px)`, Gitterlinien): Es war nur die letzte Farbe zu sehen.
+- Geänderter Test: `border_radius_shorthand_takes_one_value_per_corner` prüft jetzt beide Radien; der Fall mit `/` steht in `corners_can_be_elliptical`.
+
+### Tempo (neues Design)
+- Die Leiste wird für die Kugel allein gemalt (`redraw_bar`), nur in den Zeilen der Tabs: 0,5 ms je Bild. Die Seite und ihre Skripte warten nicht darauf.
+- Kugel der Startseite: 4,5 ms je Bild. Als normales Element waren es rund 70 ms, weil der Maler immer ganze Zeilen neu malt. `position: fixed` macht sie zum Overlay.
+- YouTube-Suche, 5 Treffer stehen, abwechselnd gegen den Stand davor (`fdd6025`), 8 Paare: 1379 gegen 1474 ms, also Rauschen. Eine Runde davor (15 Paare) lag 1492 gegen 1443; danach fiel ein unnötiges Neuzeichnen nach dem Laden weg.
+- Scrollen: 6 ms Bildabstand wie vorher.
+- Altes Design (Standard) gegen `fdd6025`, 6 Paare: Mitte 1705 gegen 1695 ms. Ein Lauf neu und zwei alt hatten nach 3,6 s noch keine 5 Treffer; warum, ist nicht untersucht.
+
+### Tests
+- `cargo test --release --workspace --features nexus/v8,nexus-js/v8`: 1578 bestanden, 0 rot.
+- `NEXUS_ENGINE=v8 … -p nexus-js -p nexus-engine --features nexus-js/v8`: 439 bestanden, 8 rot: 7 in `modules.rs`, `a_click_handler_changes_the_style_after_restyle`.
+
+### Offen
+- Phase 2: rahmenloses Fenster mit runden Ecken, Fokus-Taste, Tab-Übersicht mit Vorschaubildern, Verlauf beim Gedrückthalten von „Zurück“. Phase 3: Tracker-Sperre; bis dahin fehlt das Schild mit Absicht.
+- Die eigene Suchmaschine soll wählbar werden. Gesucht wird weiter mit DuckDuckGo.
+- `update.rs` und der Installer sagen noch „Nexus“ (gehört der anderen Sitzung).
+- CSS `stroke`, `stroke-width` usw. wirken bei eingebetteten SVGs nicht, nur als Attribut.
+- Ändert sich etwas Schmales, malt der Maler die ganzen Zeilen neu. Nur die Spalten zu malen, würde alle Seiten mit kleinen Animationen beschleunigen.
+- Der erste Aufbau der Startseite dauert im großen Fenster rund 130 ms, der Schriftzug kommt beim allerersten Mal ein Bild später.

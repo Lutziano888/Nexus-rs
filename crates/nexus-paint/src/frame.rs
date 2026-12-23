@@ -47,6 +47,40 @@ fn xrgb(out: &mut [u32], data: &[u8]) {
     }
 }
 
+/// Paints `list`, whose coordinates are those of the window, over the pixels of `window` (0RGB words, `width` per row):
+/// what floats above the page and lets it shine through. Nothing is painted outside `region`, CSS px like the list.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_over(window: &mut [u32], width: u32, region: nexus_layout::Rect, list: &DisplayList, scale: f32, fonts: &Fonts, glyphs: &mut GlyphCache, images: &dyn Bitmaps) {
+    let w = width as usize;
+    let rows = window.len().checked_div(w).unwrap_or(0) as u32;
+    let at = |v: f32, end: u32| (v * scale).round().clamp(0.0, end as f32) as u32;
+    let (x0, x1) = (at(region.x, width) as usize, at(region.x + region.width, width) as usize);
+    let (y0, y1) = (at(region.y, rows), at(region.y + region.height, rows));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let Some(mut part) = Pixmap::new(width, y1 - y0) else { return };
+    let window = &mut window[y0 as usize * w..y1 as usize * w];
+    for (to, from) in part.data_mut().chunks_exact_mut(w * 4).zip(window.chunks_exact(w)) {
+        for (p, &v) in to[x0 * 4..x1 * 4].chunks_exact_mut(4).zip(&from[x0..x1]) {
+            p.copy_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]);
+        }
+    }
+    render_with(list, &mut part.as_mut(), y0 as i32, scale, fonts, glyphs, images);
+    for (to, from) in window.chunks_exact_mut(w).zip(part.data().chunks_exact(w * 4)) {
+        xrgb(&mut to[x0..x1], &from[x0 * 4..x1 * 4]);
+    }
+}
+
+/// Diagnostics: the pixels of a window (0RGB words, `width` per row) as a PNG file.
+pub fn save_window(window: &[u32], width: u32, path: &Path) -> Result<(), String> {
+    let mut p = Pixmap::new(width, (window.len() as u32).checked_div(width).unwrap_or(0)).ok_or("empty")?;
+    for (p, &v) in p.data_mut().chunks_exact_mut(4).zip(window) {
+        p.copy_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]);
+    }
+    p.save_png(path).map_err(|e| e.to_string())
+}
+
 /// The edges in px (x0, y0, x1, y1) of what `list` paints and of what its `backdrop-filter`s read, ignoring the markers
 /// whose bounds are everywhere.
 fn extent(list: &DisplayList) -> Option<[f32; 4]> {

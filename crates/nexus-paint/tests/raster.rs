@@ -963,6 +963,22 @@ fn linear_gradient_runs_from_one_color_to_the_other() {
     assert!(px(&p, 98, 5)[2] > 240 && px(&p, 98, 5)[0] < 15, "{:?}", px(&p, 98, 5));
 }
 
+/// Lines of a grid: `color 1px, transparent 1px` has both stops at one place, before which is the first color.
+#[test]
+fn a_gradient_with_all_stops_at_one_place_has_a_hard_edge() {
+    let ctx = nexus_css::Context { font_size: 16.0, root_font_size: 16.0, viewport_w: 100.0, viewport_h: 100.0, ch: 0.5, ex: 0.5 };
+    let black = nexus_css::Rgba { r: 0, g: 0, b: 0, a: 255 };
+    let g = nexus_css::parse_gradient_text("linear-gradient(90deg, #f00 1px, #00f 1px)", &ctx, black).expect("gradient");
+    let r = rect(0.0, 0.0, 20.0, 4.0);
+    let tile = rect(0.0, 0.0, 8.0, 4.0);
+    let mut l = DisplayList::new();
+    l.push(Item::Gradient { gradient: std::sync::Arc::new(g), tile, repeat: [true; 2], clip: r, radii: Radii::default(), alpha: 1.0 });
+    let p = draw_with(&l, 20, 4, 0, 1.0, &bitmaps(1, 1, &[R]));
+    for x in 0..20 {
+        assert_eq!(px(&p, x, 1), if x % 8 == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }, "{x}");
+    }
+}
+
 /// The quick ways through rounded clips and moved groups give the pixels the plain ones gave. (The first pair of
 /// hashes is from painting rounded clips straight onto the target; the layer used before differed by at most 1.)
 #[test]

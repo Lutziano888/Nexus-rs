@@ -3,7 +3,7 @@
 //! without a click), `down <x> <y>` and `up <x> <y>` (the button, for dragging), `scroll <dy>` (like the wheel), `tap <css selector>` (scrolls to the first shown element that
 //! matches and clicks it like the mouse), `type <text>` and `key <name>` (`Enter`, `Tab`; like the keyboard),
 //! `shot <file.png>`
-//! (the page as it was last drawn), `eval <file.js>` (runs on the shown page, console printed)
+//! (the page as it was last drawn), `window <file.png>` (the whole window with the bar), `eval <file.js>` (runs on the shown page, console printed)
 //! or `quit`. Lines that do not parse are skipped; `#` starts a comment.
 //!
 //! A driven window does not take the focus and ignores the real mouse and keyboard: it may open over what someone
@@ -28,6 +28,7 @@ pub enum Command {
     /// Presses a key by its name in scripts.
     Key(String),
     Shot(PathBuf),
+    Window(PathBuf),
     Eval(PathBuf),
     Quit,
 }
@@ -89,6 +90,7 @@ fn step(line: &str, start: Instant) -> Option<(Instant, Command)> {
         "type" if !arg.is_empty() => Command::Type(arg.to_string()),
         "key" if !arg.is_empty() => Command::Key(arg.trim().to_string()),
         "shot" if !arg.is_empty() => Command::Shot(PathBuf::from(arg.trim())),
+        "window" if !arg.is_empty() => Command::Window(PathBuf::from(arg.trim())),
         "eval" if !arg.is_empty() => Command::Eval(PathBuf::from(arg.trim())),
         "quit" => Command::Quit,
         _ => return None,

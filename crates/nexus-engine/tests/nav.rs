@@ -407,3 +407,39 @@ fn a_page_that_changes_its_address_is_reloaded_from_there() {
     assert_eq!(s.bar_text(), "https://a.test/item?id=2#part");
     assert!(!s.can_back(), "no page was left");
 }
+
+#[test]
+fn the_start_page_is_built_in_has_no_address_and_is_no_place_to_go_back_to() {
+    let (home, fragment) = interpret_input(START).unwrap();
+    assert_eq!((&home, fragment), (&target(START), None));
+    let mut s = Session::new();
+    let g = gen_of(&s.open(home, None, 0.0));
+    assert_eq!(s.bar_text(), "");
+    s.loaded(g, url(START), url(START)).unwrap();
+    assert_eq!(s.bar_text(), "");
+    // The next page takes its place.
+    let g = gen_of(&s.open(target("https://x/a"), None, 0.0));
+    s.loaded(g, url("https://x/a"), url("https://x/a")).unwrap();
+    assert!(!s.can_back() && !s.can_forward());
+    assert_eq!(s.bar_text(), "https://x/a");
+    let g = gen_of(&s.open(target("https://x/b"), None, 0.0));
+    s.loaded(g, url("https://x/b"), url("https://x/b")).unwrap();
+    assert!(s.can_back());
+    // A page cannot lead there.
+    assert!(!link_allowed(&url("https://x/a"), &url(START)));
+    assert!(s.link(&url(START), 0.0).is_empty());
+}
+
+#[test]
+fn a_stopped_load_leaves_the_page_shown() {
+    let mut s = Session::new();
+    let first = gen_of(&s.open(target("https://x/a"), None, 0.0));
+    assert!(!s.stop(), "there is no page yet");
+    assert_eq!(s.loaded(first, url("https://x/a"), url("https://x/a")), None);
+    let g = gen_of(&s.open(target("https://x/a"), None, 0.0));
+    s.loaded(g, url("https://x/a"), url("https://x/a")).unwrap();
+    let g = gen_of(&s.open(target("https://x/b"), None, 0.0));
+    assert!(s.stop() && !s.loading());
+    assert_eq!(s.bar_text(), "https://x/a");
+    assert_eq!(s.loaded(g, url("https://x/b"), url("https://x/b")), None);
+}

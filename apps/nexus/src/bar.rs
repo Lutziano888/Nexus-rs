@@ -1,223 +1,273 @@
-//! The address bar: its display list in CSS px (rastered into a frame of its own), the regions a click can hit and the
-//! caret position for a click in the field. Pure, no window.
+//! The bar of the window: the tabs in a strip at the top, below it the round buttons and the address field. Its display
+//! list in CSS px (rastered into a frame of its own), the parts a click can hit, the springs that make the buttons give
+//! way, and the caret position for a click in the field. Pure, no window.
 
-use nexus_css::{BorderStyle, Rgba};
+use std::collections::HashMap;
+
+use nexus_css::BorderStyle;
 use nexus_layout::Rect;
 use nexus_paint::{DisplayList, Item, PlacedGlyph, Radii};
-use nexus_text::{Family, Fonts, Glyph, GroupId, ShapeStyle, ShapedRun};
+use nexus_text::Fonts;
 
 use crate::field::TextField;
+use crate::look::{self, around, colors, faded, fill, grown, holds, icon, round, Line, Shape, BLUE};
 
-/// Height of the bar in CSS px: the row with the buttons and the field, then the strip with the tabs.
-pub const BAR_HEIGHT: f32 = ROW_HEIGHT + STRIP_HEIGHT;
-/// Height of the row with the buttons and the field.
-const ROW_HEIGHT: f32 = 40.0;
-/// Height of the tab strip below it.
-const STRIP_HEIGHT: f32 = 30.0;
-const TAB_MAX: f32 = 200.0;
-const TAB_MIN: f32 = 60.0;
-/// Width of the "new tab" button after the last tab, and of the close box at the right end of a tab.
-const NEW_W: f32 = 30.0;
-const CLOSE_W: f32 = 22.0;
+/// Height of the bar in CSS px: the strip with the tabs, then the row with the buttons and the field.
+pub const BAR_HEIGHT: f32 = STRIP_HEIGHT + 64.0;
+const STRIP_HEIGHT: f32 = 44.0;
+/// Top, height and distance of the tabs.
+const TAB_TOP: f32 = 10.0;
+const TAB_HEIGHT: f32 = 34.0;
+const TAB_GAP: f32 = 6.0;
+const TAB_MAX: f32 = 242.0;
+const TAB_MIN: f32 = 40.0;
+/// The active tab keeps a title one can read.
+const TAB_ACTIVE_MIN: f32 = 150.0;
+/// A tab wider than this shows its title.
+const TAB_WIDE: f32 = 100.0;
 
-/// Top and bottom of the buttons and the field.
-const TOP: f32 = 6.0;
-const BOTTOM: f32 = 34.0;
-const BACK: (f32, f32) = (8.0, 36.0);
-const FORWARD: (f32, f32) = (40.0, 68.0);
-const RELOAD: (f32, f32) = (72.0, 100.0);
-/// The three dots, and where the menu they open begins.
-const MENU: (f32, f32) = (104.0, 132.0);
-pub(crate) const MENU_LEFT: f32 = MENU.0;
-pub(crate) const MENU_TOP: f32 = ROW_HEIGHT - 2.0;
-const FIELD_LEFT: f32 = 144.0;
-/// Distance of the field from the right edge.
-const MARGIN: f32 = 8.0;
-/// Distance of the text from the field's edges.
-const PAD: f32 = 10.0;
-pub(crate) const FONT_SIZE: f32 = 14.0;
+/// The round buttons: their size, their distance, and that from the edges of the window.
+const ORB: f32 = 40.0;
+const GAP: f32 = 10.0;
+const PAD: f32 = 16.0;
+const ORB_TOP: f32 = STRIP_HEIGHT + 10.0;
+const FIELD_LEFT: f32 = PAD + 3.0 * (ORB + GAP);
+/// Distance of the text from the left and the right end of the field.
+const TEXT_LEFT: f32 = 18.0;
+const TEXT_RIGHT: f32 = 16.0;
+const FONT_SIZE: f32 = 14.0;
+const TAB_FONT: f32 = 13.0;
+const CARET: f32 = 2.0;
 
-/// The colors of the bar.
-pub(crate) struct Palette {
-    pub background: Rgba,
-    pub line: Rgba,
-    /// The field and the active tab.
-    pub paper: Rgba,
-    pub accent: Rgba,
-    pub text: Rgba,
-    pub arrow: Rgba,
-    pub arrow_off: Rgba,
-    pub tab_idle: Rgba,
-    pub selection: Rgba,
-}
+const HINT: &str = "Suchen oder Adresse eingeben";
 
-const LIGHT: Palette = Palette {
-    background: rgb(0xf1, 0xf3, 0xf4),
-    line: rgb(0xda, 0xdc, 0xe0),
-    paper: rgb(0xff, 0xff, 0xff),
-    accent: rgb(0x1a, 0x73, 0xe8),
-    text: rgb(0x20, 0x21, 0x24),
-    arrow: rgb(0x5f, 0x63, 0x68),
-    arrow_off: rgb(0xbd, 0xc1, 0xc6),
-    tab_idle: rgb(0xe3, 0xe5, 0xe8),
-    selection: rgb(0xc2, 0xdb, 0xff),
-};
-
-const DARK: Palette = Palette {
-    background: rgb(0x2b, 0x2b, 0x2e),
-    line: rgb(0x3f, 0x3f, 0x44),
-    paper: rgb(0x17, 0x17, 0x19),
-    accent: rgb(0x8a, 0xb4, 0xf8),
-    text: rgb(0xe8, 0xea, 0xed),
-    arrow: rgb(0xc4, 0xc7, 0xcc),
-    arrow_off: rgb(0x5f, 0x63, 0x68),
-    tab_idle: rgb(0x23, 0x23, 0x26),
-    selection: rgb(0x2f, 0x54, 0x8c),
-};
-
-pub(crate) const fn palette(dark: bool) -> &'static Palette {
-    if dark { &DARK } else { &LIGHT }
-}
-
-const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
-    Rgba { r, g, b, a: 255 }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BarPart {
     Back,
     Forward,
+    /// Loads the page again; while one loads, stops that.
     Reload,
     /// The three dots.
     Menu,
+    /// The moon or the sun: dark or light.
+    Mode,
     Field,
-    /// A tab, its close box, the "new tab" button.
+    /// A tab, its close box, the "new tab" button after the tabs and the round one beside the field.
     Tab(usize),
     CloseTab(usize),
     NewTab,
+    Add,
     None,
 }
 
-/// Width of one of `n` tabs in a bar `width` px wide.
-fn tab_width(n: usize, width: f32) -> f32 {
-    ((sane(width) - NEW_W) / n.max(1) as f32).clamp(TAB_MIN, TAB_MAX)
+/// A button of the strip, the `k`th from the right edge (from 1).
+fn slot(k: f32, width: f32) -> Rect {
+    Rect { x: width - 12.0 - 34.0 * k, y: 7.0, width: 32.0, height: 32.0 }
 }
 
-/// The part of the tab strip at (x, y) (y counted from the top of the bar) for `n` tabs.
-pub fn tab_hit(x: f32, y: f32, width: f32, n: usize) -> BarPart {
-    if !(ROW_HEIGHT..BAR_HEIGHT).contains(&y) || !x.is_finite() || x < 0.0 {
+fn mode_rect(width: f32) -> Rect {
+    slot(1.0, width)
+}
+
+/// The three dots, where the menu hangs.
+pub fn menu_rect(width: f32) -> Rect {
+    slot(2.0, width)
+}
+
+/// A round button: the `k`th from the left.
+fn orb(k: f32) -> Rect {
+    Rect { x: PAD + k * (ORB + GAP), y: ORB_TOP, width: ORB, height: ORB }
+}
+
+fn add_rect(width: f32) -> Rect {
+    Rect { x: width - PAD - ORB, ..orb(0.0) }
+}
+
+/// The address field; `None` where there is no room for it.
+fn field_rect(width: f32) -> Option<Rect> {
+    let right = add_rect(width).x - GAP;
+    (right > FIELD_LEFT + ORB).then_some(Rect { x: FIELD_LEFT, y: ORB_TOP, width: right - FIELD_LEFT, height: ORB })
+}
+
+/// Where the tabs are.
+struct Tabs {
+    /// The tabs are seen from here to there.
+    view: (f32, f32),
+    rects: Vec<Rect>,
+    plus: Rect,
+}
+
+/// `n` tabs share the strip of a bar `width` px wide up to the width they would like; where that is too narrow they are
+/// moved so that the `active` one is seen.
+fn tabs(n: usize, active: usize, width: f32) -> Tabs {
+    let from = 12.0;
+    let room = (menu_rect(width).x - 12.0 - TAB_HEIGHT - TAB_GAP - from).max(80.0);
+    let gaps = n.saturating_sub(1) as f32;
+    let slim = ((room - gaps * TAB_GAP) / n.max(1) as f32).clamp(TAB_MIN, TAB_MAX);
+    let wide = slim.max(TAB_ACTIVE_MIN.min(room));
+    let total = slim * gaps + wide + TAB_GAP * gaps;
+    let shift = (active as f32 * (slim + TAB_GAP) + wide / 2.0 - room / 2.0).clamp(0.0, (total - room).max(0.0));
+    let mut x = from - shift;
+    let rects = (0..n)
+        .map(|i| {
+            let rect = Rect { x, y: TAB_TOP, width: if i == active { wide } else { slim }, height: TAB_HEIGHT };
+            x += rect.width + TAB_GAP;
+            rect
+        })
+        .collect();
+    let plus = Rect { x: x.min(from + room + TAB_GAP), y: TAB_TOP, width: TAB_HEIGHT, height: TAB_HEIGHT };
+    Tabs { view: (0.0, from + room + 3.0), rects, plus }
+}
+
+/// The close box of a tab; a narrow one in the background has none, that of a narrow active one is in its middle.
+fn close_rect(tab: &Rect, active: bool) -> Option<Rect> {
+    let y = tab.y + tab.height / 2.0;
+    match tab.width > TAB_WIDE {
+        true => Some(around(tab.x + tab.width - 17.0, y, 24.0, 24.0)),
+        false => active.then(|| around(tab.x + tab.width / 2.0, y, 24.0, 24.0)),
+    }
+}
+
+/// What the point (x, y) of a bar `width` px wide hits, with `n` tabs of which `active` is the active one. The ranges are
+/// half-open.
+pub fn hit(x: f32, y: f32, width: f32, n: usize, active: usize) -> BarPart {
+    let width = sane(width);
+    let on = |rect: Rect| holds(&rect, x, y);
+    if y >= STRIP_HEIGHT {
+        return match () {
+            _ if on(orb(0.0)) => BarPart::Back,
+            _ if on(orb(1.0)) => BarPart::Forward,
+            _ if on(orb(2.0)) => BarPart::Reload,
+            _ if field_rect(width).is_some_and(on) => BarPart::Field,
+            _ if on(add_rect(width)) => BarPart::Add,
+            _ => BarPart::None,
+        };
+    }
+    if on(mode_rect(width)) {
+        return BarPart::Mode;
+    }
+    if on(menu_rect(width)) {
+        return BarPart::Menu;
+    }
+    let tabs = tabs(n, active, width);
+    if on(tabs.plus) {
+        return BarPart::NewTab;
+    }
+    if !(tabs.view.0..tabs.view.1).contains(&x) {
         return BarPart::None;
     }
-    let w = tab_width(n, width);
-    let end = w * n as f32;
-    if x < end {
-        let i = (x / w) as usize;
-        let right = (i + 1) as f32 * w;
-        if x >= right - CLOSE_W { BarPart::CloseTab(i) } else { BarPart::Tab(i) }
-    } else if x < end + NEW_W {
-        BarPart::NewTab
-    } else {
-        BarPart::None
+    match tabs.rects.iter().position(|r| holds(r, x, y)) {
+        Some(i) if close_rect(&tabs.rects[i], i == active).is_some_and(on) => BarPart::CloseTab(i),
+        Some(i) => BarPart::Tab(i),
+        None => BarPart::None,
     }
 }
 
-/// What a click at (x, y) in the bar hits, tabs included.
-pub fn hit(x: f32, y: f32, width: f32, tabs: usize) -> BarPart {
-    if y >= ROW_HEIGHT { tab_hit(x, y, width, tabs) } else { bar_hit(x, y, width) }
+/// The place of `part` in the bar, which its tip hangs below.
+pub fn place(part: BarPart, width: f32, n: usize, active: usize) -> Option<Rect> {
+    let width = sane(width);
+    Some(match part {
+        BarPart::Back => orb(0.0),
+        BarPart::Forward => orb(1.0),
+        BarPart::Reload => orb(2.0),
+        BarPart::Menu => menu_rect(width),
+        BarPart::Mode => mode_rect(width),
+        BarPart::Add => add_rect(width),
+        BarPart::NewTab => tabs(n, active, width).plus,
+        BarPart::Tab(i) => *tabs(n, active, width).rects.get(i)?,
+        BarPart::Field => field_rect(width)?,
+        BarPart::CloseTab(_) | BarPart::None => return None,
+    })
 }
 
-/// The part of the bar at (x, y) in CSS px for a bar `width` px wide. Ranges are half-open.
-pub fn bar_hit(x: f32, y: f32, width: f32) -> BarPart {
-    if !(TOP..BOTTOM).contains(&y) {
-        return BarPart::None;
-    }
-    if (BACK.0..BACK.1).contains(&x) {
-        BarPart::Back
-    } else if (FORWARD.0..FORWARD.1).contains(&x) {
-        BarPart::Forward
-    } else if (RELOAD.0..RELOAD.1).contains(&x) {
-        BarPart::Reload
-    } else if (MENU.0..MENU.1).contains(&x) {
-        BarPart::Menu
-    } else if (FIELD_LEFT..width - MARGIN).contains(&x) {
-        BarPart::Field
-    } else {
-        BarPart::None
-    }
+/// Height of the line at the lower edge of the bar while a page loads.
+pub const LOAD_LINE: f32 = 3.0;
+
+/// How much of the width that line has `time` seconds after the load began. How far a load is nobody knows: it gets slower
+/// and never arrives by itself. It is not in the display list, which would be painted again as a whole for it.
+pub fn load_share(time: f64) -> f32 {
+    0.92 * (1.0 - (-time.max(0.0) / 1.2).exp()) as f32
+}
+
+/// What the tip of `part` says: what it is, and fainter a key for it.
+pub fn tip(part: BarPart, dark: bool, loading: bool) -> Option<(&'static str, &'static str)> {
+    Some(match part {
+        BarPart::Back => ("Zurück", "Alt+Links"),
+        BarPart::Forward => ("Vorwärts", "Alt+Rechts"),
+        BarPart::Reload if loading => ("Stopp", "Laden abbrechen"),
+        BarPart::Reload => ("Neu laden", "Strg+R"),
+        BarPart::Menu => ("Menü", "Updates"),
+        BarPart::Mode => (if dark { "Hell" } else { "Dunkel" }, "Strg+Umschalt+D"),
+        BarPart::Add | BarPart::NewTab => ("Neuer Tab", "Strg+T"),
+        _ => return None,
+    })
+}
+
+/// An address as one reads it: `https://www.example.com/` is `example.com`. That a page came unprotected (`http://`)
+/// stays to be seen.
+pub fn pretty(address: &str) -> &str {
+    let Some(rest) = address.strip_prefix("https://") else { return address };
+    rest.strip_prefix("www.").unwrap_or(rest).trim_end_matches('/')
+}
+
+/// What the strip shows of a tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabLabel {
+    pub title: String,
+    pub active: bool,
+    /// Chooses the little sign before the title.
+    pub sign: u64,
 }
 
 /// What the bar shows.
 pub struct BarView<'a> {
-    /// The user prefers dark windows.
+    /// The window is dark.
     pub dark: bool,
     pub field: &'a TextField,
     pub focused: bool,
     pub can_back: bool,
     pub can_forward: bool,
     pub loading: bool,
-    /// Title and whether it is the active tab, for each tab.
-    pub tabs: &'a [(String, bool)],
+    pub tabs: &'a [TabLabel],
+    /// The part under the mouse, and whether the button went down on it and is down still.
+    pub hover: BarPart,
+    pub down: bool,
+    /// Seconds since the load began: the ball of the tab jumps by them.
+    pub time: f64,
 }
 
-/// The bar's state that outlives a frame: how far the text is scrolled to keep the caret in view.
+impl BarView<'_> {
+    fn active(&self) -> usize {
+        self.tabs.iter().position(|t| t.active).unwrap_or(0)
+    }
+
+    fn enabled(&self, part: BarPart) -> bool {
+        match part {
+            BarPart::Back => self.can_back,
+            BarPart::Forward => self.can_forward,
+            _ => true,
+        }
+    }
+
+    /// The size the button `part` goes to: larger under the mouse, smaller while it is pressed.
+    fn target(&self, part: BarPart) -> f32 {
+        let round = matches!(part, BarPart::Back | BarPart::Forward | BarPart::Reload | BarPart::Add);
+        let quiet = matches!(part, BarPart::Mode | BarPart::Menu | BarPart::NewTab);
+        match () {
+            _ if part != self.hover || !self.enabled(part) || !(round || quiet) => 1.0,
+            _ if self.down => if round { 0.88 } else { 0.86 },
+            _ if round => 1.08,
+            _ => 1.0,
+        }
+    }
+}
+
+/// The bar's state that outlives a frame: how far the text is scrolled to keep the caret in view, and the size and speed
+/// of the buttons that are moving.
+#[derive(Default)]
 pub struct Bar {
     scroll_x: f32,
-}
-
-/// Text shaped on one line: glyphs in order with the pen position of each.
-pub(crate) struct Line {
-    runs: Vec<ShapedRun>,
-    glyphs: Vec<Glyph>,
-    /// `pens[i]`: x of the left edge of `glyphs[i]`.
-    pens: Vec<f32>,
-    width: f32,
-    /// Length of the text in bytes.
-    len: usize,
-}
-
-impl Line {
-    pub(crate) fn shape(fonts: &mut Fonts, group: GroupId, text: &str) -> Line {
-        let style = ShapeStyle { group, size: FONT_SIZE, letter_spacing: 0.0, word_spacing: 0.0, features: [0; 16], n_features: 0 };
-        let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
-        fonts.shape(text, 0, &style, &mut runs, &mut glyphs);
-        let mut pen = 0.0f32;
-        let pens = glyphs
-            .iter()
-            .map(|g| {
-                let at = pen;
-                pen += g.advance;
-                at
-            })
-            .collect();
-        Line { runs, glyphs, pens, width: pen, len: text.len() }
-    }
-
-    /// Puts the glyphs that fit into `room` px on `list`, the first at `x`.
-    pub(crate) fn push(&self, list: &mut DisplayList, x: f32, baseline: f32, room: f32, color: Rgba) {
-        for run in &self.runs {
-            let (first, end) = (run.glyphs.start as usize, run.glyphs.end as usize);
-            let Some(start_pen) = self.pens.get(first) else { continue };
-            let placed: Vec<PlacedGlyph> = (first..end)
-                .filter(|&i| self.glyphs[i].id != 0 && self.pens[i] + self.glyphs[i].advance <= room)
-                .map(|i| PlacedGlyph { id: self.glyphs[i].id, x: self.pens[i] - start_pen, y: -self.glyphs[i].y_offset })
-                .collect();
-            list.push_text(x + start_pen, baseline, run.face, FONT_SIZE, color, &placed);
-        }
-    }
-
-    /// x of the boundary before byte `offset`; inside a cluster, the start of that cluster.
-    fn x_of(&self, offset: usize) -> f32 {
-        if offset >= self.len {
-            return self.width;
-        }
-        let mut best: Option<(u32, f32)> = None;
-        for (g, &x) in self.glyphs.iter().zip(&self.pens) {
-            if g.cluster as usize <= offset && best.is_none_or(|(c, _)| g.cluster > c) {
-                best = Some((g.cluster, x));
-            }
-        }
-        best.map_or(0.0, |(_, x)| x)
-    }
+    springs: HashMap<BarPart, (f32, f32)>,
 }
 
 /// A coordinate that is finite and not negative; anything else gives 0.
@@ -225,110 +275,167 @@ fn sane(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
-pub(crate) fn fill(list: &mut DisplayList, x: f32, y: f32, width: f32, height: f32, color: Rgba) {
-    list.push(Item::Rect { rect: Rect { x, y, width, height }, color, radii: Radii::default() });
-}
-
 impl Bar {
+    #[cfg(test)]
     pub fn new() -> Bar {
-        Bar { scroll_x: 0.0 }
+        Bar::default()
+    }
+
+    /// Moves the buttons on by `dt` seconds: damped springs that swing a little beyond where they go. True while the bar
+    /// moves.
+    pub fn step(&mut self, view: &BarView, dt: f32) -> bool {
+        if view.target(view.hover) != 1.0 {
+            self.springs.entry(view.hover).or_insert((1.0, 0.0));
+        }
+        let h = dt.clamp(0.0, 0.05) / 8.0;
+        let mut moving = false;
+        self.springs.retain(|&part, (x, v)| {
+            let target = view.target(part);
+            for _ in 0..8 {
+                *v += ((target - *x) * 420.0 - *v * 22.0) * h;
+                *x += *v * h;
+            }
+            if (target - *x).abs() < 0.001 && v.abs() < 0.01 {
+                (*x, *v) = (target, 0.0);
+                return target != 1.0;
+            }
+            moving = true;
+            true
+        });
+        moving || view.loading
+    }
+
+    fn size(&self, part: BarPart) -> f32 {
+        self.springs.get(&part).map_or(1.0, |s| s.0)
     }
 
     /// The display list of the bar `width` px wide and [`BAR_HEIGHT`] high. Keeps the caret in view (adjusts the
-    /// scroll) and leaves out the glyphs that do not fit the field: the rasterizer does not clip.
+    /// scroll) and leaves out the glyphs that do not fit the field.
     pub fn build(&mut self, view: &BarView, width: f32, fonts: &mut Fonts) -> DisplayList {
-        let colors = palette(view.dark);
+        let c = colors(view.dark);
         let width = sane(width);
         let mut list = DisplayList::new();
-        list.canvas = colors.background;
+        list.canvas = c.clay;
         list.extent = Rect { x: 0.0, y: 0.0, width, height: BAR_HEIGHT };
-        let group = fonts.group(&[Family::SansSerif], 400, false);
-        let face = fonts.primary(group);
-        let m = fonts.metrics(face, FONT_SIZE);
-        let line_h = m.ascent + m.descent;
-        let line_top = ((TOP + BOTTOM) / 2.0 - line_h / 2.0).round();
-        let baseline = line_top + m.ascent.round();
+        fill(&mut list, Rect { x: 0.0, y: 0.0, width, height: STRIP_HEIGHT }, 0.0, c.strip);
+        fill(&mut list, Rect { x: 0.0, y: 0.0, width, height: 1.0 }, 0.0, c.edge);
+        self.build_tabs(&mut list, view, fonts, width);
+        self.quiet(&mut list, view, BarPart::Menu, menu_rect(width), "more");
+        self.quiet(&mut list, view, BarPart::Mode, mode_rect(width), if view.dark { "sun" } else { "moon" });
 
-        let buttons = [(BACK, view.can_back, "\u{2190}"), (FORWARD, view.can_forward, "\u{2192}"), (RELOAD, true, "\u{21bb}")];
-        for (part, enabled, glyph) in buttons {
-            let arrow = Line::shape(fonts, group, glyph);
-            // A character no font has would show as .notdef: draw nothing.
-            if let (Some(run), Some(g)) = (arrow.runs.first(), arrow.glyphs.first()) {
-                if g.id != 0 {
-                    let x = (part.0 + part.1 - arrow.width) / 2.0;
-                    let placed = [PlacedGlyph { id: g.id, x: 0.0, y: 0.0 }];
-                    list.push_text(x, baseline, run.face, FONT_SIZE, if enabled { colors.arrow } else { colors.arrow_off }, &placed);
+        let reload = if view.loading { "stop" } else { "reload" };
+        for (part, name, rect) in [
+            (BarPart::Back, "back", orb(0.0)),
+            (BarPart::Forward, "forward", orb(1.0)),
+            (BarPart::Reload, reload, orb(2.0)),
+            (BarPart::Add, "plus", add_rect(width)),
+        ] {
+            let k = self.size(part);
+            let button = grown(rect, k);
+            look::shape(&mut list, Shape::Orb, button, button.width / 2.0, view.dark);
+            let color = if view.enabled(part) { c.ink } else { faded(c.ink3, 0.45) };
+            icon(&mut list, name, rect.x + ORB / 2.0, rect.y + ORB / 2.0, k, color);
+        }
+
+        match field_rect(width) {
+            Some(well) => {
+                look::shape(&mut list, Shape::Well, well, ORB / 2.0, view.dark);
+                if view.focused {
+                    list.push(Item::Border {
+                        rect: around(well.x + well.width / 2.0, well.y + ORB / 2.0, well.width + 4.0, ORB + 4.0),
+                        widths: [2.0; 4],
+                        styles: [BorderStyle::Solid; 4],
+                        colors: [c.blue_text; 4],
+                        radii: round(ORB / 2.0 + 2.0),
+                    });
                 }
+                self.build_text(&mut list, view, fonts, well);
             }
+            None => self.scroll_x = 0.0,
         }
-
-        let right = width - MARGIN;
-        if right > FIELD_LEFT {
-            let field = Rect { x: FIELD_LEFT, y: TOP, width: right - FIELD_LEFT, height: BOTTOM - TOP };
-            list.push(Item::Rect { rect: field, color: colors.paper, radii: Radii::default() });
-            let (border, color) = if view.focused { (2.0, colors.accent) } else { (1.0, colors.line) };
-            list.push(Item::Border {
-                rect: field,
-                widths: [border; 4],
-                styles: [BorderStyle::Solid; 4],
-                colors: [color; 4],
-                radii: Radii::default(),
-            });
-            self.build_text(&mut list, view, fonts, group, (right - PAD, line_top, line_h, baseline));
-        } else {
-            self.scroll_x = 0.0;
-        }
-
-        for i in 0..3 {
-            let (x, y) = ((MENU.0 + MENU.1) / 2.0 - 1.5, (TOP + BOTTOM) / 2.0 - 6.5 + 5.0 * i as f32);
-            list.push(Item::Rect { rect: Rect { x, y, width: 3.0, height: 3.0 }, color: colors.arrow, radii: Radii([[1.5; 2]; 4]) });
-        }
-        fill(&mut list, 0.0, ROW_HEIGHT - 1.0, width, 1.0, colors.line);
-        if view.loading {
-            fill(&mut list, 0.0, ROW_HEIGHT - 2.0, width, 2.0, colors.accent);
-        }
-        self.build_tabs(&mut list, view, fonts, group, width);
         list
     }
 
-    /// The tab strip: one box per tab with its title and a close box, then the "new tab" button.
-    fn build_tabs(&self, list: &mut DisplayList, view: &BarView, fonts: &mut Fonts, group: GroupId, width: f32) {
-        let colors = palette(view.dark);
-        let n = view.tabs.len();
-        let w = tab_width(n, width);
-        let face = fonts.primary(group);
-        let m = fonts.metrics(face, FONT_SIZE);
-        let baseline = (ROW_HEIGHT + (STRIP_HEIGHT - (m.ascent + m.descent)) / 2.0).round() + m.ascent.round();
-        let glyph_at = |list: &mut DisplayList, fonts: &mut Fonts, text: &str, x: f32, room: f32, color: Rgba| {
-            Line::shape(fonts, group, text).push(list, x, baseline, room, color);
-        };
-        for (i, (title, active)) in view.tabs.iter().enumerate() {
-            let x = i as f32 * w;
-            fill(list, x, ROW_HEIGHT, w, STRIP_HEIGHT - 1.0, if *active { colors.paper } else { colors.tab_idle });
-            fill(list, x + w - 1.0, ROW_HEIGHT, 1.0, STRIP_HEIGHT - 1.0, colors.line);
-            glyph_at(list, fonts, title, x + 8.0, w - CLOSE_W - 12.0, colors.text);
-            glyph_at(list, fonts, "\u{d7}", x + w - CLOSE_W + 5.0, CLOSE_W, colors.arrow);
+    /// A button without a face of its own: only under the mouse there is one.
+    fn quiet(&self, list: &mut DisplayList, view: &BarView, part: BarPart, rect: Rect, name: &str) {
+        let c = colors(view.dark);
+        let (over, k) = (view.hover == part, self.size(part));
+        if over {
+            let face = grown(rect, k);
+            fill(list, face, face.width / 2.0, c.hover);
         }
-        glyph_at(list, fonts, "+", n as f32 * w + 10.0, NEW_W, colors.arrow);
-        fill(list, 0.0, BAR_HEIGHT - 1.0, width, 1.0, colors.line);
+        icon(list, name, rect.x + rect.width / 2.0, rect.y + rect.height / 2.0, k, if over { c.ink } else { c.ink3 });
     }
 
-    /// Selection, text and caret. `(area_right, line_top, line_height, baseline)` place the line.
-    fn build_text(&mut self, list: &mut DisplayList, view: &BarView, fonts: &mut Fonts, group: GroupId, at: (f32, f32, f32, f32)) {
-        let colors = palette(view.dark);
-        let (area_right, line_top, line_h, baseline) = at;
-        let area_left = FIELD_LEFT + PAD;
-        let area_right = area_right.max(area_left);
+    /// The tabs: pills with a sign, the title and a close box; the active one is raised and its sign is the blue ball.
+    fn build_tabs(&self, list: &mut DisplayList, view: &BarView, fonts: &mut Fonts, width: f32) {
+        let c = colors(view.dark);
+        let tabs = tabs(view.tabs.len(), view.active(), width);
+        let seen = Rect { x: tabs.view.0, y: 0.0, width: tabs.view.1 - tabs.view.0, height: BAR_HEIGHT };
+        let clip = list.push_clip(seen, Radii::default());
+        for (i, (tab, rect)) in view.tabs.iter().zip(&tabs.rects).enumerate() {
+            if rect.x + rect.width < tabs.view.0 || rect.x > tabs.view.1 {
+                continue;
+            }
+            let (wide, over_close) = (rect.width > TAB_WIDE, view.hover == BarPart::CloseTab(i));
+            if tab.active {
+                look::shape(list, Shape::Tab, *rect, TAB_HEIGHT / 2.0, view.dark);
+            } else if over_close || view.hover == BarPart::Tab(i) {
+                fill(list, *rect, TAB_HEIGHT / 2.0, c.hover);
+            }
+            let y = rect.y + TAB_HEIGHT / 2.0;
+            let x = if wide { rect.x + 17.0 } else { rect.x + rect.width / 2.0 };
+            if tab.active && view.loading {
+                ball(list, x, y, view.time);
+            } else if !tab.active {
+                look::sign(list, x, y, tab.sign % 3, view.dark);
+            } else if wide {
+                fill(list, around(x, y, 10.0, 10.0), 5.0, BLUE);
+            }
+            if wide {
+                let (weight, color) = if tab.active { (700, c.ink) } else { (500, c.ink3) };
+                look::text(list, fonts, weight, TAB_FONT, &tab.title, rect.x + 30.0, y, rect.width - 62.0, color);
+            }
+            if let Some(close) = close_rect(rect, tab.active).filter(|_| wide || !view.loading) {
+                let (x, y) = (close.x + close.width / 2.0, close.y + close.height / 2.0);
+                if over_close {
+                    fill(list, around(x, y, 22.0, 22.0), 11.0, c.hover);
+                }
+                let color = if tab.active { c.ink } else { faded(c.ink3, if over_close { 1.0 } else { 0.6 }) };
+                icon(list, "close", x, y, 1.0, color);
+            }
+        }
+        list.pop_clip(clip);
+        self.quiet(list, view, BarPart::NewTab, tabs.plus, "plus");
+    }
+
+    /// Selection, text and caret of the field `well`.
+    fn build_text(&mut self, list: &mut DisplayList, view: &BarView, fonts: &mut Fonts, well: Rect) {
+        let c = colors(view.dark);
+        let area_left = well.x + TEXT_LEFT;
+        let area_right = (well.x + well.width - TEXT_RIGHT).max(area_left);
         let area_w = area_right - area_left;
+        let middle = well.y + ORB / 2.0;
         let text = view.field.text();
-        let line = Line::shape(fonts, group, text);
+        if !view.focused || text.is_empty() {
+            let shown = if text.is_empty() { HINT } else { pretty(text) };
+            look::text(list, fonts, 400, FONT_SIZE, shown, area_left, middle, area_w, c.ink3);
+        }
+        if !view.focused {
+            self.scroll_x = 0.0;
+            return;
+        }
+        let group = look::group(fonts, 400);
+        let baseline = look::baseline(fonts, group, FONT_SIZE, middle);
+        let (line_top, line_h) = (middle - 9.0, 18.0);
+        let line = Line::shape(fonts, group, FONT_SIZE, text);
         let caret_x = line.x_of(view.field.caret().min(text.len()));
 
-        self.scroll_x = if view.focused && area_w > 1.0 {
-            let most = (line.width + 1.0 - area_w).max(0.0);
+        self.scroll_x = if area_w > CARET {
+            let most = (line.width + CARET - area_w).max(0.0);
             let mut s = sane(self.scroll_x).min(most);
-            if caret_x - s > area_w - 1.0 {
-                s = caret_x - (area_w - 1.0);
+            if caret_x - s > area_w - CARET {
+                s = caret_x - (area_w - CARET);
             }
             if caret_x < s {
                 s = caret_x;
@@ -339,12 +446,10 @@ impl Bar {
         };
         let origin = area_left - self.scroll_x;
 
-        if view.focused {
-            if let Some(sel) = view.field.selection() {
-                let x0 = (origin + line.x_of(sel.start)).clamp(area_left, area_right);
-                let x1 = (origin + line.x_of(sel.end)).clamp(area_left, area_right);
-                fill(list, x0, line_top, x1 - x0, line_h, colors.selection);
-            }
+        if let Some(sel) = view.field.selection() {
+            let x0 = (origin + line.x_of(sel.start)).clamp(area_left, area_right);
+            let x1 = (origin + line.x_of(sel.end)).clamp(area_left, area_right);
+            fill(list, Rect { x: x0, y: line_top, width: x1 - x0, height: line_h }, 0.0, c.selection);
         }
 
         for run in &line.runs {
@@ -358,11 +463,11 @@ impl Bar {
                 .map(|i| PlacedGlyph { id: line.glyphs[i].id, x: line.pens[i] - start_pen, y: -line.glyphs[i].y_offset })
                 .collect();
             // The item's origin is the run's first glyph, wherever the visible part starts.
-            list.push_text(origin + start_pen, baseline, run.face, FONT_SIZE, colors.text, &placed);
+            list.push_text(origin + start_pen, baseline, run.face, FONT_SIZE, c.ink, &placed);
         }
 
-        if view.focused && area_w > 1.0 {
-            fill(list, origin + caret_x, line_top, 1.0, line_h, colors.text);
+        if area_w > CARET {
+            fill(list, Rect { x: origin + caret_x, y: line_top, width: CARET, height: line_h }, 0.0, c.blue_text);
         }
     }
 
@@ -370,9 +475,9 @@ impl Bar {
     /// last [`Bar::build`].
     pub fn caret_at(&self, x: f32, field: &TextField, fonts: &mut Fonts) -> usize {
         let text = field.text();
-        let group = fonts.group(&[Family::SansSerif], 400, false);
-        let line = Line::shape(fonts, group, text);
-        let target = if x.is_finite() { x - (FIELD_LEFT + PAD) + self.scroll_x } else { 0.0 };
+        let group = look::group(fonts, 400);
+        let line = Line::shape(fonts, group, FONT_SIZE, text);
+        let target = if x.is_finite() { x - (FIELD_LEFT + TEXT_LEFT) + self.scroll_x } else { 0.0 };
         let mut best = (0usize, f32::MAX);
         for offset in text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())) {
             let d = (line.x_of(offset) - target).abs();
@@ -384,243 +489,272 @@ impl Bar {
     }
 }
 
+/// The ball of the tab that loads: it jumps, and gives way where it lands.
+fn ball(list: &mut DisplayList, x: f32, y: f32, time: f64) {
+    let at = (time * 1.7).fract() as f32;
+    let hop = 4.0 * at * (1.0 - at);
+    let squash = (1.0 - hop * 3.0).max(0.0) * 0.22;
+    let (w, h) = (10.0 * (1.0 + squash), 10.0 * (1.0 - squash));
+    let rect = around(x, y + 6.0 - h / 2.0 - hop * 7.0, w, h);
+    list.push(Item::Rect { rect, color: BLUE, radii: Radii([[w / 2.0, h / 2.0]; 4]) });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field::TextField;
-    use nexus_text::{testfont, Fonts};
+    use nexus_css::Rgba;
+    use nexus_text::testfont;
 
-    /// The test font plus a font with only the two arrows (1 em wide): the arrows come from the fallback.
+    /// Without the font of the window: every character of the test font is 1 em wide.
     fn fonts() -> Fonts {
-        let arrows: &'static [u8] =
-            Box::leak(testfont::build("Arrows", "Arrows-Regular", 400, false, &[(0x2190, 0x2190), (0x2192, 0x2192)], 1.0).into_boxed_slice());
-        Fonts::from_static(&[testfont::test(), arrows], "Test")
+        Fonts::from_static(&[testfont::test()], "Test")
     }
 
     fn view(field: &TextField) -> BarView<'_> {
-        BarView { dark: false, field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[] }
+        BarView { dark: false, field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[], hover: BarPart::None, down: false, time: 0.0 }
     }
 
-    #[test]
-    fn the_bar_is_dark_when_the_user_prefers_that() {
-        let mut fonts = Fonts::system();
-        let field = TextField::new();
-        let light = Bar::new().build(&view(&field), 400.0, &mut fonts);
-        let dark = Bar::new().build(&BarView { dark: true, ..view(&field) }, 400.0, &mut fonts);
-        let bright = |c: Rgba| u32::from(c.r) + u32::from(c.g) + u32::from(c.b);
-        assert!(bright(light.canvas) > 600 && bright(dark.canvas) < 200);
-        let field = |l: &DisplayList| l.items.iter().find_map(|i| match i {
-            Item::Rect { color, .. } => Some(*color),
+    fn labels(titles: &[&str], active: usize) -> Vec<TabLabel> {
+        titles.iter().enumerate().map(|(i, t)| TabLabel { title: (*t).to_owned(), active: i == active, sign: i as u64 }).collect()
+    }
+
+    /// The boxes painted in `color`.
+    fn boxes(list: &DisplayList, color: Rgba) -> Vec<Rect> {
+        let of = |i: &Item| match i {
+            Item::Rect { rect, color: c, .. } if *c == color => Some(*rect),
             _ => None,
-        });
-        assert!(bright(field(&light).unwrap()) > 600 && bright(field(&dark).unwrap()) < 200);
+        };
+        list.items.iter().filter_map(of).collect()
+    }
+
+    /// Name, middle and color of the icons.
+    fn icons(list: &DisplayList) -> Vec<(String, f32, f32, Rgba)> {
+        let of = |i: &Item| match i {
+            Item::Image { key, tile, mask, .. } => Some((key.to_string(), tile.x + tile.width / 2.0, tile.y + tile.height / 2.0, (*mask)?)),
+            _ => None,
+        };
+        list.items.iter().filter_map(of).collect()
     }
 
     #[test]
-    fn tab_strip_hits_and_drawing() {
-        // Two tabs in 800 px: 200 px each (the maximum); close box = the last 22 px.
-        assert_eq!(hit(10.0, 50.0, 800.0, 2), BarPart::Tab(0));
-        assert_eq!(hit(177.9, 50.0, 800.0, 2), BarPart::Tab(0));
-        assert_eq!(hit(178.0, 50.0, 800.0, 2), BarPart::CloseTab(0));
-        assert_eq!(hit(250.0, 69.9, 800.0, 2), BarPart::Tab(1));
-        assert_eq!(hit(399.0, 50.0, 800.0, 2), BarPart::CloseTab(1));
-        assert_eq!(hit(410.0, 50.0, 800.0, 2), BarPart::NewTab);
-        assert_eq!(hit(430.0, 50.0, 800.0, 2), BarPart::None);
-        assert_eq!(hit(10.0, 70.0, 800.0, 2), BarPart::None);
-        assert_eq!(hit(400.0, 20.0, 800.0, 2), BarPart::Field, "the row above is unchanged");
-        // Many tabs shrink down to the minimum and never panic.
-        assert_eq!(hit(30.0, 50.0, 400.0, 10), BarPart::Tab(0));
-        assert_eq!(hit(f32::NAN, 50.0, 800.0, 2), BarPart::None);
-        assert_eq!(hit(5.0, 50.0, 0.0, 0), BarPart::NewTab);
-        let mut fonts = fonts();
-        let field = TextField::new();
-        let tabs = vec![("A".to_owned(), true), ("B".to_owned(), false)];
-        let mut v = view(&field);
-        v.tabs = &tabs;
-        let dump = Bar::new().build(&v, 800.0, &mut fonts).dump(&fonts);
-        assert!(dump.contains("rect 0,40 200x29 #ffffffff"), "{dump}");
-        assert!(dump.contains("rect 200,40 200x29 #e3e5e8ff"), "{dump}");
-        assert!(dump.contains("rect 0,69 800x1 #dadce0ff"), "{dump}");
-        assert!(dump.contains("text 8,"), "{dump}");
+    fn the_bar_is_light_or_dark() {
+        let (mut fonts, field) = (fonts(), TextField::new());
+        let light = Bar::new().build(&view(&field), 800.0, &mut fonts);
+        let dark = Bar::new().build(&BarView { dark: true, ..view(&field) }, 800.0, &mut fonts);
+        assert_eq!((light.canvas, dark.canvas), (look::rgb(0xeceae8), look::rgb(0x232326)));
+        assert!(icons(&light).iter().any(|i| i.0 == "moon") && icons(&dark).iter().any(|i| i.0 == "sun"));
     }
 
     #[test]
-    fn hit_regions() {
-        assert_eq!(bar_hit(20.0, 20.0, 800.0), BarPart::Back);
-        assert_eq!(bar_hit(50.0, 20.0, 800.0), BarPart::Forward);
-        assert_eq!(bar_hit(400.0, 20.0, 800.0), BarPart::Field);
-        assert_eq!(bar_hit(72.0, 20.0, 800.0), BarPart::Reload);
-        assert_eq!(bar_hit(99.9, 20.0, 800.0), BarPart::Reload);
-        assert_eq!(bar_hit(104.0, 20.0, 800.0), BarPart::Menu);
-        assert_eq!(bar_hit(131.9, 20.0, 800.0), BarPart::Menu);
-        assert_eq!(bar_hit(144.0, 20.0, 800.0), BarPart::Field);
-        for gap in [70.0, 102.0, 140.0] {
-            assert_eq!(bar_hit(gap, 20.0, 800.0), BarPart::None);
-        }
-        assert_eq!(bar_hit(400.0, 3.0, 800.0), BarPart::None);
-        // Half-open edges.
-        assert_eq!(bar_hit(8.0, 6.0, 800.0), BarPart::Back);
-        assert_eq!(bar_hit(36.0, 20.0, 800.0), BarPart::None);
-        assert_eq!(bar_hit(792.0, 20.0, 800.0), BarPart::None);
-        assert_eq!(bar_hit(791.9, 33.9, 800.0), BarPart::Field);
-        assert_eq!(bar_hit(400.0, 34.0, 800.0), BarPart::None);
+    fn hits_in_the_row_of_the_field() {
+        let on = |x: f32, y: f32| hit(x, y, 800.0, 1, 0);
+        assert_eq!(on(16.0, 54.0), BarPart::Back);
+        assert_eq!(on(55.9, 93.9), BarPart::Back);
+        assert_eq!(on(56.0, 70.0), BarPart::None);
+        assert_eq!(on(80.0, 70.0), BarPart::Forward);
+        assert_eq!(on(130.0, 70.0), BarPart::Reload);
+        assert_eq!(on(166.0, 70.0), BarPart::Field);
+        assert_eq!(on(733.9, 70.0), BarPart::Field);
+        assert_eq!(on(734.0, 70.0), BarPart::None);
+        assert_eq!(on(744.0, 70.0), BarPart::Add);
+        assert_eq!(on(784.0, 70.0), BarPart::None);
+        assert_eq!(on(400.0, 50.0), BarPart::None);
+        assert_eq!(on(400.0, 94.0), BarPart::None);
         // Narrow or odd widths: no field, no panic.
-        assert_eq!(bar_hit(150.0, 20.0, 50.0), BarPart::None);
-        assert_eq!(bar_hit(20.0, 20.0, 0.0), BarPart::Back);
-        assert_eq!(bar_hit(f32::NAN, 20.0, 800.0), BarPart::None);
+        assert_eq!(hit(170.0, 70.0, 240.0, 1, 0), BarPart::None);
+        assert_eq!(hit(20.0, 70.0, 0.0, 0, 0), BarPart::Back);
+        assert_eq!(hit(f32::NAN, 70.0, 800.0, 1, 0), BarPart::None);
+    }
+
+    #[test]
+    fn hits_in_the_strip() {
+        // Two tabs of 242 px, 6 px apart, then the button.
+        let on = |x: f32| hit(x, 25.0, 1280.0, 2, 0);
+        assert_eq!(on(11.9), BarPart::None);
+        assert_eq!(on(12.0), BarPart::Tab(0));
+        assert_eq!(on(224.9), BarPart::Tab(0));
+        assert_eq!(on(225.0), BarPart::CloseTab(0));
+        assert_eq!(on(249.5), BarPart::Tab(0));
+        assert_eq!(on(254.0), BarPart::None);
+        assert_eq!(on(260.0), BarPart::Tab(1));
+        assert_eq!(on(490.0), BarPart::CloseTab(1));
+        assert_eq!(on(508.0), BarPart::NewTab);
+        assert_eq!(on(542.0), BarPart::None);
+        // At the right the dots, then the moon.
+        assert_eq!(on(1200.0), BarPart::Menu);
+        assert_eq!(on(1240.0), BarPart::Mode);
+        assert_eq!(on(1266.0), BarPart::None);
+        assert_eq!(hit(20.0, 9.9, 1280.0, 2, 0), BarPart::None);
+    }
+
+    #[test]
+    fn many_tabs_get_narrow_and_the_active_one_stays_in_view() {
+        for active in [0, 20, 39] {
+            let t = tabs(40, active, 800.0);
+            assert!(t.rects.iter().enumerate().all(|(i, r)| r.width == if i == active { 150.0 } else { 40.0 }));
+            let r = t.rects[active];
+            assert!(r.x >= t.view.0 && r.x + r.width <= t.view.1, "{active}: {}..{}", r.x, r.x + r.width);
+            let middle = r.x + 20.0;
+            assert_eq!(hit(middle, 25.0, 800.0, 40, active), BarPart::Tab(active));
+            assert_eq!(hit(t.plus.x + 5.0, 25.0, 800.0, 40, active), BarPart::NewTab);
+        }
+        // What is moved out of view is not hit below the buttons.
+        assert_eq!(hit(menu_rect(800.0).x + 1.0, 25.0, 800.0, 40, 0), BarPart::Menu);
+        for (n, width) in [(0, 0.0), (1, 0.0), (3, 50.0), (0, 800.0)] {
+            hit(20.0, 25.0, width, n, 0);
+        }
+    }
+
+    #[test]
+    fn tabs_show_their_titles_and_signs() {
+        let (mut fonts, field) = (fonts(), TextField::new());
+        let tabs = labels(&["Eins", "Zwei", "Drei"], 1);
+        let list = Bar::new().build(&BarView { tabs: &tabs, ..view(&field) }, 1280.0, &mut fonts);
+        // The active one is a raised pill with the blue ball.
+        assert_eq!(boxes(&list, look::rgb(0xf7f6f5)), [Rect { x: 260.0, y: 10.0, width: 242.0, height: 34.0 }]);
+        assert_eq!(boxes(&list, BLUE), [Rect { x: 272.0, y: 22.0, width: 10.0, height: 10.0 }]);
+        assert_eq!(icons(&list).iter().filter(|i| i.0 == "close").count(), 3);
+        let dump = list.dump(&fonts);
+        for x in ["text 42,", "text 290,", "text 538,"] {
+            assert!(dump.contains(x), "{x}: {dump}");
+        }
+        // A title that does not fit ends inside its tab.
+        let long = labels(&[&"a".repeat(100)], 0);
+        let list = Bar::new().build(&BarView { tabs: &long, ..view(&field) }, 1280.0, &mut fonts);
+        let title = list.items.iter().find_map(|i| if let Item::Text { glyphs, .. } = i { Some(glyphs.start as usize..glyphs.end as usize) } else { None });
+        let title = &list.glyphs[title.expect("a title")];
+        assert!(title.len() > 5 && title.iter().all(|g| 42.0 + g.x + 13.0 < 12.0 + 242.0 - 30.0));
     }
 
     #[test]
     fn buttons_grey_out_without_history() {
-        let mut fonts = fonts();
-        let field = TextField::new();
-        let mut v = view(&field);
-        v.can_back = false;
-        let dump = Bar::new().build(&v, 800.0, &mut fonts).dump(&fonts);
-        // Glyph 1 is ← and 2 is → in the arrow font; each is centred in its 28 px button (14 px wide).
-        assert!(dump.contains("text 15,24 Arrows-Regular 14 #bdc1c6ff [1@0]"), "{dump}");
-        assert!(dump.contains("text 47,24 Arrows-Regular 14 #5f6368ff [2@0]"), "{dump}");
-        assert!(dump.starts_with("canvas #f1f3f4ff"), "{dump}");
-        assert!(dump.contains("rect 0,39 800x1 #dadce0ff"), "{dump}");
+        let (mut fonts, field) = (fonts(), TextField::new());
+        let list = Bar::new().build(&BarView { can_back: false, ..view(&field) }, 800.0, &mut fonts);
+        let all = icons(&list);
+        let of = |name: &str| all.iter().find(|i| i.0 == name).cloned().unwrap();
+        assert_eq!(of("back"), ("back".to_owned(), 36.0, 74.0, faded(colors(false).ink3, 0.45)));
+        assert_eq!(of("forward"), ("forward".to_owned(), 86.0, 74.0, colors(false).ink));
     }
 
     #[test]
-    fn the_menu_button_is_three_dots() {
-        let mut fonts = fonts();
-        let field = TextField::new();
-        let list = Bar::new().build(&view(&field), 800.0, &mut fonts);
-        let dots: Vec<_> = list.items.iter().filter_map(|i| match i {
-            Item::Rect { rect, radii, .. } if *radii != Radii::default() => Some((rect.x, rect.y)),
-            _ => None,
-        }).collect();
-        assert_eq!(dots, [(116.5, 13.5), (116.5, 18.5), (116.5, 23.5)]);
+    fn a_running_load_can_be_stopped_and_its_ball_jumps() {
+        let (mut fonts, field) = (fonts(), TextField::new());
+        let tabs = labels(&["Eins"], 0);
+        let mut v = BarView { tabs: &tabs, loading: true, ..view(&field) };
+        let mut bar = Bar::new();
+        let list = bar.build(&v, 800.0, &mut fonts);
+        assert!(icons(&list).iter().any(|i| i.0 == "stop") && !icons(&list).iter().any(|i| i.0 == "reload"));
+        let low = boxes(&list, BLUE)[0];
+        v.time = 0.5 / 1.7;
+        let high = boxes(&bar.build(&v, 800.0, &mut fonts), BLUE)[0];
+        assert!(load_share(0.0) == 0.0 && load_share(1.0) > 0.4 && load_share(2.0) > load_share(1.0) && load_share(1e9) < 1.0);
+        assert!(high.y < low.y - 5.0 && low.width > low.height && high.width == high.height, "{low:?} {high:?}");
+        assert!(bar.step(&v, 0.016), "it goes on moving");
+        v.loading = false;
+        assert!(!bar.step(&v, 0.016));
     }
 
     #[test]
-    fn missing_arrow_glyph_draws_nothing() {
-        let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
-        let field = TextField::new();
-        let dump = Bar::new().build(&view(&field), 800.0, &mut fonts).dump(&fonts);
-        // Only the "+" of the tab strip is text.
-        assert!(lines(&dump, "text ").iter().all(|l| l.contains(",59 ")), "{dump}");
-    }
-
-    #[test]
-    fn focus_ring_and_loading_bar() {
-        let mut fonts = fonts();
+    fn buttons_give_way_and_come_to_rest() {
         let field = TextField::new();
         let mut bar = Bar::new();
-        let plain = bar.build(&view(&field), 800.0, &mut fonts).dump(&fonts);
-        assert!(plain.contains("border 144,6 648x28 1 solid #dadce0ff"), "{plain}");
-        assert!(plain.contains("rect 144,6 648x28 #ffffffff"), "{plain}");
-        assert!(!plain.contains("0,38 800x2"), "{plain}");
-        let mut v = view(&field);
-        v.focused = true;
-        v.loading = true;
-        let dump = bar.build(&v, 800.0, &mut fonts).dump(&fonts);
-        assert!(dump.contains("border 144,6 648x28 2 solid #1a73e8ff"), "{dump}");
-        assert!(dump.contains("rect 0,38 800x2 #1a73e8ff"), "{dump}");
+        let settle = |bar: &mut Bar, v: &BarView| (0..200).take_while(|_| bar.step(v, 0.016)).count();
+        let over = BarView { hover: BarPart::Reload, ..view(&field) };
+        assert!((1..100).contains(&settle(&mut bar, &over)));
+        assert_eq!(bar.size(BarPart::Reload), 1.08);
+        assert!((1..100).contains(&settle(&mut bar, &BarView { down: true, hover: BarPart::Reload, ..view(&field) })));
+        assert_eq!(bar.size(BarPart::Reload), 0.88);
+        assert!((1..100).contains(&settle(&mut bar, &view(&field))));
+        assert_eq!(bar.size(BarPart::Reload), 1.0);
+        assert!(bar.springs.is_empty());
+        // One that can do nothing does not move.
+        assert!(!bar.step(&BarView { can_back: false, hover: BarPart::Back, ..view(&field) }, 0.016));
     }
 
-    /// The lines of the dump that start with `prefix`.
-    fn lines<'a>(dump: &'a str, prefix: &str) -> Vec<&'a str> {
-        dump.lines().filter(|l| l.starts_with(prefix)).collect()
+    #[test]
+    fn addresses_are_shown_short_until_they_are_edited() {
+        assert_eq!(pretty("https://www.example.com/"), "example.com");
+        assert_eq!(pretty("https://example.com/a/?b"), "example.com/a/?b");
+        assert_eq!(pretty("http://example.com/"), "http://example.com/");
+        assert_eq!(pretty("file:///C:/a.html"), "file:///C:/a.html");
+        let (mut fonts, mut field) = (fonts(), TextField::new());
+        let hint = Bar::new().build(&view(&field), 800.0, &mut fonts);
+        assert_eq!(hint.glyphs.len(), HINT.chars().count());
+        field.set("https://www.a.de/");
+        assert_eq!(Bar::new().build(&view(&field), 800.0, &mut fonts).glyphs.len(), 4);
+        let list = Bar::new().build(&BarView { focused: true, ..view(&field) }, 800.0, &mut fonts);
+        assert_eq!(list.glyphs.len(), 17);
+        assert!(list.dump(&fonts).contains("border 164,52 572x44 2 solid #1d10ffff"), "{}", list.dump(&fonts));
     }
 
     #[test]
     fn caret_stays_visible_in_long_text() {
-        let mut fonts = fonts();
-        let mut field = TextField::new();
+        let (mut fonts, mut field) = (fonts(), TextField::new());
         field.set(&"a".repeat(300)); // 14 px per glyph, 4200 px
         let mut bar = Bar::new();
-        let mut v = view(&field);
-        v.focused = true;
-        let list = bar.build(&v, 400.0, &mut fonts);
-        let dump = list.dump(&fonts);
-        // Text area 154 ..= 382. The last glyph ends inside it.
-        let text = lines(&dump, "text ").into_iter().find(|l| l.contains(" Test-Regular ")).expect("text item");
-        let x: f32 = text["text ".len()..].split(',').next().unwrap().parse().unwrap();
-        let last = list.glyphs.last().unwrap();
-        assert!(x + last.x + 14.0 <= 392.0 - 10.0, "{text}");
-        assert!(x + list.glyphs.iter().filter(|g| g.id == 66).next().unwrap().x >= 154.0, "{text}");
-        // Every glyph lies entirely inside the area.
-        for g in list.glyphs.iter().filter(|g| g.id == 66) {
-            assert!(x + g.x >= 154.0 && x + g.x + 14.0 <= 382.0, "{text}");
-        }
-        // The caret: a 1 px wide #202124 rect inside the field.
-        let caret = lines(&dump, "rect ").into_iter().find(|l| l.contains(" #202124ff")).expect("caret");
-        let (pos, size) = caret["rect ".len()..].split_once(' ').unwrap();
-        let cx: f32 = pos.split(',').next().unwrap().parse().unwrap();
-        assert!(size.starts_with("1x"), "{caret}");
-        assert!(cx >= 144.0 && cx + 1.0 <= 392.0, "{caret}");
-        // Without focus: no caret, text from x 154.
-        v.focused = false;
-        let dump = bar.build(&v, 400.0, &mut fonts).dump(&fonts);
-        assert!(dump.contains("text 154,"), "{dump}");
-        assert!(!dump.contains("#202124ff\n") && lines(&dump, "rect ").iter().all(|l| !l.contains(" #202124ff")), "{dump}");
+        // Field 166 ..= 434, text 184 ..= 418.
+        let list = bar.build(&BarView { focused: true, ..view(&field) }, 500.0, &mut fonts);
+        let texts: Vec<(f32, Vec<f32>)> = list.items.iter().filter_map(|i| match i {
+            Item::Text { x, glyphs, .. } => Some((*x, list.glyphs[glyphs.start as usize..glyphs.end as usize].iter().map(|g| g.x).collect())),
+            _ => None,
+        }).collect();
+        let [(x, glyphs)] = &texts[..] else { panic!("{texts:?}") };
+        assert!(glyphs.len() >= 15 && glyphs.iter().all(|g| x + g >= 184.0 && x + g + 14.0 <= 418.0), "{texts:?}");
+        let caret = boxes(&list, colors(false).blue_text);
+        assert!(caret.len() == 1 && caret[0].width == 2.0 && caret[0].x >= 184.0 && caret[0].x + 2.0 <= 418.0, "{caret:?}");
+        // Without focus: no caret, the text from its start.
+        let list = bar.build(&view(&field), 500.0, &mut fonts);
+        assert!(list.dump(&fonts).contains("text 184,") && boxes(&list, colors(false).blue_text).is_empty());
     }
 
     #[test]
     fn selection_is_clamped_to_the_text_area() {
-        let mut fonts = fonts();
-        let mut field = TextField::new();
+        let (mut fonts, mut field) = (fonts(), TextField::new());
         field.set(&"a".repeat(300));
         field.select_all();
-        let mut v = view(&field);
-        v.focused = true;
-        let dump = Bar::new().build(&v, 400.0, &mut fonts).dump(&fonts);
-        let sel = lines(&dump, "rect ").into_iter().find(|l| l.contains(" #c2dbffff")).expect("selection");
-        let (pos, size) = sel["rect ".len()..].split_once(' ').unwrap();
-        let x: f32 = pos.split(',').next().unwrap().parse().unwrap();
-        let w: f32 = size.split('x').next().unwrap().parse().unwrap();
-        assert!(x >= 154.0 && x + w <= 382.0, "{sel}");
+        let list = Bar::new().build(&BarView { focused: true, ..view(&field) }, 500.0, &mut fonts);
+        assert_eq!(boxes(&list, colors(false).selection), [Rect { x: 184.0, y: 65.0, width: 232.0, height: 18.0 }]);
     }
 
     #[test]
     fn click_places_caret() {
-        let mut fonts = fonts();
-        let mut field = TextField::new();
+        let (mut fonts, mut field) = (fonts(), TextField::new());
         field.set("abcd");
         let bar = Bar::new();
-        let w = 14.0; // every character of the test font is 1 em wide
-        assert_eq!(bar.caret_at(154.0 + w + 1.0, &field, &mut fonts), 1);
-        assert_eq!(bar.caret_at(154.0 + w - 1.0, &field, &mut fonts), 1);
-        assert_eq!(bar.caret_at(154.0 + 6.0, &field, &mut fonts), 0);
+        assert_eq!(bar.caret_at(184.0 + 15.0, &field, &mut fonts), 1);
+        assert_eq!(bar.caret_at(184.0 + 13.0, &field, &mut fonts), 1);
+        assert_eq!(bar.caret_at(184.0 + 6.0, &field, &mut fonts), 0);
         assert_eq!(bar.caret_at(0.0, &field, &mut fonts), 0);
         assert_eq!(bar.caret_at(10_000.0, &field, &mut fonts), 4);
         assert_eq!(bar.caret_at(f32::NAN, &field, &mut fonts), 0);
         field.set("ä€x"); // multi-byte characters: only char boundaries come back
         assert_eq!(bar.caret_at(10_000.0, &field, &mut fonts), field.text().len());
-        assert!(field.text().is_char_boundary(bar.caret_at(100.0, &field, &mut fonts)));
+        assert!(field.text().is_char_boundary(bar.caret_at(190.0, &field, &mut fonts)));
     }
 
     #[test]
     fn click_uses_the_scroll_of_the_last_build() {
-        let mut fonts = fonts();
-        let mut field = TextField::new();
+        let (mut fonts, mut field) = (fonts(), TextField::new());
         field.set(&"a".repeat(300));
         let mut bar = Bar::new();
-        let mut v = view(&field);
-        v.focused = true;
-        bar.build(&v, 400.0, &mut fonts);
+        bar.build(&BarView { focused: true, ..view(&field) }, 500.0, &mut fonts);
         // Scrolled so the end is at the right edge: clicking there gives (about) the end.
-        assert_eq!(bar.caret_at(381.0, &field, &mut fonts), 300);
+        assert_eq!(bar.caret_at(417.0, &field, &mut fonts), 300);
     }
 
     #[test]
-    fn tiny_widths_do_not_panic() {
-        let mut fonts = fonts();
-        let mut field = TextField::new();
+    fn odd_widths_do_not_panic() {
+        let (mut fonts, mut field) = (fonts(), TextField::new());
         field.set("hello");
         field.select_all();
-        let mut v = view(&field);
-        v.focused = true;
-        v.loading = true;
-        for w in [0.0, 1.0, 50.0, 80.0, 144.0, 152.0, 164.0, 172.0, 184.0, f32::NAN, f32::INFINITY, -5.0] {
-            let mut bar = Bar::new();
-            let dump = bar.build(&v, w, &mut fonts).dump(&fonts);
-            assert!(!dump.contains("NaN") && !dump.contains("inf"), "{w}: {dump}");
-            let _ = bar.caret_at(100.0, &field, &mut fonts);
+        let tabs = labels(&["a", "b", "c"], 2);
+        for w in [0.0, 1.0, 50.0, 80.0, 166.0, 230.0, 272.0, 273.0, 300.0, f32::NAN, f32::INFINITY, -5.0] {
+            for focused in [false, true] {
+                let mut bar = Bar::new();
+                let dump = bar.build(&BarView { focused, loading: true, tabs: &tabs, ..view(&field) }, w, &mut fonts).dump(&fonts);
+                assert!(!dump.contains("NaN") && !dump.contains("inf"), "{w}: {dump}");
+                bar.caret_at(100.0, &field, &mut fonts);
+            }
         }
     }
 }

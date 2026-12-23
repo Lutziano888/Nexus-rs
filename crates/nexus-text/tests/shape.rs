@@ -168,3 +168,24 @@ fn a_new_font_of_the_page_is_used_for_texts_shaped_before() {
     let (third, _) = shape(&mut f, "abc", 0, &last);
     assert_eq!(first[0].face, third[0].face);
 }
+
+#[test]
+fn a_built_in_font_is_there_for_every_page() {
+    let mut f = statics();
+    assert!(f.add_built_in("Own", 400, testfont::test()));
+    assert!(f.add_built_in("Own", 700, testfont::test_bold()));
+    assert!(!f.add_built_in("Own", 500, b"no font"));
+    for page in [1, 2] {
+        f.begin_page(page);
+        for (weight, name) in [(300, "Own 400"), (400, "Own 400"), (700, "Own 700")] {
+            let g = f.group(&[Family::Name("own"), Family::Name("Test")], weight, false);
+            let face = f.primary(g);
+            assert_eq!(f.face_name(face), name, "page {page}");
+        }
+    }
+    // A page's own font of that name wins.
+    assert!(f.add_face("Own", 400, false, Vec::new(), testfont::fallback().to_vec()));
+    let g = f.group(&[Family::Name("Own")], 400, false);
+    let face = f.primary(g);
+    assert_ne!(f.face_name(face), "Own 400");
+}

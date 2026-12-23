@@ -820,10 +820,10 @@ longhands! {
     BorderRightColor: "border-right-color", Color, inherited = false, parse_color;
     BorderBottomColor: "border-bottom-color", Color, inherited = false, parse_color;
     BorderLeftColor: "border-left-color", Color, inherited = false, parse_color;
-    BorderTopLeftRadius: "border-top-left-radius", LengthPercentage, inherited = false, parse_radius;
-    BorderTopRightRadius: "border-top-right-radius", LengthPercentage, inherited = false, parse_radius;
-    BorderBottomRightRadius: "border-bottom-right-radius", LengthPercentage, inherited = false, parse_radius;
-    BorderBottomLeftRadius: "border-bottom-left-radius", LengthPercentage, inherited = false, parse_radius;
+    BorderTopLeftRadius: "border-top-left-radius", Corner, inherited = false, parse_radius;
+    BorderTopRightRadius: "border-top-right-radius", Corner, inherited = false, parse_radius;
+    BorderBottomRightRadius: "border-bottom-right-radius", Corner, inherited = false, parse_radius;
+    BorderBottomLeftRadius: "border-bottom-left-radius", Corner, inherited = false, parse_radius;
     BackgroundColor: "background-color", Color, inherited = false, parse_color;
     BackgroundImage: "background-image", Arc<[Option<Arc<str>>]>, inherited = false, parse_background_image;
     BackgroundPosition: "background-position", Vec<[BgPos; 2]>, inherited = false, parse_background_position;
@@ -1150,11 +1150,13 @@ fn parse_lp_nonneg<'i>(input: &mut Parser<'i>) -> Result<LengthPercentage, PErr>
     parse_length_percentage(input, AllowNegative::No)
 }
 
-fn parse_radius<'i>(input: &mut Parser<'i>) -> Result<LengthPercentage, PErr> {
-    let v = parse_lp_nonneg(input)?;
-    // Elliptical second radius is ignored.
-    let _ = input.try_parse(parse_lp_nonneg);
-    Ok(v)
+/// The radii of a corner: horizontal, vertical.
+pub type Corner = [LengthPercentage; 2];
+
+fn parse_radius<'i>(input: &mut Parser<'i>) -> Result<Corner, PErr> {
+    let h = parse_lp_nonneg(input)?;
+    let v = input.try_parse(parse_lp_nonneg).unwrap_or_else(|_| h.clone());
+    Ok([h, v])
 }
 
 fn try_ident(input: &mut Parser<'_>, kw: &str) -> bool {
@@ -2756,21 +2758,29 @@ fn expand_box<T: Clone>(v: Vec<T>) -> Option<[T; 4]> {
     })
 }
 
+/// `border-radius`: the horizontal radii of the corners and, after a slash, the vertical ones (else the same).
+fn parse_radii(input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {
+    let four = |input: &mut Parser<'_>| -> Result<[LengthPercentage; 4], PErr> {
+        let mut v = vec![parse_lp_nonneg(input)?];
+        while v.len() < 4 {
+            let Ok(next) = input.try_parse(parse_lp_nonneg) else { break };
+            v.push(next);
+        }
+        expand_box(v).ok_or_else(|| err(input))
+    };
+    let h = four(input)?;
+    let v = if input.try_parse(|i| i.expect_delim('/')).is_ok() { four(input)? } else { h.clone() };
+    for ((id, h), v) in ShorthandId::BorderRadius.longhands().iter().zip(h).zip(v) {
+        out.push(retarget(PropertyDeclaration::BorderTopLeftRadius([h, v]), *id));
+    }
+    Ok(())
+}
+
 fn parse_box(shorthand: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<PropertyDeclaration>) -> Result<(), PErr> {
     let ids = shorthand.longhands();
     let mut vals = Vec::new();
     while !input.is_exhausted() && vals.len() < 5 {
-        if shorthand == ShorthandId::BorderRadius && input.try_parse(|i| i.expect_delim('/')).is_ok() {
-            // Vertical radii are ignored.
-            while input.next().is_ok() {}
-            break;
-        }
-        vals.push(if shorthand == ShorthandId::BorderRadius {
-            // One radius per corner (the longhand's elliptical second value does not apply).
-            PropertyDeclaration::BorderTopLeftRadius(parse_lp_nonneg(input)?)
-        } else {
-            ids[0].parse_value(input)?
-        });
+        vals.push(ids[0].parse_value(input)?);
     }
     let vals = expand_box(vals).ok_or_else(|| err(input))?;
     for (id, v) in ids.iter().zip(vals) {
@@ -2871,8 +2881,8 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
         | ShorthandId::Inset
         | ShorthandId::BorderWidth
         | ShorthandId::BorderStyle
-        | ShorthandId::BorderColor
-        | ShorthandId::BorderRadius => parse_box(s, input, out),
+        | ShorthandId::BorderColor => parse_box(s, input, out),
+        ShorthandId::BorderRadius => parse_radii(input, out),
         ShorthandId::Border => {
             let (w, st, c) = parse_border_parts(input)?;
             let ids = s.longhands();

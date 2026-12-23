@@ -186,6 +186,8 @@ pub struct Fonts {
     page: Option<u64>,
     /// Faces the page brought with `@font-face`: lowercase CSS family → its faces, in load order.
     css_faces: HashMap<String, Vec<PageFace>>,
+    /// The faces of the program itself: lowercase family → its faces.
+    built_in: HashMap<String, Vec<PageFace>>,
     /// Every font file a page has brought, so that it is loaded once.
     web_faces: HashMap<WebFile, Vec<FaceId>>,
     /// The `unicode-range` of the page faces that have one, by [`FaceId`].
@@ -223,6 +225,7 @@ impl Fonts {
             group_cache: HashMap::new(),
             page: None,
             css_faces: HashMap::new(),
+            built_in: HashMap::new(),
             web_faces: HashMap::new(),
             page_ranges: HashMap::new(),
             fallback_names,
@@ -352,6 +355,10 @@ impl Fonts {
                 Family::Name(name) => self.page_faces(name, weight, italic),
                 _ => Vec::new(),
             };
+            if let (true, Family::Name(name)) = (found.is_empty(), family) {
+                let faces = self.built_in.get(&name.trim().to_lowercase());
+                found.extend(faces.and_then(|f| f.iter().min_by_key(|f| f.weight.abs_diff(weight))).map(|f| f.face));
+            }
             if found.is_empty() {
                 if let Some(face) = self.canonical(family).and_then(|name| self.query(&name, weight, italic)) {
                     found.push(face);
@@ -425,6 +432,16 @@ impl Fonts {
     /// The page is gone: its faces are not needed any more.
     pub fn end_page(&mut self, page: u64) {
         self.beside.remove(&page);
+    }
+
+    /// Adds a font of the program itself under a family name of its own, for all pages;
+    /// false when `data` is no font. Call it before the first group is made.
+    pub fn add_built_in(&mut self, family: &str, weight: u16, data: &'static [u8]) -> bool {
+        let Some(face) = rustybuzz::Face::from_slice(data, 0) else { return false };
+        let id = FaceId(self.faces.len() as u32);
+        self.faces.push(Face::new(face, data, 0, format!("{family} {weight}")));
+        self.built_in.entry(family.to_lowercase()).or_default().push(PageFace { face: id, weight, italic: false });
+        true
     }
 
     /// Registers a face a page brought with `@font-face` under its CSS family; false when `data` is no font.

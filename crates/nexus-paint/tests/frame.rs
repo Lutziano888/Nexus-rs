@@ -368,3 +368,30 @@ fn an_empty_group_inside_a_group_does_not_stretch_it_to_the_page_corner() {
 fn boxed_at(l: &mut DisplayList, x: f32, y: f32) {
     l.push(Item::Rect { rect: rect(x, y, 40.0, 40.0), color: RED, radii: Radii::default() });
 }
+
+#[test]
+fn what_floats_lets_the_window_shine_through_and_stays_in_its_region() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    // 20 × 10 px at scale 2: 10 × 5 CSS px, all of it green.
+    let mut window = vec![0x0000_8000u32; 200];
+    let mut list = DisplayList::new();
+    let half = Rgba { r: 255, g: 255, b: 255, a: 128 };
+    list.push(Item::Rect { rect: rect(0.0, 0.0, 10.0, 5.0), color: half, radii: Radii::default() });
+    nexus_paint::paint_over(&mut window, 20, rect(2.0, 1.0, 3.0, 2.0), &list, 2.0, &fonts, &mut glyphs, &nexus_paint::NoImages);
+    for (i, &p) in window.iter().enumerate() {
+        let (x, y) = (i % 20, i / 20);
+        let inside = (4..10).contains(&x) && (2..6).contains(&y);
+        let [r, g, b] = [p >> 16 & 255, p >> 8 & 255, p & 255];
+        if inside {
+            assert!(r.abs_diff(128) <= 1 && g.abs_diff(192) <= 1 && b.abs_diff(128) <= 1, "{x},{y}: {p:06x}");
+        } else {
+            assert_eq!(p, 0x8000, "{x},{y}");
+        }
+    }
+    // Beyond the window or without any room nothing happens.
+    let before = window.clone();
+    nexus_paint::paint_over(&mut window, 20, rect(50.0, 50.0, 3.0, 2.0), &list, 2.0, &fonts, &mut glyphs, &nexus_paint::NoImages);
+    nexus_paint::paint_over(&mut [], 0, rect(0.0, 0.0, 3.0, 2.0), &list, 2.0, &fonts, &mut glyphs, &nexus_paint::NoImages);
+    assert_eq!(window, before);
+}

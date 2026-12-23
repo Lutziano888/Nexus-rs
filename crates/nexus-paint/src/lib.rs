@@ -18,7 +18,7 @@ mod scale;
 mod text;
 
 pub use build::{build_display_list, build_display_list_with};
-pub use frame::{device_scroll, Frame, FrameStats};
+pub use frame::{device_scroll, paint_over, save_window, Frame, FrameStats};
 pub use hit::{element_top, inline_rects, hit_test, hit_test_scrolled};
 pub use image::{Bitmaps, ImageLookup, NoImages};
 pub use media::{bar as media_bar, hit as media_hit, Bar as MediaBar, Hit as MediaHit, MediaView, BAR_HEIGHT as MEDIA_BAR_HEIGHT};

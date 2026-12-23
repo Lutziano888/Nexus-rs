@@ -592,10 +592,11 @@ impl GradientEval {
         if self.repeating && last > first {
             t = first + (t - first).rem_euclid(last - first);
         }
-        let t = t.clamp(first, last);
+        let t = t.min(last);
         let k = self.stops.partition_point(|s| s.0 <= t).clamp(1, self.stops.len() - 1);
         let ((p0, c0), (p1, c1)) = (self.stops[k - 1], self.stops[k]);
-        let f = if p1 > p0 { ((t - p0) / (p1 - p0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
+        // Before the first stop there is its color, also where all stops lie at one place (`red 1px, blue 1px`).
+        let f = if t < p0 { 0.0 } else if p1 > p0 { ((t - p0) / (p1 - p0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
         let mix = |i: usize| (c0[i] + (c1[i] - c0[i]) * f).round().clamp(0.0, 255.0) as u8;
         let a = mix(3);
         // Premultiplied channels never exceed the alpha.
