@@ -1371,3 +1371,8 @@ Der Browser heißt **Lazuli**, die Engine bleibt **Nexus**. Vorlage ist die egui
 - Geprüft im echten Fenster: Zonen über `WM_NCHITTEST` (maximiert und klein), Verkleinern, Schließen, Vollbild hin und zurück, Wechsel zum alten Design und zurück, hell und dunkel. Nicht mit der Maus geprüft: Ziehen, Doppelklick, Andocken.
 - Offen: Windows 11 zeigt die Anordnungen beim Zeigen auf „Maximieren“ nicht (Win+Z geht). Dafür müsste der Knopf `HTMAXBUTTON` melden.
 - Tests: ganzer Arbeitsbereich 1582 bestanden, 0 rot; mit `NEXUS_ENGINE=v8` 439 bestanden und die 8 bekannten alten Fehler.
+
+### Eigenes Repo für Lazuli
+- Der Browser (`apps/nexus`) liegt mit seinem Verlauf auch in https://github.com/Lutziano888/Lazuli und holt die Engine von hier (`main`, per git). Neuere Engine dort: `cargo update -p nexus-engine`.
+- `apps/nexus` bleibt vorerst auch hier, weil Tests, Probeseiten und Installer es brauchen. Änderungen am Browser müssen bis dahin in beide Repos.
+- Offen: Lazuli heißt als Programm noch `nexus.exe`, sucht Updates bei Nexus-rs und hat noch keine Läufe auf GitHub.
