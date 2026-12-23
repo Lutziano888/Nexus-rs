@@ -512,14 +512,13 @@ impl Layouter<'_> {
                 AlignSelf::Center => AlignItems::Center,
             };
             let e = edges(&st, w);
-            let v_edges = e.border[0] + e.border[2] + e.padding[0] + e.padding[2];
             let replaced = matches!(self.tree.get(it.id).kind, BoxKind::Replaced { .. });
             let mut height = it.height;
             if align == AlignItems::Stretch && size(st.reset.height, ch).is_none() && !replaced {
                 let want = (area_h - it.margin[0] - it.margin[2]).max(0.0);
                 if want > height {
                     height = want;
-                    self.tree.get_mut(it.id).geo.height = clamp_len((want - v_edges).max(0.0));
+                    self.give_height(it.id, want, area_w);
                 }
             }
             // Auto margins take the free space of the area (`margin: 0 auto` centers an item).

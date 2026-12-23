@@ -167,3 +167,23 @@ fn elements_keep_what_a_page_puts_on_them() {
         ("(() => { const d = document.createElement('div'), r = d.attachShadow({ mode: 'open' }); return [r.host === d, r.mode, d.shadowRoot === r]; })()", r#"[true,"open",true]"#),
     ]);
 }
+
+/// What a script writes into `style` is read as CSS (heise's consent window sets `calc(100% - 0px`): what is open is
+/// closed, what the property cannot have changes nothing.
+#[test]
+fn styles_take_only_what_the_property_can_have() {
+    let set = |p: &str, v: &str| format!("(() => {{ const d = document.createElement('div'); d.style.height = '3px'; d.style['{p}'] = '1px'; d.style['{p}'] = {v}; return [d.style['{p}'], d.style.height, d.style.length]; }})()");
+    let cases = [
+        (set("width", "'calc(100% - 0px'"), r#"["calc(100% - 0px)","3px",2]"#),
+        (set("width", "'10px;color:red'"), r#"["1px","3px",2]"#),
+        (set("width", "'5px}'"), r#"["1px","3px",2]"#),
+        (set("width", "'5px !important'"), r#"["1px","3px",2]"#),
+        (set("width", "'NaNpx'"), r#"["1px","3px",2]"#),
+        (set("width", "' 7px '"), r#"["7px","3px",2]"#),
+        (set("width", "''"), r#"["","3px",1]"#),
+        (set("width", "'var(--a, 1px'"), r#"["var(--a, 1px)","3px",2]"#),
+        (set("fontFamily", "'\"x;y\"'"), r#"["\"x;y\"","3px",2]"#),
+        ("(() => { const d = document.createElement('div'); d.style.setProperty('color', 'red', 'important'); d.style.cssText += 'width: calc(1px + 2px'; return [d.style.color, d.style.getPropertyPriority('color'), d.style.getPropertyPriority('width'), d.style.width]; })()".to_owned(), r#"["red","important","","calc(1px + 2px)"]"#),
+    ];
+    check(&cases.iter().map(|(a, b)| (a.as_str(), *b)).collect::<Vec<_>>());
+}

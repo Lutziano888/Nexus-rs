@@ -1301,7 +1301,7 @@ impl Lookup for MapLookup<'_> {
 }
 
 fn contains_var(s: &str) -> bool {
-    s.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"var("))
+    s.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"var(") || w.eq_ignore_ascii_case(b"env("))
 }
 
 /// Copies `css` into `out` with every `var()` replaced. `None` if a reference is missing
@@ -1324,6 +1324,7 @@ fn substitute(input: &mut Parser<'_>, lookup: &mut dyn Lookup, out: &mut String)
         };
         match token {
             Token::Function(ref name) if name.eq_ignore_ascii_case("var") => block(input, lookup, out, true)?,
+            Token::Function(ref name) if name.eq_ignore_ascii_case("env") => env(input, lookup, out)?,
             Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
                 push(input.slice_from(start), input, lookup, out)?;
                 block(input, lookup, out, false)?;
@@ -1358,6 +1359,33 @@ fn push(text: &str, input: &Parser<'_>, lookup: &mut dyn Lookup, out: &mut Strin
     }
     out.push_str(text);
     Ok(())
+}
+
+/// `env(name [, fallback])`, its name just read: a window has no notches and no keyboard over it; what else is asked
+/// for is unknown and gives the fallback.
+fn env(input: &mut Parser<'_>, lookup: &mut dyn Lookup, out: &mut String) -> Result<(), PErr> {
+    let known = input.try_parse(|input| {
+        input.parse_nested_block(|i| {
+            let name = i.expect_ident()?.to_ascii_lowercase();
+            while i.next().is_ok() {}
+            if name.starts_with("safe-area-") || name.starts_with("keyboard-inset-") { Ok(()) } else { Err(err(i)) }
+        })
+    });
+    if known.is_ok() {
+        return push("0px", input, lookup, out);
+    }
+    if lookup.limits().depth >= MAX_NESTING {
+        return Err(err(input));
+    }
+    lookup.limits().depth += 1;
+    let result = input.parse_nested_block(|i| {
+        i.expect_ident()?;
+        while i.try_parse(|i| i.expect_integer()).is_ok() {}
+        i.expect_comma()?;
+        substitute(i, lookup, out)
+    });
+    lookup.limits().depth -= 1;
+    result
 }
 
 /// The inside of `var(--name [, fallback])`.

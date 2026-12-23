@@ -36,8 +36,8 @@ struct St {
     /// The address the page gave itself without leaving (`history.pushState`), and where it scrolled itself to.
     address: Option<String>,
     scroll_to: Option<f32>,
-    /// Layouts the scripts may still ask for in this call (see [`VmScripting::with_layouter`]).
-    on_demand: u32,
+    /// How long the layouts the scripts ask for in this call may still take, in ms (see [`install_layouter`]).
+    on_demand: f64,
     /// The document changed since styles were computed; how long scripts may still have them computed in this call.
     restyle: bool,
     restyle_for: std::time::Duration,
@@ -67,7 +67,7 @@ impl Default for St {
             form: None,
             address: None,
             scroll_to: None,
-            on_demand: 0,
+            on_demand: 0.0,
             restyle: false,
             restyle_for: std::time::Duration::ZERO,
             styles: HashMap::default(),
@@ -88,23 +88,26 @@ thread_local! {
 pub type LayoutOut = (Vec<(usize, [f32; 4])>, (f32, f32));
 
 /// While it lives, scripts of the Nexus VM can ask for a fresh layout: a measurement (`getBoundingClientRect`,
-/// `offsetWidth`) after the document changed calls the layouter (at most 8 times), as browsers do. The layouter lays
+/// `offsetWidth`) after the document changed calls the layouter (until all of them took [`LAYOUT_BUDGET_MS`]), as browsers do. The layouter lays
 /// the page out for the document it is given (the one the scripts work on) and hands it back.
 pub struct LayouterGuard<'a>(std::marker::PhantomData<&'a mut ()>);
+
+/// A page that changes and measures in a loop gets the old places after this long, so that the window stays alive.
+const LAYOUT_BUDGET_MS: f64 = 1000.0;
 
 pub fn install_layouter<'a>(layouter: &'a mut (dyn FnMut(&mut Document) -> LayoutOut + 'a)) -> LayouterGuard<'a> {
     // The pointer is only used while the guard lives (it borrows the layouter), and the guard clears it.
     let ptr: *mut (dyn FnMut(&mut Document) -> LayoutOut + 'a) = layouter;
     let ptr: *mut (dyn FnMut(&mut Document) -> LayoutOut + 'static) = unsafe { std::mem::transmute(ptr) };
     LAYOUTER.with(|l| l.set(Some(ptr)));
-    ST.with(|s| s.borrow_mut().on_demand = 8);
+    ST.with(|s| s.borrow_mut().on_demand = LAYOUT_BUDGET_MS);
     LayouterGuard(std::marker::PhantomData)
 }
 
 impl Drop for LayouterGuard<'_> {
     fn drop(&mut self) {
         LAYOUTER.with(|l| l.set(None));
-        ST.with(|s| s.borrow_mut().on_demand = 0);
+        ST.with(|s| s.borrow_mut().on_demand = 0.0);
     }
 }
 
@@ -1034,14 +1037,9 @@ fn global_eval(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
 /// again, so a measurement right after a change (a dialog that was just shown) sees the real boxes.
 fn relayout_if_stale() {
     let go = ST.with(|s| {
-        let mut s = s.borrow_mut();
+        let s = s.borrow();
         // (Frames are small: their layouts are not counted.)
-        if s.stale && (s.on_demand > 0 || s.site.is_some()) {
-            s.on_demand = s.on_demand.saturating_sub(1);
-            true
-        } else {
-            false
-        }
+        s.stale && (s.on_demand > 0.0 || s.site.is_some())
     });
     #[cfg(feature = "v8")]
     let framed = if go { v8host::frame_layout() } else { None };
@@ -1060,7 +1058,10 @@ fn relayout_if_stale() {
             }
             // Both pointers are set for the duration of one call into the realm (see `with_layouter`); the layouter
             // works on the document the scripts work on and hands it back.
-            unsafe { (*f)(&mut *doc) }
+            let t = std::time::Instant::now();
+            let out = unsafe { (*f)(&mut *doc) };
+            ST.with(|s| s.borrow_mut().on_demand -= t.elapsed().as_secs_f64() * 1000.0);
+            out
         }
     };
     let (rects, viewport) = out;

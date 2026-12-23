@@ -212,3 +212,11 @@ fn a_page_can_construct_its_own_elements() {
     assert_eq!(t.eval("var a=new A;console.log(a.localName,a instanceof A,a.matches(':defined'),a.shadowRoot.innerHTML,log.join());log=[];document.body.append(a);console.log(log.join());log=[]"), "x-a true true <b>x</b> a|in");
     assert_eq!(t.eval("var b=document.createElement('x-b');console.log(b.localName,b.a!==b.t,b.a.localName,b.t.localName,log.join());class C extends HTMLElement{};for(var K of [C,HTMLElement])try{new K}catch(e){console.log(e.name)}"), "x-b true x-a x-a a,a,b|TypeError|TypeError");
 }
+
+/// A script that measures again and again after changes gets real places each time (heise and IKEA do so dozens of
+/// times in one go; after the eighth everything used to be 0).
+#[test]
+fn a_script_may_measure_as_often_as_it_likes() {
+    let mut t = open!("<!doctype html><script></script><body style='margin:0'><div id=a style='height:10px'></div>", &[]);
+    assert_eq!(t.eval("var l=[];for(var i=1;i<=40;i++){a.style.width=i+'px';l.push(a.getBoundingClientRect().width)}console.log(l.every((w,i)=>w===i+1),l.length)"), "true 40");
+}

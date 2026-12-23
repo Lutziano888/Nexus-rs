@@ -172,6 +172,21 @@ pub struct LayoutBox {
     pub span: (u32, u32),
     /// An item of a flex or grid container: it starts a formatting context of its own (and so contains its floats).
     pub item: bool,
+    /// Whether the content sits in the middle of a taller box, as in form controls.
+    pub control: Control,
+}
+
+/// How a box is a form control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Control {
+    #[default]
+    None,
+    /// `<button>`: its content is in the middle, and its `auto` width that of the content.
+    Button,
+    /// The one line of an `<input>`, in the middle even when it is taller than the box.
+    Line,
+    /// `<select>`: a [`Control::Line`] with room for its arrow.
+    Select,
 }
 
 /// What generated a box (or an inline box).

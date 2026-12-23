@@ -562,7 +562,8 @@ fn break_lines_with(
                 let w = style.inherited.white_space;
                 let (wrap, hang) = (wraps(w) && style.inherited.text_wrap != TextWrap::Nowrap, hangs(w));
                 let break_all = style.inherited.word_break == WordBreak::BreakAll;
-                b.break_word = matches!(style.inherited.overflow_wrap, OverflowWrap::BreakWord | OverflowWrap::Anywhere);
+                b.break_word = matches!(style.inherited.overflow_wrap, OverflowWrap::BreakWord | OverflowWrap::Anywhere)
+                    || style.inherited.word_break == WordBreak::BreakWord;
                 let mut last = item.start;
                 for g in &ifc.glyphs[glyph_range(ifc, runs)] {
                     while let Some(&(p, _)) = opps.get(next) {

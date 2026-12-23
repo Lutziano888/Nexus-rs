@@ -64,7 +64,7 @@ fn custom_property_keeps_raw_text() {
 
 #[test]
 fn invalid_value_drops_only_that_declaration() {
-    let d = decls("color: oklch(1 2 3); width: -10px; height: 5px");
+    let d = decls("color: rgb(1 2, 3); width: -10px; height: 5px");
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].decl, PropertyDeclaration::Height(Size::Lp(px(5.0))));
 }
@@ -408,4 +408,22 @@ fn counter_properties_and_counter_content() {
 #[test]
 fn word_wrap_is_an_alias_of_overflow_wrap() {
     assert_eq!(only("word-wrap: break-word"), PropertyDeclaration::OverflowWrap(OverflowWrap::BreakWord));
+}
+
+#[test]
+fn newer_keywords_are_known() {
+    let one = |css: &str| decls(css).into_iter().map(|d| d.decl).next();
+    assert_eq!(one("align-items: safe center"), one("align-items: center"));
+    assert_eq!(one("align-items: first baseline"), one("align-items: baseline"));
+    assert_eq!(one("justify-items: legacy"), one("justify-items: normal"));
+    assert_eq!(one("appearance: textfield"), one("appearance: auto"));
+    assert_eq!(one("transform: scale(50%)"), one("transform: scale(.5)"));
+    assert_eq!(one("width: 10cqw"), one("width: 10vw"));
+    assert_eq!(decls("gap: normal").len(), 2);
+    assert_eq!(decls("transition: height 1s allow-discrete").len(), 4);
+    assert_eq!(one("transition-timing-function: linear(0, .5 20%, 1)"), one("transition-timing-function: ease"));
+    assert!(one("word-break: break-word").is_some() && one("aspect-ratio: auto 1 / 2").is_some());
+    for bad in ["align-items: safe", "align-items: first center center", "width: 1px 2px", "transform: rotate(50%)"] {
+        assert_eq!(one(bad), None, "{bad}");
+    }
 }

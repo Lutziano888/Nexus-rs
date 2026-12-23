@@ -176,7 +176,7 @@ fn tables_flex_grid_are_blocks() {
     );
     assert_eq!(
         boxes("<div id=b><span style=\"display:inline-flex\">x</span></div>", "b"),
-        "block div \"<span>\"\n  atomic span \"x\""
+        "block div \"<span>\"\n  atomic span\n    anon \"x\""
     );
     assert_eq!(
         boxes("<table id=c><colgroup><col></colgroup><tr><td>x</td></tr></table>", "c"),

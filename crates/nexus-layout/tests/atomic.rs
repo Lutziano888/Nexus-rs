@@ -1,6 +1,6 @@
 mod common;
 
-use common::{el, fonts, lay, lay_images, line_texts, marker, rect, styled};
+use common::{line_box, el, fonts, lay, lay_images, line_texts, marker, rect, styled};
 use nexus_layout::{build_box_tree, layout, ImageState};
 
 fn size(l: &common::Laid, id: &str) -> (f32, f32) {
@@ -151,14 +151,16 @@ fn embed_without_src_or_type_has_no_box() {
 fn form_controls() {
     let l = lay("<div><input id=a></div>");
     let a = rect(&l, "a");
-    assert!((a.2 - 176.6624).abs() < 0.01, "{a:?}");
+    // Chrome: 185 (its mean character width comes from the font), 2 px of border and 1 px of padding around a line.
+    assert!((a.2 - 185.0).abs() < 4.0, "{a:?}");
     assert_eq!(a.3, 20.0);
     let l = lay("<div id=d><input id=b type=checkbox></div>");
     let (b, d) = (rect(&l, "b"), rect(&l, "d"));
     assert_eq!((b.0 - d.0, b.2, b.3), (4.0, 13.0, 13.0));
     let l = lay("<div><select id=s><option>abc</option><option>abcdef</option></select></div>");
     let s = rect(&l, "s");
-    assert!((s.2 - 113.998).abs() < 0.01, "{s:?}");
+    // Six letters of 13.3333 px, 4 px before them, 16.5 px for the arrow, the border.
+    assert!((s.2 - 102.5).abs() < 0.01, "{s:?}");
     assert_eq!(s.3, 18.0);
     let l = lay("<div><meter id=m></meter><progress id=p></progress></div>");
     assert_eq!(size(&l, "m"), (50.0, 10.0));
@@ -386,4 +388,26 @@ fn video_takes_the_size_of_its_picture_and_keeps_the_ratio() {
 fn audio_shows_a_bar_only_with_controls() {
     let l = lay("<audio id=a controls></audio>");
     assert_eq!(size(&l, "a"), (300.0, 54.0));
+}
+
+#[test]
+fn controls_hold_their_text_in_the_middle() {
+    let style = "<style>input,button,select{font:10px/10px a;border:0;padding:0;height:40px}</style>";
+    for (html, x) in [("<input id=c value=ab>", 0.0), ("<input id=c placeholder=ab>", 0.0), ("<select id=c><option>ab</select>", 4.0), ("<button id=c style=\"width:60px\">ab</button>", 20.0)] {
+        let l = lay(&format!("{style}<div>{html}</div>"));
+        let (c, t) = (rect(&l, "c"), line_box(&l, "c"));
+        assert_eq!((c.3, t.0 - c.0, t.1 - c.1), (40.0, x, 15.0), "{html}");
+    }
+    // Text taller than a button starts at its top; in a field it stays in the middle.
+    let l = lay(&format!("{style}<div><button id=c style=\"height:4px\">ab</button><input id=d style=\"height:4px\" value=ab></div>"));
+    assert_eq!(line_box(&l, "c").1 - rect(&l, "c").1, 0.0);
+    assert_eq!(line_box(&l, "d").1 - rect(&l, "d").1, -3.0);
+}
+
+#[test]
+fn a_block_button_is_as_wide_as_its_text() {
+    let l = lay("<style>button{font:10px/10px a;border:0;padding:0}</style><div style=\"width:200px\"><button id=a style=\"display:block\">abc</button><button id=b style=\"display:block;margin:0 auto\">abc</button></div><div style=\"display:flex;flex-direction:column;width:200px\"><button id=c>abc</button></div>");
+    assert_eq!((rect(&l, "a").0, rect(&l, "a").2), (0.0, 30.0));
+    assert_eq!((rect(&l, "b").0, rect(&l, "b").2), (85.0, 30.0));
+    assert_eq!(rect(&l, "c").2, 200.0);
 }

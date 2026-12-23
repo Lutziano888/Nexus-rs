@@ -78,6 +78,9 @@ fn colors() {
 }
 
 #[test]
-fn unsupported_color_is_error() {
-    assert!(try_color("oklch(0.5 0.1 120)").is_err());
+fn what_is_no_color_is_error() {
+    assert!(try_color("oklch(0.5 0.1)").is_err());
+    assert!(try_color("rgb(1 2, 3)").is_err());
+    // Known since Nachtrag 85.
+    assert!(try_color("oklch(0.5 0.1 120)").is_ok());
 }

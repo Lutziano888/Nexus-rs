@@ -1853,6 +1853,18 @@
   g.Storage = Storage; const local1 = storage('local'), session = storage('session'); prop(g, 'localStorage', () => local1); prop(g, 'sessionStorage', () => session);
 
   // ---- CSS, styles ----
+  // Whether property `p` can have the value `v`, for `el.style.width = v`; a property the browser does not know takes any.
+  if (g.__cssSupports) {
+    const known = new Map(), takes = new Map();
+    g.__cssTakes = (p, v) => {
+      if (p.startsWith('--')) return true;
+      let k = known.get(p); if (k === undefined) known.set(p, k = g.__cssSupports(`(${p}: inherit)`));
+      if (!k) return true;
+      const key = p + ':' + v; let t = takes.get(key);
+      if (t === undefined) { if (takes.size > 2000) takes.clear(); takes.set(key, t = g.__cssSupports(`(${p}: ${v})`)); }
+      return t;
+    };
+  }
   const CSSNS = {
     escape(v) { v = String(v); let o = ''; for (let i = 0; i < v.length; i++) { const c = v.charCodeAt(i), ch = v[i]; if (c === 0) o += '\uFFFD'; else if (c < 32 || c === 127 || (c >= 48 && c <= 57 && (i === 0 || (i === 1 && v[0] === '-')))) o += `\\${c.toString(16)} `; else if (i === 0 && c === 45 && v.length === 1) o += '\\-'; else if (c >= 128 || c === 45 || c === 95 || /[0-9A-Za-z]/.test(ch)) o += ch; else o += '\\' + ch; } return o; },
     supports(a, b) { const q = b === undefined ? String(a) : `(${a}: ${b})`; return g.__cssSupports ? g.__cssSupports(q) || (b === undefined && g.__cssSupports(`(${q})`)) : true; }, registerProperty() {}

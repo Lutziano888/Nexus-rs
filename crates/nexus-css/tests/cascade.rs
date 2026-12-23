@@ -42,7 +42,7 @@ fn inline_style_beats_id_and_important_beats_inline() {
 
 #[test]
 fn invalid_later_declaration_keeps_earlier() {
-    let (d, m) = style("<p id=t>", "p{color:red; color: oklch(1 2 3)}");
+    let (d, m) = style("<p id=t>", "p{color:red; color: rgb(1 2, 3)}");
     assert_eq!(s(&d, &m, "t").inherited.color, RED);
 }
 
@@ -891,4 +891,22 @@ fn numbers_may_be_math_functions() {
     );
     assert_eq!(s(&d, &m, "a").inherited.font_weight, 700);
     assert_eq!(s(&d, &m, "b").inherited.font_weight, 500);
+}
+
+#[test]
+fn env_gives_nothing_for_notches_and_else_the_fallback() {
+    let (d, m) = style(
+        "<p id=t></p>",
+        "p{--e:env(safe-area-inset-left, 9px);width:calc(100px + env(safe-area-inset-top));height:env(nobody, 7px);margin-left:var(--e);padding-left:3px;padding-left:env(nobody)}",
+    );
+    let r = &s(&d, &m, "t").reset;
+    let px = |v: f32| style(&"<p id=t></p>".to_owned(), &format!("p{{width:{v}px}}"));
+    let width = |v: f32| {
+        let (d, m) = px(v);
+        s(&d, &m, "t").reset.width.clone()
+    };
+    assert_eq!((r.width.clone(), r.height.clone()), (width(100.0), width(7.0)));
+    assert_eq!(s(&d, &m, "t").property("margin-left").as_deref(), Some("0px"));
+    // Without a fallback the declaration is invalid when it is computed.
+    assert_eq!(s(&d, &m, "t").property("padding-left").as_deref(), Some("0px"));
 }

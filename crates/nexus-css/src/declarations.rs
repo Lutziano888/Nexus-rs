@@ -59,7 +59,9 @@ fn split_important(raw: &str) -> (&str, bool) {
 }
 
 fn contains_var(value: &str) -> bool {
-    value.to_ascii_lowercase().contains("var(")
+    // `env()` is filled in like a `var()`.
+    let value = value.to_ascii_lowercase();
+    value.contains("var(") || value.contains("env(")
 }
 
 

@@ -16,6 +16,7 @@ use crate::inline::{baseline_shift, half_leading};
 use crate::marker::{marker_text, Counters};
 use crate::text::{clamp_len, IfcBuilder, StyleFonts};
 use crate::tree::{
+    Control,
     BoxId, BoxKind, BoxTree, Children, Geometry, ImageState, ImageStates, InlineBox, InlineItem, ItemKind, LayoutBox, Level, Source,
 };
 
@@ -38,7 +39,9 @@ fn control_text(doc: &Document, node: NodeId) -> Option<(String, bool)> {
     let kind = doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
     let text = match name {
         "input" => match kind.as_str() {
-            "checkbox" | "radio" | "image" | "file" | "range" | "color" | "hidden" => return None,
+            "file" if doc.attr(node, "multiple").is_some() => ("Dateien auswählen".to_owned(), false),
+            "file" => ("Datei auswählen".to_owned(), false),
+            "checkbox" | "radio" | "image" | "range" | "color" | "hidden" => return None,
             "submit" | "reset" | "button" => {
                 let fallback = match kind.as_str() {
                     "submit" => "Submit",
@@ -58,7 +61,11 @@ fn control_text(doc: &Document, node: NodeId) -> Option<(String, bool)> {
             // The value has its first line break dropped and normalized line ends (HTML §4.10.11).
             let raw = doc.text_content(node);
             let raw = raw.strip_prefix("\r\n").or_else(|| raw.strip_prefix('\n')).unwrap_or(&raw);
-            (raw.replace("\r\n", "\n"), false)
+            if raw.is_empty() {
+                (doc.attr(node, "placeholder").unwrap_or("").to_owned(), true)
+            } else {
+                (raw.replace("\r\n", "\n"), false)
+            }
         }
         "select" => {
             let options: Vec<NodeId> =
@@ -361,7 +368,19 @@ impl<'a> Builder<'a, '_> {
             self.split_for_block();
         }
         let id = self.new_box(source, kind, level, style.clone());
-        self.tree.boxes[id.0 as usize].item = item;
+        let made = &mut self.tree.boxes[id.0 as usize];
+        made.item = item;
+        if matches!(source, Source::Element(_)) {
+            made.control = match self.doc.local_name(n) {
+                Some("button") if !replaced => Control::Button,
+                Some("input") if replaced => match self.doc.attr(n, "type").unwrap_or("").to_ascii_lowercase().as_str() {
+                    "checkbox" | "radio" | "range" | "color" | "image" => Control::None,
+                    _ => Control::Line,
+                },
+                Some("select") if replaced => Control::Select,
+                _ => Control::None,
+            };
+        }
         if let Some(c) = self.containers.last_mut() {
             match level {
                 Level::Block => c.blocks.push(id),
@@ -489,15 +508,20 @@ impl<'a> Builder<'a, '_> {
         let Some(mut c) = self.containers.pop() else { return };
         let ifc = std::mem::replace(&mut c.ifc, IfcBuilder::new());
         let inline = self.finish_ifc(ifc, c.id);
-        let children = if c.blocks.is_empty() {
+        // Text alone in a flex or grid container is an item too.
+        let items = {
+            let b = self.tree.get(c.id);
+            matches!(b.style.reset.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) && matches!(b.kind, BoxKind::Flow)
+        };
+        let children = if c.blocks.is_empty() && !items {
             inline.map_or(Children::Empty, Children::Inline)
         } else {
             if let Some(inline) = inline {
                 let anon = self.anon_box(c.id, inline);
-                self.tree.inlines[inline as usize].first_line = false;
+                self.tree.inlines[inline as usize].first_line = c.blocks.is_empty();
                 c.blocks.push(anon);
             }
-            Children::Blocks(c.blocks)
+            if c.blocks.is_empty() { Children::Empty } else { Children::Blocks(c.blocks) }
         };
         self.tree.get_mut(c.id).children = children;
     }
@@ -540,6 +564,7 @@ impl<'a> Builder<'a, '_> {
         let r = &owner_style.reset;
         if r.line_clamp > 0 || (r.text_overflow == nexus_css::TextOverflow::Ellipsis
             && r.overflow_x != nexus_css::Overflow::Visible
+            && !matches!(r.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
             && inherited.white_space == WhiteSpace::Nowrap)
         {
             let (group, _) = self.cache.get(self.fonts, &inherited);
@@ -581,7 +606,7 @@ impl<'a> Builder<'a, '_> {
     fn new_box(&mut self, source: Source, kind: BoxKind, level: Level, style: ComputedStyle) -> BoxId {
         let id = BoxId(self.tree.boxes.len() as u32);
         let children = Children::Empty;
-        self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default(), anchor: None, span: (1, 1), item: false });
+        self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default(), anchor: None, span: (1, 1), item: false, control: Control::None });
         if let Source::Element(n) = source {
             if self.tree.boxes[id.0 as usize].style.reset.display == nexus_css::Display::TableCell {
                 let span = |name: &str, max: u32| {

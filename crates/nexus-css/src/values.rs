@@ -85,10 +85,11 @@ impl Length {
             "rem" => Length::Rem(value),
             "ex" => Length::Ex(value),
             "ch" => Length::Ch(value),
-            "vw" | "svw" | "lvw" | "dvw" | "vi" => Length::Vw(value),
-            "vh" | "svh" | "lvh" | "dvh" | "vb" => Length::Vh(value),
-            "vmin" | "svmin" | "lvmin" | "dvmin" => Length::Vmin(value),
-            "vmax" | "svmax" | "lvmax" | "dvmax" => Length::Vmax(value),
+            // Without the size of the container the units of container queries fall back to the window (CSS Containment 3 §6).
+            "vw" | "svw" | "lvw" | "dvw" | "vi" | "cqw" | "cqi" => Length::Vw(value),
+            "vh" | "svh" | "lvh" | "dvh" | "vb" | "cqh" | "cqb" => Length::Vh(value),
+            "vmin" | "svmin" | "lvmin" | "dvmin" | "cqmin" => Length::Vmin(value),
+            "vmax" | "svmax" | "lvmax" | "dvmax" | "cqmax" => Length::Vmax(value),
             "pt" => Length::Px(value * 96.0 / 72.0),
             "pc" => Length::Px(value * 16.0),
             "in" => Length::Px(value * 96.0),
@@ -511,6 +512,8 @@ impl Rgba {
 pub enum Color {
     Rgba(Rgba),
     CurrentColor,
+    /// `part`/255 of the current color mixed with the rest of `other` (`color-mix(in oklab, currentcolor 50%, transparent)`).
+    CurrentMix { other: Rgba, part: u8 },
 }
 
 impl Color {
@@ -518,6 +521,7 @@ impl Color {
         match self {
             Color::Rgba(c) => c,
             Color::CurrentColor => current,
+            Color::CurrentMix { other, part } => crate::color::mix_current(current, other, part),
         }
     }
 }
@@ -539,18 +543,23 @@ pub fn parse_color<'i>(input: &mut Parser<'i>) -> Result<Color, PErr> {
             match lower.as_str() {
                 "transparent" => Ok(Color::Rgba(Rgba::TRANSPARENT)),
                 "currentcolor" => Ok(Color::CurrentColor),
-                _ => {
-                    let (r, g, b) = cssparser::color::parse_named_color(&lower).map_err(|_| err(input))?;
-                    Ok(Color::Rgba(Rgba { r, g, b, a: 255 }))
-                }
+                _ => match cssparser::color::parse_named_color(&lower) {
+                    Ok((r, g, b)) => Ok(Color::Rgba(Rgba { r, g, b, a: 255 })),
+                    Err(_) => crate::color::system_color(&lower).map(Color::Rgba).ok_or_else(|| err(input)),
+                },
             }
         }
         Token::Function(ref name) => {
             let lower = name.to_ascii_lowercase();
             match lower.as_str() {
-                "rgb" | "rgba" => input.parse_nested_block(parse_rgb_args).map(Color::Rgba),
-                "hsl" | "hsla" => input.parse_nested_block(parse_hsl_args).map(Color::Rgba),
-                _ => Err(err(input)),
+                "rgb" | "rgba" | "hsl" | "hsla" => input.parse_nested_block(|i| {
+                    let plain = if lower.starts_with("rgb") { parse_rgb_args } else { parse_hsl_args };
+                    // `rgb(from …)` and calculated channels.
+                    let made = |i: &mut Parser<'i>| crate::color::parse_function(&lower, i);
+                    let args = |i: &mut Parser<'i>| plain(i).and_then(|c| i.expect_exhausted().map(|()| c).map_err(Into::into));
+                    i.try_parse(args).map(Color::Rgba).or_else(|_| made(i))
+                }),
+                _ => input.parse_nested_block(|i| crate::color::parse_function(&lower, i)),
             }
         }
         _ => Err(err(input)),
@@ -643,7 +652,7 @@ fn parse_hsl_args<'i>(input: &mut Parser<'i>) -> Result<Rgba, PErr> {
     Ok(Rgba { r: to8(r), g: to8(g), b: to8(b), a: alpha_u8(a) })
 }
 
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+pub(crate) fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     let t2 = if l <= 0.5 { l * (s + 1.0) } else { l + s - l * s };
     let t1 = l * 2.0 - t2;
     let hue = |mut h: f32| {

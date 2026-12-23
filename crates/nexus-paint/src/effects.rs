@@ -159,7 +159,7 @@ pub(crate) fn apply_filters(data: &mut [u8], w: usize, h: usize, ops: &[FilterOp
             FilterOpC::DropShadow { dx, dy, blur: b, color } => {
                 let c = match color {
                     Color::Rgba(c) => c,
-                    Color::CurrentColor => Rgba { r: 0, g: 0, b: 0, a: 255 },
+                    Color::CurrentMix { .. } | Color::CurrentColor => Rgba { r: 0, g: 0, b: 0, a: 255 },
                 };
                 let (ox, oy) = ((dx.0 * scale).round() as i64, (dy.0 * scale).round() as i64);
                 let mut shadow = vec![0u8; data.len()];

@@ -6,7 +6,7 @@ use nexus_css::{AlignContent, AlignItems, AlignSelf, BoxSizing, Display, FlexDir
 use crate::block::{border_box_height, edges, len, max_size, size, Fit};
 use crate::layout::Layouter;
 use crate::text::clamp_len;
-use crate::tree::{BoxId, Children, Level};
+use crate::tree::{BoxId, Children, Control, Level};
 
 /// Items per container that are flexed; later ones are not laid out (they keep their old place).
 const MAX_ITEMS: usize = 1000;
@@ -276,10 +276,8 @@ impl Layouter<'_> {
                 } else {
                     self.layout_box(it.id, cross_w, None, Fit::Shrink(cross_w));
                 }
-                let e = edges(&st, w);
-                let v_edges = e.border[0] + e.border[2] + e.padding[0] + e.padding[2];
-                let g = &mut self.tree.get_mut(it.id).geo;
-                g.height = clamp_len((it.main - v_edges).max(0.0));
+                self.give_height(it.id, it.main, cross_w);
+                let g = &self.tree.get(it.id).geo;
                 it.cross = clamp_len(g.border_box().width + cm0 + cm1);
             }
         }
@@ -406,22 +404,9 @@ impl Layouter<'_> {
                 it.cross_pos = y_cross + offset + fixed.0;
                 // Stretch an item whose cross size is auto to the line.
                 if row && align == AlignItems::Stretch && size(st.reset.height, ch).is_none() && cm[0].is_some() && cm[1].is_some() {
-                    let e = edges(&st, w);
-                    let v_edges = e.border[0] + e.border[2] + e.padding[0] + e.padding[2];
-                    let g = &mut self.tree.get_mut(it.id).geo;
-                    let want = (lc - fixed.0 - fixed.1 - v_edges).max(0.0);
-                    if want > g.height {
-                        g.height = clamp_len(want);
-                        // A column flex item that distributes its own free space (`justify-content: flex-end`, auto margins …)
-                        // has to be laid out again at the stretched height (apple.com hero text sits at the bottom).
-                        let col = matches!(st.reset.flex_direction, FlexDirection::Column | FlexDirection::ColumnReverse);
-                        if col && self.is_flex(it.id) && st.reset.justify_content != JustifyContent::FlexStart {
-                            self.forced_height = Some(want + v_edges);
-                            self.layout_box(it.id, clamp_len(it.main), None, Fit::Block);
-                            self.forced_height = None;
-                            let g = &mut self.tree.get_mut(it.id).geo;
-                            g.height = clamp_len(want);
-                        }
+                    let want = lc - fixed.0 - fixed.1;
+                    if want > border_box_height(&self.tree.get(it.id).geo) {
+                        self.give_height(it.id, want, clamp_len(it.main));
                     }
                 }
             }
@@ -443,6 +428,36 @@ impl Layouter<'_> {
         }
         let height = if row { used_cross } else { avail_main.unwrap_or_else(|| lines.iter().map(|l| l.iter().map(|&k| items[k].outer(false, items[k].main)).sum::<f32>() + main_gap * l.len().saturating_sub(1) as f32).fold(0.0, f32::max)) };
         clamp_len(height)
+    }
+
+    /// Gives item `id`, laid out already in a container `cb_w` wide, the border box height `h` its container found for
+    /// it. That height is definite for what is inside (CSS Flexbox §9.8): content that uses it is laid out again.
+    pub(crate) fn give_height(&mut self, id: BoxId, h: f32, cb_w: f32) {
+        let b = self.tree.get(id);
+        let now = border_box_height(&b.geo);
+        let width = b.geo.border_box().width;
+        if (h - now).abs() > 0.01 && self.uses_height(id) {
+            self.forced_width = Some(width);
+            self.forced_height = Some(h);
+            self.layout_box(id, cb_w, None, Fit::Block);
+            self.forced_width = None;
+            self.forced_height = None;
+        }
+        let g = &mut self.tree.get_mut(id).geo;
+        let v_edges = border_box_height(g) - g.height;
+        g.height = clamp_len((h - v_edges).max(0.0));
+    }
+
+    /// Whether what is inside `id` depends on its height.
+    fn uses_height(&self, id: BoxId) -> bool {
+        if self.is_flex(id) || self.is_grid(id) || self.tree.get(id).control != Control::None {
+            return true;
+        }
+        let Children::Blocks(list) = &self.tree.get(id).children else { return false };
+        list.iter().any(|&c| {
+            let h = self.tree.get(c).style.reset.height;
+            size(h, None).is_none() && size(h, Some(1.0)).is_some()
+        })
     }
 
     /// Resolves the flexible lengths of the items `line` of a container with `avail` px along the main axis.

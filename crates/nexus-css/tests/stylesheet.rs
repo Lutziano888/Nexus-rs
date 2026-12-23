@@ -36,7 +36,7 @@ fn media_rule_kept_with_query() {
 #[test]
 fn supports_true_is_spliced_false_dropped() {
     let s = parse_stylesheet(
-        "@supports (display: grid) { a{color:red} } @supports (display: frob) { b{color:red} } @supports not (color: oklch(1 2 3)) { i{color:red} } @supports selector(:is(a)) and ((color: red) or (frob: 1)) { u{color:red} }",
+        "@supports (display: grid) { a{color:red} } @supports (display: frob) { b{color:red} } @supports not (color: rgb(1 2, 3)) { i{color:red} } @supports selector(:is(a)) and ((color: red) or (frob: 1)) { u{color:red} }",
         Origin::Author,
     );
     assert_eq!(s.style_rule_count(), 3);

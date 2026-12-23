@@ -4,10 +4,11 @@
 use nexus_css::{BoxSizing, Clear, ComputedStyle, Display, MaxSizeC, Overflow, Position, Rgba, SizeC, TableLayout, LP};
 
 use crate::atomic::fixed_margins;
+use crate::atomic::SELECT_EDGE;
 use crate::float::Exclusions;
 use crate::layout::{BoxKey, Layouter};
 use crate::text::clamp_len;
-use crate::tree::{BoxId, BoxKind, Children, Geometry, ItemKind, Level, Source};
+use crate::tree::{BoxId, BoxKind, Children, Control, Geometry, ItemKind, Level, Source};
 
 /// How a box sizes an `auto` width (CSS 2.1 §10.3.3, §10.3.7).
 #[derive(Clone, Copy, Debug)]
@@ -243,6 +244,7 @@ impl Layouter<'_> {
         Some(id) == self.tree.root
             || b.level != Level::Block
             || b.item
+            || b.control != Control::None
             || matches!(b.kind, BoxKind::Replaced { .. })
             || !matches!(r.display, Display::Block | Display::ListItem)
             || clips(r.overflow_x)
@@ -311,6 +313,7 @@ impl Layouter<'_> {
         let style = b.style.clone();
         let replaced = matches!(b.kind, BoxKind::Replaced { .. }).then(|| self.replaced_size(id, Some(cb_w), cb_h));
         let bfc_root = self.is_bfc_root(id);
+        let control = self.tree.get(id).control;
         let r = &style.reset;
         let e = edges(&style, cb_w);
         let h_edges = e.border[1] + e.border[3] + e.padding[1] + e.padding[3];
@@ -341,6 +344,7 @@ impl Layouter<'_> {
             (None, 1) => Some(0.0),
             (None, 2) => Some(1e9),
             (None, 3) => shrink.or(Some(cb_w)),
+            (None, _) if control == Control::Button && matches!(fit, Fit::Block) => shrink.or(Some(cb_w)),
             _ => shrink,
         };
         if let (None, Some(avail)) = (width, shrink) {
@@ -366,7 +370,8 @@ impl Layouter<'_> {
         };
 
         let height = match replaced {
-            Some((_, h)) => Some(h),
+            // A stretched field has the height it was given.
+            Some((_, h)) => Some(forced_h.filter(|_| control != Control::None).map_or(h, |f| (f - v_edges).max(0.0))),
             None => forced_h.map(|h| (h - v_edges).max(0.0)).or_else(|| size(r.height, cb_h).map(|h| content(h, v_edges))),
         };
         // `aspect-ratio` with an `auto` height: the height follows the used width (of the border box with
@@ -400,6 +405,10 @@ impl Layouter<'_> {
         g.margin = [e.margin[0].unwrap_or(0.0), mr, e.margin[2].unwrap_or(0.0), ml];
         g.border = e.border;
         g.padding = e.padding;
+        if control == Control::Select && r.appearance != nexus_css::Appearance::None {
+            g.padding[3] += SELECT_EDGE;
+            g.width = (w - SELECT_EDGE).max(0.0);
+        }
 
         // Where the content box starts, in the coordinates of the formatting context the children are in; a
         // formatting context root starts a context of its own.
@@ -494,10 +503,19 @@ impl Layouter<'_> {
         };
         // A formatting context root contains its floats.
         let auto_h = if floats_bottom > auto_h { floats_bottom } else { auto_h };
-        self.tree.get_mut(id).geo.height = clamp_len(limit(height.unwrap_or(auto_h)));
+        let used_h = clamp_len(limit(height.unwrap_or(auto_h)));
+        let g = &mut self.tree.get_mut(id).geo;
+        g.height = used_h;
+        if control != Control::None && placed.content && !is_flex && !is_grid {
+            let above = (used_h - auto_h) / 2.0;
+            let above = if control == Control::Button { above.max(0.0) } else { above };
+            // As room above the content, like in a table cell.
+            g.padding[0] += above;
+            g.height -= above;
+        }
         if !late.is_empty() {
             // The height is known now: the boxes that wanted it are laid out again against the padding box.
-            let ph = clamp_len(self.tree.get(id).geo.height + e.padding[0] + e.padding[2]);
+            let ph = clamp_len(used_h + e.padding[0] + e.padding[2]);
             self.cbs.push((clamp_len(w + e.padding[1] + e.padding[3]), Some(ph), transformed));
             self.late.push(Vec::new());
             for (k, avail) in late {

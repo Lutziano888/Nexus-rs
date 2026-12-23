@@ -3,7 +3,7 @@
 //! max-content sizes (CSS Sizing 3 §5); natural sizes of replaced elements; outside list
 //! markers.
 
-use nexus_css::{BoxSizing, ComputedStyle, Display, MaxSizeC, Overflow, SizeC};
+use nexus_css::{Appearance, BoxSizing, ComputedStyle, Display, MaxSizeC, Overflow, SizeC};
 use nexus_dom::{Document, NodeId};
 use nexus_text::Fonts;
 
@@ -12,7 +12,7 @@ use crate::inline::break_lines;
 use crate::layout::Layouter;
 use crate::marker::parse_integer;
 use crate::text::{clamp_len, text_width, MAX_LEN};
-use crate::tree::{BoxId, BoxKind, Children, ImageState, ItemKind, Level, LineMetrics};
+use crate::tree::{BoxId, BoxKind, Children, Control, ImageState, ItemKind, Level, LineMetrics};
 
 /// Natural width, height and aspect ratio of replaced element `node` with `style` and its
 /// line `metrics` (HTML §15.4–15.5, Chrome's form controls). Text-like controls use the
@@ -56,7 +56,13 @@ pub(crate) fn natural_size(
             };
             (side("width", 300), side("height", 150))
         }
-        "textarea" => (count("cols", 20) * 0.55 * em + 17.0, count("rows", 2) * lh),
+        // As in Chrome: the mean width of a character of the font for each column, and room for a scroll bar.
+        "textarea" => {
+            let narrow = text_width(fonts, &style.inherited, "i");
+            let wide = text_width(fonts, &style.inherited, "0");
+            let column = if (narrow - wide).abs() < 0.01 { wide } else { MEAN_CHAR * em };
+            (count("cols", 20) * column + 16.0, count("rows", 2) * lh)
+        }
         "select" => {
             let widest = doc
                 .descendants(node)
@@ -69,7 +75,7 @@ pub(crate) fn natural_size(
                     text_width(fonts, &style.inherited, &label)
                 })
                 .fold(0.0, f32::max);
-            (widest + 20.0, lh)
+            if style.reset.appearance == Appearance::None { (widest, lh) } else { (widest + SELECT_EDGE + SELECT_ARROW, lh + 2.0) }
         }
         "meter" => (5.0 * em, em),
         "progress" => (10.0 * em, em),
@@ -87,7 +93,10 @@ pub(crate) fn natural_size(
                     let label = doc.attr(node, "value").unwrap_or(fallback);
                     (text_width(fonts, &style.inherited, label), lh)
                 }
-                _ => (count("size", 20) * 0.64 * em, lh + 2.0),
+                "range" => (129.0, 16.0),
+                "color" => (44.0, 23.0),
+                "file" => (253.0, lh + 6.0),
+                _ => ((count("size", 20) * MEAN_CHAR + 1.45) * em, lh),
             }
         }
         _ => (0.0, 0.0),
@@ -149,6 +158,12 @@ fn view_box_ratio(v: &str) -> Option<f32> {
     Some(n[2] / n[3])
 }
 
+/// The mean width of a character of Arial, in `em`.
+const MEAN_CHAR: f32 = 0.5811;
+/// Room inside a `<select>` before its text, and after it for the arrow.
+pub(crate) const SELECT_EDGE: f32 = 4.0;
+const SELECT_ARROW: f32 = 16.5;
+
 impl Layouter<'_> {
     /// Lays out atomic inline, float or out-of-flow box `id` in a containing block `cb_w`
     /// wide whose height is `cb_h` when definite; returns the width and height of its margin box and its baseline from the top
@@ -165,10 +180,18 @@ impl Layouter<'_> {
         let w = clamp_len(g.margin[3] + g.border_box().width + g.margin[1]);
         let h = clamp_len(g.margin[0] + border_box_height(&g) + g.margin[2]);
         let clips = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
-        let own = !matches!(b.kind, BoxKind::Replaced { .. }) && !clips(r.overflow_x) && !clips(r.overflow_y);
+        // Form controls stand on the line of their text, whatever they clip.
+        let own = b.control != Control::None || (!matches!(b.kind, BoxKind::Replaced { .. }) && !clips(r.overflow_x) && !clips(r.overflow_y));
         let first = matches!(r.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid);
         let line = if own { self.line_baseline(id, !first) } else { None };
-        let baseline = line.map_or(h, |l| clamp_len(g.margin[0] + g.border[0] + g.padding[0] + l));
+        let baseline = match line {
+            Some(l) => clamp_len(g.margin[0] + g.border[0] + g.padding[0] + l),
+            // An empty field stands where its text would (for a font whose letters go 0.9 em up and 0.21 em down).
+            None if matches!(b.control, Control::Line | Control::Select) => {
+                clamp_len(g.margin[0] + g.border[0] + g.padding[0] + g.height / 2.0 + 0.345 * b.style.inherited.font_size.0)
+            }
+            None => h,
+        };
         (w, h, baseline)
     }
 

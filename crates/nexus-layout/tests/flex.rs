@@ -1,6 +1,6 @@
 mod common;
 
-use common::{lay, rect};
+use common::{line_box, lay, rect};
 
 fn flex(style: &str, items: &str) -> String {
     format!("<div id=c style=\"display:flex;width:200px;{style}\">{items}</div>")
@@ -255,4 +255,33 @@ fn a_stretched_row_item_lets_its_column_content_sit_at_the_end() {
     let l = lay("<div id=w style=\"display:flex;justify-content:center;width:300px;min-height:200px\"><div id=t style=\"display:flex;flex-direction:column;justify-content:flex-end;align-items:center\"><div id=h style=\"width:50px;height:30px\"></div></div></div>");
     assert_eq!(rect(&l, "t").3, 200.0);
     assert_eq!(rect(&l, "h").1, 170.0);
+}
+
+#[test]
+fn text_alone_is_an_item() {
+    // The pattern of most buttons and menus: nothing but a word in a flex or grid box.
+    let x = |css: &str| {
+        let l = lay(&format!("<div id=c style=\"width:100px;height:40px;{css}\">ab</div>"));
+        let r = line_box(&l, "c");
+        (r.0, r.1)
+    };
+    assert_eq!(x("display:flex;align-items:center;justify-content:center"), (40.0, 15.0));
+    assert_eq!(x("display:flex;flex-direction:column;align-items:flex-end;justify-content:flex-end"), (80.0, 30.0));
+    assert_eq!(x("display:grid;place-items:center"), (40.0, 15.0));
+    assert_eq!(x("display:flex"), (0.0, 0.0));
+}
+
+#[test]
+fn a_stretched_item_centers_its_own_items() {
+    // The second box is as tall as the first; its text sits in the middle of that.
+    let l = lay("<div style=\"display:flex\"><div style=\"height:40px;width:10px\"></div><div id=c style=\"display:flex;align-items:center\">ab</div></div>");
+    assert_eq!((rect(&l, "c").3, line_box(&l, "c").1), (40.0, 15.0));
+    // The same in a column, where the item grows, and in a grid.
+    let l = lay("<div style=\"display:flex;flex-direction:column;height:60px\"><div style=\"height:20px\"></div><div id=c style=\"flex:1;display:flex;align-items:center\">ab</div></div>");
+    assert_eq!((rect(&l, "c").3, line_box(&l, "c").1), (40.0, 35.0));
+    let l = lay("<div style=\"display:grid;grid-template-columns:50px 50px\"><div style=\"height:40px\"></div><div id=c style=\"display:flex;align-items:center\">ab</div></div>");
+    assert_eq!((rect(&l, "c").3, line_box(&l, "c").1), (40.0, 15.0));
+    // `height: 100%` in it refers to the stretched height.
+    let l = lay("<div style=\"display:flex\"><div style=\"height:40px;width:10px\"></div><div><div id=p style=\"height:100%\"></div></div></div>");
+    assert_eq!(rect(&l, "p").3, 40.0);
 }

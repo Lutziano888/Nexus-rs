@@ -2,6 +2,7 @@
 
 mod bloom;
 mod cascade;
+mod color;
 mod gradient;
 mod computed;
 mod declarations;

@@ -93,3 +93,22 @@ pub fn marker(l: &Laid, id: &str) -> (f32, f32, f32, f32) {
     let r = l.tree.marker_rect(el(l, id)).unwrap_or_else(|| panic!("no marker for #{id}"));
     (r.x, r.y, r.width, r.height)
 }
+
+/// Where the first text in the box of `#id` starts: x and top.
+pub fn line_box(l: &Laid, id: &str) -> (f32, f32) {
+    use nexus_layout::{Children, FragKind, Source};
+    let n = el(l, id);
+    let mut at = l.tree.boxes.iter().position(|b| b.source == Source::Element(n)).expect("a box");
+    loop {
+        let b = &l.tree.boxes[at];
+        match &b.children {
+            Children::Blocks(list) => at = list[0].0 as usize,
+            Children::Inline(i) => {
+                let f = l.tree.inlines[*i as usize].frags.iter().find(|f| matches!(f.kind, FragKind::Text { .. })).expect("text");
+                let c = b.geo.content_box();
+                return (c.x + f.x, c.y + f.y);
+            }
+            Children::Empty => panic!("no text in #{id}"),
+        }
+    }
+}

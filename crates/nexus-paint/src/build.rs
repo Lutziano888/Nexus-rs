@@ -17,7 +17,8 @@ use crate::text::{block_inlines, item_boxes, Chain, TextPainter};
 const ACCENT: Rgba = Rgba { r: 0, g: 117, b: 255, a: 255 };
 const CONTROL_BORDER: Rgba = Rgba { r: 118, g: 118, b: 118, a: 255 };
 const CONTROL_WHITE: Rgba = Rgba { r: 255, g: 255, b: 255, a: 255 };
-const CONTROL_ARROW: Rgba = Rgba { r: 95, g: 99, b: 104, a: 255 };
+/// The round corners of a field or button that the page did not style.
+const NATIVE_RADIUS: f32 = 2.0;
 const CONTROL_TRACK: Rgba = Rgba { r: 230, g: 230, b: 230, a: 255 };
 const CONTROL_DISABLED: Rgba = Rgba { r: 176, g: 176, b: 176, a: 255 };
 const METER_GOOD: Rgba = Rgba { r: 16, g: 124, b: 16, a: 255 };
@@ -532,8 +533,14 @@ impl Builder<'_> {
         for sh in style.reset.box_shadow.iter().rev().filter(|sh| !sh.inset) {
             self.list.push(Item::Shadow { rect, radii, dx: sh.x.0, dy: sh.y.0, blur: sh.blur.0, spread: sh.spread.0, color: sh.color });
         }
+        // A field or button nobody styled is drawn with a thin, slightly round border, not with the inset one it has.
+        let native = self.native_control(b);
+        let (radii, paper) = match native {
+            Some(paper) => (Radii([[NATIVE_RADIUS; 2]; 4]), paper),
+            None => (radii, style.reset.background_color),
+        };
         if self.donor != Some(id) && !masked {
-            self.list.push(Item::Rect { rect, color: style.reset.background_color, radii });
+            self.list.push(Item::Rect { rect, color: paper, radii });
         }
         self.layers(style, rect, b.geo.border, radii, 1.0);
         if masked {
@@ -563,7 +570,10 @@ impl Builder<'_> {
             }
         }
         let colors = std::array::from_fn(|s| style.border_color(s));
-        self.list.push(Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii });
+        self.list.push(match native {
+            Some(_) => Item::Border { rect, widths: [1.0; 4], styles: [BorderStyle::Solid; 4], colors: [CONTROL_BORDER; 4], radii },
+            None => Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii },
+        });
         // `outline`: a ring outside the border box, `outline-offset` away from it, over the box; it takes no space
         // and does not change the document size (a page cut short must still reach its box).
         let outline = outline_ring(style, rect, radii);
@@ -606,6 +616,28 @@ impl Builder<'_> {
                 crate::media::paint(&mut self.list, content, self.images.media(n).as_ref());
             }
         }
+    }
+
+    /// The background of form control `b` when the page left its border and background as they are.
+    fn native_control(&self, b: &LayoutBox) -> Option<Rgba> {
+        let Source::Element(node) = b.source else { return None };
+        let name = self.doc.local_name(node)?;
+        let r = &b.style.reset;
+        if !matches!(name, "input" | "button" | "select" | "textarea") || r.appearance == Appearance::None {
+            return None;
+        }
+        let (width, style, color) = match (name, r.border_style[0]) {
+            ("input", BorderStyle::Inset) => (2.0, BorderStyle::Inset, CONTROL_BORDER),
+            ("input" | "button", _) => (2.0, BorderStyle::Outset, Rgba::BLACK),
+            _ => (1.0, BorderStyle::Solid, CONTROL_BORDER),
+        };
+        let face = Rgba { r: 239, g: 239, b: 239, a: 255 };
+        let paper = if style == BorderStyle::Outset || name == "select" { face } else { CONTROL_WHITE };
+        let own = (0..4).all(|s| r.border_style[s] == style && b.geo.border[s] == width && b.style.border_color(s) == color)
+            && r.background_color == paper
+            && r.background_image.iter().all(Option::is_none)
+            && r.background_gradient.iter().all(Option::is_none);
+        own.then_some(if name == "select" { CONTROL_WHITE } else { paper })
     }
 
     /// The browser's own look of a form control (`appearance: auto`): the box of a checkbox or radio, the arrow
@@ -655,15 +687,35 @@ impl Builder<'_> {
                             ring(&mut self.list, rect, radii);
                         }
                     }
+                    // A thin track, filled up to the round thumb.
+                    "range" => {
+                        let (min, max) = (number("min", 0.0), number("max", 100.0));
+                        let value = number("value", (min + max) / 2.0);
+                        let at = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+                        let (track, thumb) = (6.0f32.min(rect.height), 16.0f32.min(rect.height));
+                        let bar = Rect { y: rect.y + (rect.height - track) / 2.0, height: track, ..rect };
+                        let round = |h: f32| Radii([[h / 2.0, h / 2.0]; 4]);
+                        let x = (rect.width - thumb).max(0.0) * at;
+                        self.list.push(Item::Rect { rect: bar, color: CONTROL_TRACK, radii: round(track) });
+                        self.list.push(Item::Rect { rect: Rect { width: x + thumb / 2.0, ..bar }, color: fill, radii: round(track) });
+                        let knob = Rect { x: rect.x + x, y: rect.y + (rect.height - thumb) / 2.0, width: thumb, height: thumb };
+                        self.list.push(Item::Rect { rect: knob, color: fill, radii: round(thumb) });
+                    }
+                    "color" => {
+                        let color = doc.attr(node, "value").and_then(hex_color).unwrap_or(Rgba::BLACK);
+                        self.list.push(Item::Rect { rect: b.geo.content_box(), color, radii: Radii([[0.0; 2]; 4]) });
+                    }
                     _ => {}
                 }
             }
+            // An open angle, two pixels thick.
             "select" => {
-                let (w, h) = (8.0, 4.0);
-                let x = rect.x + rect.width - 12.0;
-                let y = rect.y + (rect.height - h) / 2.0;
-                let points: Arc<[[f32; 2]]> = [[x, y], [x + w, y], [x + w / 2.0, y + h]].into();
-                self.list.push(Item::Polygon { points, color: CONTROL_ARROW });
+                let x = rect.x + rect.width - 16.0;
+                let y = rect.y + (rect.height - 6.0) / 2.0;
+                let points: Arc<[[f32; 2]]> =
+                    [[x, y + 1.0], [x + 1.4, y - 0.4], [x + 5.0, y + 3.2], [x + 8.6, y - 0.4], [x + 10.0, y + 1.0], [x + 5.0, y + 6.0]].into();
+                let color = if disabled { CONTROL_DISABLED } else { b.style.inherited.color };
+                self.list.push(Item::Polygon { points, color });
             }
             "progress" => {
                 let max = number("max", 1.0).max(0.0);
@@ -1030,4 +1082,10 @@ fn extent(tree: &BoxTree, root: BoxId, list: &DisplayList, text_bottom: f32) -> 
         }
     }
     Rect { x: 0.0, y: 0.0, width, height: bottom.max(0.0) }
+}
+
+/// `#rrggbb`, the value of a color field.
+fn hex_color(v: &str) -> Option<Rgba> {
+    let v = u32::from_str_radix(v.trim().strip_prefix('#').filter(|h| h.len() == 6)?, 16).ok()?;
+    Some(Rgba { r: (v >> 16) as u8, g: (v >> 8) as u8, b: v as u8, a: 255 })
 }

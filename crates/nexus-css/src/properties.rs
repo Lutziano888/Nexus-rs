@@ -42,7 +42,7 @@ macro_rules! keywords {
 
 keywords!(FontStyle { Normal = "normal", Italic = "italic" | "oblique" });
 keywords!(TextAlign {
-    Start = "start" | "match-parent",
+    Start = "start" | "match-parent" | "-webkit-auto",
     End = "end",
     Left = "left" | "-webkit-left",
     Right = "right" | "-webkit-right",
@@ -74,7 +74,13 @@ keywords!(WhiteSpace {
     PreLine = "pre-line",
     BreakSpaces = "break-spaces"
 });
-keywords!(WordBreak { Normal = "normal", BreakAll = "break-all", KeepAll = "keep-all" });
+keywords!(WordBreak {
+    Normal = "normal" | "auto-phrase",
+    BreakAll = "break-all",
+    KeepAll = "keep-all",
+    // The old name of `overflow-wrap: anywhere`.
+    BreakWord = "break-word"
+});
 keywords!(OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" });
 keywords!(TextWrap { Wrap = "wrap", Nowrap = "nowrap", Balance = "balance", Pretty = "pretty" });
 keywords!(Hyphens { None = "none", Manual = "manual", Auto = "auto" });
@@ -135,7 +141,11 @@ keywords!(PointerEvents {
     None = "none"
 });
 keywords!(UserSelect { Auto = "auto", None = "none", Text = "text", All = "all", Contain = "contain" | "element" });
-keywords!(Appearance { Auto = "auto", None = "none" });
+keywords!(Appearance {
+    // The names of single controls mean `auto` (CSS UI 4 §7.2).
+    Auto = "auto" | "textfield" | "button" | "searchfield" | "textarea" | "checkbox" | "radio" | "menulist" | "menulist-button" | "listbox" | "meter" | "progress-bar" | "push-button" | "square-button" | "slider-horizontal",
+    None = "none"
+});
 keywords!(Cursor {
     Auto = "auto",
     Default = "default",
@@ -154,8 +164,8 @@ keywords!(Cursor {
     Move = "move",
     NoDrop = "no-drop",
     NotAllowed = "not-allowed",
-    Grab = "grab",
-    Grabbing = "grabbing",
+    Grab = "grab" | "-webkit-grab",
+    Grabbing = "grabbing" | "-webkit-grabbing",
     EResize = "e-resize",
     NResize = "n-resize",
     NeResize = "ne-resize",
@@ -185,6 +195,37 @@ keywords!(JustifyContent {
     SpaceAround = "space-around",
     SpaceEvenly = "space-evenly",
 });
+
+/// A position with what may stand before it: `first`/`last baseline`, `safe center`, `unsafe center`, `legacy center`.
+fn position<T>(input: &mut Parser<'_>, of: impl Fn(&str) -> Option<T>) -> Result<T, PErr> {
+    let word = input.expect_ident()?.clone();
+    if ["first", "last", "safe", "unsafe", "legacy"].iter().any(|k| word.eq_ignore_ascii_case(k)) {
+        if let Ok(v) = input.try_parse(|i| {
+            let id = i.expect_ident()?.clone();
+            of(&id).ok_or_else(|| err(i))
+        }) {
+            return Ok(v);
+        }
+        return if word.eq_ignore_ascii_case("legacy") { of("normal").ok_or_else(|| err(input)) } else { Err(err(input)) };
+    }
+    of(&word).ok_or_else(|| err(input))
+}
+fn parse_justify_content(input: &mut Parser<'_>) -> Result<JustifyContent, PErr> {
+    position(input, JustifyContent::from_ident)
+}
+fn parse_align_items(input: &mut Parser<'_>) -> Result<AlignItems, PErr> {
+    position(input, AlignItems::from_ident)
+}
+fn parse_align_self(input: &mut Parser<'_>) -> Result<AlignSelf, PErr> {
+    position(input, AlignSelf::from_ident)
+}
+fn parse_align_content(input: &mut Parser<'_>) -> Result<AlignContent, PErr> {
+    position(input, AlignContent::from_ident)
+}
+/// `row-gap`/`column-gap`: `normal` is no gap (multi-column layout, which has one of 1em, asks for the used value).
+fn parse_gap(input: &mut Parser<'_>) -> Result<LengthPercentage, PErr> {
+    if try_ident(input, "normal") { Ok(LengthPercentage::ZERO) } else { parse_lp_nonneg(input) }
+}
 keywords!(AlignItems {
     Stretch = "stretch" | "normal",
     FlexStart = "flex-start" | "start" | "self-start" | "baseline",
@@ -688,10 +729,10 @@ longhands! {
     TextOverflow: "text-overflow", TextOverflow, inherited = false, TextOverflow::parse;
     FlexDirection: "flex-direction", FlexDirection, inherited = false, FlexDirection::parse;
     FlexWrap: "flex-wrap", FlexWrap, inherited = false, FlexWrap::parse;
-    JustifyContent: "justify-content", JustifyContent, inherited = false, JustifyContent::parse;
-    AlignItems: "align-items", AlignItems, inherited = false, AlignItems::parse;
-    AlignSelf: "align-self", AlignSelf, inherited = false, AlignSelf::parse;
-    AlignContent: "align-content", AlignContent, inherited = false, AlignContent::parse;
+    JustifyContent: "justify-content", JustifyContent, inherited = false, parse_justify_content;
+    AlignItems: "align-items", AlignItems, inherited = false, parse_align_items;
+    AlignSelf: "align-self", AlignSelf, inherited = false, parse_align_self;
+    AlignContent: "align-content", AlignContent, inherited = false, parse_align_content;
     GridTemplateColumns: "grid-template-columns", Vec<TrackEntry>, inherited = false, parse_track_list;
     GridTemplateRows: "grid-template-rows", Vec<TrackEntry>, inherited = false, parse_track_list;
     GridAutoColumns: "grid-auto-columns", Vec<TrackSize>, inherited = false, parse_auto_tracks;
@@ -703,14 +744,14 @@ longhands! {
     GridColumnEnd: "grid-column-end", GridLine, inherited = false, parse_grid_line;
     GridRowStart: "grid-row-start", GridLine, inherited = false, parse_grid_line;
     GridRowEnd: "grid-row-end", GridLine, inherited = false, parse_grid_line;
-    JustifyItems: "justify-items", AlignItems, inherited = false, AlignItems::parse;
-    JustifySelf: "justify-self", AlignSelf, inherited = false, AlignSelf::parse;
+    JustifyItems: "justify-items", AlignItems, inherited = false, parse_align_items;
+    JustifySelf: "justify-self", AlignSelf, inherited = false, parse_align_self;
     FlexGrow: "flex-grow", f32, inherited = false, parse_nonneg_number;
     FlexShrink: "flex-shrink", f32, inherited = false, parse_nonneg_number;
-    FlexBasis: "flex-basis", Size, inherited = false, parse_size;
+    FlexBasis: "flex-basis", Size, inherited = false, parse_flex_basis;
     Order: "order", i32, inherited = false, parse_integer;
-    RowGap: "row-gap", LengthPercentage, inherited = false, parse_lp_nonneg;
-    ColumnGap: "column-gap", LengthPercentage, inherited = false, parse_lp_nonneg;
+    RowGap: "row-gap", LengthPercentage, inherited = false, parse_gap;
+    ColumnGap: "column-gap", LengthPercentage, inherited = false, parse_gap;
     ColumnCount: "column-count", u16, inherited = false, parse_column_count;
     ColumnWidth: "column-width", Option<Length>, inherited = false, parse_column_width;
     TextTransform: "text-transform", TextTransform, inherited = true, TextTransform::parse;
@@ -1122,6 +1163,11 @@ fn parse_size<'i>(input: &mut Parser<'i>) -> Result<Size, PErr> {
         return Ok(Size::Auto);
     }
     parse_lp_nonneg(input).map(Size::Lp)
+}
+
+/// `content` sizes like an `auto` item without a width.
+fn parse_flex_basis<'i>(input: &mut Parser<'i>) -> Result<Size, PErr> {
+    if try_ident(input, "content") { Ok(Size::Intrinsic(2)) } else { parse_size(input) }
 }
 
 fn parse_margin<'i>(input: &mut Parser<'i>) -> Result<Size, PErr> {
@@ -1705,7 +1751,11 @@ fn parse_transform<'i>(input: &mut Parser<'i>) -> Result<Vec<TransformOp>, PErr>
             let zero = || LengthPercentage::ZERO;
             let comma = |i: &mut Parser<'i>| i.expect_comma().map_err(PErr::from);
             let num = |i: &mut Parser<'i>| -> Result<f32, PErr> {
-                let v = i.expect_number()?;
+                let v = match i.try_parse(|i| i.expect_percentage()) {
+                    Ok(p) if name.starts_with("scale") => p,
+                    Ok(_) => return Err(err(i)),
+                    Err(_) => crate::values::parse_number_or_math(i)?,
+                };
                 if v.is_finite() { Ok(v) } else { Err(err(i)) }
             };
             let op = match name.as_str() {
@@ -1927,6 +1977,15 @@ fn parse_timing_function<'i>(input: &mut Parser<'i>) -> Result<Timing, PErr> {
     }
     let name = input.expect_function()?.to_ascii_lowercase();
     input.parse_nested_block(|i| match name.as_str() {
+        // A curve through points: only roughly, as the usual ease.
+        "linear" => {
+            i.parse_comma_separated(|i| {
+                i.expect_number()?;
+                while i.try_parse(|i| i.expect_percentage()).is_ok() {}
+                Ok::<_, PErr>(())
+            })?;
+            Ok(Timing::EASE)
+        }
         "cubic-bezier" => {
             let mut v = [0.0f32; 4];
             for (k, slot) in v.iter_mut().enumerate() {
@@ -2007,6 +2066,8 @@ fn parse_transition_shorthand<'i>(input: &mut Parser<'i>, out: &mut Vec<Property
                 }
             } else if timing.is_none() && let Ok(t) = i.try_parse(parse_timing_function) {
                 timing = Some(t);
+            } else if try_ident(i, "allow-discrete") || try_ident(i, "normal") {
+                // `transition-behavior`: nothing here changes in between.
             } else if prop.is_none() && let Ok(p) = i.try_parse(parse_transition_name) {
                 prop = Some(p);
             } else {
@@ -2213,7 +2274,7 @@ fn parse_vertical_align<'i>(input: &mut Parser<'i>) -> Result<VerticalAlign, PEr
             "super" => VerticalAlign::Super,
             "top" => VerticalAlign::Top,
             "text-top" => VerticalAlign::TextTop,
-            "middle" => VerticalAlign::Middle,
+            "middle" | "-webkit-baseline-middle" => VerticalAlign::Middle,
             "bottom" => VerticalAlign::Bottom,
             "text-bottom" => VerticalAlign::TextBottom,
             _ => return Err(err(i)),
@@ -2938,26 +2999,26 @@ fn parse_shorthand(s: ShorthandId, input: &mut Parser<'_>, out: &mut Vec<Propert
             Ok(())
         }
         ShorthandId::Gap => {
-            let row = parse_lp_nonneg(input)?;
-            let column = input.try_parse(parse_lp_nonneg).unwrap_or_else(|_| row.clone());
+            let row = parse_gap(input)?;
+            let column = input.try_parse(parse_gap).unwrap_or_else(|_| row.clone());
             out.extend([P::RowGap(row), P::ColumnGap(column)]);
             Ok(())
         }
         ShorthandId::PlaceItems => {
-            let a = AlignItems::parse(input)?;
-            let j = input.try_parse(AlignItems::parse).unwrap_or(a);
+            let a = parse_align_items(input)?;
+            let j = input.try_parse(parse_align_items).unwrap_or(a);
             out.extend([P::AlignItems(a), P::JustifyItems(j)]);
             Ok(())
         }
         ShorthandId::PlaceSelf => {
-            let a = AlignSelf::parse(input)?;
-            let j = input.try_parse(AlignSelf::parse).unwrap_or(a);
+            let a = parse_align_self(input)?;
+            let j = input.try_parse(parse_align_self).unwrap_or(a);
             out.extend([P::AlignSelf(a), P::JustifySelf(j)]);
             Ok(())
         }
         ShorthandId::PlaceContent => {
-            let a = AlignContent::parse(input)?;
-            let j = input.try_parse(JustifyContent::parse).unwrap_or_else(|_| match a {
+            let a = parse_align_content(input)?;
+            let j = input.try_parse(parse_justify_content).unwrap_or_else(|_| match a {
                 AlignContent::Stretch => JustifyContent::FlexStart,
                 AlignContent::FlexStart => JustifyContent::FlexStart,
                 AlignContent::FlexEnd => JustifyContent::FlexEnd,
@@ -3351,6 +3412,14 @@ pub enum AspectRatio {
 
 fn parse_aspect_ratio<'i>(input: &mut Parser<'i>) -> Result<AspectRatio, PErr> {
     let auto = try_ident(input, "auto");
+    // `auto <ratio>`: the ratio is only a hint for boxes without a natural one; not used yet.
+    if auto && !input.is_exhausted() {
+        input.expect_number()?;
+        if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+            input.expect_number()?;
+        }
+        return Ok(AspectRatio::Auto);
+    }
     let num = input.try_parse(|i| match i.next()?.clone() {
         Token::Number { value, .. } if value > 0.0 && value.is_finite() => Ok(value),
         _ => Err(err(i)),
@@ -3358,10 +3427,6 @@ fn parse_aspect_ratio<'i>(input: &mut Parser<'i>) -> Result<AspectRatio, PErr> {
     let Ok(num) = num else {
         return if auto { Ok(AspectRatio::Auto) } else { Err(err(input)) };
     };
-    // `auto <ratio>`: the ratio is only a hint for boxes without a natural one; not used yet.
-    if auto {
-        return Ok(AspectRatio::Auto);
-    }
     let den = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
         match input.next()?.clone() {
             Token::Number { value, .. } if value > 0.0 && value.is_finite() => value,
