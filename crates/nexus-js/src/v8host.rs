@@ -1021,7 +1021,7 @@ fn how(scope: &mut v8::PinScope, a: &Args) -> crate::cors::How {
 fn http(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let (method, url, headers, body) = http_args(scope, &a);
     let how = how(scope, &a);
-    match super::encode_http(crate::cors::exchange(&how, &method, &url, &headers, &body, &crate::modules::http_fetch)) {
+    match super::encode_http(crate::cors::exchange(&how, &method, &url, &headers, &body, &|m, u, h, b| crate::modules::http_fetch(&how.page, m, u, h, b))) {
         Some(t) => rv.set(string(scope, &t)),
         None => rv.set_null(),
     }
@@ -1039,7 +1039,7 @@ fn http_start(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         let r = if method == "@script" {
             crate::modules::fetch_text(&url).map(|t| ("200\n".to_string(), t))
         } else {
-            super::encode_as(bin, crate::cors::exchange(&how, &method, &url, &headers, &body, &crate::modules::http_fetch))
+            super::encode_as(bin, crate::cors::exchange(&how, &method, &url, &headers, &body, &|m, u, h, b| crate::modules::http_fetch(&how.page, m, u, h, b)))
         };
         if let Ok(mut d) = super::HTTP_DONE.lock() {
             d.push((id, r, realm));

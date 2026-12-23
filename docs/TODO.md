@@ -1,6 +1,6 @@
 # Stand und Todo für die nächste Sitzung (23.12.2026)
 
-Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 90). Mit dem Nutzer Deutsch reden, kurz und einfach.
+Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 91). Mit dem Nutzer Deutsch reden, kurz und einfach.
 
 ## Worum es geht
 - **Lazuli** ist der Browser, **Nexus** die Engine (Rust, eigenes Layout, Malen auf der CPU, V8 für Skripte). Ziel des Nutzers: schneller und besser als Brave.
@@ -9,32 +9,22 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 90). Mit de
 ## Zweige
 | Zweig | Inhalt |
 |---|---|
-| `claude/youtube-overlay-scroll-74dc6b` | **Hier weitermachen.** Alles aus `main`, dazu Nachtrag 90 (erstes Bild vor den wartenden Skripten) |
+| `claude/youtube-overlay-scroll-74dc6b` | **Hier weitermachen.** Alles aus `main`, dazu Nachtrag 90 (erstes Bild vor den wartenden Skripten) und 91 (schnellere Stile, Werbung, Lesezeichen, Einstellungen) |
 | `claude/smooth-video` | Videos flüssiger, unfertig, siehe unten |
-| `claude/faster-styles` | Stilberechnung schneller, unfertig, siehe unten |
+| `claude/faster-styles` | erledigt, im Arbeitszweig |
 | `main` | Stand vor Nachtrag 90; erst nachziehen, wenn alles zusammen grün ist und der Nutzer es will |
 
 ## Todo
 
 ### A. Angefangenes fertig machen
 1. Erledigt: Nachtrag 90 ist komplett getestet (1594 grün, dazu nur die 8 alten Fehler mit V8).
-2. `claude/smooth-video` und `claude/faster-styles` prüfen, fertig machen und einzeln in den Arbeitszweig führen, nach jedem testen. Zuerst `claude/faster-styles`. Stand der beiden: Abschnitt „Unfertige Zweige“.
+2. `claude/faster-styles` ist erledigt (Nachtrag 91). Offen: `claude/smooth-video` prüfen, fertig machen und in den Arbeitszweig führen. Stand: Abschnitt „Unfertiger Zweig“.
 3. Danach `apps/nexus/src` nach Lazuli übertragen.
 
-### B. Neu gewünscht vom Nutzer (23.12.)
-4. **Werbung weglassen.** Werbung soll nicht mehr geladen werden. Erkennt der Browser sie auf der Seite oder in ihrem JavaScript, wird sie weggelassen, auch bei YouTube.
-   - Vorschlag: Anfragen an Werbeadressen gar nicht erst stellen (Filterlisten im üblichen Format, geprüft vor dem Holen: Skripte, Bilder, Rahmen, `fetch`, Vorausleser), dazu leere Werbeflächen ausblenden und Werbeangaben aus Daten nehmen, bevor Skripte sie lesen. Regeln stehen in Listen, nicht als Sonderfall im Code. Lizenz der Listen klären.
-   - Ein Schalter je Seite, falls etwas nicht geht. Passt zur geplanten Phase 3 des Designs (Tracker-Sperre mit Schild).
-   - Grenze: Stream-Schutz, BotGuard und PO-Token bei YouTube werden nicht umgangen. Verweigert YouTube deshalb ein Video, dem Nutzer sagen.
-   - Messen: Seiten sollen dadurch schneller werden, das Prüfen der Adressen darf nicht auffallen.
-5. **Lesezeichen.** Webseiten merken und anpinnen; Lesezeichen aus Brave, Chrome, Edge und ähnlichen übernehmen.
-   - Vorschlag: Stern im Adressfeld, Verwaltung im Drei-Punkte-Menü, angepinnte Seiten auf der Startseite oder in der Leiste. Wo genau, den Nutzer fragen: Das Design kommt von ihm.
-   - Übernehmen nur auf Klick und nur Lesezeichen, keine Passwörter oder Cookies. Chromium-Browser speichern sie als JSON (`Bookmarks` im Profilordner); dazu die übliche HTML-Exportdatei.
-   - Speichern im Datenordner, übersteht Updates.
-6. **Einstellungen im Drei-Punkte-Menü.** Ein Punkt „Einstellungen“ mit:
-   - Hell oder Dunkel (dazu „wie das System“; gibt es schon als Knopf und Strg+Umschalt+D, gemerkt in `look.txt`),
-   - Standard-Suchmaschine: DuckDuckGo, Google oder Yahoo. Heute fest `SEARCH` in `crates/nexus-engine/src/nav.rs`; Standard bleibt DuckDuckGo. Die eigene Suchmaschine des Nutzers soll später dazukommen.
-   - Muss in beiden Designs gehen; das alte ist Standard, das neue ist Beta.
+### B. Gewünscht am 23.12., eingebaut in Nachtrag 91
+4. **Werbung weglassen:** fertig, Schalter je Seite im Menü und für alles in den Einstellungen. Offen: weitere Regelarten (`aeld`, `nowoif`, `no-fetch-if`, `:has-text()`), Schild in der Leiste (Phase 3 des Designs). Meldet YouTube etwas wegen der Sperre, dem Nutzer sagen, nicht umgehen.
+5. **Lesezeichen:** Merken (Strg+D, Menü), Anpinnen, Verwalten und Übernehmen gehen. **Den Nutzer fragen:** Stern im Adressfeld? Angepinnte Seiten als Leiste oder auf der Startseite?
+6. **Einstellungen:** Aussehen, Suchmaschine, Werbung. Später kommt die eigene Suchmaschine des Nutzers dazu (`Search` in `crates/nexus-engine/src/nav.rs`).
 
 ### C. Seiten noch schneller zeigen
 7. `defer`-, `async`- und Modul-Dateien im Hintergrund holen, statt das Laden aufzuhalten. Plan am Ende dieser Datei.
@@ -57,10 +47,10 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 90). Mit de
 - `cargo test --release --workspace --features nexus/v8,nexus-js/v8 --no-fail-fast`: alles grün.
 - `NEXUS_ENGINE=v8 cargo test --release -p nexus-js -p nexus-engine --features nexus-js/v8 --no-fail-fast`: genau 8 alte Fehler (`a_click_handler_changes_the_style_after_restyle`, `constructable_stylesheets_apply`, `template_content_is_a_fragment`, `a_missing_module_is_reported_and_other_modules_still_run`, `a_module_error_names_the_position`, `an_external_module_imports_relative_modules`, `an_inline_module_uses_an_import_map`, `modules_run_after_classic_scripts_and_dynamic_import_works`).
 - Ein kompletter Lauf dauert lange. Unterwegs nur Betroffenes testen, alles einmal am Ende.
-- Nur unter Windows prüfbar: Titelleiste (`caption.rs`), Bildtakt, Ton, echtes Fenster. Dem Nutzer sagen, was er dort ansehen soll.
+- Nur unter Windows prüfbar: Titelleiste (`caption.rs`), Bildtakt, Ton, echtes Fenster, Dateiauswahl (`pick.rs`). Dem Nutzer sagen, was er dort ansehen soll.
 
-## Unfertige Zweige
-Beide zweigen von `7134557` ab, also vor Nachtrag 90.
+## Unfertiger Zweig
+Zweigt von `7134557` ab, also vor Nachtrag 90.
 
 ### `claude/smooth-video` (51f435c): **letzter Stand nicht kompiliert**
 - Ursache fürs Ruckeln: Der Fenster-Thread zeigte die Bilder und führte auch Skripte, Layout und Malen aus. Neu zeigt ein eigener Thread die Bilder (`apps/nexus/src/cinema.rs`, `crates/nexus-sys/src/painter.rs`, `crates/nexus-paint/src/video.rs`), nur unter Windows; sonst bleibt der alte Weg.
@@ -69,14 +59,6 @@ Beide zweigen von `7134557` ab, also vor Nachtrag 90.
 - Möglicher Rückschritt: Der Fenster-Thread braucht auf manchen Seiten länger je Bild (1080p60: 11–13 → 19–24 ms). Ursache nicht untersucht.
 - Tests: `nexus-paint --test video` 5 grün, `nexus-media` 35 grün, beide vor den letzten Änderungen. Der neue Test in `nexus-engine/tests/media.rs` und die kompletten Läufe liefen nie.
 - Nächste Schritte: bauen (zuletzt war `MediaHub::view` doppelt, eine davon heißt jetzt `view_pictures`), Tests. **Nur am PC des Nutzers:** 1080p60, Scrollen beim Abspielen, YouTube-Ladezeit, Quellenwechsel, Pause, Spulen, Ende, Menü, Vollbild, Größe ändern, Minimieren, Tabwechsel. Erst danach zusammenführen.
-
-### `claude/faster-styles` (kompiliert)
-- Seiten mit CSS-Zählern (Wikipedia) werden nicht mehr bei jeder Änderung ganz neu berechnet: Zähler sind ein eigener Durchlauf (`crates/nexus-css/src/counters.rs`). Der Regelindex sortiert auch nach Attributen, `:root`, `:is()`/`:where()`; gleiche Elemente teilen sich einen Stil. Dazu zwei Fehler der Teilberechnung behoben und getestet.
-- Vorläufige Zeiten für einen vollen Durchlauf (Zwischenstand, PC unter Last): Wikipedia 39 → 17 ms, GitHub 146 → 52 ms, MDN 47 → 10 ms, News 28 → 10 ms.
-- Tests: css, dom, layout, paint 849 grün; `restyle_fuzz` mit 3000 Startwerten grün. Nicht gelaufen: komplette `nexus-engine`-Tests, V8-Bau, `NEXUS_RESTYLE_CHECK=1` im Browser.
-- Zeitmessung: `cargo run --release -p nexus-css --example style_bench -- corpus/github …`, alt gegen neu abwechselnd. Bringt der Filter mit eigenen Namen (`own_hashes` in `selectors.rs`) nichts, wieder entfernen.
-- Beim Zusammenführen: Konflikte in `cascade.rs` um `self.fonts.used(el, …)` und in `nexus-engine/src/lib.rs`. `uses_counters` gibt es dort nicht mehr, der Arbeitszweig benutzt es noch in `learn_font_units`. Elemente mit `ch`/`ex` dürfen keinen Stil teilen. Danach `restyle_fuzz` und `learning_ch_gives_the_styles_of_a_whole_computation` laufen lassen.
-- Zusammenführen lohnt sich zuerst hier: geht ganz in der Cloud.
 
 ## Plan: Seite übergeben, während `defer`-, Modul- und `async`-Dateien noch unterwegs sind
 

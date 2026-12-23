@@ -961,7 +961,7 @@ fn http(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
     let url = arg_str(vm, a, 1);
     let headers = parse_headers(&arg_str(vm, a, 2));
     let body = body_bytes(arg_str(vm, a, 3));
-    Ok(match encode_http(crate::modules::http_fetch(&method, &url, &headers, &body)) {
+    Ok(match encode_http(crate::modules::http_fetch("", &method, &url, &headers, &body)) {
         Some(t) => vm.str_value(&t),
         None => Value::Null,
     })
@@ -996,7 +996,7 @@ fn http_start(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
                 ("200\n".to_string(), t)
             })
         } else {
-            encode_as(bin, crate::modules::http_fetch(&method, &url, &headers, &body))
+            encode_as(bin, crate::modules::http_fetch("", &method, &url, &headers, &body))
         };
         if let Ok(mut d) = HTTP_DONE.lock() {
             d.push((id, r, 0));

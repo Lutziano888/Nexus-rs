@@ -67,17 +67,21 @@ pub fn load_target(target: &Target, device: &Device, client: &Client) -> Result<
             Ok(path) => load_file(&path, url.as_str(), url.query(), device, client),
             Err(()) => Err(LoadError::new(url.as_str(), FILE_UNREADABLE)),
         },
-        Target::Url(url) if url.as_str() == crate::START => {
-            let page = Page::load(START_PAGE.as_bytes(), Some("text/html; charset=utf-8"), Some(url), &NoLoader, device);
-            Ok(Loaded { page, load_url: url.clone(), doc_url: url.clone(), encoding: "UTF-8", images: ImageSource::default() })
-        }
+        Target::Url(url) if url.as_str() == crate::START => Ok(load_own(START_PAGE, url, device)),
         Target::Url(url) => load_url(url, device, client),
         Target::Post { url, body } => load_post(url, body, device, client),
     }
 }
 
+/// The page `html` of the browser itself as if it came from `url`.
+pub fn load_own(html: &str, url: &Url, device: &Device) -> Loaded {
+    let page = Page::load(html.as_bytes(), Some("text/html; charset=utf-8"), Some(url), &NoLoader, device);
+    Loaded { page, load_url: url.clone(), doc_url: url.clone(), encoding: "UTF-8", images: ImageSource::default() }
+}
+
 /// Loads `url` with a `POST` of `body`, as a form submit sends it.
 fn load_post(url: &Url, body: &[u8], device: &Device, client: &Client) -> Result<Loaded, LoadError> {
+    let client = &client.for_browser();
     let t = Instant::now();
     let request = ScriptRequest {
         method: "POST".to_owned(),
@@ -97,6 +101,7 @@ fn load_post(url: &Url, body: &[u8], device: &Device, client: &Client) -> Result
     }
     dump_html(&res.url, &res.body);
     let encoding = nexus_dom::decode_html(&res.body, content_type.as_deref()).encoding.name();
+    let client = &client.for_page(&res.url);
     let loader = NetLoader::new(client);
     let mut page = Page::load(&res.body, content_type.as_deref(), Some(&res.url), &loader, device);
     page.timings.net_ms = net_ms;
@@ -139,6 +144,7 @@ fn dump_html(url: &Url, body: &[u8]) {
 }
 
 fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
+    let client = &client.for_browser().for_page(url);
     let t = Instant::now();
     let loader = NetLoader::new(client);
     // Like a browser's preload scanner: while the document is still arriving, start fetching the scripts and
@@ -150,6 +156,7 @@ fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadE
         let mut scanner = PreloadScanner::default();
         let mut found = Vec::new();
         client.fetch_streaming(url, Kind::Document, &mut |base, body| {
+            client.arrived_at(base);
             found.clear();
             scanner.scan(body, base, &mut found);
             for (u, k) in found.drain(..) {
@@ -161,6 +168,7 @@ fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadE
         })
     }
     .map_err(|e| LoadError::new(url.as_str(), e.message()))?;
+    client.arrived_at(&res.url);
     let net_ms = ms_since(t);
     crate::perf(t, format_args!("load: document here ({} bytes)", res.body.len()));
     if !is_page(res.content_type.as_deref(), &res.body) {
@@ -198,7 +206,7 @@ pub fn error_page(err: &LoadError, device: &Device) -> Page {
 }
 
 /// `text` with the HTML special characters escaped.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -558,6 +566,10 @@ impl PreloadScanner {
 }
 
 impl ResourceLoader for NetLoader<'_> {
+    fn client(&self) -> Option<Client> {
+        Some(self.client.clone())
+    }
+
     fn load(&self, url: &Url) -> Option<Vec<u8>> {
         self.get(url, Kind::Stylesheet)
     }

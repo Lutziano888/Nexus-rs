@@ -467,7 +467,7 @@ fn run(start: Instant) -> Result<(), String> {
         text
     }));
     let http = client.clone();
-    nexus_js::set_http_fetch(Box::new(move |method, url, headers, body| {
+    nexus_js::set_http_fetch(Box::new(move |_page, method, url, headers, body| {
         let req = ScriptRequest { method: method.into(), url: Url::parse(url).ok()?, headers: headers.to_vec(), body: body.to_vec() };
         let started = Instant::now();
         let r = http.send(&req).ok();

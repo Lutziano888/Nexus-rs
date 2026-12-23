@@ -11,9 +11,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use nexus_block::Blocker;
 use nexus_css::{Cursor, Device};
 use nexus_engine::{
-    control_value, error_page, HOME, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
+    control_value, error_page, interpret_input, is_text_control, load_own, load_target, Search, OWN, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
 use nexus_engine::{frames, ImageEvent, ImageService, ImageSource, MouseKind, NodeId, Js, Target, Update, Url};
@@ -32,6 +33,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Theme, Window, WindowId};
 
 mod bar;
+mod bookmarks;
 mod classic {
     pub mod bar;
     pub mod menu;
@@ -43,9 +45,12 @@ mod field;
 mod input;
 mod look;
 mod menu;
+mod pages;
 mod update;
 
 use bar::{BarPart, BarView, TabLabel};
+use bookmarks::Bookmarks;
+use pages::Act;
 use design::{Bar, Design};
 use field::{classify_key, FieldKey, TextField};
 use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, reload_key, Step};
@@ -134,6 +139,8 @@ fn watch_for_hangs() {
 /// The time between two pictures of a bar that moves, and how long the mouse rests on a button before its tip shows.
 const BAR_EVERY: Duration = Duration::from_millis(16);
 const TIP_AFTER: Duration = Duration::from_millis(450);
+/// How long a word to the user stays.
+const WORD_FOR: Duration = Duration::from_secs(2);
 /// The tabs closed last that can be opened again.
 const CLOSED_TABS: usize = 10;
 const TITLE_REFRESH: Duration = Duration::from_secs(1);
@@ -162,6 +169,8 @@ enum UserEvent {
     Frame { generation: u64, done: nexus_engine::frames::FrameLoaded },
     /// The search for an update or its download ended.
     Update(update::Done),
+    /// The user picked this file with bookmarks.
+    Picked(std::path::PathBuf),
 }
 
 /// The page on screen and everything that belongs to showing it.
@@ -177,10 +186,26 @@ struct Shown {
     page: Page,
     /// The page's JavaScript realm (it lives on this thread), for events and timers.
     js: Option<Js>,
+    /// For the requests it makes.
+    client: Client,
     scroll: Scroll,
     frame: Option<Frame>,
     /// When the page wants to move on by itself and where to (`None`: load it again); see [`Page::refresh`].
     refresh: Option<(Instant, Option<Url>)>,
+}
+
+/// What a row of the menu does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    Update,
+    /// Remembers the page, or forgets it.
+    Keep,
+    /// Shows advertising on the site, or leaves it out again.
+    Ads,
+    Bookmarks,
+    Settings,
+    Design,
+    Version,
 }
 
 /// How a page was shown the first time, while scripts of it waited for that.
@@ -219,6 +244,16 @@ struct App {
     fonts: Fonts,
     glyphs: GlyphCache,
     client: Client,
+    /// What leaves advertising out of the pages.
+    ads: Arc<Blocker>,
+    /// The client for the requests of the page shown, for those its scripts make on threads of their own.
+    page_client: Arc<Mutex<Client>>,
+    search: Search,
+    bookmarks: Bookmarks,
+    /// What the page with the bookmarks says about the last click there, and the address of the one whose title is being
+    /// changed.
+    notice: String,
+    editing: Option<String>,
     proxy: EventLoopProxy<UserEvent>,
     /// The session of the active tab; the other tabs hold theirs in [`App::tabs`] (that of the active one is a
     /// placeholder there).
@@ -319,6 +354,8 @@ struct App {
     copied: Option<(u64, u32, u32)>,
     /// The menu under the three dots is open; the row under the mouse.
     menu: Option<Option<usize>>,
+    /// Something to tell the user, below the bar, and until when.
+    word: Option<(&'static str, Instant)>,
     update: update::State,
     /// Diagnostics: `NEXUS_DRIVE`.
     drive: drive::Drive,
@@ -399,6 +436,16 @@ fn look_file() -> Option<std::path::PathBuf> {
 /// The file that remembers which design the user chose; without it the window has the classic one.
 fn design_file() -> Option<std::path::PathBuf> {
     data_dir().map(|d| d.join("design.txt"))
+}
+
+/// The file that remembers the search engine.
+fn search_file() -> Option<std::path::PathBuf> {
+    data_dir().map(|d| d.join("search.txt"))
+}
+
+/// The file that remembers where advertising is not left out.
+fn ads_file() -> Option<std::path::PathBuf> {
+    data_dir().map(|d| d.join("ads.txt"))
 }
 
 /// Writes `text` into a file of the browser's own data; `None` removes it. Where that fails, a choice holds until the
@@ -612,11 +659,22 @@ impl App {
         let forced = std::env::var_os("NEXUS_THEME").is_some();
         let dark = look_file().filter(|_| !forced).and_then(|f| chosen_look(&std::fs::read_to_string(f).ok()?));
         let design = design_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Design::Classic, |t| Design::named(&t));
+        let text = |file: Option<std::path::PathBuf>| file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        let ads = Arc::new(Blocker::new(nexus_block::Choice::read(&text(ads_file()))));
+        let client = Client::new();
+        let page_client = Arc::new(Mutex::new(client.for_browser()));
+        set_up_client(&client, &page_client, &ads);
         App {
             start,
             fonts,
             glyphs: GlyphCache::new(DEFAULT_GLYPH_BUDGET),
-            client: browser_client(),
+            client,
+            ads,
+            page_client,
+            search: Search::named(&text(search_file())).unwrap_or_default(),
+            bookmarks: Bookmarks::open(data_dir().map(|d| d.join("bookmarks.json"))),
+            notice: String::new(),
+            editing: None,
             proxy,
             session: Session::new(),
             tabs: vec![Tab::new(0)],
@@ -672,6 +730,7 @@ impl App {
             media_due: None,
             copied: None,
             menu: None,
+            word: None,
             update: update::State::new(),
             drive: drive::Drive::from_env(start),
         }
@@ -679,7 +738,7 @@ impl App {
 
     /// Shows the start page with the focus in the field and its address, if it has one, selected: typing replaces it.
     fn open_home(&mut self) {
-        self.open(HOME);
+        self.open(self.search.home());
         self.field.select_all();
         self.focused = true;
     }
@@ -758,7 +817,7 @@ impl App {
 
     /// Whether a tab with the address `text` shows nothing but the start page.
     fn is_home(&self, text: &str) -> bool {
-        text.is_empty() || text == HOME
+        text.is_empty() || Search::ALL.iter().any(|s| text == s.home())
     }
 
     /// Keeps a closed tab, so that Ctrl+Shift+T can bring it back; one that showed only the start page is not worth it.
@@ -825,8 +884,8 @@ impl App {
         self.request_redraw();
     }
 
-    /// Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9 and, for the look, Ctrl+Shift+D; true if the key
-    /// was one of them.
+    /// Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9, for the look Ctrl+Shift+D and for a bookmark Ctrl+D;
+    /// true if the key was one of them.
     fn tab_key(&mut self, key: &Key) -> bool {
         if !self.modifiers.control_key() || self.modifiers.alt_key() {
             return false;
@@ -840,7 +899,8 @@ impl App {
             Key::Character(c) => match c.as_str() {
                 "t" | "T" if self.modifiers.shift_key() => self.reopen_tab(),
                 "t" | "T" => self.new_tab(),
-                "d" | "D" if self.modifiers.shift_key() && self.bar.design == Design::Lazuli => self.toggle_dark(),
+                "d" | "D" if self.modifiers.shift_key() => self.toggle_dark(),
+                "d" | "D" => self.toggle_bookmark(),
                 "w" | "W" => self.close_tab(self.active),
                 d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => {
                     // Ctrl+9 is the last tab, as in Chrome.
@@ -856,7 +916,7 @@ impl App {
 
     /// Opens typed input in the session; false for empty input.
     fn open(&mut self, input: &str) -> bool {
-        let Some((target, fragment)) = interpret_input(input) else { return false };
+        let Some((target, fragment)) = interpret_input(input, self.search) else { return false };
         let actions = self.session.open(target, fragment, self.scroll_y());
         self.run(actions);
         self.field.set(&self.session.bar_text());
@@ -888,8 +948,15 @@ impl App {
         self.start = Instant::now();
         self.last_load = Some((generation, target.clone()));
         let (device, client, proxy) = (self.device, self.client.clone(), self.proxy.clone());
+        let own = match &target {
+            Target::Url(url) => self.own_page(url).map(|html| (html, url.clone())),
+            _ => None,
+        };
         let spawned = std::thread::Builder::new().name("load".into()).spawn(move || {
-            let result = guarded(&target, || load_target(&target, &device, &client));
+            let result = guarded(&target, || match &own {
+                Some((html, url)) => Ok(load_own(html, url, &device)),
+                None => load_target(&target, &device, &client),
+            });
             // A closed event loop wants no page any more.
             let _ = proxy.send_event(UserEvent::Loaded { generation, result });
         });
@@ -930,6 +997,8 @@ impl App {
             }
         };
         let source = ImageSource { packed: Some(self.images.packed()), ..source };
+        let client = source.client.clone().unwrap_or_else(|| self.client.for_browser());
+        *self.page_client.lock().unwrap_or_else(|e| e.into_inner()) = client.clone();
         // The media of the page come from where its images come from; scripts reach the players from now on.
         page.set_media_source(source.clone());
         page.media_install();
@@ -961,7 +1030,7 @@ impl App {
         self.decoding.clear();
         // Scripts that wait for the first picture may still change it: see `finish_scripts`.
         let refresh = refresh_due(&page, error.is_some(), Instant::now()).filter(|_| !page.scripts_left());
-        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame, refresh }));
+        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, client, scroll, frame, refresh }));
         // The screen was given to the page before; a button that is still down was pressed there.
         if self.fullscreen {
             self.set_fullscreen(false);
@@ -1084,7 +1153,7 @@ impl App {
             if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
                 eprintln!("net: #{} {} {}", r.id, r.method, url);
             }
-            let (client, proxy, generation, id) = (self.client.clone(), self.proxy.clone(), s.generation, r.id);
+            let (client, proxy, generation, id) = (s.client.clone(), self.proxy.clone(), s.generation, r.id);
             let body = r.body_bytes();
             let req = nexus_net::ScriptRequest { method: r.method, url, headers: r.headers, body };
             let _ = std::thread::Builder::new().name("script-net".into()).spawn(move || {
@@ -1193,7 +1262,7 @@ impl App {
         let Some(gfx) = &self.gfx else { return };
         let size = gfx.window.inner_size();
         let scale = sane_scale(gfx.window.scale_factor());
-        let wanted = Device { dark: self.chosen_dark().unwrap_or_else(|| prefers_dark(gfx.window.theme())), ..self.device };
+        let wanted = Device { dark: self.dark.unwrap_or_else(|| prefers_dark(gfx.window.theme())), ..self.device };
         // Without the bar its height belongs to the page too.
         let height = if self.fullscreen { size.height.saturating_add(bar_px(self.bar.design, scale)) } else { size.height };
         let device = new_viewport(self.bar.design, wanted, size.width, height, scale).unwrap_or(wanted);
@@ -1220,16 +1289,16 @@ impl App {
     fn toggle_dark(&mut self) {
         let Some(gfx) = &self.gfx else { return };
         let dark = !self.device.dark;
-        self.dark = (dark != prefers_dark(gfx.window.theme())).then_some(dark);
+        self.choose_look((dark != prefers_dark(gfx.window.theme())).then_some(dark));
+    }
+
+    /// Dark or light from now on; `None`: as the system.
+    fn choose_look(&mut self, dark: Option<bool>) {
+        self.dark = dark;
         remember(look_file(), self.dark.map(|d| if d { "dark" } else { "light" }));
         self.show_theme();
         self.sync_size();
         self.request_redraw();
-    }
-
-    /// Dark or light as the user chose it. Only the new design has the moon for it: the classic one is as the system.
-    fn chosen_dark(&self) -> Option<bool> {
-        self.dark.filter(|_| self.bar.design == Design::Lazuli)
     }
 
     /// The row of the menu: the window gets the other design at once, and has it the next time too.
@@ -1248,7 +1317,7 @@ impl App {
     /// The title bar of the window goes with the choice.
     fn show_theme(&self) {
         if let Some(gfx) = &self.gfx {
-            gfx.window.set_theme(self.chosen_dark().map(|d| if d { Theme::Dark } else { Theme::Light }));
+            gfx.window.set_theme(self.dark.map(|d| if d { Theme::Dark } else { Theme::Light }));
         }
     }
 
@@ -1543,6 +1612,10 @@ impl App {
             Some((rows, hover)) => Some(menu::build(&rows, hover, self.device.dark, width, &mut self.fonts)),
             None if self.tip && !self.fullscreen => {
                 design::tip(self.bar_hover.0, self.device.dark, self.session.loading(), width, self.tabs.len(), self.active, &mut self.fonts)
+            }
+            None if let Some((word, _)) = self.word => {
+                let at = nexus_layout::Rect { x: width / 2.0, y: self.bar.design.bar_height(), width: 0.0, height: 0.0 };
+                Some(menu::tip(word, "", at, width, &mut self.fonts))
             }
             None => None,
         };
@@ -2084,7 +2157,7 @@ impl App {
             if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
                 eprintln!("frame {} loads {}", load.frame, load.url());
             }
-            let (client, proxy, generation) = (self.client.clone(), self.proxy.clone(), s.generation);
+            let (client, proxy, generation) = (s.client.clone(), self.proxy.clone(), s.generation);
             let _ = std::thread::Builder::new().name("frame".into()).spawn(move || {
                 let done = load.run(&client);
                 let _ = proxy.send_event(UserEvent::Frame { generation, done });
@@ -2426,10 +2499,169 @@ impl App {
         self.request_redraw();
     }
 
-    /// The rows of the menu: updates, the other design, and which version this is.
+    /// The menu: what each row does, and the row.
+    fn menu_items(&self) -> Vec<(Item, menu::Row)> {
+        let row = |item, text: &str| (item, (text.to_owned(), true));
+        let mut items = vec![(Item::Update, self.update.label())];
+        if let Some((_, url)) = self.page_here() {
+            let text = if self.bookmarks.holds(url.as_str()) { "Lesezeichen entfernen (Strg+D)" } else { "Diese Seite merken (Strg+D)" };
+            items.push(row(Item::Keep, text));
+            let choice = self.ads.choice();
+            if let Some(site) = nexus_block::site_of(&url).filter(|_| choice.on) {
+                let what = if choice.except.contains(&site) { "weglassen" } else { "zeigen" };
+                items.push(row(Item::Ads, &format!("Werbung auf {site} {what}")));
+            }
+        }
+        items.push(row(Item::Bookmarks, "Lesezeichen"));
+        items.push(row(Item::Settings, "Einstellungen"));
+        items.push(row(Item::Design, self.bar.design.switch_label()));
+        items.push((Item::Version, (format!("Lazuli {}, Engine Nexus", update::VERSION), false)));
+        items
+    }
+
     fn menu_rows(&self) -> Vec<menu::Row> {
-        let design = (self.bar.design.switch_label().to_owned(), true);
-        vec![self.update.label(), design, (format!("Lazuli {}, Engine Nexus", update::VERSION), false)]
+        self.menu_items().into_iter().map(|i| i.1).collect()
+    }
+
+    /// Title and address of the page of the web that is shown.
+    fn page_here(&self) -> Option<(String, Url)> {
+        let mut url = self.session.shown_url().filter(|u| matches!(u.scheme(), "http" | "https"))?.clone();
+        url.set_fragment(self.session.fragment());
+        Some((page_title(&self.shown.as_ref()?.page).unwrap_or_default(), url))
+    }
+
+    /// Remembers the page shown, or forgets it.
+    fn toggle_bookmark(&mut self) {
+        let Some((title, url)) = self.page_here() else { return };
+        let word = if self.bookmarks.holds(url.as_str()) {
+            self.bookmarks.remove(url.as_str());
+            "Lesezeichen entfernt"
+        } else {
+            self.bookmarks.add(&title, url.as_str());
+            "Lesezeichen gemerkt"
+        };
+        self.word = Some((word, Instant::now() + WORD_FOR));
+        self.request_redraw();
+    }
+
+    /// Leaves advertising out on the site shown, or not, and loads the page again.
+    fn toggle_ads(&mut self) {
+        let Some(site) = self.page_here().and_then(|(_, url)| nexus_block::site_of(&url)) else { return };
+        let mut choice = self.ads.choice();
+        if !choice.except.remove(&site) {
+            choice.except.insert(site);
+        }
+        self.choose_ads(choice);
+        self.reload();
+    }
+
+    fn choose_ads(&mut self, choice: nexus_block::Choice) {
+        let text = choice.text();
+        remember(ads_file(), (!text.is_empty()).then_some(&text));
+        self.ads.choose(choice);
+    }
+
+    /// The HTML of a page of the browser itself.
+    fn own_page(&mut self, url: &Url) -> Option<String> {
+        let mut address = url.clone();
+        address.set_query(None);
+        match address.as_str() {
+            pages::SETTINGS => Some(pages::settings(self.dark, self.search, &self.ads.choice())),
+            pages::BOOKMARKS => {
+                self.bookmarks.read();
+                let (notice, editing) = (std::mem::take(&mut self.notice), self.editing.take());
+                Some(pages::bookmarks(self.bookmarks.list(), &bookmarks::sources(), editing.as_deref(), &notice))
+            }
+            _ => None,
+        }
+    }
+
+    /// Shows a page of the browser itself: in the tab that has it, else in this one if it is empty, else in a new one.
+    fn open_own(&mut self, address: &str) {
+        let here = self.session.bar_text();
+        if let Some(i) = self.tabs.iter().enumerate().position(|(i, t)| i != self.active && t.session.bar_text() == address) {
+            return self.switch_tab(i);
+        }
+        if here != address && !self.is_home(&here) {
+            self.new_tab();
+        }
+        self.open(address);
+    }
+
+    /// A click on a page of the browser itself on a link to such a page; false if it is something else.
+    fn own_link(&mut self, url: &Url) -> bool {
+        if url.scheme() != OWN || self.session.shown_url().is_none_or(|u| u.scheme() != OWN) {
+            return false;
+        }
+        match Act::of(url) {
+            Some(act) => {
+                self.act(act);
+                self.reload();
+            }
+            None => _ = self.open(url.as_str()),
+        }
+        true
+    }
+
+    fn act(&mut self, act: Act) {
+        let title = |all: &Bookmarks, url: &str| all.list().iter().find(|b| b.url == url).map_or_else(String::new, |b| format!("„{}“", b.title));
+        match act {
+            Act::Look(dark) => self.choose_look(dark),
+            Act::Search(search) => {
+                self.search = search;
+                remember(search_file(), (search != Search::default()).then_some(search.name()));
+            }
+            Act::LeaveOut(on) => self.choose_ads(nexus_block::Choice { on, ..self.ads.choice() }),
+            Act::NoException(site) => {
+                let mut choice = self.ads.choice();
+                choice.except.remove(&site);
+                self.choose_ads(choice);
+            }
+            Act::Pin(url, on) => self.bookmarks.pin(&url, on),
+            Act::Remove(url) => {
+                self.notice = pages::removed(&title(&self.bookmarks, &url));
+                self.bookmarks.remove(&url);
+            }
+            Act::RemoveFolder(folder) => {
+                self.notice = pages::removed(&format!("„{folder}“"));
+                self.bookmarks.remove_folder(&folder);
+            }
+            Act::Undo => self.bookmarks.undo(),
+            Act::Edit(url) => self.editing = Some(url),
+            Act::Rename(url, title) => self.bookmarks.rename(&url, &title),
+            Act::Import(name) => {
+                if let Some(source) = bookmarks::sources().into_iter().find(|s| s.name == name) {
+                    self.import(&source.file);
+                }
+            }
+            Act::ImportFile => {
+                if !cfg!(windows) {
+                    self.notice = "Eine Datei auswählen geht bisher nur unter Windows.".to_owned();
+                    return;
+                }
+                let proxy = self.proxy.clone();
+                let _ = std::thread::Builder::new().name("pick".into()).spawn(move || {
+                    if let Some(file) = nexus_sys::pick_file("Lesezeichen übernehmen", "Lesezeichen", "*.html;*.htm") {
+                        let _ = proxy.send_event(UserEvent::Picked(file));
+                    }
+                });
+            }
+        }
+    }
+
+    /// Takes over the bookmarks in `file`.
+    fn import(&mut self, file: &Path) {
+        let found = std::fs::read(file).ok().and_then(|bytes| bookmarks::read_foreign(&bytes));
+        self.notice = match found {
+            Some(all) => pages::imported(self.bookmarks.import(all)),
+            None => "In dieser Datei sind keine Lesezeichen zu finden.".to_owned(),
+        };
+    }
+
+    /// The user picked a file with bookmarks.
+    fn picked(&mut self, file: &Path) {
+        self.import(file);
+        self.open_own(pages::BOOKMARKS);
     }
 
     /// The mouse in CSS px of the window, and the window's width.
@@ -2445,13 +2677,21 @@ impl App {
             return false;
         }
         let Some((x, y, width)) = self.mouse_in_window() else { return false };
-        let rows = self.menu_rows();
+        let (items, rows): (Vec<Item>, Vec<menu::Row>) = self.menu_items().into_iter().unzip();
         let design = self.bar.design;
-        match design.menu_hit(x, y, &rows, width) {
-            Some(0) => self.update_step(),
-            Some(_) => self.switch_design(),
-            None if !design.menu_covers(x, y, rows.len(), width) => self.menu = None,
-            None => {}
+        let hit = design.menu_hit(x, y, &rows, width).map(|i| items[i]);
+        // The row about updates goes on to say how that is going.
+        if hit.is_some_and(|i| i != Item::Update) || hit.is_none() && !design.menu_covers(x, y, rows.len(), width) {
+            self.menu = None;
+        }
+        match hit {
+            Some(Item::Update) => self.update_step(),
+            Some(Item::Keep) => self.toggle_bookmark(),
+            Some(Item::Bookmarks) => self.open_own(pages::BOOKMARKS),
+            Some(Item::Ads) => self.toggle_ads(),
+            Some(Item::Settings) => self.open_own(pages::SETTINGS),
+            Some(Item::Design) => self.switch_design(),
+            Some(Item::Version) | None => {}
         }
         self.request_redraw();
         true
@@ -2522,6 +2762,9 @@ impl App {
 
     /// Follows `url`, a link of the shown page; the session decides whether and how.
     fn follow(&mut self, url: &Url) {
+        if self.own_link(url) {
+            return;
+        }
         let actions = self.session.link(url, self.scroll_y());
         self.run(actions);
         show_address(&mut self.field, self.focused, &self.session.bar_text());
@@ -2900,6 +3143,13 @@ impl App {
         }
         let Some(s) = &self.shown else { return false };
         let Some(target) = nexus_engine::submission(&s.page, control, pressed) else { return false };
+        // No page of the web gets at those of the browser this way.
+        if let Target::Url(url) | Target::Post { url, .. } = &target
+            && url.scheme() == OWN
+        {
+            self.own_link(url);
+            return true;
+        }
         let actions = self.session.open(target, None, scroll);
         self.run(actions);
         true
@@ -3377,6 +3627,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Net { .. } => "an answer from the network",
             UserEvent::Frame { .. } => "a frame",
             UserEvent::Update(_) => "an update",
+            UserEvent::Picked(_) => "bookmarks",
         }));
         match event {
             UserEvent::Loaded { generation, result } => {
@@ -3389,6 +3640,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Net { generation, id, result } => self.net_event(generation, id, result),
             UserEvent::Frame { generation, done } => self.frame_loaded(generation, done),
             UserEvent::Update(done) => self.updated(event_loop, done),
+            UserEvent::Picked(file) => self.picked(&file),
         }
     }
 
@@ -3455,6 +3707,14 @@ impl ApplicationHandler<UserEvent> for App {
         if self.bar_due.is_some_and(|t| t <= Instant::now()) {
             busy(Some("the bar"));
             self.redraw_bar();
+        }
+        match self.word {
+            Some((_, until)) if until <= Instant::now() => {
+                self.word = None;
+                self.request_redraw();
+            }
+            Some((_, until)) => wake = wake.min(until),
+            None => {}
         }
         match self.tip_due() {
             Some(t) if t <= Instant::now() => self.request_redraw(),
@@ -3564,13 +3824,15 @@ fn allows_keypress(key: &Key, ctrl: bool, alt: bool) -> bool {
     matches!(key, Key::Character(_) | Key::Named(NamedKey::Enter | NamedKey::Space))
 }
 
-/// The HTTP client with the saved cookies loaded; `document.cookie` reads and writes the same jar.
-fn browser_client() -> Client {
-    let client = Client::new();
+/// Gives `client` the saved cookies, which `document.cookie` reads and writes too, and has `ads` asked about what pages
+/// load. The scripts make their requests for the page in `page`.
+fn set_up_client(client: &Client, page: &Arc<Mutex<Client>>, ads: &Arc<Blocker>) {
     if let Some(d) = data_dir() {
         client.load_cookies(&d.join("cookies.json"));
         client.set_cache_dir(d.join("cache"));
         nexus_js::set_code_cache_dir(d.join("cache"));
+        client.set_gate(ads.clone());
+        nexus_block::keep_current(ads.clone(), d.join("lists"), client.for_browser());
     }
     let (g, s) = (client.clone(), client.clone());
     nexus_js::set_cookie_hooks(
@@ -3582,21 +3844,26 @@ fn browser_client() -> Client {
         }),
     );
     // A module the page imports at run time (computed `import()`, lazy routes) is fetched when it is asked for.
-    let f = client.clone();
-    nexus_js::set_module_fetch(Box::new(move |url| f.module_text(&Url::parse(url).ok()?)));
+    let now = {
+        let page = page.clone();
+        move || page.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    };
+    let shown = now.clone();
+    nexus_js::set_module_fetch(Box::new(move |url| shown().module_text(&Url::parse(url).ok()?)));
     // `fetch` and `XMLHttpRequest` of the Nexus engine (`NEXUS_ENGINE=vm`) go out from the engine's own threads.
-    let http = client.clone();
-    nexus_js::set_http_fetch(Box::new(move |method, url, headers, body| {
+    nexus_js::set_http_fetch(Box::new(move |document, method, url, headers, body| {
         let req = nexus_net::ScriptRequest { method: method.into(), url: Url::parse(url).ok()?, headers: headers.to_vec(), body: body.to_vec() };
         let started = Instant::now();
-        let r = http.send(&req).ok();
+        let client = now();
+        // A document in a frame has an address of its own.
+        let own = Url::parse(document).ok().filter(|d| matches!(d.scheme(), "http" | "https")).map(|d| client.for_page(&d));
+        let r = own.unwrap_or(client).send(&req).ok();
         if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
             eprintln!("load: {method} {url} -> {} ({:.0} ms)", r.as_ref().map_or(0, |r| r.status), started.elapsed().as_secs_f64() * 1000.0);
         }
         let r = r?;
         Some((r.status, r.headers, r.body))
     }));
-    client
 }
 
 /// Where the browser keeps its data: `%APPDATA%\\Nexus` on Windows, `$XDG_DATA_HOME/nexus` or `~/.local/share/nexus` elsewhere.
@@ -3808,7 +4075,7 @@ mod tests {
     fn existing_relative_path_on_the_command_line_opens_the_file() {
         // Tests run in the package directory.
         let input = command_line_input("Cargo.toml");
-        match interpret_input(&input) {
+        match interpret_input(&input, Search::default()) {
             Some((Target::File(path), None)) => assert!(path.is_absolute() && path.ends_with("Cargo.toml"), "{path:?}"),
             other => panic!("{input}: {other:?}"),
         }
@@ -3934,7 +4201,7 @@ mod tests {
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), Device::DESKTOP.height);
         let _ = page.image_requests(scroll.y());
-        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, js: None, scroll, frame: None, refresh: None }
+        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, js: None, client: Client::new(), scroll, frame: None, refresh: None }
     }
 
     fn probed(generation: u64, key: &str, width: u32, height: u32) -> ImageEvent {

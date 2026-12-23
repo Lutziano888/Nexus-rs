@@ -1418,3 +1418,37 @@ Vom Eintreffen des Dokuments bis zum ersten Bild, warmer Cache, alt und neu abwe
 ### Offen
 - Das Holen von `defer`-, `async`- und Modul-Dateien hält das Laden weiter auf; das zählt vor allem beim ersten Besuch.
 - `<noscript>` bekommt bei uns `hidden`, in Edge nicht (alte Abweichung).
+
+## Nachtrag 91 – Schnellere Stile, Werbung weglassen, Lesezeichen, Einstellungen (23.12.)
+
+### `claude/faster-styles` ist zusammengeführt
+- Konflikte wie angekündigt: `cascade.rs` (`self.fonts.used(el, …)`; wer `ch`/`ex` benutzt, teilt keinen Stil), `uses_counters` ist auch aus `learn_font_units` weg.
+- Voller Durchlauf alt → neu (in Klammern ohne den Filter `own_hashes`): GitHub 110 → 47 (49) ms, Wikipedia 30 → 13 (14), MDN 34 → 7,4 (8,2), News 33 → 7,4 (9,1). Der Filter bringt 5 bis 19 % und bleibt.
+- `NEXUS_RESTYLE_CHECK=1` im Fenster auf YouTube, heise, MDN und Wikipedia: kein Unterschied. `restyle_fuzz` mit 1000 Startwerten grün.
+
+### Werbung
+- Regeln stehen nur in Listen, im Code gibt es keine Sonderfälle für Seiten. Neu: `crates/nexus-block` um die Crate `adblock` (von Brave, MPL-2.0). Listen: EasyList, EasyList Germany, drei von uBlock Origin. Der Browser holt sie selbst nach `<Daten>/lists` und erneuert sie nach 4 Tagen. **Lizenz:** Weil sie nicht mitgeliefert werden, verteilt das Projekt sie nicht. Beim allerersten Start ist die erste Seite also noch ungefiltert.
+- `nexus_net::Gate` (`gate.rs`): Vor jeder Anfrage einer Seite wird gefragt, auch bei jeder Weiterleitung: Skripte, Bilder, Stylesheets, Rahmen, Medien, `fetch`, Vorausleser. Nur Clients aus `Client::for_page` fragen; die Seite selbst, Updates und die Listen nie. Rahmen fragen mit ihrer eigenen Adresse, dafür bekommt der Hook von `set_http_fetch` jetzt die Adresse des Dokuments.
+- `nexus-engine/src/left_out.rs`: Ausblenden über ein eigenes Stylesheet; nach Klassen und ids wird erst gefragt, wenn sie vorkommen. Ein gesperrter Rahmen nimmt keinen Platz ein.
+- `scriptlets.js`: selbst geschrieben, läuft vor den Skripten der Seite: `set`, `json-prune` (auch für `fetch` und XHR), `aopr`, `aopw`, `acs`, `rmnt`, `nostif`, `nosiif`. **Absichtlich nicht dabei:** `trusted-…` und `rpnt`; damit kommen Listen an Prüfungen von YouTube vorbei. Ebenfalls nicht dabei: `aeld`, `nowoif`, `no-fetch-if` und andere, dazu Regeln wie `:has-text()`.
+- spiegel.de schob nach dem Sperren eigene Werbung nach (Skript in der Seite, Bilder von der eigenen Adresse). Die Listen halten es mit `nostif` auf.
+- Gemessen: Regeln lesen 15 ms einmal je Start, eine Adresse prüfen 9 µs, Stylesheet und Skript einer Seite unter 0,6 ms. The Verge: 82 → 53 Anfragen, 6 → 3 Rahmen. Auf CNN, Guardian, wetter.com gleich viele Anfragen, weil sie vor der Cookie-Zustimmung kaum Werbung laden; dort verschwinden die leeren Werbeflächen. Die Rechenzeit sank dort nicht. Bei The Verge stieg sie von 22 auf 26 s, weil statt der Werbefläche das bewegte Titelbild zu sehen ist (mehr gemalte Bilder, Stile nicht teurer).
+- YouTube-Video spielte mit Sperre ab, ohne Meldung von YouTube. Ob vor Videos sonst Werbung käme, ließ sich hier nicht zeigen: Die Fassung ohne Sperre bekam von Google nur die Seite „ungewöhnlicher Datenverkehr“.
+
+### Lesezeichen und Einstellungen
+- `lazuli://bookmarks` und `lazuli://settings` (`apps/nexus/src/pages.rs`, `pages.css`): gewöhnliches HTML ohne Skripte, darum in beiden Designs gleich. Ein Klick dort steht in der Adresse des Links (`Act::of`). Er gilt nur, wenn die gezeigte Seite selbst eine `lazuli:`-Seite ist; Links und Formulare aus dem Web kommen nicht hin.
+- Menü: Seite merken oder entfernen (auch Strg+D), Werbung auf dieser Seite zeigen oder weglassen, Lesezeichen, Einstellungen. Was eine Zeile tut, sagt jetzt `Item`, nicht mehr ihre Nummer.
+- `bookmarks.rs`: Liste in `<Daten>/bookmarks.json`. Vor jeder Änderung neu gelesen (zwei Fenster), in eine neue Datei geschrieben und umbenannt; eine unlesbare Datei bleibt als `bookmarks.broken` liegen. Anpinnen, Umbenennen, Entfernen mit Rückgängig.
+- Übernehmen auf Klick: Brave, Chrome, Edge, Vivaldi, Opera, Chromium (alle Profile) und HTML-Datei. Vorher wird nur geschaut, ob die Datei `Bookmarks` da ist. Nur `http(s)`, Vorhandenes bleibt.
+- Einstellungen: Aussehen (System, hell, dunkel; `look.txt`), Suchmaschine (`Search` in `nav.rs`, `search.txt`; gilt auch für neue Tabs), Werbung (`ads.txt`). Die Wahl hell/dunkel und Strg+Umschalt+D gelten jetzt auch im alten Design.
+
+### Tests
+- Neu: `nexus-engine/tests/left_out.rs`, Tests in `nexus-block`, `bookmarks.rs`, `pages.rs`, zwei in `nav.rs`.
+- Kompletter Lauf: Arbeitsbereich 1628 bestanden, rot nur `existing_relative_path_on_the_command_line_opens_the_file` (bekannt, nur unter Linux). Mit `NEXUS_ENGINE=v8` 463 bestanden, die 8 bekannten alten Fehler und einmal `the_latest_requests_come_first_and_a_server_is_not_flooded`: Der Test wackelt, einzeln wiederholt fällt er im Stand davor genauso oft aus (je 1 von 80).
+- YouTube-Suche, bis 5 Treffer stehen, 3 Paare: alt 2348, 2153, 3060 ms, neu 2263, 2254, 2756 ms, also gleich.
+- `cargo check --target x86_64-pc-windows-gnu -p nexus -p nexus-shot` (ohne V8) läuft durch.
+
+### Offen
+- **Den Nutzer fragen:** Stern im Adressfeld? Angepinnte Seiten als Leiste oder auf der Startseite? Bis dahin stehen sie oben auf der Lesezeichen-Seite.
+- Nur unter Windows prüfbar: Dialog für die HTML-Datei (`nexus-sys/src/pick.rs`), Übernehmen aus echten Profilen, Hell/Dunkel mit der Titelleiste.
+- Nach Lazuli übertragen (Todo A3).

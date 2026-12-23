@@ -5,11 +5,61 @@ use url::Url;
 
 use crate::load::Target;
 
-/// Search engine used for input that is not an address.
-const SEARCH: &str = "https://start.duckduckgo.com/";
+/// The search engine for input that is not an address. Its start page is what a window and a new tab show before anything
+/// is opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Search {
+    #[default]
+    DuckDuckGo,
+    Google,
+    Yahoo,
+}
 
-/// What a window and a new tab show before anything is opened: the start page of the search engine.
-pub const HOME: &str = SEARCH;
+impl Search {
+    pub const ALL: [Search; 3] = [Search::DuckDuckGo, Search::Google, Search::Yahoo];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Search::DuckDuckGo => "DuckDuckGo",
+            Search::Google => "Google",
+            Search::Yahoo => "Yahoo",
+        }
+    }
+
+    /// The one with this [`Search::name`].
+    pub fn named(name: &str) -> Option<Search> {
+        Search::ALL.into_iter().find(|s| s.name() == name.trim())
+    }
+
+    /// Its start page.
+    pub fn home(self) -> &'static str {
+        match self {
+            Search::DuckDuckGo => "https://start.duckduckgo.com/",
+            Search::Google => "https://www.google.com/",
+            Search::Yahoo => "https://search.yahoo.com/",
+        }
+    }
+
+    /// The address its results come from, and the parameter that holds what is looked for.
+    fn results(self) -> (&'static str, &'static str) {
+        match self {
+            Search::DuckDuckGo => (self.home(), "q"),
+            Search::Google => ("https://www.google.com/search", "q"),
+            Search::Yahoo => ("https://search.yahoo.com/search", "p"),
+        }
+    }
+
+    /// The search page for `query`.
+    pub fn url(self, query: &str) -> Url {
+        let (address, name) = self.results();
+        let mut url = Url::parse(address).expect("constant URL");
+        url.query_pairs_mut().append_pair(name, query);
+        url
+    }
+}
+
+/// The scheme of the pages that are part of the browser. No page of the web can link to them.
+pub const OWN: &str = "lazuli";
 
 /// The built-in start page, for who opens it by this address. The address bar is empty there.
 pub const START: &str = "lazuli://start";
@@ -17,13 +67,6 @@ pub const START: &str = "lazuli://start";
 /// Whether `target` is the built-in start page.
 fn is_start(target: &Target) -> bool {
     matches!(target, Target::Url(url) if url.as_str() == START)
-}
-
-/// The search page for `query`.
-pub fn search_url(query: &str) -> Url {
-    let mut url = Url::parse(SEARCH).expect("constant URL");
-    url.query_pairs_mut().append_pair("q", query);
-    url
 }
 
 /// `url` without its fragment, and the fragment.
@@ -93,8 +136,8 @@ fn is_windows_path(s: &str) -> bool {
 }
 
 /// Interprets what was typed in the address bar (design §6.4): the target and its fragment; `None` for empty
-/// input.
-pub fn interpret_input(input: &str) -> Option<(Target, Option<String>)> {
+/// input. What is no address goes to `search`.
+pub fn interpret_input(input: &str, search: Search) -> Option<(Target, Option<String>)> {
     let input = input.trim();
     if input.is_empty() {
         return None;
@@ -102,11 +145,8 @@ pub fn interpret_input(input: &str) -> Option<(Target, Option<String>)> {
     if is_windows_path(input) {
         return Some((Target::File(input.into()), None));
     }
-    if input == START {
-        return Some((Target::Url(Url::parse(START).expect("constant URL")), None));
-    }
     if let Ok(url) = Url::parse(input) {
-        if matches!(url.scheme(), "http" | "https" | "file") {
+        if matches!(url.scheme(), "http" | "https" | "file") || url.scheme() == OWN && url.has_host() {
             let (bare, fragment) = split_fragment(&url);
             if let Some(target) = target_of(bare) {
                 return Some((target, fragment));
@@ -127,7 +167,7 @@ pub fn interpret_input(input: &str) -> Option<(Target, Option<String>)> {
             }
         }
     }
-    Some((Target::Url(search_url(input)), None))
+    Some((Target::Url(search.url(input)), None))
 }
 
 /// One place in the history.
@@ -441,6 +481,11 @@ impl Session {
             (Some(fragment), false) => Action::ScrollToAnchor(fragment.clone()),
             (None, false) => Action::ScrollTo(0.0),
         }])
+    }
+
+    /// Where the displayed page came from.
+    pub fn shown_url(&self) -> Option<&Url> {
+        self.shown.as_ref().map(|s| &s.load_url)
     }
 
     /// The `#part` of the current entry, without the `#`.

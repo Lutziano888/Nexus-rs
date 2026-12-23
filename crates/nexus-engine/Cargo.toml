@@ -19,4 +19,5 @@ nexus-media.workspace = true
 
 [dev-dependencies]
 nexus-net = { workspace = true, features = ["test-server"] }
+nexus-block.workspace = true
 image.workspace = true

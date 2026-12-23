@@ -9,6 +9,7 @@ audio:not([controls]) { display: none; }
 dialog:not([open]) { display: none; }
 [popover] { display: none; }
 input[type=hidden i] { display: none !important; }
+[data-nexus-blocked] { display: none !important; }
 
 /* Flow content */
 html, body { display: block; }

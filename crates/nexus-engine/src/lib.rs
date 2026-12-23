@@ -25,6 +25,7 @@ mod focus;
 mod form;
 pub mod frames;
 mod image_service;
+mod left_out;
 mod select;
 mod images;
 mod load;
@@ -46,9 +47,9 @@ mod srcset;
 pub use image_service::{data_url, ImageEvent, ImageService, ImageSource};
 pub use media::{release_media_host, MediaHub, MediaTick};
 pub use images::{ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
-pub use load::{error_page, load_target, LoadError, Loaded, NetLoader, Target};
+pub use load::{error_page, escape, load_own, load_target, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
-    fragment_only, interpret_input, link_allowed, search_url, split_fragment, HOME, START, Action, Entry, History, Navigator, Session,
+    fragment_only, interpret_input, link_allowed, split_fragment, OWN, START, Action, Entry, History, Navigator, Search, Session,
 };
 pub use nexus_net::Client;
 pub use script::{PageScript, When};
@@ -81,6 +82,11 @@ pub trait ResourceLoader {
     /// Announces the stylesheets and classic scripts the page's markup names, before the first of them is asked
     /// for, so a loader can fetch both kinds at once. A loader that cannot need not do anything.
     fn prefetch_page(&self, _sheets: &[Url], _scripts: &[Url]) {}
+
+    /// The client that makes the requests of the page, if it comes from the network: it knows what is left out there.
+    fn client(&self) -> Option<nexus_net::Client> {
+        None
+    }
 }
 
 /// Loads nothing: pages render with inline styles only.
@@ -210,6 +216,8 @@ pub struct Page {
     sheet_sources: Vec<SheetSource>,
     /// What the document's sheets, the device and the base address were when the sheets were last picked up.
     sheets_seen: Option<(u64, Device, Option<Url>)>,
+    /// Advertising and the like that is not shown: its sheets come after `stylesheets`.
+    left_out: left_out::LeftOut,
     /// The sheets inside shadow trees.
     shadow_sheets: shadow_sheets::ShadowSheets,
     /// The `@font-face` files of the page, registered in [`Page::layout`].
@@ -321,7 +329,9 @@ impl Page {
         let t = Instant::now();
         let base = document_base(&doc, base_url);
         let sheet_sources = collect_stylesheets(&doc, base.as_ref(), loader, device);
-        let stylesheets: Vec<Stylesheet> = sheet_sources.iter().flat_map(|s| s.sheets.iter().cloned()).collect();
+        let left_out = left_out::LeftOut::new(loader.client(), &doc);
+        let mut stylesheets: Vec<Stylesheet> = sheet_sources.iter().flat_map(|s| s.sheets.iter().cloned()).collect();
+        stylesheets.extend(left_out.sheets.iter().cloned());
         let css_ms = ms_since(t);
         perf(t, format_args!("load: {} sheets here", stylesheets.len()));
 
@@ -362,6 +372,7 @@ impl Page {
             fragment: None,
             sheet_sources,
             sheets_seen: None,
+            left_out,
             shadow_sheets,
             page_fonts,
             timings: Timings { parse_ms, js_ms, css_ms, fonts_ms, style_ms, ..Timings::default() },
@@ -711,7 +722,7 @@ impl Page {
 
     /// The scripts that stand in the parser's way; the others are left in `rest`.
     fn begin_vm(&mut self, fonts: &mut Fonts) -> Option<nexus_js::VmScripting> {
-        let scripts = std::mem::take(&mut self.scripts);
+        let mut scripts = std::mem::take(&mut self.scripts);
         let module_nodes = std::mem::take(&mut self.module_nodes);
         let mut modules = std::mem::take(&mut self.modules);
         if !nexus_js::VmScripting::runs_modules() {
@@ -747,6 +758,15 @@ impl Page {
             self.restyle_quiet();
             self.layout(fonts);
             js.set_layout(self.node_rects(), self.viewport);
+        }
+        if !self.left_out.script.is_empty() {
+            if let Err(e) = js.run_script(&mut self.doc, &self.left_out.script, None) && report {
+                eprintln!("left out: {e}");
+            }
+            // It may have emptied some.
+            for s in scripts.iter_mut().filter(|s| s.url.is_none()) {
+                s.source = Some(self.doc.text_content(NodeId::from_index(s.node)));
+            }
         }
         // Diagnostics: `NEXUS_JS_PRELUDE=<file>` runs before the page's scripts, to hook what they call.
         if let Some(code) = std::env::var_os("NEXUS_JS_PRELUDE").and_then(|f| std::fs::read_to_string(f).ok()) {
@@ -1001,6 +1021,12 @@ impl Page {
         let ix = self.interaction();
         // What the document changed since the styles were computed, if that is known (see `Document::take_changes`).
         let changes = self.doc.take_changes();
+        let sheets_before = self.left_out.sheets.len();
+        if self.left_out.look(&self.doc, changes.as_deref()) {
+            self.stylesheets.extend(self.left_out.sheets[sheets_before..].iter().cloned());
+            self.rules = None;
+            new_sheets = true;
+        }
         let same_rules = self.rules.as_ref().is_some_and(|(d, _)| *d == self.device);
         let same_state = self.styled_ix == Some(ix);
         // Nothing changed since the boxes were made (a page with counters is styled as a whole otherwise).
@@ -1296,6 +1322,7 @@ impl Page {
             }
         }
         self.stylesheets = sources.iter().flat_map(|s| s.sheets.iter().cloned()).collect();
+        self.stylesheets.extend(self.left_out.sheets.iter().cloned());
         self.sheet_sources = sources;
         self.rules = None;
         true
