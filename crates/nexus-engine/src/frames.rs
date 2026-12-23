@@ -836,6 +836,10 @@ pub fn draw(page: &mut Page, fonts: &mut Fonts) -> bool {
         if animating && f.page().tick_animations(Instant::now()) != Update::None {
             f.dirty.set(true);
         }
+        let events = f.page().take_animation_events();
+        if !events.is_empty() {
+            with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || f.with_js(|js, doc| events.iter().for_each(|e| e.dispatch(js, doc)))));
+        }
         if !resized && !f.dirty.get() && f.page().boxes.is_some() {
             continue;
         }

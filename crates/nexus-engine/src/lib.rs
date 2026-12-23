@@ -31,6 +31,7 @@ mod load;
 mod media;
 mod script;
 
+pub use anim::AnimationEvent;
 pub use activate::{activate, click_target, is_clickable, pressed_by};
 pub use edit::{control_value, edit, is_text_control, Caret, Edit, Edited, Move};
 pub use focus::focus_order;
@@ -317,7 +318,7 @@ impl Page {
         let mut styles = styles_for(&doc, &stylesheets, &shadow_sheets.scopes, device, Interaction::default());
         let mut anim = anim::Animator::new();
         // What the page starts with: no transition leads to it.
-        anim.update(&mut styles, Instant::now(), false, &[&stylesheets, &shadow_sheets.keyframes], device);
+        anim.update(&mut styles, Instant::now(), false, &doc, &[&stylesheets, &shadow_sheets.keyframes], device);
         let style_ms = ms_since(t);
         let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
         let id = PAGE_IDS.fetch_add(1, Ordering::Relaxed);
@@ -398,7 +399,7 @@ impl Page {
         self.use_fonts(fonts);
         // What the styles were computed without: `ch` and `ex` of fonts met for the first time.
         if self.learn_font_units(fonts) {
-            self.anim.update(&mut self.styles, Instant::now(), false, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
+            self.anim.update(&mut self.styles, Instant::now(), false, &self.doc, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
         }
         let t = Instant::now();
         let mut tree = build_box_tree_with(&self.doc, &self.styles, fonts, &self.layout_states());
@@ -935,7 +936,7 @@ impl Page {
             self.learn_font_units(fonts);
         }
         self.doc.track_changes();
-        self.anim.update(&mut self.styles, now, transitions, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
+        self.anim.update(&mut self.styles, now, transitions, &self.doc, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
         self.timings.style_ms = ms_since(t);
         // Boxes that only need other paint (or to move) take it now; no box tree and layout again.
         let patched = old.and_then(|old| self.patch_changed(&old)).and_then(|update| match fonts {
@@ -1186,6 +1187,11 @@ impl Page {
         update
     }
 
+    /// What happened to the `animation`s since the last call; for [`AnimationEvent::dispatch`].
+    pub fn take_animation_events(&mut self) -> Vec<AnimationEvent> {
+        std::mem::take(&mut self.anim.events)
+    }
+
     /// Copies the animated values of the styles of `nodes` into their boxes (no layout depends on them).
     fn patch_boxes(&mut self, nodes: &[NodeId]) {
         let Some(tree) = self.boxes.as_mut() else { return };
@@ -1316,7 +1322,7 @@ impl Page {
         }
         perf(step, format_args!("hover: styles again"));
         let step = Instant::now();
-        self.anim.update(&mut self.styles, Instant::now(), true, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
+        self.anim.update(&mut self.styles, Instant::now(), true, &self.doc, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles, None);
         // Boxes that wait for a layout already (a script changed the page) cannot be patched into being current.
@@ -1465,7 +1471,7 @@ impl Page {
         let t = Instant::now();
         self.shadow_sheets.refresh(&self.doc, device, self.base.as_ref());
         self.styles = styles_for(&self.doc, &self.stylesheets, &self.shadow_sheets.scopes, device, self.interaction());
-        self.anim.update(&mut self.styles, Instant::now(), false, &[&self.stylesheets, &self.shadow_sheets.keyframes], device);
+        self.anim.update(&mut self.styles, Instant::now(), false, &self.doc, &[&self.stylesheets, &self.shadow_sheets.keyframes], device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, device, &self.styles, None);
         self.layout(fonts);

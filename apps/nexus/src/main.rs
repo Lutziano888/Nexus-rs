@@ -1251,11 +1251,15 @@ impl App {
     /// Moves the running CSS transitions to this frame: the page paints (or lays out) again with the new values.
     fn animate(&mut self) {
         let Some(s) = &mut self.shown else { return };
-        if !s.page.animating() {
-            return;
+        if s.page.animating() {
+            let update = s.page.tick_animations(Instant::now());
+            self.apply(update);
         }
-        let update = s.page.tick_animations(Instant::now());
-        self.apply(update);
+        let events = self.shown.as_mut().map(|s| s.page.take_animation_events()).unwrap_or_default();
+        if !events.is_empty() {
+            self.with_js(|js, doc| events.iter().for_each(|e| e.dispatch(js, doc)));
+            self.after_script();
+        }
     }
 
     /// Brings the picture up to date after a style change: `Repaint` paints, `Relayout` lays out first.

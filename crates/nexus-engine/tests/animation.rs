@@ -137,3 +137,84 @@ fn an_unknown_name_animates_nothing() {
     p.tick_animations(at(t0, 500));
     assert!(near(opacity(&p, "n"), 1.0));
 }
+
+/// Until its name goes, or the element is not shown for a while, as in Edge.
+#[test]
+fn an_animation_that_is_over_does_not_begin_again_with_the_next_restyle() {
+    let html = "<style>@keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+        .a { opacity: 0.8; animation: fade 1s linear } .hidden { display: none } .longer { animation-duration: 4s }</style>
+        <div id=box><div id=e class=a></div></div><div id=other></div>";
+    let mut p = Page::load(html.as_bytes(), None, None, &NoLoader, &Device::DESKTOP);
+    let t0 = Instant::now();
+    p.tick_animations(t0);
+    p.tick_animations(at(t0, 1100));
+    assert!(near(opacity(&p, "e"), 0.8) && !p.animating());
+    let set = |p: &mut Page, id: &str, class: &str, ms: u64| {
+        let n = node(p, id);
+        p.doc.set_attr(n, "class", class);
+        p.restyle_at(at(t0, ms));
+        p.tick_animations(at(t0, ms));
+    };
+    set(&mut p, "other", "x", 1200);
+    set(&mut p, "e", "a y", 1300);
+    assert!(near(opacity(&p, "e"), 0.8) && !p.animating(), "{}", opacity(&p, "e"));
+    assert_eq!(p.tick_animations(at(t0, 1400)), Update::None);
+    // The box around it goes and comes back.
+    set(&mut p, "box", "hidden", 1500);
+    assert!(!p.animating());
+    set(&mut p, "box", "", 2000);
+    p.tick_animations(at(t0, 2250));
+    assert!(near(opacity(&p, "e"), 0.25) && p.animating(), "{}", opacity(&p, "e"));
+    p.tick_animations(at(t0, 3100));
+    assert!(!p.animating());
+    // The name goes and comes back.
+    set(&mut p, "e", "", 3200);
+    set(&mut p, "e", "a", 4000);
+    p.tick_animations(at(t0, 4500));
+    assert!(near(opacity(&p, "e"), 0.5), "{}", opacity(&p, "e"));
+    p.tick_animations(at(t0, 5100));
+    assert!(near(opacity(&p, "e"), 0.8) && !p.animating());
+    // Longer than it was: it goes on where it would be.
+    set(&mut p, "e", "a longer", 6000);
+    assert!(near(opacity(&p, "e"), 0.5) && p.animating(), "{}", opacity(&p, "e"));
+}
+
+/// What the page hears, in the order and with the times Edge gives.
+#[test]
+fn the_page_hears_of_start_rounds_and_end() {
+    let css = "@keyframes f { from { opacity: 0 } to { opacity: 1 } } @keyframes g { to { opacity: 0.5 } } @keyframes unknown { to { clip-path: inset(3px) } }";
+    let events = |style: &str, stop: Option<&str>| -> String {
+        let html = format!("<style>{css} .none {{ animation: none }} .hidden {{ display: none }}</style><div id=e></div>");
+        let mut p = Page::load(html.as_bytes(), None, None, &NoLoader, &Device::DESKTOP);
+        let n = node(&p, "e");
+        let t0 = Instant::now();
+        p.doc.set_attr(n, "style", &format!("animation: {style}"));
+        p.restyle_at(t0);
+        let mut out = Vec::new();
+        for ms in (0..600).step_by(10) {
+            p.tick_animations(at(t0, ms));
+            if let Some(stop) = stop.filter(|_| ms == 60) {
+                p.doc.set_attr(n, "style", stop);
+                p.restyle_at(at(t0, ms));
+            }
+            out.extend(p.take_animation_events().into_iter().map(|e| {
+                assert_eq!(e.node, n);
+                format!("{} {} {:.2}", &e.kind["animation".len()..], e.name, e.elapsed)
+            }));
+        }
+        assert!(!p.animating(), "{style}");
+        out.join(", ")
+    };
+    assert_eq!(events("f 0.2s linear", None), "start f 0.00, end f 0.20");
+    assert_eq!(events("f 0.1s linear 3", None), "start f 0.00, iteration f 0.10, iteration f 0.20, end f 0.30");
+    assert_eq!(events("f 0.2s linear 0.1s", None), "start f 0.00, end f 0.20");
+    assert_eq!(events("f 0.2s linear forwards", None), "start f 0.00, end f 0.20");
+    assert_eq!(events("f 0s", None), "start f 0.00, end f 0.00");
+    assert_eq!(events("f 0.2s linear -0.1s", None), "start f 0.10, end f 0.20");
+    assert_eq!(events("f 0.1s linear, g 0.3s linear", None), "start f 0.00, start g 0.00, end f 0.10, end g 0.30");
+    assert_eq!(events("nope 0.1s", None), "");
+    assert_eq!(events("f 0.1s linear 1.5", None), "start f 0.00, iteration f 0.10, end f 0.15");
+    assert_eq!(events("f 0.1s linear infinite", Some("")), "start f 0.00, cancel f 0.06");
+    assert_eq!(events("f 0.1s linear infinite", Some("display: none; animation: f 0.1s linear infinite")), "start f 0.00, cancel f 0.06");
+    assert_eq!(events("unknown 0.2s", None), "start unknown 0.00, end unknown 0.20");
+}

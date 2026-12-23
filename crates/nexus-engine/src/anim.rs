@@ -5,8 +5,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use nexus_css::{apply_declarations, AnimationC, ComputedStyle, Device, LonghandId, PropertyDeclaration, Rgba, SizeC, StyleMap, Stylesheet, Timing, TransformOpC, F32, LP};
-use nexus_dom::NodeId;
+use nexus_css::{apply_declarations, AnimationC, ComputedStyle, Device, Display, LonghandId, PropertyDeclaration, Rgba, SizeC, StyleMap, Stylesheet, Timing, TransformOpC, F32, LP};
+use nexus_dom::{Document, NodeId};
+use nexus_js::Js;
 
 use crate::Update;
 
@@ -145,6 +146,23 @@ struct Anim {
     start: Option<f64>,
     /// The end was reached and its last frame handled.
     over: bool,
+    /// It is over and left nothing behind (no `forwards`). It stays as long as the style names it: otherwise the next
+    /// restyle would take it for a new one and begin again.
+    spent: bool,
+    /// The last iteration the page heard of; `None` before the start.
+    heard: Option<f64>,
+    /// It heard of the end.
+    heard_end: bool,
+}
+
+/// `animationstart`, `animationiteration`, `animationend` or `animationcancel` at `node`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct AnimationEvent {
+    pub node: NodeId,
+    pub kind: &'static str,
+    pub name: Arc<str>,
+    /// Seconds the animation had been running, without the delay.
+    pub elapsed: f64,
 }
 
 impl Anim {
@@ -169,6 +187,30 @@ impl Anim {
         }
         let iter = (el / dur).floor();
         Some((at(iter, el / dur - iter), true))
+    }
+
+    /// What there is to tell about it at `t` seconds.
+    fn tell(&mut self, t: f64, events: &mut Vec<AnimationEvent>) {
+        let d = &self.def;
+        let (delay, dur) = (d.delay as f64, d.duration as f64);
+        let el = t - self.start.unwrap_or(t) - delay;
+        if self.heard_end || el < 0.0 {
+            return;
+        }
+        let total = if dur > 0.0 { dur * d.iterations as f64 } else { 0.0 };
+        let over = self.over(t);
+        let mut tell = |kind, elapsed| events.push(AnimationEvent { node: self.node, kind, name: d.name.clone(), elapsed });
+        let round = if dur > 0.0 { ((el.min(total) + EPS) / dur).floor() } else { 0.0 };
+        match self.heard {
+            None => tell("animationstart", (0.0 - delay).clamp(0.0, total)),
+            Some(before) if round > before && !over => tell("animationiteration", round * dur),
+            _ => {}
+        }
+        self.heard = Some(round);
+        if over {
+            tell("animationend", total);
+            self.heard_end = true;
+        }
     }
 
     fn over(&self, t: f64) -> bool {
@@ -198,11 +240,13 @@ pub(crate) struct Animator {
     prev: Vec<Option<ComputedStyle>>,
     active: Vec<Run>,
     anims: Vec<Anim>,
+    /// What the page has not heard of yet.
+    pub(crate) events: Vec<AnimationEvent>,
 }
 
 impl Animator {
     pub(crate) fn new() -> Animator {
-        Animator { epoch: Instant::now(), prev: Vec::new(), active: Vec::new(), anims: Vec::new() }
+        Animator { epoch: Instant::now(), prev: Vec::new(), active: Vec::new(), anims: Vec::new(), events: Vec::new() }
     }
 
     fn secs(&self, now: Instant) -> f64 {
@@ -212,18 +256,18 @@ impl Animator {
     /// The elements that have a transition or an animation, running or holding its last frame: `styles` holds
     /// their animated values, not what the cascade gives.
     pub(crate) fn nodes(&self) -> Vec<NodeId> {
-        self.active.iter().map(|r| r.node).chain(self.anims.iter().map(|a| a.node)).collect()
+        self.active.iter().map(|r| r.node).chain(self.anims.iter().filter(|a| !a.spent).map(|a| a.node)).collect()
     }
 
     /// A transition or an animation is going (one that only holds its last frame is not).
     pub(crate) fn animating(&self) -> bool {
-        !self.active.is_empty() || self.anims.iter().any(|a| !a.over)
+        !self.active.is_empty() || self.anims.iter().any(|a| !a.over && !a.spent)
     }
 
     /// Takes the values of the freshly computed `styles` as what the elements show now. With `start`, an element
     /// whose value changed and that has a `transition` for it begins one; running transitions are written into
     /// `styles` either way.
-    pub(crate) fn update(&mut self, styles: &mut StyleMap, now: Instant, start: bool, sheets: &[&[Stylesheet]], device: &Device) {
+    pub(crate) fn update(&mut self, styles: &mut StyleMap, now: Instant, start: bool, doc: &Document, sheets: &[&[Stylesheet]], device: &Device) {
         let t = self.secs(now);
         // What is shown now, before the new target replaces it: where a new transition starts from.
         let shown: Vec<(NodeId, Prop, Val)> = self.active.iter().map(|r| (r.node, r.prop, r.value(t))).collect();
@@ -262,34 +306,52 @@ impl Animator {
                 get(st, r.prop) == r.to || self.prev.get(r.node.index()).and_then(Option::as_ref).is_some_and(|s| get(s, r.prop) == r.to)
             })
         });
-        self.sync_animations(styles, sheets, device, if start { Some(t) } else { None });
+        self.sync_animations(styles, doc, sheets, device, if start { Some(t) } else { None }, t);
         self.write(styles, t);
     }
 
-    /// Starts the animations the styles name and ends those they no longer name.
-    fn sync_animations(&mut self, styles: &StyleMap, sheets: &[&[Stylesheet]], device: &Device, start: Option<f64>) {
+    /// Starts the animations the styles name and ends those they no longer name, or whose element is not shown: they
+    /// begin anew when it is again.
+    fn sync_animations(&mut self, styles: &StyleMap, doc: &Document, sheets: &[&[Stylesheet]], device: &Device, start: Option<f64>, now: f64) {
         let mut kept = vec![false; self.anims.len()];
+        let hidden = |node: NodeId| {
+            let flat = doc.flat();
+            std::iter::successors(Some(node), |&n| flat.parent_element(n)).any(|n| styles.get(n).is_none_or(|st| st.reset.display == Display::None))
+        };
         for i in 0..styles.len() {
             let node = NodeId::from_index(i);
             let Some(st) = styles.get(node) else { continue };
-            for def in st.reset.animations() {
+            let mut defs = st.reset.animations().into_iter().peekable();
+            if defs.peek().is_none() || hidden(node) {
+                continue;
+            }
+            for def in defs {
                 if let Some(k) = self.anims.iter().position(|a| a.node == node && a.def.name == def.name) {
                     kept[k] = true;
-                    self.anims[k].def = def;
+                    let a = &mut self.anims[k];
+                    // Other times may set it going again from where it would be by now.
+                    a.spent &= a.def == def;
+                    a.def = def;
                     continue;
                 }
                 let Some(kf) = sheets.iter().flat_map(|l| l.iter()).rev().find_map(|s| s.keyframes(&def.name)) else { continue };
                 let tracks = tracks_of(kf, st, device);
-                if tracks.is_empty() {
+                // One that moves nothing known here is only waited for: the page may do so too (`animationend`).
+                if tracks.is_empty() && !def.iterations.is_finite() {
                     continue;
                 }
-                self.anims.push(Anim { node, def, tracks, start, over: false });
+                self.anims.push(Anim { node, def, tracks, start, over: false, spent: false, heard: None, heard_end: false });
                 kept.push(true);
             }
         }
         let mut k = 0;
-        self.anims.retain(|_| {
+        let events = &mut self.events;
+        self.anims.retain(|a| {
             k += 1;
+            if !kept[k - 1] && a.heard.is_some() && !a.heard_end && styles.get(a.node).is_some() {
+                let elapsed = now - a.start.unwrap_or(now) - a.def.delay as f64;
+                events.push(AnimationEvent { node: a.node, kind: "animationcancel", name: a.def.name.clone(), elapsed });
+            }
             kept[k - 1]
         });
     }
@@ -300,7 +362,7 @@ impl Animator {
                 set(st, r.prop, &r.value(t));
             }
         }
-        for a in &mut self.anims {
+        for a in self.anims.iter_mut().filter(|a| !a.spent) {
             let Some((p, going)) = a.progress(t) else { continue };
             a.over = !going;
             let Some(st) = styles.get_mut(a.node) else { continue };
@@ -312,12 +374,12 @@ impl Animator {
 
     /// Moves the running transitions and animations to `now`; what the page has to do for them.
     pub(crate) fn tick(&mut self, styles: &mut StyleMap, now: Instant) -> (Update, Vec<NodeId>) {
-        if self.active.is_empty() && self.anims.is_empty() {
+        if self.active.is_empty() && self.anims.iter().all(|a| a.spent) {
             return (Update::None, Vec::new());
         }
         let t = self.secs(now);
         let mut update = Update::None;
-        let mut nodes: Vec<NodeId> = self.active.iter().map(|r| r.node).chain(self.anims.iter().map(|a| a.node)).collect();
+        let mut nodes = self.nodes();
         nodes.sort_by_key(|n| n.index());
         nodes.dedup();
         if !self.active.is_empty() {
@@ -341,17 +403,25 @@ impl Animator {
         }
         // Animations: the values they give; an animation that has ended without `forwards` hands back the
         // cascade's values.
-        for a in &mut self.anims {
+        for a in self.anims.iter_mut().filter(|a| !a.spent) {
             let was_over = a.over;
             a.start.get_or_insert(t);
+            a.tell(t, &mut self.events);
+            if a.tracks.is_empty() {
+                continue;
+            }
             if !was_over || a.over(t) != was_over {
                 update = update.max(if a.tracks.iter().any(|tr| tr.prop.lays_out()) { Update::Relayout } else { Update::Repaint });
             }
         }
         self.write(styles, t);
         let prev = &self.prev;
-        for a in &mut self.anims {
+        for a in self.anims.iter_mut().filter(|a| !a.spent) {
             if a.def.fill_forwards || !a.over(t) {
+                continue;
+            }
+            a.spent = true;
+            if a.tracks.is_empty() {
                 continue;
             }
             if let Some(st) = styles.get_mut(a.node) {
@@ -368,9 +438,14 @@ impl Animator {
             }
             update = Update::Relayout;
         }
-        // Finished ones are dropped unless they hold their last frame (which `animating` does not count).
-        self.anims.retain(|a| a.def.fill_forwards || !a.over(t));
         (update, nodes)
+    }
+}
+
+impl AnimationEvent {
+    /// Tells the scripts of the page.
+    pub fn dispatch(&self, js: &mut Js, doc: &mut Document) {
+        js.dispatch_ex(doc, Some(self.node), self.kind, true, "AnimationEvent", &[("elapsedTime", self.elapsed)], &[("animationName", &self.name)]);
     }
 }
 
