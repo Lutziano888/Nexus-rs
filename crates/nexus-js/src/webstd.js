@@ -1133,7 +1133,7 @@
   hide(g, 'ElementInternals', function ElementInternals() { throw new TypeError('Illegal constructor'); });
 
   // ---- shadow trees ----
-  const attach = g.__attachShadow || (() => g.document.createDocumentFragment()); delete g.__attachShadow;
+  const attach = (host) => { const r = g.document.createDocumentFragment(); linkShadow(host, r); return r; }, linkShadow = g.__attachShadow; delete g.__attachShadow;
   const shadowHost = (r) => r.__host;
   const HOSTS = /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
   hide(NP, 'attachShadow', function (init) {
@@ -1157,10 +1157,16 @@
   Object.setPrototypeOf(g.ShadowRoot, g.DocumentFragment);
   // `<template shadowrootmode>` in the page's HTML is the shadow root of its parent.
   g.__declaredShadows = (root) => {
+    // Those of the page itself are in place already.
+    if (root === g.document) {
+      const l = __declared();
+      for (let i = 0; i + 2 < l.length; i += 3) { anyShadow = true; hide(rootFor(l[i], l[i + 1], { mode: (l[i + 2].getAttribute('shadowrootmode') || '').toLowerCase(), delegatesFocus: l[i + 2].hasAttribute('shadowrootdelegatesfocus') }), '__declared', true); }
+      return;
+    }
     for (const t of [...root.querySelectorAll('template[shadowrootmode]')]) {
       const host = t.parentNode, mode = (t.getAttribute('shadowrootmode') || '').toLowerCase();
       if (!host || host.nodeType !== 1 || !/^(open|closed)$/.test(mode) || host.__sr) continue;
-      const r = rootFor(host, attach(host), { mode, delegatesFocus: t.hasAttribute('shadowrootdelegatesfocus') }); hide(r, '__declared', true);
+      anyShadow = true; const r = rootFor(host, attach(host), { mode, delegatesFocus: t.hasAttribute('shadowrootdelegatesfocus') }); hide(r, '__declared', true);
       r.appendChild(t.content); t.remove(); g.__declaredShadows(r);
     }
   };
@@ -1184,6 +1190,256 @@
   const attach0 = NP.attachShadow; hide(NP, 'attachShadow', function attachShadow(init) { anyShadow = true; return attach0.call(this, init); });
   const activeOf = function () { const a = g.document.__active; if (this === g.document) { let e = a && a.isConnected ? a : g.document.body; while (e) { const r = e.getRootNode(); if (r.__host) e = r.__host; else break; } return e; } if (!this.__host || !a) return this.nodeType === 11 ? null : undefined; for (let e = a; e; e = e.getRootNode().__host) if (e.getRootNode() === this) return e; return null; };
   prop(NP, 'activeElement', activeOf, function (v) { hide(this, '__active', v); });
+  // The way of an event through shadow trees: from a slotted node into its slot, from a root to its host. Each place
+  // sees as the target what its own tree holds of it.
+  g.__shadowPath = (target, ev) => {
+    if (!anyShadow || !isNode(target)) return null;
+    const path = [], targets = []; let seen = target, into = 0, crossed = false;
+    for (let n = target; n;) {
+      path.push(n); targets.push(seen);
+      if (n === g.document) { if (ev.type !== 'load') { path.push(g); targets.push(seen); } break; }
+      const slot = slotOf(n);
+      if (slot) { crossed = true; into++; n = slot; continue; }
+      if (n.parentNode) { n = n.parentNode; continue; }
+      const host = n.__host; if (!host) break;
+      crossed = true;
+      if (into) into--; else { if (!ev.composed) break; seen = host; }
+      n = host;
+    }
+    return crossed ? { path, targets } : null;
+  };
+
+  // ---- getComputedStyle ----
+  // Each value is asked of the engine when a script reads it, for the document as it is then.
+  const SIDES = ['top', 'right', 'bottom', 'left'], each4 = (a, b) => SIDES.map((s) => a + '-' + s + (b || ''));
+  const CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'].map((c) => `border-${c}-radius`);
+  const ASKED = ('accent-color align-content align-items align-self animation-delay animation-duration animation-iteration-count animation-name animation-timing-function appearance aspect-ratio ' +
+    'background-color background-image border-collapse border-spacing bottom box-shadow box-sizing caret-color clear color column-count column-gap content cursor display flex-basis flex-direction flex-grow flex-shrink flex-wrap float ' +
+    'font-family font-size font-style font-variant-caps font-weight grid-auto-flow height hyphens justify-content justify-items justify-self left letter-spacing line-height list-style-position list-style-type max-height max-width min-height min-width mix-blend-mode ' +
+    'object-fit object-position opacity order outline-color outline-offset outline-style outline-width overflow-wrap overflow-x overflow-y pointer-events position right row-gap tab-size table-layout text-align text-decoration-color text-decoration-line text-decoration-style ' +
+    'text-indent text-overflow text-shadow text-transform top transform transition-delay transition-duration transition-property transition-timing-function user-select vertical-align visibility white-space width word-break word-spacing z-index').split(' ')
+    .concat(each4('margin'), each4('padding'), each4('border', '-width'), each4('border', '-style'), each4('border', '-color'), CORNERS);
+  // What the engine has no say in is as it is in every document that says nothing about it.
+  const FIXED = { direction: 'ltr', 'unicode-bidi': 'normal', 'writing-mode': 'horizontal-tb', 'will-change': 'auto', 'animation-direction': 'normal', 'animation-fill-mode': 'none', 'animation-play-state': 'running', 'background-attachment': 'scroll', 'background-clip': 'border-box',
+    'background-origin': 'padding-box', 'background-position': '0% 0%', 'background-repeat': 'repeat', 'background-size': 'auto', 'backdrop-filter': 'none', 'backface-visibility': 'visible', 'clip-path': 'none', contain: 'none', 'container-name': 'none', 'container-type': 'normal', filter: 'none', 'font-stretch': '100%', isolation: 'auto',
+    'list-style-image': 'none', 'mask-image': 'none', perspective: 'none', resize: 'none', rotate: 'none', scale: 'none', translate: 'none', 'scroll-behavior': 'auto', 'scroll-snap-type': 'none', 'scroll-margin-top': '0px', 'scroll-padding-top': 'auto', 'scrollbar-width': 'auto', 'scrollbar-gutter': 'auto', 'text-rendering': 'auto', 'touch-action': 'auto', 'overflow-anchor': 'auto', 'overscroll-behavior': 'auto', 'content-visibility': 'visible', 'transform-style': 'flat', zoom: '1' };
+  const sides = (v) => v[1] === v[3] ? v[0] === v[2] ? v[0] === v[1] ? v[0] : `${v[0]} ${v[1]}` : `${v[0]} ${v[1]} ${v[2]}` : v.join(' ');
+  const SHORT = {
+    overflow: (s) => { const x = s('overflow-x'), y = s('overflow-y'); return x === y ? x : `${x} ${y}`; }, gap: (s) => { const x = s('row-gap'), y = s('column-gap'); return x === y ? x : `${x} ${y}`; },
+    'border-radius': (s) => sides(CORNERS.map(s)), inset: (s) => sides(SIDES.map(s)), flex: (s) => `${s('flex-grow')} ${s('flex-shrink')} ${s('flex-basis')}`, 'flex-flow': (s) => `${s('flex-direction')} ${s('flex-wrap')}`,
+    outline: (s) => `${s('outline-color')} ${s('outline-style')} ${s('outline-width')}`, 'text-decoration': (s) => `${s('text-decoration-line')} ${s('text-decoration-style')} ${s('text-decoration-color')}`.replace(/^none .*/, 'none'),
+    font: (s) => `${s('font-style') === 'normal' ? '' : s('font-style') + ' '}${s('font-weight') === '400' ? '' : s('font-weight') + ' '}${s('font-size')} / ${s('line-height')} ${s('font-family')}`,
+    transition: (s) => `${s('transition-property')} ${s('transition-duration')} ${s('transition-timing-function')} ${s('transition-delay')}`, 'list-style': (s) => `${s('list-style-position')} none ${s('list-style-type')}`,
+    background: (s) => `${s('background-color')} ${s('background-image')} repeat scroll 0% 0% / auto padding-box border-box`,
+  };
+  for (const k of ['margin', 'padding']) SHORT[k] = (s) => sides(each4(k).map(s));
+  for (const k of ['width', 'style', 'color']) SHORT['border-' + k] = (s) => sides(each4('border', '-' + k).map(s));
+  for (const p of ['border', ...each4('border')]) SHORT[p] = (s) => { const q = p === 'border' ? 'border-top' : p; return `${s(q + '-width')} ${s(q + '-style')} ${s(q + '-color')}`; };
+  const olderStyle = g.getComputedStyle, numOf = (v) => parseFloat(v) || 0;
+  // `width` and `height` are what the box really has.
+  const usedSize = (el, k, ask, v) => {
+    const d = ask('display'); if (d === 'none' || d === 'inline' || d === 'contents') return v;
+    const r = g.__rect(el); if (!r) return v;
+    const size = r[k === 'width' ? 2 : 3]; if (ask('box-sizing') === 'border-box') return +size.toFixed(4) + 'px';
+    const wide = el.parentElement && g.__rect(el.parentElement), pad = (s) => { const p = ask('padding-' + s); return /%$/.test(p) ? numOf(p) / 100 * (wide ? wide[2] : 0) : numOf(p); };
+    const [a, b] = k === 'width' ? ['left', 'right'] : ['top', 'bottom'];
+    return +Math.max(0, size - pad(a) - pad(b) - numOf(ask(`border-${a}-width`)) - numOf(ask(`border-${b}-width`))).toFixed(4) + 'px';
+  };
+  const readOnly = (p) => { throw new DOMException(`Failed to set the '${p}' property on 'CSSStyleDeclaration': These styles are computed, and therefore the '${p}' property is read-only.`, 'NoModificationAllowedError'); };
+  class ComputedStyle {
+    getPropertyValue(k) {
+      k = String(k); if (!k.startsWith('--')) k = k.toLowerCase();
+      if (SHORT[k]) { const s = (x) => this.getPropertyValue(x); return s('display') ? SHORT[k](s) : ''; }
+      const v = __computed(this._el, k, this._pseudo); if (v === undefined) return this._older(k);
+      if (v === null) return this._pseudo && k === 'content' ? 'none' : k in FIXED && __computed(this._el, 'display', this._pseudo) ? FIXED[k] : '';
+      return !this._pseudo && (k === 'width' || k === 'height') ? usedSize(this._el, k, (x) => __computed(this._el, x), v) : v;
+    }
+    // Nobody to ask: the values of the last layout.
+    _older(k) { const v = this._pseudo ? '' : olderStyle(this._el).getPropertyValue(k); return v === '' && k in FIXED ? FIXED[k] : v; }
+    getPropertyPriority() { return ''; } setProperty(k) { readOnly(k); } removeProperty(k) { readOnly(k); }
+    get length() { return ASKED.length; } item(i) { return ASKED[i] || ''; } get cssText() { return ''; } set cssText(v) { readOnly('cssText'); } get parentRule() { return null; }
+    [Symbol.iterator]() { return ASKED[Symbol.iterator](); }
+  }
+  // The names are put on when the first script asks.
+  let named = () => {
+    named = null;
+    ASKED.sort(); ASKED.forEach((n, i) => Object.defineProperty(ComputedStyle.prototype, i, { value: n, enumerable: true }));
+    for (const k of new Set([...ASKED, ...Object.keys(FIXED), ...Object.keys(SHORT)])) {
+      const camel = k.replace(/-([a-z])/g, (_, x) => x.toUpperCase()), names = new Set([k, camel, k === 'float' ? 'cssFloat' : k, /^(appearance|user-select|transform|transition|animation|filter|box-shadow|mask-image)/.test(k) ? 'webkit' + camel[0].toUpperCase() + camel.slice(1) : k]);
+      for (const n of names) Object.defineProperty(ComputedStyle.prototype, n, { get() { return this.getPropertyValue(k); }, set() { readOnly(n); }, configurable: true, enumerable: true });
+    }
+  };
+  if (g.CSSStyleDeclaration && g.CSSStyleDeclaration.prototype) Object.setPrototypeOf(ComputedStyle.prototype, g.CSSStyleDeclaration.prototype);
+  g.getComputedStyle = function getComputedStyle(el, pseudo) {
+    if (!isNode(el) || el.nodeType !== 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
+    if (named) named();
+    const m = pseudo ? /^::?(before|after)$/i.exec(pseudo) : null, s = new ComputedStyle();
+    hide(s, '_el', el); hide(s, '_pseudo', m ? m[1].toLowerCase() === 'before' ? 1 : 2 : 0); return s;
+  };
+
+  // ---- style sheets ----
+  // The rules of a sheet are read from its text when a script asks for them; what a script changes is written back.
+  const ruleTexts = (t) => {
+    const out = []; let from = 0, depth = 0;
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i];
+      if (c === '/' && t[i + 1] === '*') { const e = t.indexOf('*/', i + 2), end = e < 0 ? t.length : e + 2; if (!depth && !t.slice(from, i).trim()) from = end; i = end - 1; }
+      else if (c === '\\') i++;
+      else if (c === '"' || c === "'") { for (i++; i < t.length && t[i] !== c; i++) if (t[i] === '\\') i++; }
+      else if (c === '{') depth++;
+      else if (c === '}' && depth && !--depth || c === ';' && !depth) { const r = t.slice(from, i + 1).trim(); if (r.length > 1) out.push(r); from = i + 1; }
+    }
+    if (depth) out.push(t.slice(from).trim() + '}'.repeat(depth));
+    return out;
+  };
+  const pushTo = (l, v) => Array.prototype.push.call(l, v);
+  const secret = {}, only1 = (k) => { if (k !== secret) throw new TypeError('Illegal constructor'); };
+  const asRules = (list) => Object.setPrototypeOf(list, CSSRuleList.prototype);
+  class CSSRuleList { constructor(k) { only1(k); } item(i) { return this[i] || null; } }
+  hide(CSSRuleList.prototype, Symbol.iterator, Array.prototype.values);
+  class MediaList {
+    constructor(k, get, set) { only1(k); hide(this, '_g', get); hide(this, '_s', set); }
+    get mediaText() { return this._g(); } set mediaText(v) { this._s(String(v)); }
+    get length() { return this._l().length; } _l() { return this._g().split(',').map((x) => x.trim()).filter(Boolean); }
+    item(i) { return this._l()[i] || null; } appendMedium(m) { this._s([...this._l(), m].join(', ')); } deleteMedium(m) { this._s(this._l().filter((x) => x !== m).join(', ')); } toString() { return this.mediaText; }
+  }
+  class CSSRule {
+    constructor(k, sheet, up) { only1(k); hide(this, '_sheet', sheet); hide(this, '_up', up || null); }
+    get parentStyleSheet() { return this._sheet; } get parentRule() { return this._up; } get type() { return 0; } get cssText() { return this._t(); } set cssText(v) {}
+  }
+  ['STYLE_RULE', 'CHARSET_RULE', 'IMPORT_RULE', 'MEDIA_RULE', 'FONT_FACE_RULE', 'PAGE_RULE', 'KEYFRAMES_RULE', 'KEYFRAME_RULE', , 'NAMESPACE_RULE', 'COUNTER_STYLE_RULE', 'SUPPORTS_RULE'].forEach((n, i) => { CSSRule[n] = CSSRule.prototype[n] = i + 1; });
+  const block = (t) => { const i = t.indexOf('{'); return [t.slice(0, i).trim(), t.slice(i + 1, t.lastIndexOf('}')).trim()]; };
+  const styled = (C) => class extends C {
+    get style() {
+      if (!this._st) {
+        // The declarations live on an element of no document, whose `style` knows all there is to know about them.
+        const el = g.document.createElement('span'), r = this; el.setAttribute('style', this._body);
+        const save = (v) => { r._body = el.getAttribute('style') || ''; r._sheet._write(); return v; };
+        hide(this, '_st', new Proxy(el.style, { get: (s, k) => { const v = s[k]; return typeof v !== 'function' ? v : /^(set|remove)/.test(k) ? (...a) => save(v.apply(s, a)) : v.bind(s); }, set: (s, k, v) => { s[k] = v; save(); return true; } }));
+      }
+      return this._st;
+    }
+    set style(v) { this.style.cssText = v; }
+  };
+  const rulesIn = (r, inner) => { const l = asRules([]); inner.forEach((t) => pushTo(l, ruleOf(t, r._sheet, r))); return l; };
+  class CSSStyleRule extends styled(CSSRule) { get type() { return 1; } get selectorText() { return this._sel; } set selectorText(v) { this._sel = String(v); this._sheet._write(); } _t() { return `${this._sel} { ${this._body}${this._body && !/;$/.test(this._body) ? ';' : ''} }`; } }
+  class CSSGroupingRule extends CSSRule {
+    get cssRules() { return this._l || (hide(this, '_l', rulesIn(this, ruleTexts(this._body))), this._l); }
+    insertRule(t, i = 0) { return insert(this, t, i); } deleteRule(i) { remove(this, i); }
+    _t() { return `${this._head} {\n  ${this._l ? [...this._l].map((r) => r.cssText).join('\n  ') : this._body}\n}`; }
+  }
+  class CSSConditionRule extends CSSGroupingRule { get conditionText() { return this._head.replace(/^@[\w-]+\s*/, ''); } }
+  class CSSMediaRule extends CSSConditionRule { get type() { return 4; } get media() { return new MediaList(secret, () => this.conditionText, (v) => { this._head = '@media ' + v; this._sheet._write(); }); } }
+  class CSSSupportsRule extends CSSConditionRule { get type() { return 12; } }
+  class CSSContainerRule extends CSSConditionRule {}
+  class CSSLayerBlockRule extends CSSGroupingRule { get name() { return this._head.replace(/^@layer\s*/i, ''); } }
+  class CSSKeyframeRule extends styled(CSSRule) { get type() { return 8; } get keyText() { return this._sel; } _t() { return `${this._sel} { ${this._body} }`; } }
+  class CSSKeyframesRule extends CSSGroupingRule { get type() { return 7; } get name() { return this._head.replace(/^@[\w-]+\s*/, '').replace(/^["']|["']$/g, ''); } get length() { return this.cssRules.length; } appendRule(t) { insert(this, t, this.cssRules.length); } findRule(k) { return [...this.cssRules].find((r) => r.keyText === k) || null; } }
+  class CSSFontFaceRule extends styled(CSSRule) { get type() { return 5; } _t() { return `@font-face { ${this._body} }`; } }
+  class CSSImportRule extends CSSRule { get type() { return 3; } get href() { const m = /^@import\s+(?:url\(\s*)?["']?([^"')\s;]+)/i.exec(this._body); return m ? m[1] : ''; } get media() { return new MediaList(secret, () => '', () => {}); } _t() { return this._body; } }
+  class CSSOtherRule extends CSSRule { _t() { return this._body; } }
+  const KINDS = [[/^@media\b/i, CSSMediaRule], [/^@supports\b/i, CSSSupportsRule], [/^@container\b/i, CSSContainerRule], [/^@layer\b[^;]*\{/i, CSSLayerBlockRule], [/^@(-\w+-)?keyframes\b/i, CSSKeyframesRule], [/^@font-face\b/i, CSSFontFaceRule], [/^@import\b/i, CSSImportRule], [/^@/, CSSOtherRule]];
+  const ruleOf = (t, sheet, up) => {
+    const kind = KINDS.find(([re]) => re.test(t)), C = kind ? kind[1] : up instanceof CSSKeyframesRule ? CSSKeyframeRule : CSSStyleRule, r = new C(secret, sheet, up);
+    const [head, body] = block(t), whole = C === CSSImportRule || C === CSSOtherRule;
+    for (const [k, v] of [['_head', head], ['_sel', head], ['_body', whole ? t : body], ['_l', null], ['_st', null]]) hide(r, k, v);
+    return r;
+  };
+  const insert = (o, t, i) => {
+    const l = o.cssRules, [text] = ruleTexts(String(t)); i = i >>> 0;
+    if (!text || !/[{;]/.test(text)) throw new DOMException(`Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule '${t}'.`, 'SyntaxError');
+    if (i > l.length) throw new DOMException(`Failed to execute 'insertRule' on 'CSSStyleSheet': The index provided (${i}) is larger than the maximum index (${l.length}).`, 'IndexSizeError');
+    const r = ruleOf(text, o._sheet || o, o._sheet ? o : null); Array.prototype.splice.call(l, i, 0, r);
+    (o._sheet || o)._write(o === (o._sheet || o) && i === l.length - 1 ? text : null); return i;
+  };
+  const remove = (o, i) => { const l = o.cssRules; if (!(i >>> 0 < l.length)) throw new DOMException(`Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided (${i}) is larger than the maximum index (${l.length - 1}).`, 'IndexSizeError'); Array.prototype.splice.call(l, i >>> 0, 1); (o._sheet || o)._write(); };
+  class StyleSheet { constructor(k) { only1(k); } get type() { return 'text/css'; } get href() { return null; } get ownerNode() { return null; } get parentStyleSheet() { return null; } get title() { return null; } }
+  let sheetId = 0;
+  class CSSStyleSheet extends StyleSheet {
+    constructor(o) {
+      super(secret); hide(this, '_id', ++sheetId); hide(this, '_text', ''); hide(this, '_rules', null); hide(this, '_roots', new Set()); hide(this, '_off', !!(o && o.disabled)); hide(this, '_media', o && o.media ? String(o.media.mediaText || o.media) : '');
+    }
+    get cssRules() { return this._rules || (hide(this, '_rules', asRules([])), ruleTexts(this._text).forEach((t) => pushTo(this._rules, ruleOf(t, this, null))), this._rules); }
+    get rules() { return this.cssRules; } get ownerRule() { return null; }
+    get media() { return new MediaList(secret, () => this._media, (v) => { this._media = v; this._put(); }); }
+    get disabled() { return this._off; } set disabled(v) { this._off = !!v; for (const r of this._roots) adopt(r); }
+    insertRule(t, i = 0) { return insert(this, t, i); } deleteRule(i) { remove(this, i); }
+    addRule(sel, body, i) { insert(this, `${sel} { ${body} }`, i === undefined ? this.cssRules.length : i); return -1; } removeRule(i = 0) { remove(this, i); }
+    replaceSync(t) { this._text = String(t).replace(/@import[^;]*;/gi, ''); this._rules = null; this._put(); }
+    replace(t) { this.replaceSync(t); return Promise.resolve(this); }
+    _write(added) { this._text = added ? `${this._text}\n${added}` : [...this.cssRules].map((r) => r.cssText).join('\n'); this._put(); }
+    _put() { if (this._roots.size) say(this); else this._said = false; }
+  }
+  const say = (s) => { __sheetText(s._id, s._media ? `@media ${s._media}{${s._text}}` : s._text); hide(s, '_said', true); };
+  // The sheet of a `<style>` or a loaded `<link>`.
+  class ElementSheet extends CSSStyleSheet {
+    constructor(el) { super(); hide(this, '_el', el); hide(this, '_from', null); }
+    get ownerNode() { return this._el; } get href() { return this._el.localName === 'link' ? this._el.href : null; } get title() { return this._el.getAttribute('title'); }
+    get cssRules() { const t = this._el.localName === 'link' ? linkText(this._el) : this._el.textContent; if (t !== this._from) { this._from = this._text = t; this._rules = null; } return super.cssRules; }
+    get media() { const el = this._el; return new MediaList(secret, () => el.getAttribute('media') || '', (v) => el.setAttribute('media', v)); }
+    get disabled() { return this._off; } set disabled(v) { v = !!v; if (v === this._off) return; this._off = v; const el = this._el; if (v) { hide(this, '_was', el.getAttribute('media')); el.setAttribute('media', 'not all'); } else if (this._was === null) el.removeAttribute('media'); else el.setAttribute('media', this._was); }
+    // A rule at the end, as style libraries add them by the thousand, leaves the text before it alone.
+    _write(added) {
+      const el = this._el, t = added ? (this._text ? '\n' : '') + added : [...this.cssRules].map((r) => r.cssText).join('\n');
+      if (el.localName === 'link') { this._from = this._text = added ? this._text + t : t; __linkSheets(el, el.href, [el.href, this._text]); linkTexts.set(el, this._text); return; }
+      if (added) { el.appendChild(g.document.createTextNode(t)); this._from = this._text += t; } else { this._from = this._text = t; el.textContent = t; }
+    }
+    replaceSync() { throw new DOMException("Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets.", 'NotAllowedError'); }
+    _put() {}
+  }
+  hide(ElementSheet.prototype, 'constructor', CSSStyleSheet);
+  for (const C of [CSSRuleList, MediaList, CSSRule, CSSStyleRule, CSSGroupingRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSLayerBlockRule, CSSKeyframeRule, CSSKeyframesRule, CSSFontFaceRule, CSSImportRule, StyleSheet, CSSStyleSheet]) { tag(C, C.name); hide(g, C.name, C); }
+  const sheetOf = (el) => { const s = el.__es; if (s) return s; hide(el, '__es', new ElementSheet(el)); return el.__es; };
+  only('sheet', 'style', function () { return this.isConnected ? sheetOf(this) : null; });
+  only('sheet', 'link', function () { return this.isConnected && (this.__loaded || linkTexts.has(this)) ? sheetOf(this) : null; });
+  class StyleSheetList { constructor(k) { only1(k); } item(i) { return this[i] || null; } }
+  hide(StyleSheetList.prototype, Symbol.iterator, Array.prototype.values); tag(StyleSheetList, 'StyleSheetList'); hide(g, 'StyleSheetList', StyleSheetList);
+  const sheetsIn = (root) => Object.setPrototypeOf([...root.querySelectorAll('style, link')].map((e) => e.sheet).filter(Boolean), StyleSheetList.prototype);
+  g.__styleSheets = () => sheetsIn(g.document);
+  prop(g.ShadowRoot.prototype, 'styleSheets', function () { return sheetsIn(this); });
+
+  // Constructed sheets belong to a document or shadow root as long as they are in its `adoptedStyleSheets`.
+  const adoptions = new WeakMap();
+  const adopt = (root) => { const l = adoptions.get(root).raw; for (const s of l) if (!s._said) say(s); __adoptSheets(root, l.filter((s) => !s._off).map((s) => s._id)); };
+  const adoptionsOf = (root) => {
+    let a = adoptions.get(root); if (a) return a;
+    const raw = []; let due = false;
+    // It is a list to push to as well.
+    const later = () => { if (!due) { due = true; Promise.resolve().then(() => { due = false; for (const s of raw) s._roots.add(root); adopt(root); }); } return true; };
+    a = { raw, list: new Proxy(raw, { set: (t, k, v) => { if (/^\d+$/.test(String(k))) mustSheet(v); t[k] = v; return later(); }, deleteProperty: (t, k) => { delete t[k]; return later(); } }) };
+    adoptions.set(root, a); return a;
+  };
+  const mustSheet = (s) => { if (!(s instanceof CSSStyleSheet)) throw new TypeError("Failed to convert value to 'CSSStyleSheet'."); if (s._el) throw new DOMException("Can't adopt non-constructed stylesheets.", 'NotAllowedError'); };
+  const holdsSheets = (o) => o === g.document || !!o.__host;
+  prop(NP, 'adoptedStyleSheets', function () { return holdsSheets(this) ? adoptionsOf(this).list : undefined; }, function (v) {
+    if (!holdsSheets(this)) { Object.defineProperty(this, 'adoptedStyleSheets', { value: v, writable: true, configurable: true, enumerable: true }); return; }
+    const now = [...v]; now.forEach(mustSheet);
+    const a = adoptionsOf(this); for (const s of a.raw) if (!now.includes(s)) s._roots.delete(this);
+    a.raw.length = 0; a.raw.push(...now); for (const s of now) s._roots.add(this); adopt(this);
+  });
+
+  // `<link>`s: sheets that come after the page are loaded here, and each is told when it is there.
+  const linkTexts = new WeakMap(), linkText = (el) => linkTexts.get(el) || '';
+  const getText = (url) => new Promise((ok) => { if (/^(data|blob):/i.test(url)) return ok(g.__localText(url)); send('@script', url, {}, null, (r) => ok(r ? r.text : null)); });
+  // The sheet with those it imports, as address and text in turn.
+  const loadSheet = async (url, depth) => {
+    const css = await getText(url); if (css === null) return null;
+    const out = [], imports = [];
+    if (depth < 4) for (const r of ruleTexts(css)) { const m = /^@import\s+(?:url\(\s*)?["']?([^"')\s;]+)["']?\s*\)?\s*([^;]*);/i.exec(r); if (m) imports.push(m); else if (!/^@(charset|layer)\b/i.test(r)) break; }
+    for (const m of imports) if (!m[2].trim() || g.matchMedia(m[2]).matches) out.push(...await loadSheet(new URL(m[1], url).href, depth + 1) || []);
+    out.push(url, css); return out;
+  };
+  g.__linksDue = (links) => {
+    for (const el of links) {
+      const rel = (el.getAttribute('rel') || '').toLowerCase().split(/\s+/), state = __linkState(el), url = el.href, still = () => el.href === url && el.isConnected;
+      const told = (ok) => { hide(el, '__loaded', ok); fireAt(el, ok ? 'load' : 'error'); };
+      if (rel.includes('stylesheet') && !rel.includes('alternate')) {
+        if (state) { if (state === 1) hide(el, '__loaded', true); task(() => told(state === 1)); continue; }
+        loadSheet(url, 0).then((l) => { if (!still()) return; if (l) { linkTexts.set(el, l[l.length - 1]); __linkSheets(el, url, l); } told(!!l); });
+      } else if (rel.some((r) => r === 'preload' || r === 'prefetch' || r === 'modulepreload')) task(() => { if (still()) fireAt(el, 'load'); });
+    }
+  };
+
 
   // ---- the document ----
   const boot = g.__bootDocument;
@@ -1262,7 +1518,9 @@
   const scriptsLive = (holder, html) => { inner.set.call(holder, html); const f = g.document.createDocumentFragment(); while (holder.firstChild) f.appendChild(holder.firstChild); return f; };
   const elementsAt = (x, y) => {
     if (!(x >= 0 && y >= 0 && x <= g.innerWidth && y <= g.innerHeight)) return asList([]);
-    const hit = g.__hit ? g.__hit(+x, +y) : null, out = [];
+    let hit = g.__hit ? g.__hit(+x, +y, g.scrollY || 0) : null; const out = [];
+    // The document knows only the host of what is hit in a shadow tree.
+    for (let r; hit && (r = hit.getRootNode()).__host;) hit = r.__host;
     for (let n = hit; n; n = n.parentNode || n.__host) if (n.nodeType === 1) out.push(n);
     return asList(out);
   };

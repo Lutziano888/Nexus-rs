@@ -1,6 +1,7 @@
 //! Own selector engine: parsing, specificity and right-to-left matching.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cssparser::{Parser, Token};
 use nexus_dom::{Document, LocalName, NodeData, NodeId};
@@ -54,6 +55,29 @@ enum Combinator {
     Child,
     NextSibling,
     SubsequentSibling,
+    /// From what `::slotted()` styles to its `<slot>`.
+    Slotted,
+    /// From what `::part()` styles to the host of its shadow tree.
+    Part,
+}
+
+/// The argument of `:has()`: selectors that start at the element itself (`Simple::Scope` is their leftmost compound).
+#[derive(Debug, PartialEq)]
+pub(crate) struct Has(Vec<Selector>);
+
+impl Has {
+    /// Whether it looks at the siblings after the element (`:has(+ …)`).
+    pub(crate) fn looks_beside(&self) -> bool {
+        self.0.iter().any(|s| matches!(s.combinators.last(), Some(Combinator::NextSibling | Combinator::SubsequentSibling)))
+    }
+
+    pub(crate) fn is_stateful(&self) -> bool {
+        self.0.iter().any(Selector::is_stateful)
+    }
+
+    pub(crate) fn answer(&self, doc: &Document, el: NodeId, cx: &mut MatchContext) -> bool {
+        has(self, doc, el, cx)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +108,21 @@ enum Simple {
     Disabled,
     Enabled,
     Defined,
+    /// `:host`, `:host(…)`: the host of the shadow tree the sheet belongs to.
+    Host(Option<Vec<Selector>>),
+    /// `:host-context(…)`: that host, if it or something around it matches.
+    HostContext(Vec<Selector>),
+    Has(Arc<Has>),
+    /// `:scope`: the element a query or `:has()` starts from, else the root.
+    Scope,
+    Lang(Vec<String>),
+    /// `:dir(rtl)` (`true`) or `:dir(ltr)`.
+    Dir(bool),
+    PlaceholderShown,
+    Required,
+    Optional,
+    /// The names in `::part()`.
+    Part(Vec<String>),
     Focus,
     FocusVisible,
     FocusWithin,
@@ -118,6 +157,27 @@ pub struct Reach {
     pub nth_from_end: bool,
     /// `:empty`: the parent of an inserted or removed node, or of changed text.
     pub empty: bool,
+    /// `:has()`: a change below or beside an element decides what it matches (see [`crate::has_changed_nodes`]).
+    pub has: bool,
+    /// The `:has()`s asked about on another element than the styled one: their address.
+    pub(crate) has_elsewhere: std::collections::HashSet<usize>,
+    /// The attributes asked about inside `:has()`.
+    pub(crate) has_attrs: std::collections::HashSet<String>,
+}
+
+impl Reach {
+    /// Adds what `other` reaches.
+    pub fn merge(&mut self, other: &Reach) {
+        self.ancestor_attrs.extend(other.ancestor_attrs.iter().cloned());
+        self.has_elsewhere.extend(&other.has_elsewhere);
+        self.has_attrs.extend(other.has_attrs.iter().cloned());
+        self.sibling_combinator |= other.sibling_combinator;
+        self.nth_from_start |= other.nth_from_start;
+        self.last_child |= other.last_child;
+        self.nth_from_end |= other.nth_from_end;
+        self.empty |= other.empty;
+        self.has |= other.has;
+    }
 }
 
 impl Selector {
@@ -128,6 +188,29 @@ impl Selector {
             let other = beside || i > 0;
             for simple in compound {
                 match simple {
+                    // See `Document::set_defined`.
+                    Simple::Defined if other => {
+                        out.insert("defined".into());
+                    }
+                    // What a host is decides about its whole shadow tree.
+                    Simple::Host(Some(l)) | Simple::HostContext(l) => l.iter().for_each(|s| s.note_attrs(true, out)),
+                    Simple::Lang(_) => {
+                        out.insert("lang".into());
+                    }
+                    Simple::Dir(_) => {
+                        out.insert("dir".into());
+                    }
+                    Simple::Checked if other => out.extend(["checked".into(), "selected".into()]),
+                    Simple::Disabled | Simple::Enabled if other => {
+                        out.insert("disabled".into());
+                    }
+                    Simple::Required | Simple::Optional if other => {
+                        out.insert("required".into());
+                    }
+                    Simple::PlaceholderShown if other => out.extend(["value".into(), "placeholder".into()]),
+                    Simple::Link if other => {
+                        out.insert("href".into());
+                    }
                     Simple::Class(_) if other => {
                         out.insert("class".into());
                     }
@@ -150,8 +233,10 @@ impl Selector {
         if self.combinators.iter().any(|c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling)) {
             r.sibling_combinator = true;
         }
+        self.note_has(false, r);
         for simple in self.compounds.iter().flatten() {
             match simple {
+                Simple::Host(Some(l)) | Simple::HostContext(l) => l.iter().for_each(|s| s.note_reach(r)),
                 Simple::Empty => r.empty = true,
                 Simple::Nth { a, b, from_end, of_type } => {
                     if !*from_end {
@@ -168,12 +253,49 @@ impl Selector {
         }
     }
 
+    /// Records the `:has()`s of this selector (`beside`: it is itself about another element than the styled one).
+    fn note_has(&self, beside: bool, r: &mut Reach) {
+        for (i, compound) in self.compounds.iter().enumerate() {
+            let other = beside || i > 0;
+            for simple in compound {
+                match simple {
+                    Simple::Has(h) => {
+                        r.has = true;
+                        if other {
+                            r.has_elsewhere.insert(Arc::as_ptr(h) as usize);
+                        }
+                        h.0.iter().for_each(|s| s.note_attrs(true, &mut r.has_attrs));
+                    }
+                    Simple::Host(Some(l)) | Simple::HostContext(l) => l.iter().for_each(|s| s.note_has(true, r)),
+                    Simple::Not(l) | Simple::Is(l) => l.iter().for_each(|s| s.note_has(other, r)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Whether this is for the host of the shadow tree its sheet belongs to (`:host`).
+    pub(crate) fn is_for_host(&self) -> bool {
+        self.compounds[0].iter().any(|s| matches!(s, Simple::Host(_) | Simple::HostContext(_)))
+    }
+
+    /// Whether this styles what a slot shows (`::slotted()`).
+    pub(crate) fn is_for_slotted(&self) -> bool {
+        self.combinators.first() == Some(&Combinator::Slotted)
+    }
+
+    /// Whether this styles a named part of a shadow tree (`::part()`).
+    pub(crate) fn is_for_part(&self) -> bool {
+        self.combinators.first() == Some(&Combinator::Part)
+    }
+
     /// Whether what it matches can change with the focus, the mouse or a press (`:hover`, `:active`, `:focus…`).
     pub fn is_stateful(&self) -> bool {
         fn simple(s: &Simple) -> bool {
             match s {
                 Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin => true,
-                Simple::Not(l) | Simple::Is(l) => l.iter().any(Selector::is_stateful),
+                Simple::Not(l) | Simple::Is(l) | Simple::Host(Some(l)) | Simple::HostContext(l) => l.iter().any(Selector::is_stateful),
+                Simple::Has(h) => h.0.iter().any(Selector::is_stateful),
                 _ => false,
             }
         }
@@ -188,6 +310,8 @@ impl Selector {
             for simple in compound {
                 match simple {
                     Simple::Hover | Simple::Active | Simple::Focus | Simple::FocusVisible | Simple::FocusWithin => asks = true,
+                    // Looked at for themselves (`has_changed_nodes`), or about elements in other trees.
+                    Simple::Host(_) | Simple::HostContext(_) => return true,
                     Simple::Not(l) | Simple::Is(l) => {
                         // A state further up or aside inside the brackets is on another element than this one.
                         if l.iter().any(|s| s.compounds.len() > 1 && s.is_stateful()) {
@@ -300,6 +424,18 @@ fn simple_spec(s: &Simple) -> Spec {
         Simple::Not(list) => max_spec(list),
         // :where() is parsed into Is with an empty-specificity marker handled at parse time.
         Simple::Is(list) => max_spec(list),
+        Simple::Has(h) => max_spec(&h.0),
+        Simple::Host(list) => {
+            let mut s = list.as_ref().map(|l| max_spec(l)).unwrap_or_default();
+            s.b += 1;
+            s
+        }
+        Simple::HostContext(list) => {
+            let mut s = max_spec(list);
+            s.b += 1;
+            s
+        }
+        Simple::Part(_) => Spec { c: 1, ..Default::default() },
         _ => Spec { b: 1, ..Default::default() },
     }
 }
@@ -325,11 +461,21 @@ fn parse_complex<'i>(input: &mut Parser<'i>) -> Result<Selector, PErr> {
     let mut spec = Spec::default();
     let mut pseudo = None;
     loop {
-        let (compound, pe) = parse_compound(input)?;
-        for s in &compound {
+        let (compound, tail, pe) = parse_compound(input)?;
+        for s in compound.iter().chain(tail.iter().flat_map(|(_, c)| c)) {
             spec.add(simple_spec(s));
         }
         compounds.push(compound);
+        if let Some((comb, inner)) = tail {
+            // `::slotted()` counts as a pseudo-element beside its argument.
+            spec.c += u32::from(comb == Combinator::Slotted);
+            combinators.push(comb);
+            compounds.push(inner);
+            input.skip_whitespace();
+            if pe.is_none() && !input.is_exhausted() {
+                return Err(err(input));
+            }
+        }
         if let Some(pe) = pe {
             spec.c += 1;
             pseudo = Some(pe);
@@ -372,9 +518,13 @@ fn parse_complex<'i>(input: &mut Parser<'i>) -> Result<Selector, PErr> {
     Ok(Selector { compounds, combinators, specificity: spec.packed(), pseudo })
 }
 
+/// `::slotted()` or `::part()` after a compound: what it styles, and how that relates to the compound.
+type Tail = Option<(Combinator, Vec<Simple>)>;
+
 /// One compound selector plus an optional trailing pseudo-element.
-fn parse_compound<'i>(input: &mut Parser<'i>) -> Result<(Vec<Simple>, Option<PseudoElement>), PErr> {
+fn parse_compound<'i>(input: &mut Parser<'i>) -> Result<(Vec<Simple>, Tail, Option<PseudoElement>), PErr> {
     let mut simples = Vec::new();
+    let mut tail: Tail = None;
     let mut pseudo = None;
     // Optional type selector.
     if let Ok(t) = input.try_parse(|i| match i.next_including_whitespace()?.clone() {
@@ -398,10 +548,20 @@ fn parse_compound<'i>(input: &mut Parser<'i>) -> Result<(Vec<Simple>, Option<Pse
             },
             Token::SquareBracketBlock => simples.push(input.parse_nested_block(parse_attribute)?),
             Token::Colon => {
+                if tail.is_none() {
+                    if let Ok(t) = input.try_parse(parse_tail) {
+                        tail = Some(t);
+                        continue;
+                    }
+                }
                 let (simple, pe) = parse_pseudo(input)?;
                 if let Some(pe) = pe {
                     pseudo = Some(pe);
                     break;
+                }
+                if let Some((_, inner)) = &mut tail {
+                    inner.push(simple);
+                    continue;
                 }
                 simples.push(simple);
             }
@@ -411,13 +571,64 @@ fn parse_compound<'i>(input: &mut Parser<'i>) -> Result<(Vec<Simple>, Option<Pse
             }
         }
     }
-    if simples.is_empty() && pseudo.is_none() {
+    if simples.is_empty() && pseudo.is_none() && tail.is_none() {
         return Err(err(input));
     }
+    // The costly question last.
+    simples.sort_by_key(|s| matches!(s, Simple::Has(_)));
     if simples.is_empty() {
         simples.push(Simple::Universal);
     }
-    Ok((simples, pseudo))
+    Ok((simples, tail, pseudo))
+}
+
+/// `:slotted(…)` or `:part(…)`, after the first colon.
+fn parse_tail<'i>(input: &mut Parser<'i>) -> Result<(Combinator, Vec<Simple>), PErr> {
+    let (Token::Colon, Token::Function(name)) = (input.next_including_whitespace()?.clone(), input.next_including_whitespace()?.clone()) else {
+        return Err(err(input));
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "slotted" => input.parse_nested_block(|i| {
+            i.skip_whitespace();
+            let (simples, tail, pseudo) = parse_compound(i)?;
+            i.skip_whitespace();
+            if tail.is_some() || pseudo.is_some() || !i.is_exhausted() {
+                return Err(err(i));
+            }
+            Ok((Combinator::Slotted, simples))
+        }),
+        "part" => input.parse_nested_block(|i| {
+            let mut names = Vec::new();
+            while let Ok(n) = i.expect_ident() {
+                names.push(n.to_string());
+            }
+            Ok((Combinator::Part, vec![Simple::Part(names)]))
+        }),
+        _ => Err(err(input)),
+    }
+}
+
+/// The argument of `:has()`: relative selectors.
+fn parse_has<'i>(input: &mut Parser<'i>) -> Result<Has, PErr> {
+    let list = input.parse_comma_separated(|i| {
+        i.skip_whitespace();
+        let lead = i
+            .try_parse(|i| match i.next()?.clone() {
+                Token::Delim('>') => Ok(Combinator::Child),
+                Token::Delim('+') => Ok(Combinator::NextSibling),
+                Token::Delim('~') => Ok(Combinator::SubsequentSibling),
+                _ => Err(err(i)),
+            })
+            .unwrap_or(Combinator::Descendant);
+        let mut s = parse_complex(i)?;
+        if s.pseudo.is_some() || s.compounds.iter().flatten().any(|s| matches!(s, Simple::Has(_))) {
+            return Err(err(i));
+        }
+        s.compounds.push(vec![Simple::Scope]);
+        s.combinators.push(lead);
+        Ok(s)
+    })?;
+    Ok(Has(list))
 }
 
 fn parse_attribute<'i>(input: &mut Parser<'i>) -> Result<Simple, PErr> {
@@ -455,15 +666,12 @@ const NEVER_PSEUDO_CLASSES: &[&str] = &[
     "target",
     "target-within",
     "visited",
-    "placeholder-shown",
     "autofill",
     "-webkit-autofill",
     "invalid",
     "user-invalid",
     "valid",
     "user-valid",
-    "required",
-    "optional",
     "read-only",
     "read-write",
     "indeterminate",
@@ -478,8 +686,6 @@ const NEVER_PSEUDO_CLASSES: &[&str] = &[
     "playing",
     "paused",
     "local-link",
-    "scope",
-    "host",
 ];
 
 const OTHER_PSEUDO_ELEMENTS: &[&str] =
@@ -493,7 +699,7 @@ fn parse_pseudo<'i>(input: &mut Parser<'i>) -> Result<(Simple, Option<PseudoElem
                 Token::Ident(name) => pseudo_element_from(&name).ok_or_else(|| err(input))?,
                 Token::Function(name) => {
                     let lower = name.to_ascii_lowercase();
-                    if !matches!(lower.as_str(), "part" | "slotted" | "highlight" | "cue") && !lower.starts_with("-webkit-") {
+                    if !matches!(lower.as_str(), "highlight" | "cue") && !lower.starts_with("-webkit-") {
                         return Err(err(input));
                     }
                     input.parse_nested_block(|i| {
@@ -530,6 +736,11 @@ fn parse_pseudo<'i>(input: &mut Parser<'i>) -> Result<(Simple, Option<PseudoElem
                 "focus" => Simple::Focus,
                 "focus-visible" => Simple::FocusVisible,
                 "focus-within" => Simple::FocusWithin,
+                "host" => Simple::Host(None),
+                "scope" => Simple::Scope,
+                "placeholder-shown" => Simple::PlaceholderShown,
+                "required" => Simple::Required,
+                "optional" => Simple::Optional,
                 n if NEVER_PSEUDO_CLASSES.contains(&n) => Simple::Never,
                 _ => return Err(err(input)),
             };
@@ -553,7 +764,12 @@ fn parse_pseudo<'i>(input: &mut Parser<'i>) -> Result<(Simple, Option<PseudoElem
                         i.expect_exhausted()?;
                         Simple::Nth { a, b, from_end: lower.contains("last"), of_type: lower.ends_with("of-type") }
                     }
-                    "has" | "lang" | "dir" | "host" | "host-context" | "state" => {
+                    "has" => Simple::Has(Arc::new(parse_has(i)?)),
+                    "host" => Simple::Host(Some(vec![parse_complex(i)?])),
+                    "host-context" => Simple::HostContext(vec![parse_complex(i)?]),
+                    "lang" => Simple::Lang(i.parse_comma_separated(|i| Ok(i.expect_ident_or_string()?.to_ascii_lowercase()))?),
+                    "dir" => Simple::Dir(i.expect_ident()?.eq_ignore_ascii_case("rtl")),
+                    "state" => {
                         while i.next().is_ok() {}
                         Simple::Never
                     }
@@ -618,11 +834,30 @@ pub struct MatchContext {
     /// The element under the mouse (`:hover`, for it and its ancestors) and the one being pressed (`:active`).
     hovered: Option<NodeId>,
     pressed: Option<NodeId>,
+    /// The three above with everything around them in the flat tree, once asked for.
+    chains: [Option<Vec<NodeId>>; 3],
+    /// The host of the shadow tree whose rules are matched (`:host`).
+    pub(crate) host: Option<NodeId>,
+    /// The slot that shows the element (`::slotted()`), and the host of the tree it is in (`::part()`).
+    pub(crate) slot: Option<NodeId>,
+    pub(crate) part_host: Option<NodeId>,
+    /// What `:scope` is.
+    pub(crate) scope: Option<NodeId>,
+    /// Every `:has()` answered so far.
+    pub(crate) has: HasMemo,
 }
+
+/// Answers of `:has()` by its address and the element. The `Arc` keeps the address from being used again.
+pub(crate) type HasMemo = HashMap<(usize, NodeId), (Arc<Has>, bool)>;
 
 impl MatchContext {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A context in which `:scope` is `el` (queries that start there).
+    pub fn scoped(el: NodeId) -> Self {
+        Self { scope: Some(el), ..Self::default() }
     }
 
     /// A context in which `focused` has the focus.
@@ -703,9 +938,12 @@ fn match_from(sel: &Selector, i: usize, doc: &Document, el: NodeId, cx: &mut Mat
     let comb = sel.combinators[i];
     let not_found = match comb {
         Combinator::NextSibling | Combinator::SubsequentSibling => MatchResult::RestartFromClosestDescendant,
-        Combinator::Child | Combinator::Descendant => MatchResult::NotMatchedGlobally,
+        _ => MatchResult::NotMatchedGlobally,
     };
-    let mut next = step(doc, el, comb);
+    // `:host` is the one thing of a sheet that is not in its shadow tree.
+    let to_host = cx.host.is_some() && sel.compounds[i + 1].iter().any(|s| matches!(s, Simple::Host(_) | Simple::HostContext(_)));
+    let step = |el: NodeId, cx: &MatchContext| step(doc, el, comb, to_host, cx);
+    let mut next = step(el, cx);
     loop {
         let Some(candidate) = next else { return not_found };
         let result = if compound_matches(&sel.compounds[i + 1], doc, candidate, cx) {
@@ -714,20 +952,31 @@ fn match_from(sel: &Selector, i: usize, doc: &Document, el: NodeId, cx: &mut Mat
             MatchResult::RestartFromClosestLaterSibling
         };
         match (result, comb) {
-            (MatchResult::Matched, _) | (MatchResult::NotMatchedGlobally, _) | (_, Combinator::NextSibling) => {
+            (MatchResult::Matched, _) | (MatchResult::NotMatchedGlobally, _) | (_, Combinator::NextSibling | Combinator::Slotted | Combinator::Part) => {
                 return result;
             }
             (_, Combinator::Child) => return MatchResult::RestartFromClosestDescendant,
             (MatchResult::RestartFromClosestDescendant, Combinator::SubsequentSibling) => return result,
             _ => {}
         }
-        next = step(doc, candidate, comb);
+        next = step(candidate, cx);
     }
 }
 
-fn step(doc: &Document, el: NodeId, comb: Combinator) -> Option<NodeId> {
+fn step(doc: &Document, el: NodeId, comb: Combinator, to_host: bool, cx: &MatchContext) -> Option<NodeId> {
     match comb {
-        Combinator::Descendant | Combinator::Child => doc.parent_element(el),
+        Combinator::Descendant | Combinator::Child => {
+            if cx.host == Some(el) {
+                return None;
+            }
+            let up = doc.parent_element(el);
+            if up.is_none() && to_host {
+                return cx.host.filter(|&h| doc.shadow_root(h) == doc.node(el).parent);
+            }
+            up
+        }
+        Combinator::Slotted => cx.slot,
+        Combinator::Part => cx.part_host,
         Combinator::NextSibling | Combinator::SubsequentSibling => prev_element_sibling(doc, el),
     }
 }
@@ -782,35 +1031,110 @@ fn simple_matches(s: &Simple, doc: &Document, el: NodeId, cx: &mut MatchContext)
         },
         Simple::Disabled => is_form_control(local) && doc.attr(el, "disabled").is_some(),
         Simple::Enabled => is_form_control(local) && doc.attr(el, "disabled").is_none(),
-        Simple::Defined => !local.contains('-'),
-        Simple::Focus | Simple::FocusVisible => cx.focused == Some(el),
-        // `el` is the focused element or one of its ancestors.
-        Simple::FocusWithin => {
-            let mut cur = cx.focused;
-            while let Some(n) = cur {
-                if n == el {
-                    return true;
+        Simple::Defined => doc.is_defined(el),
+        Simple::Host(list) => cx.host == Some(el) && list.as_ref().is_none_or(|l| from_outside(l, doc, el, cx)),
+        Simple::HostContext(list) => {
+            cx.host == Some(el) && {
+                let mut around = Some(el);
+                while let Some(n) = around {
+                    if doc.element(n).is_some() && from_outside(list, doc, n, cx) {
+                        return true;
+                    }
+                    around = doc.parent_or_host(n);
                 }
-                cur = doc.parent_element(n);
+                false
+            }
+        }
+        Simple::Has(h) => {
+            let key = (Arc::as_ptr(h) as usize, el);
+            if let Some((_, known)) = cx.has.get(&key) {
+                return *known;
+            }
+            let found = has(h, doc, el, cx);
+            cx.has.insert(key, (h.clone(), found));
+            found
+        }
+        Simple::Scope => match cx.scope {
+            Some(s) => s == el,
+            None => doc.node(el).parent == Some(doc.root()),
+        },
+        Simple::Lang(wanted) => {
+            let mut cur = Some(el);
+            while let Some(n) = cur {
+                if let Some(lang) = doc.attr(n, "lang") {
+                    return wanted.iter().any(|w| attr_matches(AttrOp::DashMatch, lang, w, true));
+                }
+                cur = doc.parent_or_host(n);
             }
             false
         }
-        Simple::Hover => is_self_or_ancestor(doc, el, cx.hovered),
-        Simple::Active => is_self_or_ancestor(doc, el, cx.pressed),
+        Simple::Dir(rtl) => {
+            let mut cur = Some(el);
+            while let Some(n) = cur {
+                match doc.attr(n, "dir") {
+                    Some(d) if d.eq_ignore_ascii_case("rtl") => return *rtl,
+                    Some(d) if d.eq_ignore_ascii_case("ltr") => return !*rtl,
+                    _ => cur = doc.parent_or_host(n),
+                }
+            }
+            !*rtl
+        }
+        Simple::PlaceholderShown => {
+            let text = match local {
+                "input" => doc.attr(el, "value").is_none_or(str::is_empty),
+                "textarea" => doc.text_content(el).is_empty(),
+                _ => false,
+            };
+            text && doc.attr(el, "placeholder").is_some()
+        }
+        Simple::Required => matches!(local, "input" | "select" | "textarea") && doc.attr(el, "required").is_some(),
+        Simple::Optional => matches!(local, "input" | "select" | "textarea") && doc.attr(el, "required").is_none(),
+        Simple::Part(names) => doc.attr(el, "part").is_some_and(|p| names.iter().all(|n| p.split_ascii_whitespace().any(|w| w == n))),
+        Simple::Focus | Simple::FocusVisible => cx.focused == Some(el),
+        Simple::FocusWithin => around(doc, el, cx.focused, &mut cx.chains[0]),
+        Simple::Hover => around(doc, el, cx.hovered, &mut cx.chains[1]),
+        Simple::Active => around(doc, el, cx.pressed, &mut cx.chains[2]),
         Simple::Never => false,
     }
 }
 
-/// `el` is `of` or one of its ancestors.
-fn is_self_or_ancestor(doc: &Document, el: NodeId, of: Option<NodeId>) -> bool {
-    let mut cur = of;
-    while let Some(n) = cur {
-        if n == el {
-            return true;
+/// `el` is `of` or something it is shown in; `chain` keeps those.
+fn around(doc: &Document, el: NodeId, of: Option<NodeId>, chain: &mut Option<Vec<NodeId>>) -> bool {
+    let Some(of) = of else { return false };
+    chain.get_or_insert_with(|| flat_chain(doc, of)).contains(&el)
+}
+
+/// `n` and the elements it is shown in, innermost first.
+pub(crate) fn flat_chain(doc: &Document, n: NodeId) -> Vec<NodeId> {
+    let flat = doc.flat();
+    std::iter::successors(Some(n), |&n| flat.parent_element(n)).collect()
+}
+
+/// Whether `el` matches one of `list` as seen from outside its shadow tree.
+fn from_outside(list: &[Selector], doc: &Document, el: NodeId, cx: &mut MatchContext) -> bool {
+    let host = cx.host.take();
+    let r = list.iter().any(|s| matches_in(s, doc, el, cx));
+    cx.host = host;
+    r
+}
+
+/// `:has()` on `el`.
+fn has(h: &Has, doc: &Document, el: NodeId, cx: &mut MatchContext) -> bool {
+    let outer = cx.scope.replace(el);
+    let r = h.0.iter().any(|s| {
+        let lead = s.combinators.last().copied().unwrap_or(Combinator::Descendant);
+        let mut hit = |n: NodeId| doc.element(n).is_some() && matches_in(s, doc, n, cx);
+        match lead {
+            // `> .a` alone needs only the children.
+            Combinator::Child if s.compounds.len() == 2 => doc.children(el).any(&mut hit),
+            Combinator::NextSibling | Combinator::SubsequentSibling => {
+                std::iter::successors(doc.node(el).next_sibling, |&n| doc.node(n).next_sibling).any(|n| if s.compounds.len() == 2 { hit(n) } else { doc.descendants(n).any(&mut hit) })
+            }
+            _ => doc.descendants(el).skip(1).any(&mut hit),
         }
-        cur = doc.parent_element(n);
-    }
-    false
+    });
+    cx.scope = outer;
+    r
 }
 
 fn is_form_control(local: &str) -> bool {

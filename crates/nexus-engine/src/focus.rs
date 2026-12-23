@@ -29,11 +29,11 @@ fn takes_focus(doc: &Document, tree: &BoxTree, node: NodeId) -> bool {
 /// The element a click on `node` gives the focus to: the nearest of `node` and its ancestors that can hold it.
 /// `None` for plain content, where a click takes the focus away.
 pub(crate) fn click_focus(doc: &Document, tree: &BoxTree, node: NodeId) -> Option<NodeId> {
-    std::iter::successors(Some(node), |&n| doc.parent_element(n)).find(|&n| focusable(doc, tree, n))
+    doc.around(node).into_iter().find(|&n| focusable(doc, tree, n))
 }
 
 /// The elements Tab steps through, in document order. Positive `tabindex` values do not come first (a browser
 /// would order them by the value); links and controls stay in the order of the document.
 pub fn focus_order(doc: &Document, tree: &BoxTree) -> Vec<NodeId> {
-    doc.descendants(doc.root()).filter(|&n| takes_focus(doc, tree, n)).collect()
+    doc.flat().descendants(doc.root()).filter(|&n| takes_focus(doc, tree, n)).collect()
 }

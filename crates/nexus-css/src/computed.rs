@@ -761,6 +761,20 @@ fn fmt_num(v: f32) -> String {
     format!("{v}")
 }
 
+/// An alpha value with as few digits as give the same byte again.
+fn fmt_alpha(a: u8) -> String {
+    let v = f32::from(a) / 255.0;
+    let short = [100.0, 1000.0].map(|k: f32| (v * k).round() / k);
+    fmt_num(if (short[0] * 255.0).round() as u8 == a { short[0] } else { short[1] })
+}
+
+fn fmt_max(s: MaxSizeC) -> String {
+    match s {
+        MaxSizeC::None => "none".into(),
+        MaxSizeC::Lp(lp) => fmt_lp(lp),
+    }
+}
+
 fn fmt_lp(lp: LP) -> String {
     if lp.pct.0 == 0.0 {
         format!("{}px", fmt_num(lp.px.0))
@@ -802,7 +816,26 @@ impl ComputedStyle {
         let r = &self.reset;
         let i = &self.inherited;
         let rgb = |c: Rgba| {
-            if c.a == 255 { format!("rgb({}, {}, {})", c.r, c.g, c.b) } else { format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, fmt_num(c.a as f32 / 255.0)) }
+            if c.a == 255 { format!("rgb({}, {}, {})", c.r, c.g, c.b) } else { format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, fmt_alpha(c.a)) }
+        };
+        let px = |v: F32| format!("{}px", fmt_num(v.0));
+        let gap = |v: LP| if v == LP::ZERO { "normal".to_string() } else { fmt_lp(v) };
+        let shadows = |list: &[ShadowC], of_box: bool| {
+            let one = |s: &ShadowC| {
+                let spread = if of_box { format!(" {}", px(s.spread)) } else { String::new() };
+                format!("{} {} {} {}{spread}{}", rgb(s.color), px(s.x), px(s.y), px(s.blur), if s.inset { " inset" } else { "" })
+            };
+            if list.is_empty() { "none".to_string() } else { list.iter().map(one).collect::<Vec<_>>().join(", ") }
+        };
+        let seconds = |list: &[F32]| if list.is_empty() { "0s".to_string() } else { list.iter().map(|s| format!("{}s", fmt_num(s.0))).collect::<Vec<_>>().join(", ") };
+        let timings = |list: &[Timing]| {
+            let one = |t: &Timing| match t {
+                t if *t == Timing::EASE => "ease".to_string(),
+                Timing::Bezier([a, b, c, d]) if [a.0, b.0, c.0, d.0] == [0.0, 0.0, 1.0, 1.0] => "linear".into(),
+                Timing::Bezier(p) => format!("cubic-bezier({})", p.iter().map(|v| fmt_num(v.0)).collect::<Vec<_>>().join(", ")),
+                Timing::Steps(n, start) => format!("steps({n}{})", if *start { ", start" } else { "" }),
+            };
+            if list.is_empty() { "ease".to_string() } else { list.iter().map(one).collect::<Vec<_>>().join(", ") }
         };
         Some(match name {
             "display" => r.display.as_str().into(),
@@ -848,8 +881,136 @@ impl ComputedStyle {
                 LineHeightC::Px(v) => format!("{}px", fmt_num(v.0)),
                 LineHeightC::Number(v) => format!("{}px", fmt_num(v.0 * i.font_size.0)),
             },
+            "font-family" => i.font_family.iter().map(|f| match f {
+                crate::FontFamily::Named(n) if n.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') => n.to_string(),
+                crate::FontFamily::Named(n) => format!("\"{n}\""),
+                crate::FontFamily::Generic(g) => g.as_str().into(),
+            }).collect::<Vec<_>>().join(", "),
+            "font-style" => i.font_style.as_str().into(),
+            "font-variant-caps" => i.font_variant_caps.as_str().into(),
+            "text-transform" => i.text_transform.as_str().into(),
+            "text-indent" => fmt_lp(i.text_indent),
+            "white-space" => i.white_space.as_str().into(),
+            "word-break" => i.word_break.as_str().into(),
+            "overflow-wrap" | "word-wrap" => i.overflow_wrap.as_str().into(),
+            "hyphens" => i.hyphens.as_str().into(),
+            "tab-size" => fmt_num(i.tab_size.0),
+            "letter-spacing" => if i.letter_spacing.0 == 0.0 { "normal".into() } else { px(i.letter_spacing) },
+            "word-spacing" => px(i.word_spacing),
+            "list-style-type" => i.list_style_type.as_str().into(),
+            "list-style-position" => i.list_style_position.as_str().into(),
+            "cursor" => i.cursor.as_str().into(),
+            "pointer-events" => i.pointer_events.as_str().into(),
+            "user-select" | "-webkit-user-select" => i.user_select.as_str().into(),
+            "accent-color" => i.accent_color.map_or("auto".into(), rgb),
+            "caret-color" => rgb(i.caret_color.unwrap_or(i.color)),
+            "border-collapse" => i.border_collapse.as_str().into(),
+            "border-spacing" => format!("{} {}", px(i.border_spacing[0]), px(i.border_spacing[1])),
+            "text-shadow" => shadows(&i.text_shadow, false),
+            "box-shadow" => shadows(&r.box_shadow, true),
+            "clear" => r.clear.as_str().into(),
+            "table-layout" => r.table_layout.as_str().into(),
+            "text-overflow" => r.text_overflow.as_str().into(),
+            "flex-direction" => r.flex_direction.as_str().into(),
+            "flex-wrap" => r.flex_wrap.as_str().into(),
+            "flex-grow" => fmt_num(r.flex_grow.0),
+            "flex-shrink" => fmt_num(r.flex_shrink.0),
+            "flex-basis" => fmt_size(r.flex_basis),
+            "order" => r.order.to_string(),
+            "justify-content" => r.justify_content.as_str().into(),
+            "justify-items" => r.justify_items.as_str().into(),
+            "justify-self" => r.justify_self.as_str().into(),
+            "align-items" => r.align_items.as_str().into(),
+            "align-self" => r.align_self.as_str().into(),
+            "align-content" => r.align_content.as_str().into(),
+            "row-gap" => gap(r.row_gap),
+            "column-gap" => gap(r.column_gap),
+            "grid-auto-flow" => r.grid_auto_flow.as_str().into(),
+            "max-width" => fmt_max(r.max_width),
+            "max-height" => fmt_max(r.max_height),
+            "border-top-width" => px(r.border_width[0]),
+            "border-right-width" => px(r.border_width[1]),
+            "border-bottom-width" => px(r.border_width[2]),
+            "border-left-width" => px(r.border_width[3]),
+            "border-top-style" => r.border_style[0].as_str().into(),
+            "border-right-style" => r.border_style[1].as_str().into(),
+            "border-bottom-style" => r.border_style[2].as_str().into(),
+            "border-left-style" => r.border_style[3].as_str().into(),
+            "border-top-color" => rgb(self.border_color(0)),
+            "border-right-color" => rgb(self.border_color(1)),
+            "border-bottom-color" => rgb(self.border_color(2)),
+            "border-left-color" => rgb(self.border_color(3)),
+            "border-top-left-radius" => fmt_lp(r.border_radius[0]),
+            "border-top-right-radius" => fmt_lp(r.border_radius[1]),
+            "border-bottom-right-radius" => fmt_lp(r.border_radius[2]),
+            "border-bottom-left-radius" => fmt_lp(r.border_radius[3]),
+            "outline-style" => r.outline_style.as_str().into(),
+            "outline-width" => px(r.outline_width),
+            "outline-color" => rgb(self.outline_color()),
+            "outline-offset" => px(r.outline_offset),
+            "background-image" => {
+                let layer = |k: usize| match (r.background_image.get(k), r.background_gradient.get(k)) {
+                    (Some(Some(url)), _) => format!("url(\"{url}\")"),
+                    // Its exact text is not kept; that there is one is what scripts look for.
+                    (_, Some(Some(_))) => "linear-gradient()".into(),
+                    _ => "none".to_string(),
+                };
+                (0..r.background_image.len().max(r.background_gradient.len()).max(1)).map(layer).collect::<Vec<_>>().join(", ")
+            }
+            "object-fit" => r.object_fit.as_str().into(),
+            "object-position" => format!("{} {}", fmt_lp(r.object_position[0]), fmt_lp(r.object_position[1])),
+            "appearance" | "-webkit-appearance" => r.appearance.as_str().into(),
+            "mix-blend-mode" => r.mix_blend_mode.as_str().into(),
+            "aspect-ratio" => r.aspect_ratio.map_or("auto".into(), |v| format!("{} / 1", fmt_num(v.0))),
+            "column-count" => if r.column_count == 0 { "auto".into() } else { r.column_count.to_string() },
+            "vertical-align" => match r.vertical_align {
+                VerticalAlignC::Baseline => "baseline".into(),
+                VerticalAlignC::Sub => "sub".into(),
+                VerticalAlignC::Super => "super".into(),
+                VerticalAlignC::Top => "top".into(),
+                VerticalAlignC::TextTop => "text-top".into(),
+                VerticalAlignC::Middle => "middle".into(),
+                VerticalAlignC::Bottom => "bottom".into(),
+                VerticalAlignC::TextBottom => "text-bottom".into(),
+                VerticalAlignC::Lp(lp) => fmt_lp(lp),
+            },
+            "text-decoration-line" => {
+                let on = [(1, "underline"), (2, "overline"), (4, "line-through")];
+                let on: Vec<_> = on.iter().filter(|(bit, _)| r.text_decoration_line & bit != 0).map(|(_, n)| *n).collect();
+                if on.is_empty() { "none".into() } else { on.join(" ") }
+            }
+            "text-decoration-style" => r.text_decoration_style.as_str().into(),
+            "text-decoration-color" => rgb(r.text_decoration_color.resolve(i.color)),
+            "transition-property" => if r.transition_property.is_empty() { "none".into() } else { r.transition_property.join(", ") },
+            "transition-duration" => seconds(&r.transition_duration),
+            "transition-delay" => seconds(&r.transition_delay),
+            "transition-timing-function" => timings(&r.transition_timing),
+            "animation-name" => {
+                let names: Vec<&str> = r.animation_name.iter().map(|n| if n.is_empty() { "none" } else { n }).collect();
+                if names.is_empty() { "none".into() } else { names.join(", ") }
+            }
+            "animation-duration" => seconds(&r.animation_duration),
+            "animation-delay" => seconds(&r.animation_delay),
+            "animation-timing-function" => timings(&r.animation_timing),
+            "animation-iteration-count" => if r.animation_iterations.is_empty() { "1".into() } else {
+                r.animation_iterations.iter().map(|n| if n.0.is_infinite() { "infinite".into() } else { fmt_num(n.0) }).collect::<Vec<_>>().join(", ")
+            },
+            _ if name.starts_with("--") => self.custom.as_ref()?.get(name)?.trim().to_string(),
             _ => return None,
         })
+    }
+
+    /// `transform` as scripts see it, for a border box of this size.
+    pub fn transform_text(&self, w: f32, h: f32) -> String {
+        let r = &self.reset;
+        if !r.transformed {
+            return "none".into();
+        }
+        let shift = |lp: LP, size: f32| lp.px.0 + lp.pct.0 / 100.0 * size;
+        let mut m = transform_matrix(&r.transform, [LP::ZERO; 2], (0.0, 0.0, w, h));
+        m[4] += shift(r.translate[0], w);
+        m[5] += shift(r.translate[1], h);
+        format!("matrix({})", m.iter().map(|v| fmt_num((v * 1e6).round() / 1e6 + 0.0)).collect::<Vec<_>>().join(", "))
     }
 
     /// One-line summary for `nexus-shot --styles`.

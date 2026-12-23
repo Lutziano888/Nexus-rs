@@ -12,14 +12,7 @@ fn input_type(doc: &Document, n: NodeId) -> Option<String> {
 
 /// The nearest ancestor of `node` (or `node` itself) that is an element called `name`.
 fn up(doc: &Document, node: NodeId, name: &str) -> Option<NodeId> {
-    let mut cur = Some(node);
-    while let Some(n) = cur {
-        if is(doc, n, name) {
-            return Some(n);
-        }
-        cur = doc.node(n).parent;
-    }
-    None
+    doc.around(node).into_iter().find(|&n| is(doc, n, name))
 }
 
 /// The control a `label` stands for: the element its `for` names, else its first input below it.
@@ -95,8 +88,7 @@ pub fn activate(doc: &mut Document, node: NodeId) -> Option<NodeId> {
 /// Whether a click on `node` does something the mouse pointer should show: a link, button, label, form control or
 /// summary around it, or one with an `onclick` attribute.
 pub fn is_clickable(doc: &Document, node: NodeId) -> bool {
-    let mut cur = Some(node);
-    while let Some(n) = cur {
+    for n in doc.around(node) {
         if let Some(name) = doc.local_name(n) {
             let hit = match name {
                 "a" | "area" => doc.attr(n, "href").is_some(),
@@ -108,7 +100,6 @@ pub fn is_clickable(doc: &Document, node: NodeId) -> bool {
                 return true;
             }
         }
-        cur = doc.node(n).parent;
     }
     false
 }

@@ -48,17 +48,17 @@ fn only_what_a_hover_rule_can_change_is_listed() {
     let d = parse_html(HTML);
     let sh = sheet(CSS);
     let (none, on_s) = (Interaction::default(), Interaction { hover: Some(node(&d, "s")), ..Interaction::default() });
-    let mut ids: Vec<String> = state_changed_nodes(&d, &[&sh], &Device::DESKTOP, none, on_s)
+    let mut ids: Vec<String> = state_changed_nodes(&d, &[&sh], &nexus_css::Scopes::default(), &Device::DESKTOP, none, on_s)
         .into_iter()
         .map(|n| d.attr(n, "id").unwrap_or("?").to_string())
         .collect();
     ids.sort();
     // a (a:hover), s (a:hover span), b (a:hover + a), sub (#menu:hover #sub), menu itself has no style change source.
     assert_eq!(ids, ["a", "b", "s", "sub"]);
-    assert!(state_changed_nodes(&d, &[&sh], &Device::DESKTOP, none, none).is_empty());
+    assert!(state_changed_nodes(&d, &[&sh], &nexus_css::Scopes::default(), &Device::DESKTOP, none, none).is_empty());
     // A page without any state rule has nothing to list.
     let plain = sheet("a{color:blue}");
-    assert!(state_changed_nodes(&d, &[&plain], &Device::DESKTOP, none, on_s).is_empty());
+    assert!(state_changed_nodes(&d, &[&plain], &nexus_css::Scopes::default(), &Device::DESKTOP, none, on_s).is_empty());
 }
 
 #[test]
@@ -67,14 +67,14 @@ fn a_partial_restyle_equals_a_full_one() {
     let sh = sheet(CSS);
     let (none, on_s) = (Interaction::default(), Interaction { hover: Some(node(&d, "s")), ..Interaction::default() });
     let old = full(&d, &sh, none);
-    let changed = state_changed_nodes(&d, &[&sh], &Device::DESKTOP, none, on_s);
-    let partial = recompute_styles(&d, &RuleIndex::new(&[&sh], &Device::DESKTOP), &Device::DESKTOP, on_s, &old, &changed);
+    let changed = state_changed_nodes(&d, &[&sh], &nexus_css::Scopes::default(), &Device::DESKTOP, none, on_s);
+    let partial = recompute_styles(&d, &RuleIndex::new(&[&sh], &Device::DESKTOP), &nexus_css::Scopes::default(), &Device::DESKTOP, on_s, &old, &changed);
     let want = full(&d, &sh, on_s);
     for n in d.descendants(d.root()) {
         assert_eq!(partial.get(n), want.get(n), "node {n:?}");
     }
     // And back.
-    let back = recompute_styles(&d, &RuleIndex::new(&[&sh], &Device::DESKTOP), &Device::DESKTOP, none, &partial, &changed);
+    let back = recompute_styles(&d, &RuleIndex::new(&[&sh], &Device::DESKTOP), &nexus_css::Scopes::default(), &Device::DESKTOP, none, &partial, &changed);
     for n in d.descendants(d.root()) {
         assert_eq!(back.get(n), old.get(n), "node {n:?}");
     }
@@ -86,8 +86,8 @@ fn a_changed_parent_restyles_the_children_that_inherit() {
     let sh = sheet("#a{color:blue} #a:hover{color:red}");
     let (none, on_a) = (Interaction::default(), Interaction { hover: Some(node(&d, "a")), ..Interaction::default() });
     let old = full(&d, &sh, none);
-    let changed = state_changed_nodes(&d, &[&sh], &Device::DESKTOP, none, on_a);
-    let partial = recompute_styles(&d, &RuleIndex::new(&[&sh], &Device::DESKTOP), &Device::DESKTOP, on_a, &old, &changed);
+    let changed = state_changed_nodes(&d, &[&sh], &nexus_css::Scopes::default(), &Device::DESKTOP, none, on_a);
+    let partial = recompute_styles(&d, &RuleIndex::new(&[&sh], &Device::DESKTOP), &nexus_css::Scopes::default(), &Device::DESKTOP, on_a, &old, &changed);
     assert_eq!(partial.get(node(&d, "s")).unwrap().inherited.color, Rgba { r: 255, g: 0, b: 0, a: 255 });
 }
 
@@ -98,7 +98,7 @@ fn every_kind_of_state_rule_is_still_found() {
     let d = parse_html(html);
     let on_a = Interaction { hover: Some(node(&d, "a")), ..Interaction::default() };
     let listed = |css: &str| {
-        let mut ids: Vec<String> = state_changed_nodes(&d, &[&sheet(css)], &Device::DESKTOP, Interaction::default(), on_a)
+        let mut ids: Vec<String> = state_changed_nodes(&d, &[&sheet(css)], &nexus_css::Scopes::default(), &Device::DESKTOP, Interaction::default(), on_a)
             .into_iter()
             .map(|n| d.attr(n, "id").unwrap_or("?").to_string())
             .collect();

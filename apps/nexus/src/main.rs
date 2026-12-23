@@ -1504,27 +1504,13 @@ impl App {
         let s = self.shown.as_mut()?;
         s.page.media_install();
         let js = s.js.as_mut()?;
-        let viewport = (self.device.width as f32, self.device.height as f32);
         let fonts = &mut self.fonts;
         // For the layouts of frames; they and those of the page never run at the same time.
         let all_fonts: *mut Fonts = &raw mut *fonts;
         let (images, generation, scroll_y) = (&self.images, s.generation, s.scroll.y());
-        // The layout needs the whole page: it takes the document back for a moment (the scripts get it in `doc`).
-        let mut doc = std::mem::take(&mut s.page.doc);
-        let page = &mut s.page;
-        let mut layouter = |d: &mut nexus_engine::Document| {
-            std::mem::swap(&mut page.doc, d);
-            if page.restyle_changes(fonts) == Update::Relayout {
-                page.layout(fonts);
-            }
-            // A script batch can last hundreds of ms: the images it just revealed load meanwhile.
-            images.request(generation, page.image_requests(scroll_y));
-            let out = (page.node_rects(), viewport);
-            std::mem::swap(&mut page.doc, d);
-            out
-        };
-        let r = frames::with_fonts(all_fonts, || js.with_layouter(&mut layouter, |js| f(js, &mut doc)));
-        s.page.doc = doc;
+        // A script batch can last hundreds of ms: the images it just revealed load meanwhile.
+        let mut laid_out = |page: &mut Page| images.request(generation, page.image_requests(scroll_y));
+        let r = s.page.live(fonts, &mut laid_out, |doc| frames::with_fonts(all_fonts, || f(js, doc)));
         Some(r)
     }
 

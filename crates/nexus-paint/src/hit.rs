@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use nexus_css::{transform_matrix, PointerEvents, Visibility};
 use nexus_dom::NodeId;
-use nexus_layout::{BoxId, BoxTree, Children, FragKind, ItemKind, Rect, Source};
+use nexus_layout::{BoxId, BoxTree, Children, FragKind, InlineBox, ItemKind, Rect, Source};
 
 use crate::clip::{clip_contains, clip_of, containing_clips, parents};
 use crate::build::{box_alpha, children, deferred, has_matrix, inline_alpha, own_context, screen_reader_only, sort_by_z, z_of};
@@ -404,6 +404,57 @@ fn node(source: Source) -> Option<NodeId> {
         Source::Element(n) | Source::Before(n) | Source::After(n) | Source::Marker(n) => Some(n),
         Source::Anonymous => None,
     }
+}
+
+/// The border boxes of the inline elements of `tree` (laid out), which have no box of their own there: around all their
+/// parts on the lines and the blocks in them.
+pub fn inline_rects(tree: &BoxTree) -> Vec<(NodeId, Rect)> {
+    let boxes = &tree.inline_boxes;
+    if boxes.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<Option<Rect>> = vec![None; boxes.len()];
+    let mut add = |ib: u32, r: Rect| {
+        let Some(slot) = out.get_mut(ib as usize) else { return };
+        *slot = Some(match *slot {
+            None => r,
+            Some(o) => {
+                let (x, y) = (o.x.min(r.x), o.y.min(r.y));
+                Rect { x, y, width: (o.x + o.width).max(r.x + r.width) - x, height: (o.y + o.height).max(r.y + r.height) - y }
+            }
+        });
+    };
+    let chain = |ib: Option<u32>| std::iter::successors(ib, |&b| boxes.get(b as usize).and_then(|b| b.parent)).take(boxes.len());
+    for b in &tree.boxes {
+        let Children::Inline(i) = b.children else { continue };
+        let Some(content) = tree.inlines.get(i as usize) else { continue };
+        if content.frags.is_empty() || (content.carried.is_none() && !content.items.iter().any(|i| matches!(i.kind, ItemKind::Open(_)))) {
+            continue;
+        }
+        let items = ifc_item_boxes(tree, content);
+        let origin = b.geo.content_box();
+        for f in &content.frags {
+            let r = Rect { x: origin.x + f.x, y: origin.y + f.y, width: f.width, height: f.height };
+            match f.kind {
+                FragKind::Box { ib, .. } => add(ib, r),
+                // On the lines in between, a box without a look of its own is only where its text is.
+                FragKind::Text { item, .. } => {
+                    chain(items.get(item as usize).copied().flatten()).filter(|&b| boxes.get(b as usize).is_some_and(InlineBox::is_culled)).for_each(|b| add(b, r));
+                }
+                FragKind::Atomic(_) => {}
+            }
+        }
+    }
+    for (b, ib) in tree.boxes.iter().zip(block_inlines(tree)) {
+        if ib.is_some() {
+            chain(ib).for_each(|i| add(i, b.geo.border_box()));
+        }
+    }
+    let of = |(b, r): (&InlineBox, Option<Rect>)| match b.source {
+        Source::Element(n) => Some((n, r?)),
+        _ => None,
+    };
+    boxes.iter().zip(out).filter_map(of).collect()
 }
 
 /// The top of element `node` of `tree` (laid out) in page coordinates: of its border box; for an inline element,

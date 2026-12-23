@@ -32,6 +32,11 @@ fn slot(h: u32) -> (usize, u64) {
 pub(crate) struct AncestorFilter([u64; 8]);
 
 impl AncestorFilter {
+    /// A filter that rejects nothing.
+    pub(crate) fn anything() -> Self {
+        AncestorFilter([!0; 8])
+    }
+
     /// Adds the names of `el`: the filter then holds for the children of `el`.
     pub(crate) fn add(&mut self, doc: &Document, el: NodeId) {
         let id = doc.attr(el, "id").map(|v| hash(Name::Id, v));

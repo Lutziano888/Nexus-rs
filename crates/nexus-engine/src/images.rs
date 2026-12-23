@@ -130,7 +130,7 @@ impl PageImages {
         device: &Device,
         styles: &StyleMap,
     ) -> PageImages {
-        let order = doc.descendants(doc.root()).enumerate().map(|(i, n)| (n, u32::try_from(i).unwrap_or(u32::MAX)));
+        let order = doc.descendants_deep(doc.root()).enumerate().map(|(i, n)| (n, u32::try_from(i).unwrap_or(u32::MAX)));
         let file_page = page_url.is_some_and(|u| u.scheme() == "file");
         let mut images = PageImages { base: base.cloned(), file_page, order: order.collect(), ..PageImages::default() };
         images.select(doc, device, styles);
@@ -139,7 +139,7 @@ impl PageImages {
 
     /// Chooses the source of every `<img>` for `device` again.
     pub(crate) fn select(&mut self, doc: &Document, device: &Device, styles: &StyleMap) {
-        let imgs: Vec<NodeId> = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("img")).collect();
+        let imgs: Vec<NodeId> = doc.descendants_deep(doc.root()).filter(|&n| doc.local_name(n) == Some("img")).collect();
         self.selected = imgs
             .into_iter()
             .map(|n| {
@@ -152,7 +152,7 @@ impl PageImages {
             .collect();
         // Inline `<svg>`s are pictures too: their markup travels as a `data:` URL.
         let mut before = std::mem::take(&mut self.svgs);
-        for n in doc.descendants(doc.root()).filter(|&n| is_outer_svg(doc, n)) {
+        for n in doc.descendants_deep(doc.root()).filter(|&n| is_outer_svg(doc, n)) {
             let style = styles.get(n);
             let color = style.map(|s| s.inherited.color);
             let fill = style.and_then(|s| s.inherited.fill);

@@ -100,7 +100,6 @@ fn link_and_form_states() {
 fn never_matching_pseudos() {
     assert!(!m(r#"<a id=t href=x>"#, "a:hover", "t"));
     assert!(!m(r#"<a id=t href=x>"#, "a:visited", "t"));
-    assert!(!m(r#"<div id=t><p></p></div>"#, "div:has(p)", "t"));
 }
 
 #[test]
@@ -167,4 +166,10 @@ fn nested_is_with_descendant_combinators_is_not_exponential() {
     let hit = format!("<p>{}<b id=t></b>", "<span>".repeat(60));
     assert!(m(&hit, sel, "t"));
     assert!(start.elapsed() < std::time::Duration::from_millis(500), "{:?}", start.elapsed());
+}
+
+#[test]
+fn has_asks_about_what_is_below() {
+    assert!(m(r#"<div id=t><p></p></div>"#, "div:has(p)", "t"));
+    assert!(!m(r#"<div id=t><p></p></div>"#, "div:has(b)", "t"));
 }

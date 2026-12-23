@@ -74,6 +74,12 @@ pub struct Document {
     frames: Vec<NodeId>,
     /// Goes up when one of them may show something else.
     frames_version: u64,
+    /// The shadow roots (see `shadow.rs`).
+    pub(crate) shadows: crate::shadow::Shadows,
+    /// The custom elements scripts have made theirs (`:defined`).
+    pub(crate) defined: std::collections::HashSet<NodeId>,
+    /// See `sheets.rs`.
+    pub(crate) sheets: crate::sheets::Sheets,
 }
 
 /// A change to the part of the tree that is in the document, as far as styles can depend on it.
@@ -87,6 +93,8 @@ pub enum Change {
     Removed { parent: NodeId, next: Option<NodeId>, node: NodeId },
     /// The text of this text node (or comment) changed.
     Text(NodeId),
+    /// This element got a shadow root: its children are shown elsewhere or not at all.
+    Shadow(NodeId),
 }
 
 /// More changes than this are not listed: the next restyle looks at everything.
@@ -101,7 +109,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0, name_version: 0, class_version: 0, frames: Vec::new(), frames_version: 0 };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0, name_version: 0, class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
         doc.create(NodeData::Document);
         doc
     }
@@ -150,7 +158,7 @@ impl Document {
         self.tree_version
     }
 
-    /// Changes whenever an element may have got another `id` or `name`: with [`Document::tree_version`] it tells
+    /// Changes whenever an element may have got another `id`, `name` or `slot`: with [`Document::tree_version`] it tells
     /// whether an element found by one of them is still the right one.
     pub fn name_version(&self) -> u64 {
         self.name_version
@@ -191,6 +199,9 @@ impl Document {
             self.frames.push(id);
             self.frames_version += 1;
         }
+        if matches!(&data, NodeData::Element(e) if &*e.name.local == "link") {
+            self.sheets.links.push(id);
+        }
         self.nodes.push(Node {
             data,
             parent: None,
@@ -202,9 +213,31 @@ impl Document {
         id
     }
 
-    /// Whether `id` is in the document: not part of a detached tree, a fragment or template contents.
+    /// Whether `id` is in the document or in a shadow tree of an element there: not part of a detached tree, a
+    /// fragment or template contents.
     pub fn is_connected(&self, id: NodeId) -> bool {
-        std::iter::successors(Some(id), |&n| self.node(n).parent).last() == Some(self.root())
+        let mut cur = id;
+        loop {
+            match self.node(cur).parent.or_else(|| self.shadow_host(cur)) {
+                Some(up) => cur = up,
+                None => return cur == self.root(),
+            }
+        }
+    }
+
+    /// As if an attribute of that name had changed: only selectors ask for it.
+    pub(crate) fn note_defined(&mut self, id: NodeId) {
+        if self.tracking && self.is_connected(id) {
+            self.note(Change::Attr(id, LocalName::from("defined")));
+        }
+    }
+
+    /// `host` just got a shadow root.
+    pub(crate) fn shadow_attached(&mut self, host: NodeId) {
+        self.tree_version += 1;
+        if self.tracking && self.is_connected(host) {
+            self.note(Change::Shadow(host));
+        }
     }
 
     /// Starts listing the changes to what is in the document from now on (and forgets the earlier ones). A page
@@ -282,7 +315,7 @@ impl Document {
             self.note(Change::Attr(id, LocalName::from(name)));
         }
         match name {
-            "id" | "name" => self.name_version += 1,
+            "id" | "name" | "slot" => self.name_version += 1,
             "class" => self.class_version += 1,
             _ => {}
         }
@@ -311,7 +344,7 @@ impl Document {
             self.note(Change::Attr(id, LocalName::from(name)));
         }
         match name {
-            "id" | "name" => self.name_version += 1,
+            "id" | "name" | "slot" => self.name_version += 1,
             "class" => self.class_version += 1,
             _ => {}
         }

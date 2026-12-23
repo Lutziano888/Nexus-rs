@@ -288,7 +288,7 @@ impl MediaHub {
         }
         self.last_scan = Some(Instant::now());
         let mut attached = Vec::new();
-        for n in doc.descendants(doc.root()) {
+        for n in doc.descendants_deep(doc.root()) {
             if matches!(doc.local_name(n), Some("video" | "audio")) {
                 attached.push(n);
             }

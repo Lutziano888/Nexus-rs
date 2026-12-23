@@ -515,6 +515,12 @@ pub(crate) fn frame_layout() -> Option<Option<LayoutOut>> {
     (frame != 0).then(|| host()?.layout(frame))
 }
 
+/// The same for a question about the page.
+pub(crate) fn frame_answer(ask: &crate::Ask) -> Option<Option<crate::Answer>> {
+    let frame = if many() { active_frame() } else { 0 };
+    (frame != 0).then(|| host()?.answer(frame, ask))
+}
+
 /// The frames take their turn with the page (`frame` 0), not with each other.
 pub(super) fn run_timers(frame: u32, budget: Option<std::time::Duration>) -> usize {
     if many() && frame == 0 { host().map_or(0, |h| h.run_timers(budget)) } else { 0 }

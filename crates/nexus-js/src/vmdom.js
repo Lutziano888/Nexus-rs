@@ -69,9 +69,19 @@
     ev.target = target;
     var path = [], n = target;
     // Only what hangs in the document reaches the window; a load event of an element does not (its own never leaves the page).
-    while (n) { path.push(n); n = n.parentNode || (n === document && ev.type !== 'load' ? g : null); }
+    // Through shadow trees (webstd.js): each place on the way sees the element of its own tree as the target.
+    var seen = g.__shadowPath ? g.__shadowPath(target, ev) : null;
+    if (seen) path = seen.path;
+    else while (n) { path.push(n); n = n.parentNode || (n === document && ev.type !== 'load' ? g : null); }
     ev._path = path;
     if (inline) inline(target, path, ev);
+    if (seen) {
+      var from = seen.targets;
+      for (var a = path.length - 1; a >= 0 && !ev._stop; a--) { ev.target = from[a]; ev.eventPhase = from[a] === path[a] ? 2 : 1; fire(path[a], ev, 1); }
+      for (var b = 0; b < path.length && !ev._stop; b++) if (ev.bubbles || from[b] === path[b]) { ev.target = from[b]; ev.eventPhase = from[b] === path[b] ? 2 : 3; fire(path[b], ev, 3); }
+      ev.target = from[from.length - 1]; ev.currentTarget = null; ev.eventPhase = 0;
+      return !ev.defaultPrevented;
+    }
     ev.eventPhase = 1;
     for (var i = path.length - 1; i > 0 && !ev._stop; i--) fire(path[i], ev, 1);
     ev.eventPhase = 2;
@@ -125,7 +135,7 @@
   // While the page glides its timers wait, so what scrolls into view is looked for right here, as often as
   // the host takes changes over during a glide.
   function viewportMoved(type) { if (lookDue && (type === 'scroll' || type === 'resize') && Date.now() - lastLook >= 120) look(); }
-  g.__dispatchEx = function (t, type, bubbles, cls, props) { bubbles = viewportEvent(t, type) || bubbles; imgEvent(t, type); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; var ev = new C(type, init); ev.isTrusted = true; var r = dispatch(t, ev); viewportMoved(type); return r; };
+  g.__dispatchEx = function (t, type, bubbles, cls, props) { bubbles = viewportEvent(t, type) || bubbles; imgEvent(t, type); var C = g[cls] || Event; var init = { bubbles: bubbles, cancelable: true }; for (var k in props) init[k] = props[k]; init.composed = /^(click|dblclick|auxclick|contextmenu|mouse|pointer|key|touch|wheel|focus|blur|input|beforeinput|composition|drag|drop)/.test(type) && !/^(mouse|pointer)(enter|leave)$/.test(type); var ev = new C(type, init); ev.isTrusted = true; var r = dispatch(t, ev); viewportMoved(type); return r; };
   // Diagnostics: the listeners on a node and its ancestors, e.g. `button#a: click×1 | ytd-app: yt-action×2`.
   g.__listenerReport = function (t) {
     var out = [], n = t;
@@ -1077,6 +1087,7 @@
     if (!el || el.nodeType !== 1 || el.__ce) return;
     var def = CE[el.localName]; if (!def) return;
     flag(el, '__ce', true);
+    if (g.__defined) __defined(el);
     Object.setPrototypeOf(el, def.ctor.prototype);
     g.__pending = el;
     try { def.ctor.call(el); } catch (e) {
@@ -1196,7 +1207,7 @@
       if (CE[name]) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': the name \"" + name + '" has already been used with this registry', 'NotSupportedError');
       CE[name] = { ctor: ctor, observed: (ctor.observedAttributes || []).slice() };
       CEN++; ceSel = ceSel ? ceSel + ',' + name : name; __ceName(name);
-      var list = document.querySelectorAll(name); for (var i = 0; i < list.length; i++) ceUp(list[i]);
+      var list = g.__defined ? document.__ceFind(name) : document.querySelectorAll(name); for (var i = 0; i < list.length; i++) ceUp(list[i]);
       if (ceWait[name]) { ceWait[name](ctor); delete ceWait[name]; }
     },
     get: function (n) { var d = CE[String(n).toLowerCase()]; return d ? d.ctor : undefined; },

@@ -38,6 +38,9 @@ struct St {
     scroll_to: Option<f32>,
     /// Layouts the scripts may still ask for in this call (see [`VmScripting::with_layouter`]).
     on_demand: u32,
+    /// The document changed since styles were computed; how long scripts may still have them computed in this call.
+    restyle: bool,
+    restyle_for: std::time::Duration,
     /// Computed values for `getComputedStyle` (see [`VmScripting::set_styles`]) and whether a script asked for them.
     styles: HashMap<u32, std::sync::Arc<Vec<(&'static str, String)>>>,
     wants_styles: bool,
@@ -65,6 +68,8 @@ impl Default for St {
             address: None,
             scroll_to: None,
             on_demand: 0,
+            restyle: false,
+            restyle_for: std::time::Duration::ZERO,
             styles: HashMap::default(),
             wants_styles: false,
             site: None,
@@ -75,6 +80,7 @@ impl Default for St {
 thread_local! {
     static DOC: Cell<*mut Document> = const { Cell::new(std::ptr::null_mut()) };
     static ST: RefCell<St> = RefCell::new(St::default());
+    static STYLER: Cell<Option<*mut Styler<'static>>> = const { Cell::new(None) };
     static LAYOUTER: Cell<Option<*mut (dyn FnMut(&mut Document) -> LayoutOut + 'static)>> = const { Cell::new(None) };
 }
 
@@ -102,6 +108,92 @@ impl Drop for LayouterGuard<'_> {
     }
 }
 
+/// What a computed value is asked of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pseudo {
+    None,
+    Before,
+    After,
+}
+
+/// A question of `getComputedStyle`.
+pub struct StyleAsk<'a> {
+    pub node: NodeId,
+    pub pseudo: Pseudo,
+    pub name: &'a str,
+    /// The document changed since styles were computed last.
+    pub stale: bool,
+}
+
+/// What scripts ask of the page while they run.
+pub enum Ask<'a> {
+    Style(StyleAsk<'a>),
+    /// The element at a point of the page scrolled to `scroll`, as it was laid out last.
+    Hit { x: f32, y: f32, scroll: f32 },
+}
+
+pub enum Answer {
+    Text(Option<String>),
+    Node(Option<NodeId>),
+}
+
+/// Answers an [`Ask`] for the document the scripts work on.
+type Styler<'a> = dyn FnMut(&mut Document, &Ask) -> Answer + 'a;
+
+/// While it lives, scripts can ask for computed values that are up to date (V8 only; see [`install_layouter`]).
+pub struct StylerGuard<'a>(std::marker::PhantomData<&'a mut ()>);
+
+pub fn install_styler<'a>(styler: &'a mut Styler<'a>) -> StylerGuard<'a> {
+    // As above: only used while the guard lives.
+    let ptr: *mut Styler<'a> = styler;
+    let ptr: *mut Styler<'static> = unsafe { std::mem::transmute(ptr) };
+    STYLER.with(|l| l.set(Some(ptr)));
+    ST.with(|s| s.borrow_mut().restyle_for = std::time::Duration::from_millis(40));
+    StylerGuard(std::marker::PhantomData)
+}
+
+impl Drop for StylerGuard<'_> {
+    fn drop(&mut self) {
+        STYLER.with(|l| l.set(None));
+    }
+}
+
+/// Asks the page or frame whose scripts run; `None` if it is not to be asked now.
+#[cfg(feature = "v8")]
+fn answer(ask: &Ask) -> Option<Answer> {
+    if let Some(out) = v8host::frame_answer(ask) {
+        return out;
+    }
+    let (f, doc) = (STYLER.with(Cell::get)?, DOC.with(Cell::get));
+    // Both pointers are set for the duration of one call into the realm, like those of `relayout_if_stale`.
+    (!doc.is_null()).then(|| unsafe { (*f)(&mut *doc, ask) })
+}
+
+/// The computed value of `name` for a script; `Err` if there is nobody to ask (then [`computed_pairs`] has the values
+/// of the last layout).
+#[cfg(feature = "v8")]
+fn computed(node: NodeId, pseudo: Pseudo, name: &str) -> Result<Option<String>, ()> {
+    let stale = ST.with(|s| {
+        let s = s.borrow();
+        s.restyle && (s.site.is_some() || !s.restyle_for.is_zero())
+    });
+    let ask = Ask::Style(StyleAsk { node, pseudo, name, stale });
+    let started = std::time::Instant::now();
+    let out = match answer(&ask) {
+        Some(Answer::Text(t)) => t,
+        _ => return Err(()),
+    };
+    if stale {
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.restyle = false;
+            // A script that changes and asks in turns for long goes on with older values.
+            s.restyle_for = s.restyle_for.saturating_sub(started.elapsed());
+        });
+    }
+    Ok(out)
+}
+
 fn with_doc<R>(vm: &mut Vm, f: impl FnOnce(&mut Document) -> R) -> Res<R> {
     let p = DOC.with(Cell::get);
     if p.is_null() {
@@ -123,6 +215,7 @@ fn dirty() {
         let mut s = s.borrow_mut();
         s.dirty = true;
         s.stale = true;
+        s.restyle = true;
         s.measured = false;
     });
 }
@@ -189,7 +282,7 @@ fn query(doc: &Document, root: NodeId, list: &SelectorList, first_only: bool) ->
     let mut out = Vec::new();
     let id = list.single_id();
     // One context for the whole query: what `:nth-child` and `:is()` find out is kept from element to element.
-    let mut cx = MatchContext::new();
+    let mut cx = if doc.element(root).is_some() { MatchContext::scoped(root) } else { MatchContext::new() };
     for n in doc.descendants(root) {
         let fits = match id {
             Some(id) => doc.attr(n, "id") == Some(id),
@@ -955,6 +1048,7 @@ fn relayout_if_stale() {
         s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
         s.viewport = viewport;
         s.stale = false;
+        s.restyle = false;
         s.measured = true;
     });
 }
@@ -1422,6 +1516,7 @@ impl VmRealm {
             s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
             s.viewport = viewport;
             s.stale = false;
+            s.restyle = false;
         });
     }
 
@@ -1686,6 +1781,7 @@ impl VmScripting {
             s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
             s.viewport = viewport;
             s.stale = false;
+            s.restyle = false;
         });
         each!(self, r => r.layout_done());
     }

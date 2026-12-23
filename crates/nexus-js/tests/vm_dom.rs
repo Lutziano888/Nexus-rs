@@ -137,12 +137,13 @@ fn layout_rects_reach_scripts() {
 }
 
 #[test]
-fn data_only_on_character_data_and_document_all_is_truthy() {
+fn data_only_on_character_data_and_document_all_counts_as_false() {
     let out = run(
         "<div id=a>t<!--c--></div>",
         "var a = document.getElementById('a'); var t = a.firstChild, c = a.lastChild; console.log('data' in a, 'data' in t, t.data, c.data, 'data' in document.createElement('x-y'), t.nodeType, !!document.all, undefined !== document.all); t.data = 'u'; console.log(a.textContent);",
     );
-    assert_eq!(out, vec!["false true t c false 3 true true", "u"]);
+    // `document.all` is falsy without being `undefined`, as in Chrome.
+    assert_eq!(out, vec!["false true t c false 3 false true", "u"]);
 }
 
 #[test]

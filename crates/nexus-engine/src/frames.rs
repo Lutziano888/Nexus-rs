@@ -1096,7 +1096,7 @@ pub fn click(page: &mut Page, fonts: &mut Fonts, at: Hit) -> Option<Target> {
     }
     let url = f.page().link_of_node(at.node)?;
     let doc = &f.page().doc;
-    let anchor = std::iter::successors(Some(at.node), |&n| doc.node(n).parent).find(|&n| doc.attr(n, "href").is_some());
+    let anchor = doc.around(at.node).into_iter().find(|&n| doc.attr(n, "href").is_some());
     let target = anchor.and_then(|a| doc.attr(a, "target")).unwrap_or("").to_ascii_lowercase();
     send(&f, &target, Target::Url(url))
 }
@@ -1116,7 +1116,7 @@ fn submit(f: &Rc<Frame>, control: NodeId, pressed: Option<NodeId>) -> Option<Tar
     }
     let target = crate::submission(f.page(), control, pressed)?;
     let doc = &f.page().doc;
-    let form = std::iter::successors(Some(control), |&n| doc.node(n).parent).find(|&n| doc.local_name(n) == Some("form"));
+    let form = doc.around(control).into_iter().find(|&n| doc.local_name(n) == Some("form"));
     let name = form.and_then(|n| doc.attr(n, "target")).unwrap_or("").to_ascii_lowercase();
     send(f, &name, target)
 }
@@ -1217,6 +1217,12 @@ impl nexus_js::FrameHost for Host {
         let fonts = STATE.with(|s| s.fonts.get())?;
         // Lent by `with_fonts` for the time scripts run.
         Some(f.lay_out(unsafe { &mut *fonts }))
+    }
+
+    fn answer(&self, id: u32, ask: &nexus_js::Ask) -> Option<nexus_js::Answer> {
+        let f = frame(id).filter(|f| !f.running.get())?;
+        let fonts = STATE.with(|s| s.fonts.get())?;
+        Some(f.page().answer(unsafe { &mut *fonts }, ask))
     }
 
     fn run_timers(&self, budget: Option<Duration>) -> usize {

@@ -4,12 +4,16 @@ mod arena;
 mod charset;
 mod dump;
 mod fragment;
+mod shadow;
+mod sheets;
 mod sink;
 
 pub use charset::{decode_html, parse_html_bytes, Decoded};
 pub use encoding_rs;
 pub use sink::parse_html;
 pub use fragment::parse_fragment;
+pub use sheets::LinkState;
+pub use shadow::{Deep, Flat, FlatDescendants, Slots};
 pub use arena::{Attr, Change, Descendants, Document, ElementData, Node, NodeData, NodeId};
 pub use html5ever::tree_builder::QuirksMode;
 pub use html5ever::{local_name, ns, LocalName, QualName};

@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nexus_css::{
-    compute_styles_in, compute_styles_indexed, dirty_for_changes, RuleIndex, parse_media_query_list, recompute_styles, state_changed_nodes, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
+    compute_styles_indexed, dirty_for_changes, has_changed_nodes, RuleIndex, parse_media_query_list, recompute_styles, state_changed_nodes, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
     Rgba, StyleMap, Stylesheet,
 };
 pub use nexus_dom::Document;
 use nexus_dom::parse_html_bytes;
 use nexus_layout::{build_box_tree_with, layout, layout_with, BoxKind, BoxTree, Level, Rect};
-use nexus_paint::{build_display_list_with, element_top, hit_test, hit_test_scrolled, DisplayList, ImageLookup, Item, Radii};
+use nexus_paint::{build_display_list_with, element_top, inline_rects, hit_test, hit_test_scrolled, DisplayList, ImageLookup, Item, Radii};
 use nexus_text::Fonts;
 pub use url::Url;
 
@@ -38,6 +38,7 @@ pub use select::OpenSelect;
 pub use nexus_dom::NodeId;
 pub use nexus_js::{Js, NetReply, NetRequest, Scripting};
 mod nav;
+mod shadow_sheets;
 mod scroll;
 mod srcset;
 pub use image_service::{data_url, ImageEvent, ImageService, ImageSource};
@@ -194,6 +195,8 @@ pub struct Page {
     /// Where each of `stylesheets` came from (document order), so `<style>`s the scripts add, change or remove can
     /// be picked up again without loading the linked sheets a second time.
     sheet_sources: Vec<SheetSource>,
+    /// The sheets inside shadow trees.
+    shadow_sheets: shadow_sheets::ShadowSheets,
     /// The `@font-face` files of the page, registered in [`Page::layout`].
     pub page_fonts: Vec<PageFont>,
     pub timings: Timings,
@@ -275,7 +278,7 @@ impl Page {
     ) -> Page {
         let t = Instant::now();
         let mut doc = parse_html_bytes(html, content_type);
-        doc.flatten_shadow_roots();
+        doc.adopt_shadow_roots();
         script::drop_noscript_content(&mut doc);
         let parse_ms = ms_since(t);
 
@@ -299,10 +302,17 @@ impl Page {
         let fonts_ms = ms_since(t);
 
         let t = Instant::now();
-        let mut styles = styles_for(&doc, &stylesheets, device, Interaction::default());
+        for s in &sheet_sources {
+            if doc.local_name(s.el) == Some("link") {
+                doc.set_link_state(s.el, if s.sheets.is_empty() { nexus_dom::LinkState::Failed } else { nexus_dom::LinkState::Loaded });
+            }
+        }
+        let mut shadow_sheets = shadow_sheets::ShadowSheets::default();
+        shadow_sheets.refresh(&doc, device, base.as_ref());
+        let mut styles = styles_for(&doc, &stylesheets, &shadow_sheets.scopes, device, Interaction::default());
         let mut anim = anim::Animator::new();
         // What the page starts with: no transition leads to it.
-        anim.update(&mut styles, Instant::now(), false, &stylesheets, device);
+        anim.update(&mut styles, Instant::now(), false, &[&stylesheets, &shadow_sheets.keyframes], device);
         let style_ms = ms_since(t);
         let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
         let id = PAGE_IDS.fetch_add(1, Ordering::Relaxed);
@@ -314,6 +324,7 @@ impl Page {
             rules: None,
             styled_ix: None,
             sheet_sources,
+            shadow_sheets,
             page_fonts,
             timings: Timings { parse_ms, js_ms, css_ms, fonts_ms, style_ms, ..Timings::default() },
             viewport: (device.width, device.height),
@@ -445,14 +456,12 @@ impl Page {
     /// seek or mute as the controls say. True if the player took the click.
     pub fn media_click(&self, node: NodeId, x: f32, y: f32) -> bool {
         let Some(tree) = &self.boxes else { return false };
-        let mut cur = Some(node);
-        while let Some(n) = cur {
+        for n in self.doc.around(node) {
             if matches!(self.doc.local_name(n), Some("video" | "audio")) {
                 let Some(id) = tree.box_of(n) else { return false };
                 let content = tree.get(id).geo.content_box();
                 return self.media.lock().unwrap_or_else(|e| e.into_inner()).click(n, content, x, y);
             }
-            cur = self.doc.node(n).parent;
         }
         false
     }
@@ -535,7 +544,7 @@ impl Page {
     fn run_one(&mut self, js: &mut nexus_js::VmScripting, fonts: &mut Fonts, i: usize, s: &PageScript, report: bool) {
         let t = Instant::now();
         if let Some(source) = &s.source {
-            let r = js.run_script_at(&mut self.doc, source, Some(s.node), s.url.as_deref());
+            let r = self.live(fonts, &mut |_| (), |doc| js.run_script_at(doc, source, Some(s.node), s.url.as_deref()));
             if report {
                 let head: String = source.chars().take(60).collect::<String>().replace('\n', " ");
                 match r {
@@ -546,7 +555,7 @@ impl Page {
         }
         // A script that throws has loaded all the same.
         if s.url.is_some() {
-            js.dispatch(&mut self.doc, Some(NodeId::from_index(s.node)), if s.source.is_some() { "load" } else { "error" }, false);
+            self.live(fonts, &mut |_| (), |doc| js.dispatch(doc, Some(NodeId::from_index(s.node)), if s.source.is_some() { "load" } else { "error" }, false));
         }
         self.after_script_run(js, fonts, report);
     }
@@ -608,7 +617,7 @@ impl Page {
         for (i, s) in now.iter().enumerate() {
             self.run_one(&mut js, fonts, i, s, report);
         }
-        js.parsed(&mut self.doc);
+        self.live(fonts, &mut |_| (), |doc| js.parsed(doc));
         let mut deferred: Vec<(usize, Result<&PageScript, &String>)> = parsed.iter().map(|s| (s.node, Ok(s))).collect();
         deferred.extend(modules.entries.iter().enumerate().map(|(i, key)| (module_nodes.get(i).copied().unwrap_or(usize::MAX), Err(key))));
         // The parser numbers the nodes in document order.
@@ -618,7 +627,7 @@ impl Page {
                 Ok(s) => self.run_one(&mut js, fonts, now.len() + i, s, report),
                 Err(key) => {
                     let t = Instant::now();
-                    let r = js.run_module(&mut self.doc, key);
+                    let r = self.live(fonts, &mut |_| (), |doc| js.run_module(doc, key));
                     if node != usize::MAX && !key.contains("#inline-module-") {
                         js.dispatch(&mut self.doc, Some(NodeId::from_index(node)), if r.is_ok() { "load" } else { "error" }, false);
                     }
@@ -635,7 +644,7 @@ impl Page {
         for (i, s) in whenever.iter().enumerate() {
             self.run_one(&mut js, fonts, now.len() + parsed.len() + i, s, report);
         }
-        js.finish_loading(&mut self.doc);
+        self.live(fonts, &mut |_| (), |doc| js.finish_loading(doc));
         let mut relayouts = 0;
         // How long scripts may keep running after the page loaded (NEXUS_JS_BUDGET_MS overrides, for measuring).
         let budget = Duration::from_millis(std::env::var("NEXUS_JS_BUDGET_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8000));
@@ -711,6 +720,68 @@ impl Page {
         self.restyle_with(Instant::now(), true, Some(fonts))
     }
 
+    /// Runs `f`, which runs scripts, with the page's document. What the scripts measure or ask of the styles while they
+    /// run is brought up to date for them first, as browsers do; `laid_out` hears of each layout made for that.
+    pub fn live<R>(&mut self, fonts: &mut Fonts, laid_out: &mut dyn FnMut(&mut Page), f: impl FnOnce(&mut Document) -> R) -> R {
+        // A frame's scripts reach their page through `FrameHost`.
+        if self.frame != 0 {
+            return f(&mut self.doc);
+        }
+        // The layout needs the whole page: it takes the document back for a moment.
+        let mut doc = std::mem::take(&mut self.doc);
+        let r = {
+            let page = std::cell::RefCell::new((&mut *self, fonts));
+            let mut layouter = |d: &mut Document| {
+                let (page, fonts) = &mut *page.borrow_mut();
+                std::mem::swap(&mut page.doc, d);
+                if page.restyle_changes(fonts) == Update::Relayout || page.boxes.is_none() {
+                    page.layout(fonts);
+                }
+                laid_out(page);
+                let out = (page.node_rects(), page.viewport);
+                std::mem::swap(&mut page.doc, d);
+                out
+            };
+            let mut styler = |d: &mut Document, ask: &nexus_js::Ask| {
+                let (page, fonts) = &mut *page.borrow_mut();
+                std::mem::swap(&mut page.doc, d);
+                let out = page.answer(fonts, ask);
+                std::mem::swap(&mut page.doc, d);
+                out
+            };
+            let _measures = nexus_js::install_layouter(&mut layouter);
+            let _styles = nexus_js::install_styler(&mut styler);
+            f(&mut doc)
+        };
+        self.doc = doc;
+        r
+    }
+
+    /// What a script asks of the page while it runs.
+    pub(crate) fn answer(&mut self, fonts: &mut Fonts, ask: &nexus_js::Ask) -> nexus_js::Answer {
+        match ask {
+            nexus_js::Ask::Style(ask) => nexus_js::Answer::Text(self.computed(fonts, ask)),
+            nexus_js::Ask::Hit { x, y, scroll } => nexus_js::Answer::Node(self.element_at_scrolled(*x, *y, *scroll, self.viewport.1)),
+        }
+    }
+
+    fn computed(&mut self, fonts: &mut Fonts, ask: &nexus_js::StyleAsk) -> Option<String> {
+        if ask.stale {
+            // What is left to do after this is noted: see `boxes_current` and `unpainted`.
+            self.restyle_changes(fonts);
+        }
+        let style = match ask.pseudo {
+            nexus_js::Pseudo::None => self.styles.get(ask.node),
+            nexus_js::Pseudo::Before => self.styles.before(ask.node),
+            nexus_js::Pseudo::After => self.styles.after(ask.node),
+        }?;
+        if ask.name == "transform" {
+            let size = self.boxes.as_ref().and_then(|t| t.node_rects().find(|(n, _)| *n == ask.node)).map_or((0.0, 0.0), |(_, r)| (r.width, r.height));
+            return Some(style.transform_text(size.0, size.1));
+        }
+        style.property(ask.name)
+    }
+
     /// Like [`Page::restyle`] at `now`; a changed value with a `transition` starts moving.
     pub fn restyle_at(&mut self, now: Instant) {
         self.restyle_with(now, true, None);
@@ -725,13 +796,16 @@ impl Page {
     fn restyle_with(&mut self, now: Instant, transitions: bool, fonts: Option<&mut Fonts>) -> Update {
         let t = Instant::now();
         let boxes_current = std::mem::replace(&mut self.boxes_current, false);
-        let new_sheets = self.refresh_stylesheets();
+        let mut new_sheets = self.refresh_stylesheets();
+        let rehosted = self.shadow_sheets.refresh(&self.doc, &self.device, self.base.as_ref());
+        new_sheets |= !rehosted.is_empty();
         let ix = self.interaction();
         // What the document changed since the styles were computed, if that is known (see `Document::take_changes`).
         let changes = self.doc.take_changes();
         let same_rules = self.rules.as_ref().is_some_and(|(d, _)| *d == self.device);
         let same_state = self.styled_ix == Some(ix);
         let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
+        let scopes = &self.shadow_sheets.scopes;
         let mut partial = None;
         let mut quiet = false;
         let mut texts = Vec::new();
@@ -749,7 +823,17 @@ impl Page {
                 texts.extend(element.filter(|e| !texts.contains(e)));
                 true
             });
-            let mut dirty = dirty_for_changes(&self.doc, &changes, index.reach());
+            let mut dirty = if self.doc.has_shadows() {
+                let mut reach = index.reach().clone();
+                reach.merge(scopes.reach());
+                dirty_for_changes(&self.doc, &changes, &reach)
+            } else {
+                dirty_for_changes(&self.doc, &changes, index.reach())
+            };
+            dirty.extend(has_changed_nodes(&self.doc, &mut self.styles, &[index.reach(), scopes.reach()], ix, Some(&changes)));
+            for host in rehosted {
+                dirty.extend(self.doc.flat().descendants(host).filter(|&n| self.doc.element(n).is_some()));
+            }
             // What moves holds its animated value in the old styles; the animator wants the cascade's.
             dirty.extend(self.anim.nodes());
             partial = Some((changes.len(), dirty));
@@ -757,10 +841,10 @@ impl Page {
         let mut old = None;
         match &partial {
             Some((_, dirty)) => {
-                let new = recompute_styles(&self.doc, index, &self.device, ix, &self.styles, dirty);
+                let new = recompute_styles(&self.doc, index, scopes, &self.device, ix, &self.styles, dirty);
                 old = Some(std::mem::replace(&mut self.styles, new)).filter(|_| quiet);
                 if restyle_check() {
-                    let full = compute_styles_indexed(&self.doc, index, &self.device, ix);
+                    let full = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix);
                     let wrong = (0..self.doc.len())
                         .map(NodeId::from_index)
                         .filter(|&n| self.styles.get(n) != full.get(n) || self.styles.before(n) != full.before(n) || self.styles.after(n) != full.after(n))
@@ -774,11 +858,11 @@ impl Page {
                     }
                 }
             }
-            None => self.styles = compute_styles_indexed(&self.doc, index, &self.device, ix),
+            None => self.styles = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix),
         }
         self.styled_ix = Some(ix);
         self.doc.track_changes();
-        self.anim.update(&mut self.styles, now, transitions, &self.stylesheets, &self.device);
+        self.anim.update(&mut self.styles, now, transitions, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
         self.timings.style_ms = ms_since(t);
         // Boxes that only need other paint (or to move) take it now; no box tree and layout again.
         let patched = old.and_then(|old| self.patch_changed(&old)).and_then(|update| match fonts {
@@ -955,11 +1039,7 @@ impl Page {
         for el in self.doc.descendants(self.doc.root()) {
             match self.doc.local_name(el) {
                 Some("style") => {
-                    let is_css = self
-                        .doc
-                        .attr(el, "type")
-                        .is_none_or(|t| t.is_empty() || t.trim().eq_ignore_ascii_case("text/css"));
-                    if is_css && media_matches(&self.doc, el, &device) {
+                    if is_css_style(&self.doc, el) && media_matches(&self.doc, el, &device) {
                         now.push((el, self.doc.text_content(el)));
                     }
                 }
@@ -971,9 +1051,21 @@ impl Page {
                 _ => {}
             }
         }
-        // A linked sheet that was not loaded at the start (or whose load failed) stays out.
-        let known: std::collections::HashSet<NodeId> = self.sheet_sources.iter().map(|s| s.el).collect();
-        now.retain(|(el, _)| self.doc.local_name(*el) == Some("style") || known.contains(el));
+        // A linked sheet that is not there yet (or whose load failed) stays out. One that a script loaded since (see
+        // `Document::set_link_sheets`) has another key than when it came with the page.
+        let known: HashSet<(NodeId, &str)> = self.sheet_sources.iter().map(|s| (s.el, s.key.as_str())).collect();
+        now.retain_mut(|(el, key)| {
+            if self.doc.local_name(*el) == Some("style") || known.contains(&(*el, key.as_str())) {
+                return true;
+            }
+            let there = !self.doc.link_sheets(*el, key).is_empty();
+            key.insert_str(0, LATER);
+            there
+        });
+        // What scripts gave to the document itself comes last.
+        for (i, css) in self.doc.adopted_sheets(self.doc.root()).enumerate() {
+            now.push((NodeId::from_index(i), format!("{ADOPTED}{css}")));
+        }
         if now.len() == self.sheet_sources.len()
             && now.iter().zip(&self.sheet_sources).all(|((el, key), old)| *el == old.el && *key == old.key)
         {
@@ -987,7 +1079,13 @@ impl Page {
                 _ => {
                     let mut imports = Imports { chain: Vec::new(), sheets: 0, loads: 0, urls: HashSet::new() };
                     let mut sheets = Vec::new();
-                    if self.doc.local_name(el) == Some("style") {
+                    if let Some(url) = key.strip_prefix(LATER) {
+                        for (from, css) in self.doc.link_sheets(el, url) {
+                            add_sheet(css, Url::parse(from).ok().as_ref(), true, &NoLoader, &device, 0, &mut imports, &mut sheets);
+                        }
+                    } else if let Some(css) = key.strip_prefix(ADOPTED) {
+                        add_sheet(css, self.base.as_ref(), false, &NoLoader, &device, 0, &mut imports, &mut sheets);
+                    } else if self.doc.local_name(el) == Some("style") {
                         add_sheet(&key, self.base.as_ref(), false, &NoLoader, &device, 0, &mut imports, &mut sheets);
                     }
                     sources.push(SheetSource { el, key, sheets });
@@ -1037,7 +1135,8 @@ impl Page {
     /// Border boxes `(node index, [x, y, width, height])` of the last layout, for the script realm.
     pub fn node_rects(&self) -> Vec<(usize, [f32; 4])> {
         let Some(tree) = &self.boxes else { return Vec::new() };
-        tree.node_rects().map(|(n, r)| (n.index(), [r.x, r.y, r.width, r.height])).collect()
+        // Inline elements first: one that has a box as well (`<img>`) is what its box is.
+        inline_rects(tree).into_iter().chain(tree.node_rects()).map(|(n, r)| (n.index(), [r.x, r.y, r.width, r.height])).collect()
     }
 
     /// Script-visible computed values of the elements with a style (for `getComputedStyle`).
@@ -1052,7 +1151,7 @@ impl Page {
         // thousands of elements: format each pair once.
         let mut memo: std::collections::HashMap<(usize, usize), std::sync::Arc<Vec<(&'static str, String)>>> = std::collections::HashMap::new();
         let mut out = Vec::new();
-        for n in self.doc.descendants(self.doc.root()) {
+        for n in self.doc.descendants_deep(self.doc.root()) {
             let Some(st) = self.styles.get(n) else { continue };
             let key = (std::sync::Arc::as_ptr(&st.inherited) as usize, std::sync::Arc::as_ptr(&st.reset) as usize);
             let values = memo
@@ -1123,7 +1222,11 @@ impl Page {
         self.styled_ix = Some(after);
         let t = Instant::now();
         let sheets = sheets_of(&self.doc, &self.stylesheets);
-        let dirty = state_changed_nodes(&self.doc, &sheets, &self.device, before, after);
+        let mut dirty = state_changed_nodes(&self.doc, &sheets, &self.shadow_sheets.scopes, &self.device, before, after);
+        if !self.styles.is_empty() {
+            let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
+            dirty.extend(has_changed_nodes(&self.doc, &mut self.styles, &[index.reach(), self.shadow_sheets.scopes.reach()], after, None));
+        }
         perf(t, format_args!("hover: which elements ({})", dirty.len()));
         if dirty.is_empty() {
             return Update::None;
@@ -1133,14 +1236,14 @@ impl Page {
         let old = self.styles.clone();
         if uses_counters {
             let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
-            self.styles = compute_styles_indexed(&self.doc, index, &self.device, after);
+            self.styles = compute_styles_indexed(&self.doc, index, &self.shadow_sheets.scopes, &self.device, after);
         } else {
             let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
-            self.styles = recompute_styles(&self.doc, index, &self.device, after, &self.styles, &dirty);
+            self.styles = recompute_styles(&self.doc, index, &self.shadow_sheets.scopes, &self.device, after, &self.styles, &dirty);
         }
         perf(step, format_args!("hover: styles again"));
         let step = Instant::now();
-        self.anim.update(&mut self.styles, Instant::now(), true, &self.stylesheets, &self.device);
+        self.anim.update(&mut self.styles, Instant::now(), true, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, &self.device, &self.styles);
         // Boxes that wait for a layout already (a script changed the page) cannot be patched into being current.
@@ -1273,8 +1376,9 @@ impl Page {
         }
         self.device = *device;
         let t = Instant::now();
-        self.styles = styles_for(&self.doc, &self.stylesheets, device, self.interaction());
-        self.anim.update(&mut self.styles, Instant::now(), false, &self.stylesheets, device);
+        self.shadow_sheets.refresh(&self.doc, device, self.base.as_ref());
+        self.styles = styles_for(&self.doc, &self.stylesheets, &self.shadow_sheets.scopes, device, self.interaction());
+        self.anim.update(&mut self.styles, Instant::now(), false, &[&self.stylesheets, &self.shadow_sheets.keyframes], device);
         self.timings.style_ms = ms_since(t);
         self.images.select(&self.doc, device, &self.styles);
         self.layout(fonts);
@@ -1367,7 +1471,8 @@ impl Page {
     /// The link of the first `a` or `area` with an `href` at or above `hit`.
     fn link_of(&self, hit: NodeId) -> Option<Url> {
         let d = &self.doc;
-        let link = std::iter::successors(Some(hit), |&n| d.parent_element(n))
+        let link = d.around(hit)
+            .into_iter()
             .find(|&n| matches!(d.local_name(n), Some("a" | "area")) && d.attr(n, "href").is_some())?;
         let href = d.attr(link, "href")?.trim();
         if href.is_empty() {
@@ -1472,8 +1577,8 @@ fn restyle_check() -> bool {
     *ON.get_or_init(|| std::env::var_os("NEXUS_RESTYLE_CHECK").is_some())
 }
 
-fn styles_for(doc: &Document, author: &[Stylesheet], device: &Device, ix: Interaction) -> StyleMap {
-    compute_styles_in(doc, &sheets_of(doc, author), device, ix)
+fn styles_for(doc: &Document, author: &[Stylesheet], scopes: &nexus_css::Scopes, device: &Device, ix: Interaction) -> StyleMap {
+    compute_styles_indexed(doc, &RuleIndex::new(&sheets_of(doc, author), device), scopes, device, ix)
 }
 
 /// Whether `change` can alter the picture only through styles: an attribute that neither layout nor paint read
@@ -1483,7 +1588,7 @@ fn only_styles_change(doc: &Document, change: &nexus_dom::Change) -> bool {
     let name: &str = name;
     let styles_only = matches!(name, "class" | "style" | "id" | "role" | "tabindex" | "title") || name.starts_with("data-") || name.starts_with("aria-");
     // Nothing but style sheets reads the attributes of a custom element (`<my-picture loaded>`).
-    let custom = !matches!(name, "dir" | "lang") && doc.local_name(*node).is_some_and(|n| n.contains('-'));
+    let custom = !matches!(name, "dir" | "lang" | "slot") && doc.local_name(*node).is_some_and(|n| n.contains('-'));
     (styles_only || custom) && std::iter::successors(Some(*node), |&n| doc.node(n).parent).all(|n| doc.local_name(n) != Some("svg"))
 }
 
@@ -1695,6 +1800,15 @@ fn absolute(base: Option<&Url>, href: &str) -> Option<Url> {
     }
 }
 
+/// What the key of a sheet source starts with if a script loaded or adopted the sheet.
+const LATER: &str = "\0later ";
+const ADOPTED: &str = "\0adopted ";
+
+/// Whether the `<style>` at `el` holds CSS.
+fn is_css_style(doc: &Document, el: NodeId) -> bool {
+    doc.attr(el, "type").is_none_or(|t| t.is_empty() || t.trim().eq_ignore_ascii_case("text/css"))
+}
+
 /// One `<style>` or `<link rel=stylesheet>` and the sheets it gave (its imports first, then itself).
 struct SheetSource {
     el: NodeId,
@@ -1730,9 +1844,7 @@ fn collect_stylesheets(
     for el in doc.descendants(doc.root()) {
         match doc.local_name(el) {
             Some("style") => {
-                let is_css =
-                    doc.attr(el, "type").is_none_or(|t| t.is_empty() || t.trim().eq_ignore_ascii_case("text/css"));
-                if is_css && media_matches(doc, el, device) {
+                if is_css_style(doc, el) && media_matches(doc, el, device) {
                     let key = doc.text_content(el);
                     let mut sheets = Vec::new();
                     add_sheet(&key, base, false, loader, device, 0, &mut imports, &mut sheets);
@@ -1745,6 +1857,8 @@ fn collect_stylesheets(
                     let mut sheets = Vec::new();
                     add_sheet(&decode_css(&bytes), Some(&url), true, loader, device, 0, &mut imports, &mut sheets);
                     out.push(SheetSource { el, key: url.to_string(), sheets });
+                } else {
+                    out.push(SheetSource { el, key: url.to_string(), sheets: Vec::new() });
                 }
             }
             _ => {}

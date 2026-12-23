@@ -89,19 +89,23 @@ fn noscript_content_is_markup_because_scripting_is_off() {
 }
 
 #[test]
-fn declarative_shadow_roots_are_flattened_with_slotted_children() {
+fn declarative_shadow_roots_become_shadow_trees() {
     let mut doc = parse_html(
         "<body><my-box id=h><template shadowrootmode=open><b id=s>x</b><div id=d><slot></slot></div><i id=n><slot name=n></slot></i></template>\
          <span id=l>light</span><u slot=n id=u>named</u><p id=lost slot=zzz>gone</p></my-box>",
     );
-    assert_eq!(doc.flatten_shadow_roots(), 1);
-    let id = |doc: &nexus_dom::Document, name: &str| doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some(name));
+    assert_eq!(doc.adopt_shadow_roots(), 1);
+    let id = |doc: &nexus_dom::Document, name: &str| doc.descendants_deep(doc.root()).find(|&n| doc.attr(n, "id") == Some(name));
     let h = id(&doc, "h").unwrap();
-    let kids: Vec<_> = doc.children(h).filter_map(|c| doc.attr(c, "id").map(str::to_owned)).collect();
-    assert_eq!(kids, ["s", "d", "n"]);
-    let d = id(&doc, "d").unwrap();
-    assert_eq!(doc.text_content(d), "light");
-    assert_eq!(doc.text_content(id(&doc, "n").unwrap()), "named");
-    assert!(id(&doc, "lost").is_none() || doc.node(id(&doc, "lost").unwrap()).parent.is_none());
+    // Shown is the shadow tree, with the children of the host in its slots (or not at all).
+    let shown = |of: &str| {
+        let flat = doc.flat();
+        let names: Vec<_> = flat.descendants(id(&doc, of).unwrap()).skip(1).filter_map(|c| doc.attr(c, "id")).collect();
+        names.join(" ")
+    };
+    assert_eq!([shown("h"), shown("d"), shown("n")], ["s d l n u", "l", "u"]);
+    // The document itself still has the children where they were written.
+    let kids: Vec<_> = doc.children(h).filter_map(|c| doc.attr(c, "id")).collect();
+    assert_eq!(kids, ["l", "u", "lost"]);
     assert!(doc.find_first("template").is_none());
 }

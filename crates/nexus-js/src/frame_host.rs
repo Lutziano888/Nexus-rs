@@ -29,6 +29,8 @@ pub trait FrameHost {
     fn navigate(&self, frame: u32, url: &str);
     /// Styles and lays the document of `frame` out if something changed.
     fn layout(&self, frame: u32) -> Option<LayoutOut>;
+    /// Answers a question about the document of `frame`.
+    fn answer(&self, frame: u32, ask: &crate::Ask) -> Option<crate::Answer>;
     fn run_timers(&self, budget: Option<std::time::Duration>) -> usize;
     /// When the next timer of a frame is due: one-shot ones only, or any.
     fn next_timer(&self, any: bool) -> Option<std::time::Instant>;

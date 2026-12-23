@@ -15,13 +15,13 @@ fn check(html: &str, css: &str, mutate: impl Fn(&mut Document)) -> usize {
     let device = Device::DESKTOP;
     let ix = Interaction::default();
     let index = RuleIndex::new(&[&sheet], &device);
-    let old = compute_styles_indexed(&d, &index, &device, ix);
+    let old = compute_styles_indexed(&d, &index, &nexus_css::Scopes::default(), &device, ix);
     d.track_changes();
     mutate(&mut d);
     let changes = d.take_changes().expect("the changes are known");
     let dirty = dirty_for_changes(&d, &changes, index.reach());
-    let partial = recompute_styles(&d, &index, &device, ix, &old, &dirty);
-    let full = compute_styles_indexed(&d, &index, &device, ix);
+    let partial = recompute_styles(&d, &index, &nexus_css::Scopes::default(), &device, ix, &old, &dirty);
+    let full = compute_styles_indexed(&d, &index, &nexus_css::Scopes::default(), &device, ix);
     for i in 0..d.len() {
         let n = NodeId::from_index(i);
         let name = format!("node {i} <{}> id={:?}", d.local_name(n).unwrap_or("-"), d.attr(n, "id"));

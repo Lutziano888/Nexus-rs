@@ -281,6 +281,13 @@ pub struct InlineBox {
     pub(crate) culled: bool,
 }
 
+impl InlineBox {
+    /// Whether it has no fragment on the lines it continues through.
+    pub fn is_culled(&self) -> bool {
+        self.culled
+    }
+}
+
 /// One inline formatting context: the text of all its inline content, the items that
 /// structure it, the shaped glyphs and (after layout) its lines.
 pub struct InlineContent {

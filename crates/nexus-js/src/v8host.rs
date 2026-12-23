@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use nexus_css::{matches, parse_selector_list, SelectorList};
+use nexus_css::{matches_in, parse_selector_list, MatchContext, SelectorList};
 use nexus_dom::{Document, NodeData, NodeId};
 use nexus_v8::v8;
 
@@ -22,7 +22,7 @@ mod frames;
 #[path = "v8live.rs"]
 mod live;
 
-pub(crate) use frames::{activate, frame_layout, Active};
+pub(crate) use frames::{activate, frame_answer, frame_layout, Active};
 pub use frames::{fire, set_frame_host, with_lent, with_page};
 
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
@@ -390,7 +390,7 @@ fn having(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let (name, up) = (arg_str(scope, &a, 0), a.get(1).boolean_value(scope));
     let found: Vec<NodeId> = dd!(scope, |d| {
-        let path = std::iter::successors(Some(n), |&n| d.node(n).parent).take(if up { usize::MAX } else { 1 });
+        let path = std::iter::successors(Some(n), |&n| d.parent_or_host(n)).take(if up { usize::MAX } else { 1 });
         path.filter(|&n| d.attr(n, &name).is_some()).collect()
     });
     if !found.is_empty() {
@@ -693,9 +693,13 @@ fn query_selector_all(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 
 fn ce_find(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(root) = this_node(scope, &a) else { return };
+    // `__ceFind(name)`: only those called so.
+    let only = if a.length() > 0 { arg_str(scope, &a, 0) } else { String::new() };
     let found = dd!(scope, |d| CE_NAMES.with(|c| {
         let names = c.borrow();
-        d.descendants(root).filter(|&n| n != root && d.local_name(n).is_some_and(|t| t.contains('-') && names.contains(t))).collect::<Vec<_>>()
+        let fits = |t: &str| if only.is_empty() { t.contains('-') && names.contains(t) } else { t == only };
+        // Those in shadow trees are in the document as well.
+        d.descendants_deep(root).filter(|&n| n != root && d.local_name(n).is_some_and(fits)).collect::<Vec<_>>()
     }));
     rv.set(wrap_list(scope, found));
 }
@@ -734,17 +738,19 @@ fn matches_sel(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let text = arg_str(scope, &a, 0);
     let Some(list) = selectors(scope, &text) else { return };
-    rv.set_bool(dd!(scope, |d| d.element(n).is_some() && list.0.iter().any(|s| matches(s, d, n))));
+    let mut cx = MatchContext::scoped(n);
+    rv.set_bool(dd!(scope, |d| d.element(n).is_some() && list.0.iter().any(|s| matches_in(s, d, n, &mut cx))));
 }
 
 fn closest(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let text = arg_str(scope, &a, 0);
     let Some(list) = selectors(scope, &text) else { return };
+    let mut cx = MatchContext::scoped(n);
     let found = dd!(scope, |d| {
         let mut cur = Some(n);
         while let Some(c) = cur {
-            if d.element(c).is_some() && list.0.iter().any(|s| matches(s, d, c)) {
+            if d.element(c).is_some() && list.0.iter().any(|s| matches_in(s, d, c, &mut cx)) {
                 return Some(c);
             }
             cur = d.node(c).parent;
@@ -849,6 +855,72 @@ fn location_href(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
 fn ce_name(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let n = arg_str(scope, &a, 0).to_lowercase();
     CE_NAMES.with(|c| c.borrow_mut().insert(n));
+}
+
+/// `__attachShadow(host, fragment)`: the fragment is the shadow root of the host from now on.
+fn attach_shadow(scope: &mut v8::PinScope, a: Args, rv: Ret) {
+    let (Some(host), Some(root)) = (node_of(scope, a.get(0)), node_of(scope, a.get(1))) else { return };
+    dd!(scope, |d| d.attach_shadow(host, root));
+    let _ = rv;
+    dirty();
+}
+
+/// `__declared()`: the shadow trees the page's HTML brought, as host, root and the template that describes it in turn.
+fn declared_shadows(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
+    let found: Vec<NodeId> = dd!(scope, |d| d.declared_shadows().into_iter().filter_map(|(h, t)| Some([h, d.shadow_root(h)?, t])).flatten().collect());
+    rv.set(wrap_list(scope, found));
+}
+
+/// `__defined(el)`: the custom element is one (`:defined`).
+fn defined(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    if let Some(n) = node_of(scope, a.get(0)) {
+        doc(|d| d.set_defined(n));
+    }
+}
+
+/// `__sheetText(id, css)`: what the constructed sheet `id` says from now on.
+fn sheet_text(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let (id, css) = (a.get(0).uint32_value(scope).unwrap_or(0), arg_str(scope, &a, 1));
+    doc(|d| d.set_sheet_text(id, &css));
+    dirty();
+}
+
+/// `__adoptSheets(root, [id, …])`: the constructed sheets of the document or shadow root `root`.
+fn adopt_sheets(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let Some(root) = node_of(scope, a.get(0)) else { return };
+    let mut ids = Vec::new();
+    if let Ok(list) = v8::Local::<v8::Array>::try_from(a.get(1)) {
+        for i in 0..list.length() {
+            ids.extend(list.get_index(scope, i).and_then(|v| v.uint32_value(scope)));
+        }
+    }
+    doc(|d| d.adopt_sheets(root, ids));
+    dirty();
+}
+
+/// `__linkState(el)`: how loading the sheet of the `<link>` went when the page was loaded (1 or 2; told once), or 0.
+fn link_state(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = node_of(scope, a.get(0)) else { return };
+    rv.set_uint32(match dd!(scope, |d| d.take_link_state(n)) {
+        None => 0,
+        Some(nexus_dom::LinkState::Loaded) => 1,
+        Some(nexus_dom::LinkState::Failed) => 2,
+    });
+}
+
+/// `__linkSheets(el, url, [address, css, …])`: the sheets loaded for the `<link>` from `url`.
+fn link_sheets(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let Some(n) = node_of(scope, a.get(0)) else { return };
+    let url = arg_str(scope, &a, 1);
+    let mut texts = Vec::new();
+    if let Ok(list) = v8::Local::<v8::Array>::try_from(a.get(2)) {
+        for i in 0..list.length() {
+            texts.push(list.get_index(scope, i).map(|v| v.to_rust_string_lossy(scope)).unwrap_or_default());
+        }
+    }
+    let sheets = texts.chunks_exact(2).map(|c| (c[0].clone(), std::sync::Arc::from(c[1].as_str()))).collect();
+    doc(|d| d.set_link_sheets(n, &url, sheets));
+    dirty();
 }
 
 fn cookie_get(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
@@ -1037,6 +1109,37 @@ fn computed_all(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         items.push(string(scope, &v).into());
     }
     rv.set(v8::Array::new_with_elements(scope, &items).into());
+}
+
+/// `__computed(el, name, pseudo)`: a computed value (1 for `::before`, 2 for `::after`); `null` if there is none,
+/// nothing if there is nobody to ask.
+fn computed(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = node_of(scope, a.get(0)) else { return rv.set_null() };
+    if !dd!(scope, |d| d.is_connected(n)) {
+        return rv.set_null();
+    }
+    let name = arg_str(scope, &a, 1);
+    let pseudo = match a.get(2).uint32_value(scope) {
+        Some(1) => crate::Pseudo::Before,
+        Some(2) => crate::Pseudo::After,
+        _ => crate::Pseudo::None,
+    };
+    match super::computed(n, pseudo, &name) {
+        Ok(Some(v)) => rv.set(string(scope, &v).into()),
+        Ok(None) => rv.set_null(),
+        Err(()) => {}
+    }
+}
+
+/// `__hit(x, y, scroll)`: the element at the point of the window when the page is scrolled by `scroll`.
+fn hit(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let [x, y, scroll] = [0, 1, 2].map(|i| a.get(i).number_value(scope).unwrap_or(0.0) as f32);
+    relayout_if_stale();
+    let found = match super::answer(&crate::Ask::Hit { x, y: y + scroll, scroll }) {
+        Some(crate::Answer::Node(n)) => n,
+        _ => None,
+    };
+    rv.set(opt_wrap(scope, found));
 }
 
 fn viewport(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
@@ -1517,6 +1620,15 @@ impl V8Realm {
             def(scope, g, "__fetchText", fetch_text);
             def(scope, g, "__http", http);
             def(scope, g, "__ceName", ce_name);
+            def(scope, g, "__computed", computed);
+            def(scope, g, "__hit", hit);
+            def(scope, g, "__attachShadow", attach_shadow);
+            def(scope, g, "__declared", declared_shadows);
+            def(scope, g, "__defined", defined);
+            def(scope, g, "__sheetText", sheet_text);
+            def(scope, g, "__adoptSheets", adopt_sheets);
+            def(scope, g, "__linkState", link_state);
+            def(scope, g, "__linkSheets", link_sheets);
             def(scope, g, "__httpStart", http_start);
             def(scope, g, "__httpTake", http_take);
             def(scope, g, "__runScript", run_script);
@@ -1582,6 +1694,12 @@ impl V8Realm {
         }
         scope.perform_microtask_checkpoint();
         tell_rejected(scope);
+        // New `<link>`s, or others than before in them.
+        let due = doc(|d| d.links_due()).unwrap_or_default();
+        if !due.is_empty() {
+            let list = wrap_list(scope, due);
+            Self::call(scope, "__linksDue", &[list]);
+        }
     }
 
     /// Layout moved things: what observers watch is looked at again.

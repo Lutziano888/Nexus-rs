@@ -8,7 +8,7 @@ use crate::{control_value, Page, Url};
 
 /// The form `control` is in.
 fn form_of(doc: &Document, control: NodeId) -> Option<NodeId> {
-    std::iter::successors(Some(control), |&n| doc.parent_element(n)).find(|&n| doc.local_name(n) == Some("form"))
+    doc.around(control).into_iter().find(|&n| doc.local_name(n) == Some("form"))
 }
 
 /// The `submit` event of the form of `control`, to send before the form is: the page's listeners may fill in fields
@@ -36,7 +36,7 @@ fn select_value(doc: &Document, select: NodeId) -> String {
 /// The `input`, `button` or element inside one that submits a form, if `node` is one: an `input` of type submit or
 /// image, or a `button` of type submit (the default). Disabled ones do not submit.
 pub fn submitter(doc: &Document, node: NodeId) -> Option<NodeId> {
-    std::iter::successors(Some(node), |&n| doc.parent_element(n)).find(|&n| {
+    doc.around(node).into_iter().find(|&n| {
         if doc.attr(n, "disabled").is_some() {
             return false;
         }

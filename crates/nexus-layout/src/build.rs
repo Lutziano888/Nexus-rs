@@ -8,7 +8,7 @@ use nexus_css::{
     ComputedStyle, ContentC, Display, Float, InheritedStyle, ListStylePosition, Position, ResetStyle, SizeC, StyleMap,
     VerticalAlignC, WhiteSpace, F32, LP,
 };
-use nexus_dom::{Document, NodeData, NodeId};
+use nexus_dom::{Document, Flat, NodeData, NodeId};
 use nexus_text::Fonts;
 
 use crate::atomic::natural_size;
@@ -148,6 +148,8 @@ enum Step<'a> {
 
 struct Builder<'a, 'f> {
     doc: &'a Document,
+    /// The document as it is shown: shadow trees in place, slots filled.
+    flat: Flat<'a>,
     styles: &'a StyleMap,
     images: &'a ImageStates,
     fonts: &'f mut Fonts,
@@ -177,6 +179,7 @@ pub fn build_box_tree_with(doc: &Document, styles: &StyleMap, fonts: &mut Fonts,
     let anon = ResetStyle { display: Display::Block, border_width: [F32(0.0); 4], ..ResetStyle::initial() };
     let mut b = Builder {
         doc,
+        flat: doc.flat(),
         styles,
         images,
         fonts,
@@ -210,7 +213,7 @@ impl<'a> Builder<'a, '_> {
 
     fn run(&mut self) {
         while let Some(frame) = self.frames.last_mut() {
-            match advance(frame, self.doc, self.styles) {
+            match advance(frame, self.doc, &self.flat, self.styles) {
                 Step::Node(n) => self.node(n),
                 Step::Pseudo(source, style) => self.pseudo(source, style),
                 Step::Text(text) => {
@@ -618,8 +621,8 @@ fn closed_details(doc: &Document, n: NodeId) -> bool {
 }
 
 /// The first child node that is built: for a closed `details` its first `summary` child, if any.
-fn first_child(doc: &Document, n: NodeId) -> Option<NodeId> {
-    let first = doc.node(n).first_child;
+fn first_child(doc: &Document, flat: &Flat<'_>, n: NodeId) -> Option<NodeId> {
+    let first = flat.first_child(n);
     if !closed_details(doc, n) {
         return first;
     }
@@ -628,24 +631,24 @@ fn first_child(doc: &Document, n: NodeId) -> Option<NodeId> {
         if doc.local_name(id) == Some("summary") {
             return Some(id);
         }
-        c = doc.node(id).next_sibling;
+        c = flat.next_sibling(id);
     }
     None
 }
 
 /// The next thing `frame` visits.
-fn advance<'a>(frame: &mut Frame<'a>, doc: &Document, styles: &'a StyleMap) -> Step<'a> {
+fn advance<'a>(frame: &mut Frame<'a>, doc: &Document, flat: &Flat<'_>, styles: &'a StyleMap) -> Step<'a> {
     loop {
         match std::mem::replace(&mut frame.next, Next::Done) {
             Next::Before => {
-                frame.next = Next::Child(first_child(doc, frame.node));
+                frame.next = Next::Child(first_child(doc, flat, frame.node));
                 if let Some(style) = styles.before(frame.node) {
                     return Step::Pseudo(Source::Before(frame.node), style);
                 }
             }
             Next::Child(Some(child)) => {
                 // A closed `details` builds only its first `summary`.
-                let more = if closed_details(doc, frame.node) { None } else { doc.node(child).next_sibling };
+                let more = if closed_details(doc, frame.node) { None } else { flat.next_sibling(child) };
                 frame.next = Next::Child(more);
                 return Step::Node(child);
             }

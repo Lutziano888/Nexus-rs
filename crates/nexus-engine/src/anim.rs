@@ -232,7 +232,7 @@ impl Animator {
     /// Takes the values of the freshly computed `styles` as what the elements show now. With `start`, an element
     /// whose value changed and that has a `transition` for it begins one; running transitions are written into
     /// `styles` either way.
-    pub(crate) fn update(&mut self, styles: &mut StyleMap, now: Instant, start: bool, sheets: &[Stylesheet], device: &Device) {
+    pub(crate) fn update(&mut self, styles: &mut StyleMap, now: Instant, start: bool, sheets: &[&[Stylesheet]], device: &Device) {
         let t = self.secs(now);
         // What is shown now, before the new target replaces it: where a new transition starts from.
         let shown: Vec<(NodeId, Prop, Val)> = self.active.iter().map(|r| (r.node, r.prop, r.value(t))).collect();
@@ -285,7 +285,7 @@ impl Animator {
     }
 
     /// Starts the animations the styles name and ends those they no longer name.
-    fn sync_animations(&mut self, styles: &StyleMap, sheets: &[Stylesheet], device: &Device, start: Option<f64>) {
+    fn sync_animations(&mut self, styles: &StyleMap, sheets: &[&[Stylesheet]], device: &Device, start: Option<f64>) {
         let mut kept = vec![false; self.anims.len()];
         for i in 0..styles.len() {
             let node = NodeId::from_index(i);
@@ -296,7 +296,7 @@ impl Animator {
                     self.anims[k].def = def;
                     continue;
                 }
-                let Some(kf) = sheets.iter().rev().find_map(|s| s.keyframes(&def.name)) else { continue };
+                let Some(kf) = sheets.iter().flat_map(|l| l.iter()).rev().find_map(|s| s.keyframes(&def.name)) else { continue };
                 let tracks = tracks_of(kf, st, device);
                 if tracks.is_empty() {
                     continue;
