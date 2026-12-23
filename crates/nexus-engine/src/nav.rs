@@ -348,6 +348,18 @@ impl Session {
         self.start_load(Pending { target, fragment, slot: Slot::Index(self.history.index) })
     }
 
+    /// Loads the displayed page again, in its place in the history and with its scroll position; while another page
+    /// loads, that one starts over.
+    pub fn reload(&mut self, scroll_y: f32) -> Vec<Action> {
+        if let Some(pending) = self.pending.take() {
+            return self.start_load(pending);
+        }
+        let Some(target) = self.shown.as_ref().map(|s| s.target.clone()) else { return Vec::new() };
+        let fragment = self.history.current().and_then(|e| e.fragment.clone());
+        self.history.set_scroll(scroll_y);
+        self.start_load(Pending { target, fragment, slot: Slot::Index(self.history.index) })
+    }
+
     /// One step back from the entry being loaded, else from the shown one.
     pub fn back(&mut self, scroll_y: f32) -> Vec<Action> {
         match self.can_back() {

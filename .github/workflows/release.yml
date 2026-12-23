@@ -1,0 +1,54 @@
+# Publishes an update. It runs only for a version tag, so it is decided by hand which commit becomes one:
+#   git tag v0.2.0 <commit> && git push origin v0.2.0
+# Installed programs find the newest release (apps/nexus/src/update.rs) when their user looks for updates.
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        shell: bash
+        run: |
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          NEXUS_VERSION="${GITHUB_REF_NAME#v}" cargo build --release --locked -p nexus --features v8
+      - name: Screen size
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+        continue-on-error: true
+      - name: Play the test pages
+        shell: bash
+        run: python tools/smoke/run.py target/release/nexus.exe "$RUNNER_TEMP/smoke"
+      - name: Inno Setup
+        shell: bash
+        run: test -f "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" || choco install innosetup -y --no-progress
+      - name: Installer
+        shell: pwsh
+        run: |
+          ./tools/installer/build.ps1 -Version $env:VERSION -Program target/release/nexus.exe -Out "$env:RUNNER_TEMP/out"
+          ./tools/installer/check.ps1 -Setup "$env:RUNNER_TEMP/out/Nexus-Setup.exe" -Program target/release/nexus.exe
+      # Last, and only if everything above worked: from here on it is an update.
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/out"
+          gh release create "$GITHUB_REF_NAME" Nexus-Setup.exe update.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "Nexus $VERSION" --generate-notes

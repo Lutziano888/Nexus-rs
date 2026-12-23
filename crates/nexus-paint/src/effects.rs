@@ -150,6 +150,65 @@ pub(crate) fn blur(data: &mut [u8], w: usize, h: usize, sigma: f32) {
     three(&mut tmp, data, w, h);
 }
 
+/// Like [`box_v`], but beyond its first and last row the picture goes on mirrored. The result does so as well, so no
+/// rows around the picture are needed.
+fn box_mirrored(src: &[u8], dst: &mut [u8], stride: usize, h: usize, r: usize, acc: &mut Vec<i32>) {
+    const ROUND: f32 = 8_388_608.0;
+    let inv = 1.0 / (2 * r + 1) as f32;
+    let row = |y: i64| {
+        let at = y.rem_euclid(2 * h as i64) as usize;
+        let at = if at < h { at } else { 2 * h - 1 - at };
+        &src[at * stride..(at + 1) * stride]
+    };
+    let r = r as i64;
+    acc.clear();
+    acc.resize(stride, 0);
+    for y in -r..=r {
+        for (a, v) in acc.iter_mut().zip(row(y)) {
+            *a += *v as i32;
+        }
+    }
+    for (y, out) in dst.chunks_exact_mut(stride).enumerate() {
+        for (o, a) in out.iter_mut().zip(acc.iter()) {
+            *o = (*a as f32 * inv + ROUND).to_bits() as u8;
+        }
+        let y = y as i64;
+        for ((a, add), sub) in acc.iter_mut().zip(row(y + r + 1)).zip(row(y - r)) {
+            *a += *add as i32 - *sub as i32;
+        }
+    }
+}
+
+/// Like [`blur`], but beyond its edges the picture goes on mirrored instead of being transparent.
+pub(crate) fn blur_mirrored(data: &mut [u8], w: usize, h: usize, sigma: f32) {
+    if !(sigma.is_finite() && sigma > 0.05) || w == 0 || h == 0 || data.len() != w * h * 4 {
+        return;
+    }
+    let [a, b, c] = box_sizes(sigma.min(500.0)).map(|d| (d - 1) / 2);
+    let mut tmp = vec![0u8; data.len()];
+    let mut acc = Vec::new();
+    let mut three = |from: &mut [u8], to: &mut [u8], w: usize, h: usize| {
+        box_mirrored(from, to, w * 4, h, a, &mut acc);
+        box_mirrored(to, from, w * 4, h, b, &mut acc);
+        box_mirrored(from, to, w * 4, h, c, &mut acc);
+    };
+    transpose(data, &mut tmp, w, h);
+    three(&mut tmp, data, h, w);
+    transpose(data, &mut tmp, h, w);
+    three(&mut tmp, data, w, h);
+}
+
+/// Applies the `backdrop-filter` operations `ops` like [`apply_filters`]; the picture goes on mirrored at its edges.
+pub(crate) fn apply_backdrop(data: &mut [u8], w: usize, h: usize, ops: &[FilterOpC], scale: f32) {
+    for op in ops {
+        match op {
+            FilterOpC::Blur(s) => blur_mirrored(data, w, h, s.0 * scale),
+            // Every other one looks at one pixel at a time, or (a shadow) falls on what is opaque anyway.
+            _ => apply_filters(data, w, h, std::slice::from_ref(op), scale),
+        }
+    }
+}
+
 /// Applies `ops` in order to the premultiplied RGBA8 pixels `data` (`w` × `h`); lengths are scaled by `scale`
 /// (device px per CSS px).
 pub(crate) fn apply_filters(data: &mut [u8], w: usize, h: usize, ops: &[FilterOpC], scale: f32) {
@@ -338,6 +397,34 @@ mod tests {
 
     fn plain_turn(src: &[u8], w: usize, h: usize) -> Vec<u8> {
         (0..w * h * 4).map(|i| src[((i / 4 % h) * w + i / 4 / h) * 4 + i % 4]).collect()
+    }
+
+    /// The mirrored picture built around it and blurred as a whole: the slow way to the same pixels.
+    #[test]
+    fn a_mirrored_blur_is_that_of_the_picture_mirrored_around_itself() {
+        let mut seed = 7u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        for sigma in [0.3, 0.7, 1.0, 1.5, 2.0, 4.0, 9.0, 13.3, 48.0] {
+            for _ in 0..6 {
+                let (w, h) = (1 + next(70), 1 + next(60));
+                let data: Vec<u8> = (0..w * h * 4).map(|_| next(256) as u8).collect();
+                let pad = (3.0 * sigma as f64).ceil() as usize;
+                let (ew, eh) = (w + 2 * pad, h + 2 * pad);
+                let at = |v: usize, n: usize| {
+                    let k = (v as i64 - pad as i64).rem_euclid(2 * n as i64) as usize;
+                    if k < n { k } else { 2 * n - 1 - k }
+                };
+                let mut around: Vec<u8> = (0..eh).flat_map(|y| (0..ew).map(move |x| (at(x, w), at(y, h)))).flat_map(|(x, y)| data[(y * w + x) * 4..][..4].to_vec()).collect();
+                blur(&mut around, ew, eh, sigma);
+                let expected: Vec<u8> = (0..h).flat_map(|y| around[((y + pad) * ew + pad) * 4..][..w * 4].to_vec()).collect();
+                let mut got = data.clone();
+                blur_mirrored(&mut got, w, h, sigma);
+                assert!(got == expected, "{w} x {h}, sigma {sigma}");
+            }
+        }
     }
 
     #[test]

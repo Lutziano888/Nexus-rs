@@ -25,25 +25,30 @@ const TOP: f32 = 6.0;
 const BOTTOM: f32 = 34.0;
 const BACK: (f32, f32) = (8.0, 36.0);
 const FORWARD: (f32, f32) = (40.0, 68.0);
-const FIELD_LEFT: f32 = 80.0;
+const RELOAD: (f32, f32) = (72.0, 100.0);
+/// The three dots, and where the menu they open begins.
+const MENU: (f32, f32) = (104.0, 132.0);
+pub(crate) const MENU_LEFT: f32 = MENU.0;
+pub(crate) const MENU_TOP: f32 = ROW_HEIGHT - 2.0;
+const FIELD_LEFT: f32 = 144.0;
 /// Distance of the field from the right edge.
 const MARGIN: f32 = 8.0;
 /// Distance of the text from the field's edges.
 const PAD: f32 = 10.0;
-const FONT_SIZE: f32 = 14.0;
+pub(crate) const FONT_SIZE: f32 = 14.0;
 
 /// The colors of the bar.
-struct Palette {
-    background: Rgba,
-    line: Rgba,
+pub(crate) struct Palette {
+    pub background: Rgba,
+    pub line: Rgba,
     /// The field and the active tab.
-    paper: Rgba,
-    accent: Rgba,
-    text: Rgba,
-    arrow: Rgba,
-    arrow_off: Rgba,
-    tab_idle: Rgba,
-    selection: Rgba,
+    pub paper: Rgba,
+    pub accent: Rgba,
+    pub text: Rgba,
+    pub arrow: Rgba,
+    pub arrow_off: Rgba,
+    pub tab_idle: Rgba,
+    pub selection: Rgba,
 }
 
 const LIGHT: Palette = Palette {
@@ -70,7 +75,7 @@ const DARK: Palette = Palette {
     selection: rgb(0x2f, 0x54, 0x8c),
 };
 
-const fn palette(dark: bool) -> &'static Palette {
+pub(crate) const fn palette(dark: bool) -> &'static Palette {
     if dark { &DARK } else { &LIGHT }
 }
 
@@ -82,6 +87,9 @@ const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
 pub enum BarPart {
     Back,
     Forward,
+    Reload,
+    /// The three dots.
+    Menu,
     Field,
     /// A tab, its close box, the "new tab" button.
     Tab(usize),
@@ -127,6 +135,10 @@ pub fn bar_hit(x: f32, y: f32, width: f32) -> BarPart {
         BarPart::Back
     } else if (FORWARD.0..FORWARD.1).contains(&x) {
         BarPart::Forward
+    } else if (RELOAD.0..RELOAD.1).contains(&x) {
+        BarPart::Reload
+    } else if (MENU.0..MENU.1).contains(&x) {
+        BarPart::Menu
     } else if (FIELD_LEFT..width - MARGIN).contains(&x) {
         BarPart::Field
     } else {
@@ -153,7 +165,7 @@ pub struct Bar {
 }
 
 /// Text shaped on one line: glyphs in order with the pen position of each.
-struct Line {
+pub(crate) struct Line {
     runs: Vec<ShapedRun>,
     glyphs: Vec<Glyph>,
     /// `pens[i]`: x of the left edge of `glyphs[i]`.
@@ -164,7 +176,7 @@ struct Line {
 }
 
 impl Line {
-    fn shape(fonts: &mut Fonts, group: GroupId, text: &str) -> Line {
+    pub(crate) fn shape(fonts: &mut Fonts, group: GroupId, text: &str) -> Line {
         let style = ShapeStyle { group, size: FONT_SIZE, letter_spacing: 0.0, word_spacing: 0.0, features: [0; 16], n_features: 0 };
         let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
         fonts.shape(text, 0, &style, &mut runs, &mut glyphs);
@@ -178,6 +190,19 @@ impl Line {
             })
             .collect();
         Line { runs, glyphs, pens, width: pen, len: text.len() }
+    }
+
+    /// Puts the glyphs that fit into `room` px on `list`, the first at `x`.
+    pub(crate) fn push(&self, list: &mut DisplayList, x: f32, baseline: f32, room: f32, color: Rgba) {
+        for run in &self.runs {
+            let (first, end) = (run.glyphs.start as usize, run.glyphs.end as usize);
+            let Some(start_pen) = self.pens.get(first) else { continue };
+            let placed: Vec<PlacedGlyph> = (first..end)
+                .filter(|&i| self.glyphs[i].id != 0 && self.pens[i] + self.glyphs[i].advance <= room)
+                .map(|i| PlacedGlyph { id: self.glyphs[i].id, x: self.pens[i] - start_pen, y: -self.glyphs[i].y_offset })
+                .collect();
+            list.push_text(x + start_pen, baseline, run.face, FONT_SIZE, color, &placed);
+        }
     }
 
     /// x of the boundary before byte `offset`; inside a cluster, the start of that cluster.
@@ -200,7 +225,7 @@ fn sane(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
-fn fill(list: &mut DisplayList, x: f32, y: f32, width: f32, height: f32, color: Rgba) {
+pub(crate) fn fill(list: &mut DisplayList, x: f32, y: f32, width: f32, height: f32, color: Rgba) {
     list.push(Item::Rect { rect: Rect { x, y, width, height }, color, radii: Radii::default() });
 }
 
@@ -224,7 +249,8 @@ impl Bar {
         let line_top = ((TOP + BOTTOM) / 2.0 - line_h / 2.0).round();
         let baseline = line_top + m.ascent.round();
 
-        for (part, enabled, glyph) in [(BACK, view.can_back, "\u{2190}"), (FORWARD, view.can_forward, "\u{2192}")] {
+        let buttons = [(BACK, view.can_back, "\u{2190}"), (FORWARD, view.can_forward, "\u{2192}"), (RELOAD, true, "\u{21bb}")];
+        for (part, enabled, glyph) in buttons {
             let arrow = Line::shape(fonts, group, glyph);
             // A character no font has would show as .notdef: draw nothing.
             if let (Some(run), Some(g)) = (arrow.runs.first(), arrow.glyphs.first()) {
@@ -253,6 +279,10 @@ impl Bar {
             self.scroll_x = 0.0;
         }
 
+        for i in 0..3 {
+            let (x, y) = ((MENU.0 + MENU.1) / 2.0 - 1.5, (TOP + BOTTOM) / 2.0 - 6.5 + 5.0 * i as f32);
+            list.push(Item::Rect { rect: Rect { x, y, width: 3.0, height: 3.0 }, color: colors.arrow, radii: Radii([[1.5; 2]; 4]) });
+        }
         fill(&mut list, 0.0, ROW_HEIGHT - 1.0, width, 1.0, colors.line);
         if view.loading {
             fill(&mut list, 0.0, ROW_HEIGHT - 2.0, width, 2.0, colors.accent);
@@ -270,17 +300,7 @@ impl Bar {
         let m = fonts.metrics(face, FONT_SIZE);
         let baseline = (ROW_HEIGHT + (STRIP_HEIGHT - (m.ascent + m.descent)) / 2.0).round() + m.ascent.round();
         let glyph_at = |list: &mut DisplayList, fonts: &mut Fonts, text: &str, x: f32, room: f32, color: Rgba| {
-            let line = Line::shape(fonts, group, text);
-            for run in &line.runs {
-                let (first, end) = (run.glyphs.start as usize, run.glyphs.end as usize);
-                let Some(start_pen) = line.pens.get(first) else { continue };
-                let placed: Vec<PlacedGlyph> = (first..end)
-                    .filter(|&i| line.glyphs[i].id != 0 && line.pens[i] + line.glyphs[i].advance <= room)
-                    .map(|i| PlacedGlyph { id: line.glyphs[i].id, x: line.pens[i] - start_pen, y: -line.glyphs[i].y_offset })
-                    .collect();
-                list.push_text(x + start_pen, baseline, run.face, FONT_SIZE, color, &placed);
-            }
-            line.width
+            Line::shape(fonts, group, text).push(list, x, baseline, room, color);
         };
         for (i, (title, active)) in view.tabs.iter().enumerate() {
             let x = i as f32 * w;
@@ -429,7 +449,14 @@ mod tests {
         assert_eq!(bar_hit(20.0, 20.0, 800.0), BarPart::Back);
         assert_eq!(bar_hit(50.0, 20.0, 800.0), BarPart::Forward);
         assert_eq!(bar_hit(400.0, 20.0, 800.0), BarPart::Field);
-        assert_eq!(bar_hit(75.0, 20.0, 800.0), BarPart::None);
+        assert_eq!(bar_hit(72.0, 20.0, 800.0), BarPart::Reload);
+        assert_eq!(bar_hit(99.9, 20.0, 800.0), BarPart::Reload);
+        assert_eq!(bar_hit(104.0, 20.0, 800.0), BarPart::Menu);
+        assert_eq!(bar_hit(131.9, 20.0, 800.0), BarPart::Menu);
+        assert_eq!(bar_hit(144.0, 20.0, 800.0), BarPart::Field);
+        for gap in [70.0, 102.0, 140.0] {
+            assert_eq!(bar_hit(gap, 20.0, 800.0), BarPart::None);
+        }
         assert_eq!(bar_hit(400.0, 3.0, 800.0), BarPart::None);
         // Half-open edges.
         assert_eq!(bar_hit(8.0, 6.0, 800.0), BarPart::Back);
@@ -438,7 +465,7 @@ mod tests {
         assert_eq!(bar_hit(791.9, 33.9, 800.0), BarPart::Field);
         assert_eq!(bar_hit(400.0, 34.0, 800.0), BarPart::None);
         // Narrow or odd widths: no field, no panic.
-        assert_eq!(bar_hit(90.0, 20.0, 50.0), BarPart::None);
+        assert_eq!(bar_hit(150.0, 20.0, 50.0), BarPart::None);
         assert_eq!(bar_hit(20.0, 20.0, 0.0), BarPart::Back);
         assert_eq!(bar_hit(f32::NAN, 20.0, 800.0), BarPart::None);
     }
@@ -458,6 +485,18 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_button_is_three_dots() {
+        let mut fonts = fonts();
+        let field = TextField::new();
+        let list = Bar::new().build(&view(&field), 800.0, &mut fonts);
+        let dots: Vec<_> = list.items.iter().filter_map(|i| match i {
+            Item::Rect { rect, radii, .. } if *radii != Radii::default() => Some((rect.x, rect.y)),
+            _ => None,
+        }).collect();
+        assert_eq!(dots, [(116.5, 13.5), (116.5, 18.5), (116.5, 23.5)]);
+    }
+
+    #[test]
     fn missing_arrow_glyph_draws_nothing() {
         let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
         let field = TextField::new();
@@ -472,14 +511,14 @@ mod tests {
         let field = TextField::new();
         let mut bar = Bar::new();
         let plain = bar.build(&view(&field), 800.0, &mut fonts).dump(&fonts);
-        assert!(plain.contains("border 80,6 712x28 1 solid #dadce0ff"), "{plain}");
-        assert!(plain.contains("rect 80,6 712x28 #ffffffff"), "{plain}");
+        assert!(plain.contains("border 144,6 648x28 1 solid #dadce0ff"), "{plain}");
+        assert!(plain.contains("rect 144,6 648x28 #ffffffff"), "{plain}");
         assert!(!plain.contains("0,38 800x2"), "{plain}");
         let mut v = view(&field);
         v.focused = true;
         v.loading = true;
         let dump = bar.build(&v, 800.0, &mut fonts).dump(&fonts);
-        assert!(dump.contains("border 80,6 712x28 2 solid #1a73e8ff"), "{dump}");
+        assert!(dump.contains("border 144,6 648x28 2 solid #1a73e8ff"), "{dump}");
         assert!(dump.contains("rect 0,38 800x2 #1a73e8ff"), "{dump}");
     }
 
@@ -498,26 +537,26 @@ mod tests {
         v.focused = true;
         let list = bar.build(&v, 400.0, &mut fonts);
         let dump = list.dump(&fonts);
-        // Text area 90 ..= 382. The last glyph ends inside it.
+        // Text area 154 ..= 382. The last glyph ends inside it.
         let text = lines(&dump, "text ").into_iter().find(|l| l.contains(" Test-Regular ")).expect("text item");
         let x: f32 = text["text ".len()..].split(',').next().unwrap().parse().unwrap();
         let last = list.glyphs.last().unwrap();
         assert!(x + last.x + 14.0 <= 392.0 - 10.0, "{text}");
-        assert!(x + list.glyphs.iter().filter(|g| g.id == 66).next().unwrap().x >= 90.0, "{text}");
+        assert!(x + list.glyphs.iter().filter(|g| g.id == 66).next().unwrap().x >= 154.0, "{text}");
         // Every glyph lies entirely inside the area.
         for g in list.glyphs.iter().filter(|g| g.id == 66) {
-            assert!(x + g.x >= 90.0 && x + g.x + 14.0 <= 382.0, "{text}");
+            assert!(x + g.x >= 154.0 && x + g.x + 14.0 <= 382.0, "{text}");
         }
         // The caret: a 1 px wide #202124 rect inside the field.
         let caret = lines(&dump, "rect ").into_iter().find(|l| l.contains(" #202124ff")).expect("caret");
         let (pos, size) = caret["rect ".len()..].split_once(' ').unwrap();
         let cx: f32 = pos.split(',').next().unwrap().parse().unwrap();
         assert!(size.starts_with("1x"), "{caret}");
-        assert!(cx >= 80.0 && cx + 1.0 <= 392.0, "{caret}");
-        // Without focus: no caret, text from x 90.
+        assert!(cx >= 144.0 && cx + 1.0 <= 392.0, "{caret}");
+        // Without focus: no caret, text from x 154.
         v.focused = false;
         let dump = bar.build(&v, 400.0, &mut fonts).dump(&fonts);
-        assert!(dump.contains("text 90,"), "{dump}");
+        assert!(dump.contains("text 154,"), "{dump}");
         assert!(!dump.contains("#202124ff\n") && lines(&dump, "rect ").iter().all(|l| !l.contains(" #202124ff")), "{dump}");
     }
 
@@ -534,7 +573,7 @@ mod tests {
         let (pos, size) = sel["rect ".len()..].split_once(' ').unwrap();
         let x: f32 = pos.split(',').next().unwrap().parse().unwrap();
         let w: f32 = size.split('x').next().unwrap().parse().unwrap();
-        assert!(x >= 90.0 && x + w <= 382.0, "{sel}");
+        assert!(x >= 154.0 && x + w <= 382.0, "{sel}");
     }
 
     #[test]
@@ -544,9 +583,9 @@ mod tests {
         field.set("abcd");
         let bar = Bar::new();
         let w = 14.0; // every character of the test font is 1 em wide
-        assert_eq!(bar.caret_at(90.0 + w + 1.0, &field, &mut fonts), 1);
-        assert_eq!(bar.caret_at(90.0 + w - 1.0, &field, &mut fonts), 1);
-        assert_eq!(bar.caret_at(90.0 + 6.0, &field, &mut fonts), 0);
+        assert_eq!(bar.caret_at(154.0 + w + 1.0, &field, &mut fonts), 1);
+        assert_eq!(bar.caret_at(154.0 + w - 1.0, &field, &mut fonts), 1);
+        assert_eq!(bar.caret_at(154.0 + 6.0, &field, &mut fonts), 0);
         assert_eq!(bar.caret_at(0.0, &field, &mut fonts), 0);
         assert_eq!(bar.caret_at(10_000.0, &field, &mut fonts), 4);
         assert_eq!(bar.caret_at(f32::NAN, &field, &mut fonts), 0);
@@ -577,7 +616,7 @@ mod tests {
         let mut v = view(&field);
         v.focused = true;
         v.loading = true;
-        for w in [0.0, 1.0, 50.0, 80.0, 88.0, 100.0, 108.0, 120.0, f32::NAN, f32::INFINITY, -5.0] {
+        for w in [0.0, 1.0, 50.0, 80.0, 144.0, 152.0, 164.0, 172.0, 184.0, f32::NAN, f32::INFINITY, -5.0] {
             let mut bar = Bar::new();
             let dump = bar.build(&v, w, &mut fonts).dump(&fonts);
             assert!(!dump.contains("NaN") && !dump.contains("inf"), "{w}: {dump}");

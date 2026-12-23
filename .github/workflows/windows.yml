@@ -55,6 +55,13 @@ jobs:
       - name: Play the test pages
         shell: bash
         run: python tools/smoke/run.py target/release/nexus.exe "$RUNNER_TEMP/smoke"
+      # The installer of a release (release.yml), tried out: install, update a running Nexus, remove.
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe")) { choco install innosetup -y --no-progress }
+          ./tools/installer/build.ps1 -Version 0.0.1 -Program target/release/nexus.exe -Out "$env:RUNNER_TEMP/out"
+          ./tools/installer/check.ps1 -Setup "$env:RUNNER_TEMP/out/Nexus-Setup.exe" -Program target/release/nexus.exe
       # Real sites from the network. A site that refuses the runner or does not answer is named, not an error.
       - name: Open real sites
         shell: bash

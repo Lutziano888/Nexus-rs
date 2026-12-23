@@ -1739,9 +1739,14 @@
     if (href !== here.href) { setHere(href); if (g.__setUrl) g.__setUrl(href); }
   };
   class History { constructor() { throw new TypeError('Illegal constructor'); } }
-  const history = Object.create(History.prototype);
+  // The functions work on the history they are called with, which may be that of another window: what a history can do
+  // stays in its own window, checks included.
+  const history = Object.create(History.prototype), ofHistory = (h) => { const o = h !== null && typeof h === 'object' ? h._ : null; if (!o || !o.move) throw new TypeError('Illegal invocation'); return o; };
   const change = (name, replace) => function (state, title, url) {
-    if (arguments.length < 2) throw new TypeError(`Failed to execute '${name}' on 'History': 2 arguments required, but only ${arguments.length} present.`);
+    const o = ofHistory(this); if (arguments.length < 2) throw new TypeError(`Failed to execute '${name}' on 'History': 2 arguments required, but only ${arguments.length} present.`);
+    o.change(name, replace, state, url);
+  };
+  const changeHere = (name, replace, state, url) => {
     let href = here.href;
     if (url !== undefined && url !== null) {
       const p = parseUrl(String(url), g.document.baseURI);
@@ -1751,8 +1756,11 @@
     visit(state === undefined ? null : clone(state), href, replace);
   };
   const move = (n) => { n = +n || 0; if (!n) { loc.reload(); return; } const to = at + n; if (to < 0 || to >= entries.length) { if (g.__historyGo) g.__historyGo(n); return; } task(() => { const old = here.href; at = to; const e = entries[at]; if (e.href !== old) { setHere(e.href); if (g.__setUrl) g.__setUrl(e.href); } fireAt(g, 'popstate', g.PopStateEvent, { state: e.state }); if (e.href !== old && e.href.split('#')[0] === old.split('#')[0]) fireAt(g, 'hashchange', g.HashChangeEvent, { oldURL: old, newURL: e.href }); }); };
-  methods(history, { pushState: change('pushState', false), replaceState: change('replaceState', true), back() { move(-1); }, forward() { move(1); }, go: move });
-  prop(history, 'length', () => entries.length); prop(history, 'state', () => entries[at].state); history.scrollRestoration = 'auto';
+  let restoration = 'auto';
+  hide(history, '_', Object.freeze({ change: changeHere, move, length: () => entries.length, state: () => entries[at].state, restoration: (v) => { if (v === 'auto' || v === 'manual') restoration = v; return restoration; } }));
+  methods(History.prototype, { pushState: change('pushState', false), replaceState: change('replaceState', true), back() { ofHistory(this).move(-1); }, forward() { ofHistory(this).move(1); }, go(n) { ofHistory(this).move(n); } });
+  prop(History.prototype, 'length', function () { return ofHistory(this).length(); }); prop(History.prototype, 'state', function () { return ofHistory(this).state(); });
+  prop(History.prototype, 'scrollRestoration', function () { return ofHistory(this).restoration(); }, function (v) { ofHistory(this).restoration(String(v)); });
   tag(History, 'History'); hide(g, 'History', History); prop(g, 'history', () => history);
 
   // ---- scrolling ----

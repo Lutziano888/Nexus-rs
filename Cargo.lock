@@ -2253,6 +2253,7 @@ dependencies = [
  "nexus-paint",
  "nexus-sys",
  "nexus-text",
+ "ring",
  "softbuffer",
  "winit",
 ]

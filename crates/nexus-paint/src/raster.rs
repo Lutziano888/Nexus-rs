@@ -387,37 +387,22 @@ fn transformed(
 /// on mirrored, as in Chrome.
 fn backdrop_filter(td: &mut [u8], tw: usize, th: usize, fx: &Effects, s: f64, top: i32) {
     let b = fx.border_box;
-    let pad = (fx.backdrop_reach() * s).ceil() as i64;
     let (ix0, iy0) = ((b.x as f64 * s).floor() as i64, (b.y as f64 * s).floor() as i64 - top as i64);
     let (ix1, iy1) = (((b.x + b.width) as f64 * s).ceil() as i64, ((b.y + b.height) as f64 * s).ceil() as i64 - top as i64);
     let (ix0, iy0, ix1, iy1) = (ix0.clamp(0, tw as i64), iy0.clamp(0, th as i64), ix1.clamp(0, tw as i64), iy1.clamp(0, th as i64));
     if ix1 <= ix0 || iy1 <= iy0 {
         return;
     }
-    let (ex0, ey0, ex1, ey1) = (ix0 - pad, iy0 - pad, ix1 + pad, iy1 + pad);
-    let (ew, eh) = ((ex1 - ex0) as usize, (ey1 - ey0) as usize);
-    if ew.saturating_mul(eh) > 16_000_000 {
-        return;
-    }
-    let mut tmp = Vec::with_capacity(ew * eh * 4);
-    let mirrored = |v: i64, from: i64, to: i64| {
-        let n = to - from;
-        let at = (v - from).rem_euclid(2 * n);
-        (from + if at < n { at } else { 2 * n - 1 - at }) as usize
+    let (w, h) = ((ix1 - ix0) as usize, (iy1 - iy0) as usize);
+    let row = |y: usize| {
+        let from = ((iy0 as usize + y) * tw + ix0 as usize) * 4;
+        from..from + w * 4
     };
-    for y in ey0..ey1 {
-        let row = mirrored(y, iy0, iy1) * tw;
-        let mut copy = |x: usize, n: usize| tmp.extend_from_slice(&td[(row + x) * 4..(row + x + n) * 4]);
-        (ex0..ix0).for_each(|x| copy(mirrored(x, ix0, ix1), 1));
-        copy(ix0 as usize, (ix1 - ix0) as usize);
-        (ix1..ex1).for_each(|x| copy(mirrored(x, ix0, ix1), 1));
-    }
-    effects::apply_filters(&mut tmp, ew, eh, &fx.backdrop, s as f32);
-    for y in iy0..iy1 {
-        let from = ((y - ey0) as usize * ew + (ix0 - ex0) as usize) * 4;
-        let to = (y as usize * tw + ix0 as usize) * 4;
-        let n = (ix1 - ix0) as usize * 4;
-        td[to..to + n].copy_from_slice(&tmp[from..from + n]);
+    let mut behind = Vec::with_capacity(w * h * 4);
+    (0..h).for_each(|y| behind.extend_from_slice(&td[row(y)]));
+    effects::apply_backdrop(&mut behind, w, h, &fx.backdrop, s as f32);
+    for (y, line) in behind.chunks_exact(w * 4).enumerate() {
+        td[row(y)].copy_from_slice(line);
     }
 }
 

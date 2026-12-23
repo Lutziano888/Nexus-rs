@@ -168,6 +168,25 @@ fn a_sandbox_without_scripts_can_still_let_the_page_in() {
     );
 }
 
+/// A page may call them with its own `history` (YouTube does, for fear of scripts that replaced its own).
+#[test]
+fn the_history_functions_of_a_frame_work_on_the_history_they_are_called_with() {
+    let Some(tab) = Tab::open(
+        "<script>var out=[],say=function(x){out.push(x)};
+        var f=document.createElement('iframe');f.sandbox='allow-same-origin';document.documentElement.append(f);
+        var w=f.contentWindow,h=w.history,P=w.History.prototype;
+        P.replaceState.call(history,{a:1},'','/x');say(location.pathname+history.state.a+w.location.href);
+        h.pushState.apply(history,[{a:2},'','y?q']);say(location.pathname+location.search+history.state.a);
+        try{h.replaceState(null,'','/z')}catch(e){say(e.name)}
+        try{P.pushState.call({},null,'')}catch(e){say(e.name)}
+        history.replaceState.call(h,{b:3},'');say(h.state.b+':'+history.state.a);
+        say(['pushState','replaceState','back','forward','go','length','state'].map(function(k){return +History.prototype.hasOwnProperty(k)}).join(''));
+        say(Object.keys(history).length);console.log(out.join('|'))</script>",
+        &[],
+    ) else { return };
+    assert_eq!(tab.said.join("|"), "/x1about:blank|/y?q2|SecurityError|TypeError|3:2|1111111|0");
+}
+
 #[test]
 fn nodes_move_between_documents() {
     let mut t = open!("<iframe id=f></iframe><div id=d><i>in</i></div><script></script>", &[]);

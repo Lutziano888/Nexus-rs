@@ -1,6 +1,9 @@
 //! Nexus browser window: an address bar over a page. Pages load in a thread of their own; the title bar shows RAM,
 //! frame time, time to first frame and, for pages from the network, the network time.
 
+// A released build is started from the Start menu: no console window.
+#![cfg_attr(released, windows_subsystem = "windows")]
+
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -33,10 +36,12 @@ mod drive;
 mod keys;
 mod field;
 mod input;
+mod menu;
+mod update;
 
 use bar::{hit as bar_hit, Bar, BarPart, BarView, BAR_HEIGHT};
 use field::{classify_key, FieldKey, TextField};
-use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, Step};
+use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, reload_key, Step};
 
 const BACKGROUND: u32 = 0x00FF_FFFF;
 const DARK_BACKGROUND: u32 = 0x0012_1212;
@@ -124,6 +129,8 @@ enum UserEvent {
     Net { generation: u64, id: u32, result: Result<nexus_engine::NetReply, ()> },
     /// The document of a frame of the page.
     Frame { generation: u64, done: nexus_engine::frames::FrameLoaded },
+    /// The search for an update or its download ended.
+    Update(update::Done),
 }
 
 /// The page on screen and everything that belongs to showing it.
@@ -218,6 +225,10 @@ struct App {
     media_due: Option<Instant>,
     /// The page (its generation) and the window size whose pixels the window's buffer was last filled with.
     copied: Option<(u64, u32, u32)>,
+    /// The menu under the three dots is open; the row under the mouse.
+    menu: Option<Option<usize>>,
+    menu_frame: Option<Frame>,
+    update: update::State,
     /// Diagnostics: `NEXUS_DRIVE`.
     drive: drive::Drive,
 }
@@ -513,6 +524,9 @@ impl App {
             redraw_due: None,
             media_due: None,
             copied: None,
+            menu: None,
+            menu_frame: None,
+            update: update::State::new(),
             drive: drive::Drive::from_env(start),
         }
     }
@@ -989,6 +1003,7 @@ impl App {
             self.request_images();
         }
         let labels = self.tab_labels();
+        let menu = self.menu.map(|hover| (self.menu_rows(), hover));
         let Some(gfx) = &mut self.gfx else { return };
         let size = gfx.window.inner_size();
         // Minimized windows report 0×0; softbuffer needs non-zero sizes.
@@ -1063,6 +1078,22 @@ impl App {
         }
         if !painted {
             page_buf.fill(empty);
+        }
+        if let Some((rows, hover)) = menu {
+            let place = menu::place(rows.len(), css_px(w as f64, scale));
+            let px = |v: f32| (v * scale).round() as u32;
+            let list = menu::build(&rows, hover, self.device.dark, &mut self.fonts);
+            if fit(&mut self.menu_frame, px(place.width), px(place.height), scale)
+                && let Some(frame) = &mut self.menu_frame
+            {
+                frame.render(&list, 0.0, &self.fonts, &mut self.glyphs);
+                let mut pixels = vec![0; (frame.width() * frame.height()) as usize];
+                frame.copy_xrgb(&mut pixels);
+                menu::put(&mut buf, w as usize, &pixels, frame.width() as usize, px(place.x) as usize, px(place.y) as usize);
+            }
+            // The page below the menu is not in the buffer: the next frame fills it in again.
+            self.copied = None;
+            damage = None;
         }
         self.frame_ms = ms;
         let t = Instant::now();
@@ -1716,6 +1747,103 @@ impl App {
         self.update_cursor();
     }
 
+    /// Loads the page again.
+    fn reload(&mut self) {
+        let actions = self.session.reload(self.scroll_y());
+        self.run(actions);
+        show_address(&mut self.field, self.focused, &self.session.bar_text());
+    }
+
+    /// The rows of the menu: updates, and which version this is.
+    fn menu_rows(&self) -> Vec<menu::Row> {
+        vec![self.update.label(), (format!("Nexus {}", update::VERSION), false)]
+    }
+
+    /// The mouse in CSS px of the window, and the window's width.
+    fn mouse_in_window(&self) -> Option<(f32, f32, f32)> {
+        let gfx = self.gfx.as_ref()?;
+        let scale = sane_scale(gfx.window.scale_factor());
+        Some((css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), css_px(gfx.window.inner_size().width as f64, scale)))
+    }
+
+    /// A click while the menu is open belongs to it: on a row it acts, beside it the menu closes. False without a menu.
+    fn menu_click(&mut self) -> bool {
+        if self.menu.is_none() {
+            return false;
+        }
+        let Some((x, y, width)) = self.mouse_in_window() else { return false };
+        let rows = self.menu_rows();
+        if menu::hit(x, y, &rows, width) == Some(0) {
+            self.update_step();
+        } else if !menu::covers(x, y, rows.len(), width) {
+            self.menu = None;
+        }
+        self.request_redraw();
+        true
+    }
+
+    /// Marks the row of the open menu under the mouse. True if the mouse is over the menu, not the page.
+    fn menu_hover(&mut self) -> bool {
+        let (Some(before), Some((x, y, width))) = (self.menu, self.mouse_in_window()) else { return false };
+        let rows = self.menu_rows();
+        let row = menu::hit(x, y, &rows, width);
+        if row != before {
+            self.menu = Some(row);
+            self.request_redraw();
+        }
+        let over = menu::covers(x, y, rows.len(), width);
+        if over {
+            let icon = if row.is_some() { CursorIcon::Pointer } else { CursorIcon::Default };
+            if icon != self.icon && let Some(gfx) = &self.gfx {
+                gfx.window.set_cursor(icon);
+                self.icon = icon;
+            }
+        }
+        over
+    }
+
+    /// The row about updates was clicked: looks for one, or loads the one found. Threads of their own do the work.
+    fn update_step(&mut self) {
+        let Some(source) = update::source() else { return };
+        let work: Box<dyn FnOnce() -> update::Done + Send> = match &self.update {
+            update::State::NotInstalled | update::State::Searching | update::State::Loading => return,
+            update::State::Found(release) => {
+                let release = release.clone();
+                Box::new(move || {
+                    let dir = std::env::temp_dir().join("Nexus-Update");
+                    update::Done::Loaded(update::load(&update::client(), &source, &release, &dir))
+                })
+            }
+            _ => Box::new(move || update::Done::Searched(update::search(&update::client(), &source, update::VERSION))),
+        };
+        let next = if matches!(self.update, update::State::Found(_)) { update::State::Loading } else { update::State::Searching };
+        let proxy = self.proxy.clone();
+        let started = std::thread::Builder::new().name("update".into()).spawn(move || {
+            // A closed event loop wants no update any more.
+            let _ = proxy.send_event(UserEvent::Update(work()));
+        });
+        self.update = if started.is_ok() { next } else { update::State::Failed(NO_THREAD.to_owned()) };
+    }
+
+    /// The search or the download ended. The installer starts at once and this window closes for it.
+    fn updated(&mut self, event_loop: &ActiveEventLoop, done: update::Done) {
+        self.update = match done {
+            update::Done::Searched(Ok(Some(release))) => update::State::Found(release),
+            update::Done::Searched(Ok(None)) => update::State::UpToDate,
+            update::Done::Searched(Err(why)) | update::Done::Loaded(Err(why)) => update::State::Failed(why),
+            update::Done::Loaded(Ok(setup)) => match update::install(&setup) {
+                Ok(()) => {
+                    self.save_cookies();
+                    event_loop.exit();
+                    return;
+                }
+                Err(why) => update::State::Failed(why),
+            },
+        };
+        self.menu_hover();
+        self.request_redraw();
+    }
+
     /// Follows `url`, a link of the shown page; the session decides whether and how.
     fn follow(&mut self, url: &Url) {
         let actions = self.session.link(url, self.scroll_y());
@@ -1745,10 +1873,19 @@ impl App {
         if event.repeat && ignores_repeat(&event.logical_key, alt, ctrl) {
             return;
         }
+        if self.menu.is_some() && event.logical_key == Key::Named(NamedKey::Escape) {
+            self.menu = None;
+            self.request_redraw();
+            return;
+        }
         if self.tab_key(&event.logical_key) {
             return;
         }
         if self.focused {
+            if reload_key(&event.logical_key, alt, ctrl) {
+                self.reload();
+                return;
+            }
             let logical = match &event.logical_key {
                 Key::Character(c) => Some(c.as_str()),
                 _ => None,
@@ -1790,6 +1927,10 @@ impl App {
         let (alt, ctrl) = (self.modifiers.alt_key(), self.modifiers.control_key());
         if let Some(step) = history_key(&event.logical_key, alt, ctrl) {
             self.step(step);
+            return;
+        }
+        if reload_key(&event.logical_key, alt, ctrl) {
+            self.reload();
             return;
         }
         let logical = match &event.logical_key {
@@ -2233,6 +2374,9 @@ impl App {
                 let scale = sane_scale(gfx.window.scale_factor());
                 eprintln!("drive: click {x} {y}");
                 self.cursor = (f64::from(x * scale), f64::from(y * scale) + f64::from(bar_px(scale)));
+                if self.menu_click() {
+                    return;
+                }
                 self.pressed = true;
                 self.click();
                 self.track_active(true);
@@ -2469,6 +2613,10 @@ impl App {
                 self.close_tab(i);
             } else if part == BarPart::NewTab {
                 self.new_tab();
+            } else if part == BarPart::Reload {
+                self.reload();
+            } else if part == BarPart::Menu {
+                self.menu = Some(None);
             } else if part == BarPart::Field {
                 self.focused = true;
                 let at = self.bar.caret_at(x, &self.field, &mut self.fonts);
@@ -2529,12 +2677,13 @@ impl ApplicationHandler<UserEvent> for App {
         busy(None);
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         busy(Some(match event {
             UserEvent::Loaded { .. } => "showing a page",
             UserEvent::ImageReady => "pictures",
             UserEvent::Net { .. } => "an answer from the network",
             UserEvent::Frame { .. } => "a frame",
+            UserEvent::Update(_) => "an update",
         }));
         match event {
             UserEvent::Loaded { generation, result } => {
@@ -2546,6 +2695,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Net { generation, id, result } => self.net_event(generation, id, result),
             UserEvent::Frame { generation, done } => self.frame_loaded(generation, done),
+            UserEvent::Update(done) => self.updated(event_loop, done),
         }
     }
 
@@ -2627,7 +2777,8 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
-                if self.pressed {
+                if self.menu_hover() {
+                } else if self.pressed {
                     self.drag_select();
                 } else {
                     self.update_cursor();
@@ -2656,9 +2807,11 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
                 (ElementState::Pressed, MouseButton::Left) => {
-                    self.pressed = true;
-                    self.click();
-                    self.track_active(true);
+                    if !self.menu_click() {
+                        self.pressed = true;
+                        self.click();
+                        self.track_active(true);
+                    }
                 }
                 (ElementState::Pressed, MouseButton::Back) => self.step(Step::Back),
                 (ElementState::Pressed, MouseButton::Forward) => self.step(Step::Forward),
@@ -2795,6 +2948,17 @@ fn import_cookies(file: Option<String>) -> i32 {
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// A released build is started without a shell that could set these: V8 runs the scripts, and videos play.
+#[cfg(released)]
+fn released_defaults() {
+    for (name, value) in [("NEXUS_ENGINE", "v8"), ("NEXUS_PLAYER", "1")] {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: called first thing in `main`, before any other thread is started.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+}
+
 fn main() {
     let start = Instant::now();
     let mut args = std::env::args().skip(1);
@@ -2804,6 +2968,8 @@ fn main() {
     if let Some(d) = data_dir() {
         nexus_js::set_storage_dir(d.join("storage"));
     }
+    #[cfg(released)]
+    released_defaults();
     nexus_layout::survive_panics();
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,

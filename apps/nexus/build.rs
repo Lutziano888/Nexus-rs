@@ -4,6 +4,12 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // `NEXUS_VERSION=1.2.3` makes a build to be released under that version (see .github/workflows/release.yml).
+    println!("cargo:rerun-if-env-changed=NEXUS_VERSION");
+    println!("cargo:rustc-check-cfg=cfg(released)");
+    if std::env::var_os("NEXUS_VERSION").is_some() {
+        println!("cargo:rustc-cfg=released");
+    }
     let on_msvc = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if on_msvc {

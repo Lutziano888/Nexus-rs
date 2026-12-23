@@ -370,6 +370,31 @@ fn a_page_that_moves_on_by_itself_gives_its_place_in_the_history() {
 
 
 #[test]
+fn reload_keeps_the_place_in_the_history_and_on_the_page() {
+    let mut s = Session::new();
+    assert!(s.reload(0.0).is_empty(), "nothing to load again");
+    let first = s.open(target("https://a.de/1"), None, 0.0);
+    show(&mut s, first, "https://a.de/1");
+    let second = s.open(target("https://a.de/2"), Some("part".to_owned()), 0.0);
+    show(&mut s, second, "https://a.de/2");
+    let again = s.reload(300.0);
+    let [Action::Load { generation, target: t }] = &again[..] else { panic!("{again:?}") };
+    assert_eq!(*t, target("https://a.de/2"));
+    assert_eq!(s.bar_text(), "https://a.de/2#part");
+    assert_eq!(s.loaded(*generation, url("https://a.de/2"), url("https://a.de/2")), Some(vec![Action::ScrollTo(300.0)]));
+    assert_eq!(s.bar_text(), "https://a.de/2#part");
+    assert!(s.can_back() && !s.can_forward());
+    // A page on its way starts over, the one shown stays.
+    let third = s.open(target("https://a.de/3"), None, 0.0);
+    let over = s.reload(0.0);
+    assert!(matches!(&over[..], [Action::Load { target: t, .. }] if *t == target("https://a.de/3")));
+    let Action::Load { generation, .. } = &third[0] else { panic!() };
+    assert_eq!(s.loaded(*generation, url("https://a.de/3"), url("https://a.de/3")), None, "the first try is stale");
+    show(&mut s, over, "https://a.de/3");
+    assert_eq!(s.bar_text(), "https://a.de/3");
+}
+
+#[test]
 fn a_page_that_changes_its_address_is_reloaded_from_there() {
     let u = |s: &str| Url::parse(s).expect("url");
     let mut s = Session::new();

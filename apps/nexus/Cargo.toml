@@ -16,8 +16,12 @@ nexus-net.workspace = true
 nexus-paint.workspace = true
 nexus-sys.workspace = true
 nexus-text.workspace = true
+ring = "0.17"
 winit.workspace = true
 softbuffer.workspace = true
+
+[dev-dependencies]
+nexus-net = { workspace = true, features = ["test-server"] }
 
 [features]
 # JavaScript on V8 as a second engine (`NEXUS_ENGINE=v8`); off by default.

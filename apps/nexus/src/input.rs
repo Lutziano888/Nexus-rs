@@ -26,9 +26,18 @@ pub fn history_key(key: &Key, alt: bool, ctrl: bool) -> Option<Step> {
     }
 }
 
-/// Whether the repeats of a held key are ignored: Enter and Alt+←/→ start one load, not one per repeat.
+/// F5 and Ctrl+R (with Shift or without) load the page again.
+pub fn reload_key(key: &Key, alt: bool, ctrl: bool) -> bool {
+    match key {
+        Key::Named(NamedKey::F5) => !alt,
+        Key::Character(c) => ctrl && !alt && c.eq_ignore_ascii_case("r"),
+        _ => false,
+    }
+}
+
+/// Whether the repeats of a held key are ignored: Enter, Alt+←/→ and F5 start one load, not one per repeat.
 pub fn ignores_repeat(key: &Key, alt: bool, ctrl: bool) -> bool {
-    matches!(key, Key::Named(NamedKey::Enter)) || history_key(key, alt, ctrl).is_some()
+    matches!(key, Key::Named(NamedKey::Enter)) || history_key(key, alt, ctrl).is_some() || reload_key(key, alt, ctrl)
 }
 
 /// The step a click on `part` of the bar stands for: only an active button steps.
@@ -44,6 +53,7 @@ pub fn button_step(part: BarPart, can_back: bool, can_forward: bool) -> Option<S
 pub fn bar_cursor(part: BarPart, can_back: bool, can_forward: bool) -> CursorIcon {
     match part {
         BarPart::Field => CursorIcon::Text,
+        BarPart::Reload | BarPart::Menu => CursorIcon::Pointer,
         BarPart::Back | BarPart::Forward if button_step(part, can_back, can_forward).is_some() => CursorIcon::Pointer,
         _ => CursorIcon::Default,
     }
@@ -108,6 +118,16 @@ pub fn page_point(x: f64, y: f64, scale: f32, bar_px: u32, scroll_y: f32) -> (f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f5_and_ctrl_r_reload() {
+        let (f5, r, big) = (Key::Named(NamedKey::F5), Key::Character("r".into()), Key::Character("R".into()));
+        assert!(reload_key(&f5, false, false) && reload_key(&f5, false, true));
+        assert!(reload_key(&r, false, true) && reload_key(&big, false, true));
+        // Alt+F4's neighbour, a typed r and AltGr+R are something else.
+        assert!(!reload_key(&f5, true, false) && !reload_key(&r, false, false) && !reload_key(&r, true, true));
+        assert!(ignores_repeat(&f5, false, false) && !ignores_repeat(&r, false, false));
+    }
 
     #[test]
     fn alt_arrows_step_through_the_history() {
