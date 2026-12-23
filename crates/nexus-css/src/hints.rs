@@ -158,7 +158,7 @@ pub fn parse_legacy_color(input: &str) -> Option<Rgba> {
     Some(Rgba { r: channel(parts[0]), g: channel(parts[1]), b: channel(parts[2]), a: 255 })
 }
 
-/// The `fill` attribute of `<svg>`, in CSS syntax.
+/// The `fill` attribute of an SVG element, in CSS syntax.
 fn svg_fill(value: Option<&str>, out: &mut Vec<P>) {
     let Some(value) = value else { return };
     let _ = crate::properties::parse_property("fill", &mut Parser::new(value), out);
@@ -284,8 +284,8 @@ pub(crate) fn presentational_hints(doc: &Document, el: NodeId, out: &mut Vec<P>)
             if let Some(h) = attr("height").and_then(svg_length) {
                 out.push(P::Height(h));
             }
-            svg_fill(attr("fill"), out);
         }
+        svg_fill(attr("fill"), out);
         return;
     }
     if data.name.ns != ns!(html) {

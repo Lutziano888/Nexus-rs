@@ -125,7 +125,7 @@ fn split_top_level(s: &str) -> Vec<&str> {
 
 /// The source size in px from a `sizes` attribute; `100vw` if absent or without a usable entry.
 pub fn source_size(sizes: Option<&str>, device: &Device) -> f32 {
-    let ctx = Context { font_size: 16.0, root_font_size: 16.0, viewport_w: device.width, viewport_h: device.height };
+    let ctx = Context { font_size: 16.0, root_font_size: 16.0, viewport_w: device.width, viewport_h: device.height, ch: 0.5, ex: 0.5 };
     for entry in split_top_level(sizes.unwrap_or("")) {
         let entry = entry.trim_matches(is_ws);
         // the length is the last top-level token, the media condition everything before it

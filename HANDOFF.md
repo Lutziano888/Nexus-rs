@@ -1181,3 +1181,60 @@ Die Läufe streuen stark (1783 bis 3921 ms bis zu den Treffern). Ein früherer V
 - `NEXUS_RESTYLE_CHECK` meldet Elemente in einer laufenden Animation als verschieden; das kennt die Prüfung nicht.
 - ebay (Fehlerseite), amazon und npmjs (Bot-Prüfung) laden weiter nicht; wird nicht umgangen.
 - Der Ton von Videos wurde nicht gehört.
+
+## Nachtrag 87 – Logos, `ch`/`ex`, weniger eigene Arbeit, Vergleich mit Brave (23.12.)
+
+Gemessen auf dem Windows-PC des Nutzers, V8, Zweig `claude/windows-incremental-layout`. Die Leiste gestaltet der Nutzer selbst; sie wird nicht umgebaut.
+
+### Behoben (je mit Test, Werte aus Edge)
+- **MDN-Logo**: Regeln der Seite wirken jetzt auch auf Teile **in** einem `<svg>` (`fill`, `color`, `display: none`). `images.rs`: `svg_style()` schreibt sie in das Markup, aus dem das Bild entsteht.
+- **Überschrift bei DuckDuckGo**: `ch` und `ex` sind Maße der Schrift statt fest 0,5 em. Stile kennen keine Schriften, deshalb merkt sich `font_units.rs`, wonach gefragt wurde; `learn_font_units()` misst und rechnet die Stile noch einmal.
+- **Bing-Logo**: `content: url(…)` an `::before`/`::after`, in natürlicher Größe.
+
+### Weniger eigene Arbeit
+- Ein Layout-Faden je Hauptfaden bleibt bestehen (`layout.rs`: `Worker`), statt je Layout einen zu starten.
+- Inline-SVGs werden nur neu geschrieben, wenn eine Änderung sie erreicht (`touched_svgs`) oder sich ihr geerbter Stil ändert.
+- Gelesene Selektoren werden behalten (`v8host.rs`), Schriftgruppen je `font-family` nur einmal gesucht (`StyleFonts`), der Animator überspringt unveränderte Stile.
+- Nicht gemacht: den Regelindex nur zu ergänzen. YouTube fügt neue Stylesheets vor dem letzten ein, nicht am Ende; der Neubau kostet je Mal 7 bis 10 ms.
+
+### YouTube-Suche, je 12 Läufe abwechselnd, Median
+| | alt `0eea33b` | `970ce52` | jetzt | jetzt gegen alt, paarweise |
+|---|---|---|---|---|
+| 5 Treffer sichtbar | 1991 ms | 2000 ms | 1930 ms | −5,9 % |
+| Hauptfaden nach 8,3 s | 3969 ms | 4383 ms | 4320 ms | +8,0 % |
+| Ganzer Prozess nach 8,3 s | 6812 ms | 7359 ms | 7406 ms | +9,7 % |
+
+- Ein Lauf des alten Stands lud die Seite nicht (594 ms Rechenzeit) und ist mitgezählt.
+- **Die Treffer kommen früher, die Rechenzeit danach ist nicht gesunken.** Gegen `970ce52` liegt sie im Rauschen. Über 18 s (5 Läufe): Hauptfaden +4,1 %, Prozess +2,4 %.
+- Eigene Arbeit nach `NEXUS_PERF`, 3 Läufe, alt → jetzt: Layout 354 → 105 ms, Bilder 956 → 755 ms, Stile 810 → 631 ms.
+- Der Rest steckt also in Skripten. Vermutung, nicht einzeln belegt: `webstd.js` und die Rahmen kamen erst nach `0eea33b` dazu. In den Stichproben sticht keine Stelle heraus.
+
+### Nexus gegen Brave
+Brave 159.1.101.68, beide mit leerem Profil, je 3 Läufe, Median. „Inhalt“: der Hauptinhalt steht im Dokument, plus zwei Bilder (`requestAnimationFrame`). Rechenzeit und Speicher über alle Prozesse.
+
+| Seite | Inhalt Nexus | Inhalt Brave | Rechenzeit Nexus | Rechenzeit Brave | Speicher Nexus | Speicher Brave |
+|---|---|---|---|---|---|---|
+| YouTube-Suche | 2017 ms | 2449 ms | 7,6 s | 13,9 s | 401 MB | 559 MB |
+| DuckDuckGo | 978 ms | 1026 ms | 2,5 s | 6,9 s | 169 MB | 251 MB |
+| MDN | 260 ms | 261 ms | 1,4 s | 5,1 s | 69 MB | 177 MB |
+| Reddit | 817 ms | 774 ms | 5,3 s | 10,3 s | 380 MB | 405 MB |
+| GitHub | 1091 ms | 684 ms | 4,4 s | 7,3 s | 179 MB | 255 MB |
+| Wikipedia (Berlin) | 1060 ms | 473 ms | 4,5 s | 8,8 s | 310 MB | 262 MB |
+| heise | 1219 ms | 432 ms | 3,2 s | 5,7 s | 148 MB | 218 MB |
+
+- Nicht ganz gleich: Brave lief schon mit leerer Seite, seine Rechenzeit enthält den eigenen Start mit vielen Prozessen, und es blockt Werbung ab Werk.
+- **Warum Wikipedia, GitHub und heise langsamer sind:** Nexus zeigt das erste Bild erst nach allen Skripten der Seite. Bei heise kommen zwei volle Stilberechnungen (95 und 104 ms) davor. Brave malt schon während des Ladens. Belegt nur für heise.
+
+### Geänderte Tests
+- `nexus-css/tests/properties.rs`, `content_strings_and_attr`: `content: url(a.png)` galt als ungültig, jetzt ein Bild, wie Edge.
+- `nexus-css/tests/cascade.rs` liest den neuen Typ über `part_text`; `values.rs` und `raster.rs` geben `ch`/`ex` an. Werte unverändert.
+
+### Tests
+- `cargo test --release --workspace --features nexus/v8,nexus-js/v8`: 1499 bestanden, 0 rot.
+- `NEXUS_ENGINE=v8 … -p nexus-js -p nexus-engine --features nexus-js/v8`: 417 bestanden, 8 rot, dieselben wie vorher.
+- 4200 Zufallsseiten ohne Unterschied. Sechs echte Seiten: 205 Layouts, 0 verschieden; 166 Stilprüfungen, 3 gemeldet, immer das pulsierende Herz bei GitHub (laufende Animation).
+
+### Offen
+- Erstes Bild schon vor den Skripten zeigen (siehe Vergleich).
+- Neben Brave gesehen: Fettes fehlt auf MDN und teils auf GitHub; bei Wikipedia ist die Auswahl unter „Erscheinungsbild“ leer; DuckDuckGo kürzt lange Texte unter den Treffern nicht; heise zeigt den Hinweis auf Englisch; bei MDN fehlt der Text einer Anzeige.
+- Aus Nachtrag 86 sind MDN-Logo, `ch` und Bing-Logo erledigt, die übrigen Punkte gelten weiter.

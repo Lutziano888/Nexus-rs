@@ -14,6 +14,7 @@ use nexus_text::{Glyph, ShapedRun};
 pub struct BoxId(pub u32);
 
 /// All boxes of a document.
+#[derive(Default)]
 pub struct BoxTree {
     pub boxes: Vec<LayoutBox>,
     /// Inline formatting contexts, referenced by [`Children::Inline`].
@@ -220,8 +221,37 @@ pub enum ImageState {
     Broken,
 }
 
-/// Image states by `<img>` element.
-pub type ImageStates = HashMap<NodeId, ImageState>;
+/// Image states by `<img>` element, and those of the pictures in `content` by address.
+#[derive(Clone, Debug, Default)]
+pub struct ImageStates {
+    nodes: HashMap<NodeId, ImageState>,
+    pub contents: HashMap<Arc<str>, ImageState>,
+}
+
+impl ImageStates {
+    pub fn new() -> ImageStates {
+        ImageStates::default()
+    }
+}
+
+impl std::ops::Deref for ImageStates {
+    type Target = HashMap<NodeId, ImageState>;
+    fn deref(&self) -> &Self::Target {
+        &self.nodes
+    }
+}
+
+impl std::ops::DerefMut for ImageStates {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.nodes
+    }
+}
+
+impl FromIterator<(NodeId, ImageState)> for ImageStates {
+    fn from_iter<I: IntoIterator<Item = (NodeId, ImageState)>>(states: I) -> Self {
+        ImageStates { nodes: states.into_iter().collect(), contents: HashMap::new() }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BoxKind {

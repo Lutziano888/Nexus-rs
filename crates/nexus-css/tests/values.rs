@@ -1,7 +1,7 @@
 use cssparser::Parser;
 use nexus_css::*;
 
-const CTX: Context = Context { font_size: 20.0, root_font_size: 16.0, viewport_w: 1000.0, viewport_h: 500.0 };
+const CTX: Context = Context { font_size: 20.0, root_font_size: 16.0, viewport_w: 1000.0, viewport_h: 500.0, ch: 0.5, ex: 0.5 };
 
 fn with<T>(css: &str, f: impl FnOnce(&mut Parser) -> Result<T, ()>) -> Result<T, ()> {
     let mut p = Parser::new(css);

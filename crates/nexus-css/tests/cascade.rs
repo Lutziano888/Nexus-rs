@@ -204,7 +204,7 @@ fn media_rules_respect_device() {
 #[test]
 fn quotes_feed_open_and_close_quote() {
     let texts = |c: &ContentC| match c {
-        ContentC::Items(v) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        ContentC::Items(v) => v.iter().map(part_text).collect::<Vec<_>>(),
         _ => panic!("expected items"),
     };
     let (d, m) = style(
@@ -250,7 +250,7 @@ fn font_variants_map_to_open_type_features() {
 #[test]
 fn counters_number_consecutive_items() {
     let texts = |c: &ContentC| match c {
-        ContentC::Items(v) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        ContentC::Items(v) => v.iter().map(part_text).collect::<Vec<_>>(),
         _ => panic!("expected items"),
     };
     let (d, m) = style(
@@ -264,7 +264,7 @@ fn counters_number_consecutive_items() {
 #[test]
 fn counter_styles_and_counter_set() {
     let texts = |c: &ContentC| match c {
-        ContentC::Items(v) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        ContentC::Items(v) => v.iter().map(part_text).collect::<Vec<_>>(),
         _ => panic!("expected items"),
     };
     let (d, m) = style(
@@ -284,7 +284,7 @@ fn before_after_only_with_content() {
     let (d, m) = style(r#"<p id=t title="T"></p>"#, r#"p::before{content:"»" attr(title)} p::after{color:red}"#);
     let t = id(&d, "t");
     let before = m.before(t).expect("before style");
-    assert_eq!(before.reset.content, ContentC::Items(vec![std::sync::Arc::from("»"), std::sync::Arc::from("T")].into()));
+    assert_eq!(before.reset.content, ContentC::Items(vec![nexus_css::ContentPart::Text("»".into()), nexus_css::ContentPart::Text("T".into())].into()));
     assert!(m.after(t).is_none());
 }
 
@@ -874,7 +874,7 @@ fn selectors_with_ancestors_and_siblings_still_match() {
 #[test]
 fn content_alternative_text_is_not_drawn() {
     let texts = |c: &ContentC| match c {
-        ContentC::Items(v) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        ContentC::Items(v) => v.iter().map(part_text).collect::<Vec<_>>(),
         _ => panic!("expected items"),
     };
     let (d, m) = style(r#"<p id=t></p>"#, r#"p::after{content:"\200b" " (external)"; content:"x" / " (external)"}"#);
@@ -937,4 +937,11 @@ fn math_functions_where_only_a_length_fits() {
     let c = s(&d, &m, "c");
     assert_eq!(c.reset.border_width.map(|w| w.0), [2.0, 2.0, 2.0, 0.0]);
     assert_eq!(c.reset.box_shadow.first().map(|b| b.y.0), Some(-3.0));
+}
+
+fn part_text(part: &nexus_css::ContentPart) -> String {
+    match part {
+        nexus_css::ContentPart::Text(t) => t.to_string(),
+        nexus_css::ContentPart::Image(url) => panic!("a picture: {url}"),
+    }
 }

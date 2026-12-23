@@ -273,3 +273,43 @@ fn an_image_that_gets_a_known_picture_is_told_too() {
     p.image_probed("https://h/a.png", Probe::Broken);
     assert_eq!(p.take_loaded_images(), [(a, false), (b, false)]);
 }
+
+/// The boxes of `p` that show a picture: left edge, width and height.
+fn shown(p: &Page) -> Vec<(f32, f32, f32)> {
+    let boxes = &p.boxes.as_ref().unwrap().boxes;
+    boxes
+        .iter()
+        .filter(|b| matches!(&b.kind, nexus_layout::BoxKind::Replaced { image: Some(_), .. }))
+        .map(|b| (b.geo.border_box().x, b.geo.content_box().width, b.geo.content_box().height))
+        .collect()
+}
+
+/// `content: url(…)` puts a picture into a pseudo-element in its natural size (Bing's logo), as Edge does.
+#[test]
+fn a_pseudo_element_shows_the_picture_of_its_content() {
+    for (css, x) in [
+        ("#a::after { content: url(l.png) }", 0.0),
+        ("#a::before { content: 'AB' url(l.png) 'C' }", 20.0),
+        ("#a::after { content: url(l.png); position: absolute; left: 7px; width: 100px; height: 50px }", 7.0),
+        ("#a::after { content: url(l.png) / 'a logo' }", 0.0),
+    ] {
+        let mut p = page(&format!("<style>body {{ margin: 0; font: 10px Test }} {css}</style><span id=a></span>"));
+        assert_eq!(keys(&p.image_requests(0.0)), ["https://h/l.png"], "{css}");
+        assert_eq!(shown(&p), [], "{css}: not there yet");
+        assert_eq!(p.image_probed("https://h/l.png", Probe::Ready { width: 30, height: 12 }), Update::Relayout, "{css}");
+        relayout(&mut p);
+        assert_eq!(shown(&p), [(x, 30.0, 12.0)], "{css}");
+        let wanted = p.wanted_sizes(1.0);
+        assert_eq!(wanted.iter().map(|w| (&*w.0, w.1, w.2)).collect::<Vec<_>>(), [("https://h/l.png", 30, 12)], "{css}: painted");
+    }
+}
+
+#[test]
+fn the_address_of_a_content_picture_is_relative_to_its_sheet() {
+    let mut loader = MapLoader(std::collections::HashMap::new());
+    loader.0.insert("https://h/css/a.css".to_owned(), b"#a::after { content: url(l.png) }".to_vec());
+    let base = Url::parse("https://h/").unwrap();
+    let mut p = Page::load(b"<link rel=stylesheet href=css/a.css><span id=a></span>", None, Some(&base), &loader, &Device::DESKTOP);
+    relayout(&mut p);
+    assert_eq!(keys(&p.image_requests(0.0)), ["https://h/css/l.png"]);
+}

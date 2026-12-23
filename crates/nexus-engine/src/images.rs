@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use nexus_css::{ComputedStyle, Device, Display, Position, SizeC, StyleMap, SvgFill};
-use nexus_dom::{Document, NodeId};
+use nexus_css::{ComputedStyle, ContentC, ContentPart, Device, Display, Position, SizeC, StyleMap, SvgFill};
+use nexus_dom::{Change, Document, NodeId};
 use nexus_layout::{BoxTree, Children, FragKind, ImageState, ImageStates, Source};
 use nexus_paint::{DisplayList, ImageLookup, Item};
 use url::Url;
@@ -70,8 +70,8 @@ struct Selected {
 /// What the `data:` URL of an inline `<svg>` was written from, and the source it gave.
 struct Svg {
     markup: String,
-    color: Option<nexus_css::Rgba>,
-    fill: Option<SvgFill>,
+    /// What it inherited then.
+    inherited: Option<Arc<nexus_css::InheritedStyle>>,
     selected: Option<Selected>,
 }
 
@@ -110,6 +110,8 @@ pub struct PageImages {
     skipped: HashSet<Arc<str>>,
     /// Background URLs as written in the styles and their keys (`None`: not allowed).
     backgrounds: HashMap<Arc<str>, Option<(Url, Arc<str>)>>,
+    /// The same for the pictures in the `content` of pseudo-elements.
+    contents: HashMap<Arc<str>, Option<(Url, Arc<str>)>>,
     /// The source of each `<img>` its scripts were told about, and whether it loaded.
     told: HashMap<NodeId, (Arc<str>, bool)>,
     /// `<img>`s outside of the document (`new Image()`) whose picture a script waits for.
@@ -135,12 +137,13 @@ impl PageImages {
         let order = doc.descendants_deep(doc.root()).enumerate().map(|(i, n)| (n, u32::try_from(i).unwrap_or(u32::MAX)));
         let file_page = page_url.is_some_and(|u| u.scheme() == "file");
         let mut images = PageImages { base: base.cloned(), file_page, order: order.collect(), ..PageImages::default() };
-        images.select(doc, device, styles);
+        images.select(doc, device, styles, None);
         images
     }
 
-    /// Chooses the source of every `<img>` for `device` again.
-    pub(crate) fn select(&mut self, doc: &Document, device: &Device, styles: &StyleMap) {
+    /// Chooses the source of every `<img>` for `device` again. `touched`: the inline `<svg>`s that changes of the document
+    /// or of the rules for their parts can have reached since the last time (see [`touched_svgs`]), if that is known.
+    pub(crate) fn select(&mut self, doc: &Document, device: &Device, styles: &StyleMap, touched: Option<&HashSet<NodeId>>) {
         let imgs: Vec<NodeId> = doc.descendants_deep(doc.root()).filter(|&n| doc.local_name(n) == Some("img")).collect();
         self.selected = imgs
             .into_iter()
@@ -155,18 +158,29 @@ impl PageImages {
         // Inline `<svg>`s are pictures too: their markup travels as a `data:` URL.
         let mut before = std::mem::take(&mut self.svgs);
         for n in doc.descendants_deep(doc.root()).filter(|&n| is_outer_svg(doc, n)) {
-            let style = styles.get(n);
-            let color = style.map(|s| s.inherited.color);
-            let fill = style.and_then(|s| s.inherited.fill);
-            let markup = doc.outer_html(n);
-            let svg = match before.remove(&n) {
-                Some(svg) if svg.markup == markup && svg.color == color && svg.fill == fill => svg,
+            let was = before.remove(&n);
+            let inherited = styles.get(n).map(|s| s.inherited.clone());
+            // Beside its own changes only what it inherits gets in.
+            if let (Some(touched), Some(svg)) = (touched, &was)
+                && !touched.contains(&n)
+                && match (&svg.inherited, &inherited) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                }
+            {
+                self.selected.insert(n, svg.selected.clone());
+                self.svgs.extend(was.map(|svg| (n, svg)));
+                continue;
+            }
+            let markup = doc.outer_html_styled(n, &|part| svg_style(doc, styles, n, part));
+            let svg = match was {
+                Some(svg) if svg.markup == markup => Svg { inherited, ..svg },
                 _ => {
-                    let selected = svg_data_url(&markup, color, fill).and_then(|written| {
+                    let selected = svg_data_url(&markup).and_then(|written| {
                         let (url, key) = self.resolve(&written)?;
                         Some(Selected { url, key, density: 1.0 })
                     });
-                    Svg { markup, color, fill, selected }
+                    Svg { markup, inherited, selected }
                 }
             };
             self.selected.insert(n, svg.selected.clone());
@@ -269,6 +283,12 @@ impl PageImages {
             };
             out.insert(n, state);
         }
+        for (written, resolved) in &self.contents {
+            let Some((_, key)) = resolved else { continue };
+            if let Some(&State::Ready { width, height }) = self.entries.get(key) {
+                out.contents.insert(written.clone(), ImageState::Ready { key: key.clone(), width, height, density: 1.0 });
+            }
+        }
         out
     }
 
@@ -281,6 +301,20 @@ impl PageImages {
             }
             Source::Anonymous => u32::MAX,
         };
+        let pseudos = tree.boxes.iter().map(|b| (b.source, &b.style)).chain(tree.inline_boxes.iter().map(|b| (b.source, &b.style)));
+        for (source, style) in pseudos {
+            let (Source::Before(_) | Source::After(_), ContentC::Items(parts)) = (source, &style.reset.content) else { continue };
+            for part in parts.iter() {
+                let ContentPart::Image(written) = part else { continue };
+                if !self.contents.contains_key(written) {
+                    let resolved = self.resolve(written);
+                    self.contents.insert(written.clone(), resolved);
+                }
+                if let Some(Some((url, key))) = self.contents.get(written) {
+                    uses.push(Use { url: url.clone(), key: key.clone(), top: 0.0, bottom: 0.0, lazy: false, order: order_of(source, &self.order) });
+                }
+            }
+        }
         for b in &tree.boxes {
             let rect = b.geo.border_box();
             let order = order_of(b.source, &self.order);
@@ -445,6 +479,9 @@ impl PageImages {
         if background && (matches!(probe, Probe::Ready { .. }) || was_ready) {
             update = update.max(Update::Repaint);
         }
+        if self.contents.values().flatten().any(|(_, k)| &**k == key) && (matches!(probe, Probe::Ready { .. }) || was_ready) {
+            update = Update::Relayout;
+        }
         (update, fixed)
     }
 
@@ -569,6 +606,29 @@ fn known_side(doc: &Document, styles: &StyleMap, n: NodeId, side: fn(&ComputedSt
     }
 }
 
+/// The outermost `<svg>`s around the changed places and the elements `restyled`, whose rules may match differently.
+pub(crate) fn touched_svgs<'a>(doc: &Document, changes: &[Change], restyled: impl Iterator<Item = &'a NodeId>) -> HashSet<NodeId> {
+    let places = changes.iter().map(|c| match *c {
+        Change::Attr(n, _) | Change::Added(n) | Change::Text(n) | Change::Shadow(n) => n,
+        Change::Removed { parent, .. } => parent,
+    });
+    let mut seen = HashSet::new();
+    let mut out = HashSet::new();
+    for n in places.chain(restyled.copied()) {
+        let mut outer = None;
+        let mut at = Some(n);
+        // What was looked at before has been climbed from.
+        while let Some(n) = at.filter(|&n| seen.insert(n)) {
+            if doc.local_name(n) == Some("svg") {
+                outer = Some(n);
+            }
+            at = doc.node(n).parent;
+        }
+        out.extend(outer);
+    }
+    out
+}
+
 /// An `<svg>` element that is not inside another one.
 fn is_outer_svg(doc: &Document, n: NodeId) -> bool {
     if doc.local_name(n) != Some("svg") {
@@ -584,41 +644,50 @@ fn is_outer_svg(doc: &Document, n: NodeId) -> bool {
     true
 }
 
-/// `markup` of an `<svg>` with its content in a group that carries `fill`, which so overrides the root's attribute.
-fn with_fill(markup: String, fill: SvgFill, current: nexus_css::Rgba) -> String {
-    let mut quote = None;
-    let open = markup.char_indices().find(|&(_, ch)| match quote {
-        Some(q) => {
-            if ch == q {
-                quote = None;
-            }
-            false
-        }
-        None if ch == '"' || ch == '\'' => {
-            quote = Some(ch);
-            false
-        }
-        None => ch == '>',
-    });
-    let (Some((open, _)), Some(close)) = (open, markup.rfind("</svg")) else { return markup };
-    if close <= open {
-        return markup;
-    }
-    let paint = match fill {
-        SvgFill::None => "fill=\"none\"".to_owned(),
-        SvgFill::Color(value) => {
-            let c = value.resolve(current);
-            let opacity = if c.a < 255 { format!(" fill-opacity=\"{}\"", f32::from(c.a) / 255.0) } else { String::new() };
-            format!("fill=\"#{:02x}{:02x}{:02x}\"{opacity}", c.r, c.g, c.b)
-        }
+/// What the page's style sheets say about `part`, an element of the inline `<svg>` `root` or that itself, as far as the
+/// picture made of it does not know: `fill`, the text color for `currentColor`, and what is not displayed.
+fn svg_style(doc: &Document, styles: &StyleMap, root: NodeId, part: NodeId) -> Option<String> {
+    let paint = |s: &ComputedStyle| match s.inherited.fill? {
+        SvgFill::Color(c) => Some(SvgFill::Color(nexus_css::Color::Rgba(c.resolve(s.inherited.color)))),
+        other => Some(other),
     };
-    format!("{}<g {paint}>{}</g>{}", &markup[..=open], &markup[open + 1..close], &markup[close..])
+    let text = |c: nexus_css::Rgba| match c.a {
+        255 => format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b),
+        a => format!("rgba({},{},{},{})", c.r, c.g, c.b, f32::from(a) / 255.0),
+    };
+    let own = styles.get(part)?;
+    let up = if part == root { None } else { doc.parent_element(part).and_then(|p| styles.get(p)) };
+    if up.is_some() && own.reset.display == Display::None {
+        return Some("display:none".to_owned());
+    }
+    let mut out = String::new();
+    if up.is_none_or(|u| u.inherited.color != own.inherited.color) {
+        out = format!("color:{}", text(own.inherited.color));
+    }
+    // The styles have weighed the element's own attributes against the rules: where it has some, they are repeated.
+    let own_words = || doc.attr(part, "fill").is_some() || doc.attr(part, "style").is_some_and(|s| s.contains("fill"));
+    let fill = paint(own);
+    if up.is_none_or(|u| paint(u) != fill) || own_words() {
+        let value = match fill {
+            Some(SvgFill::None) => "none".to_owned(),
+            Some(SvgFill::Color(c)) => text(c.resolve(own.inherited.color)),
+            // The markup has it.
+            Some(SvgFill::Server) | None => String::new(),
+        };
+        if !value.is_empty() {
+            if !out.is_empty() {
+                out.push(';');
+            }
+            out.push_str("fill:");
+            out.push_str(&value);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
-/// The `data:image/svg+xml` URL of an inline `<svg>` with the outer HTML `markup`: that markup with the XML namespace, and `currentColor` replaced
-/// by `color` (the element's text color; black without one). Of the page's style sheets only the `fill` of the `<svg>`
-/// itself reaches into it: shapes without a `fill` of their own take it.
-fn svg_data_url(markup: &str, color: Option<nexus_css::Rgba>, fill: Option<SvgFill>) -> Option<String> {
+/// The `data:image/svg+xml` URL of an inline `<svg>` with the outer HTML `markup` (see [`svg_style`]): that markup with
+/// the XML namespaces.
+fn svg_data_url(markup: &str) -> Option<String> {
     if markup.len() > 256 * 1024 {
         return None;
     }
@@ -628,23 +697,6 @@ fn svg_data_url(markup: &str, color: Option<nexus_css::Rgba>, fill: Option<SvgFi
     }
     if markup.contains("href=") && !markup.contains("xmlns:xlink") {
         markup = markup.replacen("<svg", "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\"", 1);
-    }
-    let c = color.unwrap_or(nexus_css::Rgba { r: 0, g: 0, b: 0, a: 255 });
-    let hex = format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
-    if let Some(fill) = fill {
-        markup = with_fill(markup, fill, c);
-    }
-    let lower = markup.to_ascii_lowercase();
-    if lower.contains("currentcolor") {
-        let mut out = String::with_capacity(markup.len());
-        let mut at = 0;
-        while let Some(i) = lower[at..].find("currentcolor") {
-            out.push_str(&markup[at..at + i]);
-            out.push_str(&hex);
-            at += i + "currentcolor".len();
-        }
-        out.push_str(&markup[at..]);
-        markup = out;
     }
     let mut url = String::with_capacity(markup.len() + 24);
     url.push_str("data:image/svg+xml,");

@@ -124,7 +124,10 @@ fn content_strings_and_attr() {
             vec![ContentItem::Text("»".into()), ContentItem::Attr(nexus_dom::LocalName::from("title"))].into()
         ))
     );
-    assert!(decls("content: url(a.png)").is_empty());
+    assert_eq!(
+        decls("content: url(a.png) / \"alt\"")[0].decl,
+        PropertyDeclaration::Content(Content::Items(vec![ContentItem::Image("a.png".into())].into()))
+    );
 }
 
 #[test]

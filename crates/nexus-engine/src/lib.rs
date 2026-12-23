@@ -379,10 +379,27 @@ impl Page {
         }
     }
 
+    /// Measures the fonts that `ch` and `ex` were used with for the first time and computes the styles again; false if
+    /// there are none.
+    fn learn_font_units(&mut self, fonts: &mut Fonts) -> bool {
+        let units = self.shadow_sheets.scopes.units.clone();
+        if !units.learn(|style| nexus_layout::font_measure(fonts, style)) {
+            return false;
+        }
+        let ix = self.interaction();
+        let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
+        self.styles = compute_styles_indexed(&self.doc, index, &self.shadow_sheets.scopes, &self.device, ix);
+        true
+    }
+
     /// Builds the box tree with `fonts` and lays it out in the viewport. The display list no longer matches
     /// the boxes and is dropped: call [`Page::paint`] next.
     pub fn layout(&mut self, fonts: &mut Fonts) {
         self.use_fonts(fonts);
+        // What the styles were computed without: `ch` and `ex` of fonts met for the first time.
+        if self.learn_font_units(fonts) {
+            self.anim.update(&mut self.styles, Instant::now(), false, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
+        }
         let t = Instant::now();
         let mut tree = build_box_tree_with(&self.doc, &self.styles, fonts, &self.layout_states());
         self.timings.box_ms = ms_since(t);
@@ -837,7 +854,7 @@ impl Page {
     }
 
     /// With `fonts`, text that only changes its digits is exchanged in the boxes (see [`BoxTree::retext`]).
-    fn restyle_with(&mut self, now: Instant, transitions: bool, fonts: Option<&mut Fonts>) -> Update {
+    fn restyle_with(&mut self, now: Instant, transitions: bool, mut fonts: Option<&mut Fonts>) -> Update {
         let t = Instant::now();
         let boxes_current = std::mem::replace(&mut self.boxes_current, false);
         // Reading all sheets of a large page takes longer than most restyles.
@@ -857,6 +874,7 @@ impl Page {
         let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
         let scopes = &self.shadow_sheets.scopes;
         let mut partial = None;
+        let mut touched = None;
         let mut quiet = false;
         let mut texts = Vec::new();
         let mut pictures = Vec::new();
@@ -886,6 +904,7 @@ impl Page {
             }
             // What moves holds its animated value in the old styles; the animator wants the cascade's.
             dirty.extend(self.anim.nodes());
+            touched = Some(images::touched_svgs(&self.doc, &changes, dirty.iter()));
             partial = Some((changes.len(), dirty));
         }
         let mut old = None;
@@ -911,6 +930,10 @@ impl Page {
             None => self.styles = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix),
         }
         self.styled_ix = Some(ix);
+        if let Some(fonts) = fonts.as_deref_mut() {
+            self.use_fonts(fonts);
+            self.learn_font_units(fonts);
+        }
         self.doc.track_changes();
         self.anim.update(&mut self.styles, now, transitions, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
         self.timings.style_ms = ms_since(t);
@@ -923,7 +946,7 @@ impl Page {
         let update = match patched {
             Some(update) => update,
             None => {
-                self.images.select(&self.doc, &self.device, &self.styles);
+                self.images.select(&self.doc, &self.device, &self.styles, touched.as_ref());
                 Update::Relayout
             }
         };
@@ -1295,7 +1318,7 @@ impl Page {
         let step = Instant::now();
         self.anim.update(&mut self.styles, Instant::now(), true, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
         self.timings.style_ms = ms_since(t);
-        self.images.select(&self.doc, &self.device, &self.styles);
+        self.images.select(&self.doc, &self.device, &self.styles, None);
         // Boxes that wait for a layout already (a script changed the page) cannot be patched into being current.
         let update = if self.boxes_current { self.patch_changed(&old).unwrap_or(Update::Relayout) } else { Update::Relayout };
         self.boxes_current = update != Update::Relayout;
@@ -1444,7 +1467,7 @@ impl Page {
         self.styles = styles_for(&self.doc, &self.stylesheets, &self.shadow_sheets.scopes, device, self.interaction());
         self.anim.update(&mut self.styles, Instant::now(), false, &[&self.stylesheets, &self.shadow_sheets.keyframes], device);
         self.timings.style_ms = ms_since(t);
-        self.images.select(&self.doc, device, &self.styles);
+        self.images.select(&self.doc, device, &self.styles, None);
         self.layout(fonts);
         self.paint(fonts);
         true

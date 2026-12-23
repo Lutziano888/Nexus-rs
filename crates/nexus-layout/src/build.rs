@@ -1,11 +1,11 @@
 //! Box tree construction: one pre-order walk over the DOM with an explicit stack of
 //! frames, so deep documents cannot overflow the call stack.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use nexus_css::{
-    ComputedStyle, ContentC, Display, Float, InheritedStyle, ListStylePosition, Position, ResetStyle, SizeC, StyleMap,
+    ComputedStyle, ContentC, ContentPart, Display, Float, InheritedStyle, ListStylePosition, Position, ResetStyle, SizeC, StyleMap,
     VerticalAlignC, WhiteSpace, F32, LP,
 };
 use nexus_dom::{Document, Flat, NodeData, NodeId};
@@ -122,6 +122,8 @@ enum Next {
     Child(Option<NodeId>),
     /// The text of a pseudo-element.
     Text(String),
+    /// What is left of the `content` of a pseudo-element that has a picture in it.
+    Parts(VecDeque<ContentPart>),
     Done,
 }
 
@@ -158,6 +160,7 @@ enum Step<'a> {
     Node(NodeId),
     Pseudo(Source, &'a ComputedStyle),
     Text(String),
+    Picture(Arc<str>),
     End,
 }
 
@@ -239,6 +242,7 @@ impl<'a> Builder<'a, '_> {
                         self.text(&text, style, None);
                     }
                 }
+                Step::Picture(url) => self.picture(&url),
                 Step::End => self.end(),
             }
         }
@@ -307,15 +311,48 @@ impl<'a> Builder<'a, '_> {
 
     fn pseudo(&mut self, source: Source, style: &'a ComputedStyle) {
         let ContentC::Items(items) = &style.reset.content else { return };
-        let text: String = items.iter().map(|s| &**s).collect();
+        let mut text = String::new();
+        let only_text = items.iter().all(|part| match part {
+            ContentPart::Text(t) => {
+                text.push_str(t);
+                true
+            }
+            ContentPart::Image(_) => false,
+        });
+        let next = if only_text { Next::Text(text) } else { Next::Parts(items.iter().cloned().collect()) };
         let role = role(style);
         if role == Role::Contents {
             if let Source::Before(n) | Source::After(n) = source {
-                self.push_frame(n, style, FrameKind::Contents, Next::Text(text));
+                self.push_frame(n, style, FrameKind::Contents, next);
             }
             return;
         }
-        self.generate(source, style, role, false, Next::Text(text));
+        self.generate(source, style, role, false, next);
+    }
+
+    /// The picture at `url` in the `content` of the pseudo-element being visited: an anonymous replaced box in the
+    /// picture's own size.
+    fn picture(&mut self, url: &Arc<str>) {
+        let (natural_w, natural_h, image) = match self.images.contents.get(url) {
+            Some(&ImageState::Ready { ref key, width, height, density }) => {
+                let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+                (width as f32 / d, height as f32 / d, Some(key.clone()))
+            }
+            _ => (0.0, 0.0, None),
+        };
+        let ratio = (natural_w > 0.0 && natural_h > 0.0).then(|| natural_w / natural_h);
+        let Some(style) = self.frames.last().map(|f| self.anon_style(f.style)) else { return };
+        let Some(c) = self.containers.last() else { return };
+        let item = c.open.is_empty() && matches!(self.tree.get(c.id).style.reset.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
+        if item {
+            self.split_for_block();
+        }
+        let level = if item { Level::Block } else { Level::Atomic };
+        let id = self.new_box(Source::Anonymous, BoxKind::Replaced { natural_w, natural_h, ratio, image }, level, style);
+        self.tree.boxes[id.0 as usize].item = item;
+        if let Some(c) = self.containers.last_mut() {
+            if item { c.blocks.push(id) } else { c.ifc.atomic(id, false) }
+        }
     }
 
     /// Creates what an element or pseudo-element with `role` generates and, unless it is
@@ -771,6 +808,14 @@ fn advance<'a>(frame: &mut Frame<'a>, doc: &Document, flat: &Flat<'_>, styles: &
                 }
             }
             Next::Text(text) => return Step::Text(text),
+            Next::Parts(mut parts) => {
+                let Some(part) = parts.pop_front() else { return Step::End };
+                frame.next = Next::Parts(parts);
+                return match part {
+                    ContentPart::Text(text) => Step::Text(text.to_string()),
+                    ContentPart::Image(url) => Step::Picture(url),
+                };
+            }
             Next::Done => return Step::End,
         }
     }

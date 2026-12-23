@@ -193,6 +193,38 @@ fn inline_svg_pictures_follow_their_markup_and_color() {
     assert!(asked(&mut page).expect("new shape").contains("h5v5z"));
 }
 
+/// Every way a change can reach an icon that itself did not change (its picture is written anew only then).
+#[test]
+fn an_inline_svg_picture_follows_every_change_that_reaches_it() {
+    let html = "<style>.red { color: #f00 } .on path { fill: #0f0 } .off path { display: none } i ~ svg path { fill: #00f }</style>\
+        <div id=d><b id=w>x</b><svg id=s width=10 height=10><g id=g><path id=p d='M0 0h10v10z' fill=currentColor></path></g><text id=t>a</text></svg></div>";
+    let base = Url::parse("https://ex.test/page.html").unwrap();
+    let steps: [(&str, fn(&mut Page), &str, bool); 9] = [
+        ("inherited color", |p| { p.doc.set_attr(node(p, "d"), "class", "red"); }, "%23ff0000", true),
+        ("a class outside", |p| { p.doc.set_attr(node(p, "d"), "class", "on"); }, "fill:%2300ff00", true),
+        ("a part hidden", |p| { p.doc.set_attr(node(p, "d"), "class", "off"); }, "display:none", true),
+        ("a sibling before", |p| { let i = p.doc.create_element("i"); let w = node(p, "w"); p.doc.insert_before(w, i); }, "fill:%230000ff", true),
+        ("an attribute", |p| { p.doc.set_attr(node(p, "p"), "d", "M0 0h5v5z"); }, "h5v5z", true),
+        ("a part taken out", |p| { let q = node(p, "p"); p.doc.detach(q); }, "h10v10z", false),
+        ("a part added", |p| { let c = p.doc.create_element("circle"); p.doc.append(node(p, "g"), c); }, "%3Ccircle", true),
+        ("text", |p| { let q = p.doc.node(node(p, "t")).first_child.unwrap(); p.doc.set_text_data(q, "bcd"); }, "bcd", true),
+        ("something else", |p| { p.doc.set_attr(node(p, "w"), "style", "display:block"); }, "h10v10z", true),
+    ];
+    for (what, change, part, there) in steps {
+        let mut page = Page::load(html.as_bytes(), None, Some(&base), &MapLoader(HashMap::new()), &Device::DESKTOP);
+        let mut fonts = test_fonts();
+        page.restyle();
+        page.layout(&mut fonts);
+        let first = page.image_requests(0.0).pop().expect("the icon").url.to_string();
+        change(&mut page);
+        if page.restyle_changes(&mut fonts) == Update::Relayout {
+            page.layout(&mut fonts);
+        }
+        let now = page.image_requests(0.0).pop().map_or(first, |r| r.url.to_string());
+        assert_eq!(now.contains(part), there, "{what}: {now}");
+    }
+}
+
 /// Another text color under the mouse is painted without a new layout: the text carries the color itself.
 #[test]
 fn a_hovered_text_color_is_painted() {

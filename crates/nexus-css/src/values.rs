@@ -39,6 +39,19 @@ pub struct Context {
     pub root_font_size: f32,
     pub viewport_w: f32,
     pub viewport_h: f32,
+    /// The advance of "0" and the x-height of the element's font, for a font size of 1.
+    pub ch: f32,
+    pub ex: f32,
+}
+
+thread_local! {
+    /// Whether a length in `ch` or `ex` was turned into pixels on this thread (see [`take_font_units_used`]).
+    static FONT_UNITS_USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `ch` or `ex` was used on this thread since the last call: only then does a style need its font measured.
+pub(crate) fn take_font_units_used() -> bool {
+    FONT_UNITS_USED.replace(false)
 }
 
 /// A specified length. Absolute units are converted to `Px` while parsing.
@@ -63,8 +76,14 @@ impl Length {
             Length::Px(v) => v,
             Length::Em(v) => v * ctx.font_size,
             Length::Rem(v) => v * ctx.root_font_size,
-            // Approximation until real font metrics exist (M3).
-            Length::Ex(v) | Length::Ch(v) => v * ctx.font_size * 0.5,
+            Length::Ex(v) => {
+                FONT_UNITS_USED.set(true);
+                v * ctx.font_size * ctx.ex
+            }
+            Length::Ch(v) => {
+                FONT_UNITS_USED.set(true);
+                v * ctx.font_size * ctx.ch
+            }
             Length::Vw(v) => v * ctx.viewport_w / 100.0,
             Length::Vh(v) => v * ctx.viewport_h / 100.0,
             Length::Vmin(v) => v * ctx.viewport_w.min(ctx.viewport_h) / 100.0,
@@ -111,6 +130,8 @@ impl Length {
 pub struct CalcSum {
     pub px: f32,
     pub em: f32,
+    pub ch: f32,
+    pub ex: f32,
     pub rem: f32,
     pub vw: f32,
     pub vh: f32,
@@ -126,7 +147,8 @@ impl CalcSum {
             Length::Px(v) => s.px = v,
             Length::Em(v) => s.em = v,
             Length::Rem(v) => s.rem = v,
-            Length::Ex(v) | Length::Ch(v) => s.em = v * 0.5,
+            Length::Ex(v) => s.ex = v,
+            Length::Ch(v) => s.ch = v,
             Length::Vw(v) => s.vw = v,
             Length::Vh(v) => s.vh = v,
             Length::Vmin(v) => s.vmin = v,
@@ -140,6 +162,8 @@ impl CalcSum {
     fn add(&mut self, o: &CalcSum, sign: f32) {
         self.px += sign * o.px;
         self.em += sign * o.em;
+        self.ch += sign * o.ch;
+        self.ex += sign * o.ex;
         self.rem += sign * o.rem;
         self.vw += sign * o.vw;
         self.vh += sign * o.vh;
@@ -156,8 +180,11 @@ impl CalcSum {
     }
 
     fn compute(&self, ctx: &Context) -> (f32, f32) {
+        if self.ch != 0.0 || self.ex != 0.0 {
+            FONT_UNITS_USED.set(true);
+        }
         let px = self.px
-            + self.em * ctx.font_size
+            + (self.em + self.ch * ctx.ch + self.ex * ctx.ex) * ctx.font_size
             + self.rem * ctx.root_font_size
             + self.vw * ctx.viewport_w / 100.0
             + self.vh * ctx.viewport_h / 100.0

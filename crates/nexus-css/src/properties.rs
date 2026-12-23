@@ -511,6 +511,8 @@ pub enum ContentItem {
     Text(Arc<str>),
     Attr(LocalName),
     Counter(Arc<str>, CounterStyle),
+    /// A picture, by its address.
+    Image(Arc<str>),
     OpenQuote,
     CloseQuote,
 }
@@ -563,12 +565,19 @@ fn parse_accent_color<'i>(input: &mut Parser<'i>) -> Result<AccentColor, PErr> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SvgFill {
     None,
+    /// `url(…)`: a gradient or pattern of the picture's own markup.
+    Server,
     Color(Color),
 }
 
 fn parse_fill<'i>(input: &mut Parser<'i>) -> Result<SvgFill, PErr> {
     if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
         return Ok(SvgFill::None);
+    }
+    if input.try_parse(|i| i.expect_url().map(|_| ())).is_ok() {
+        // What to use without it: the markup says so too.
+        while input.next().is_ok() {}
+        return Ok(SvgFill::Server);
     }
     parse_color(input).map(SvgFill::Color)
 }
@@ -1208,7 +1217,7 @@ fn parse_border_width<'i>(input: &mut Parser<'i>) -> Result<Length, PErr> {
         return Ok(w);
     }
     let l = parse_length(input)?;
-    if !matches!(l, Length::Calc(_)) && l.to_px(&crate::values::Context { font_size: 1.0, root_font_size: 1.0, viewport_w: 1.0, viewport_h: 1.0 }) < 0.0 {
+    if !matches!(l, Length::Calc(_)) && l.to_px(&crate::values::Context { font_size: 1.0, root_font_size: 1.0, viewport_w: 1.0, viewport_h: 1.0, ch: 1.0, ex: 1.0 }) < 0.0 {
         return Err(err(input));
     }
     Ok(l)
@@ -2530,7 +2539,7 @@ fn parse_column_width<'i>(input: &mut Parser<'i>) -> Result<Option<Length>, PErr
         return Ok(None);
     }
     let l = parse_length(input)?;
-    if l.to_px(&Context { font_size: 16.0, root_font_size: 16.0, viewport_w: 1280.0, viewport_h: 720.0 }) < 0.0 {
+    if l.to_px(&Context { font_size: 16.0, root_font_size: 16.0, viewport_w: 1280.0, viewport_h: 720.0, ch: 0.5, ex: 0.5 }) < 0.0 {
         return Err(err(input));
     }
     Ok(Some(l))
@@ -2585,6 +2594,11 @@ fn parse_content<'i>(input: &mut Parser<'i>) -> Result<Content, PErr> {
         let tok = input.next()?.clone();
         let item = match tok {
             Token::QuotedString(ref s) => ContentItem::Text(s.as_ref().into()),
+            Token::UnquotedUrl(ref s) => ContentItem::Image(s.as_ref().into()),
+            Token::Function(ref f) if f.eq_ignore_ascii_case("url") => {
+                let url = input.parse_nested_block(|i| Ok::<_, PErr>(i.expect_string()?.as_ref().into()))?;
+                ContentItem::Image(url)
+            }
             // `content: "x" / "alternative text"`: the text for assistive technology does not draw.
             Token::Delim('/') if !items.is_empty() => {
                 while input.next().is_ok() {}

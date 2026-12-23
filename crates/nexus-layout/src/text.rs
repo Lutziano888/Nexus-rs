@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use nexus_css::{ComputedStyle, FontFamily, FontStyle, GenericFamily, InheritedStyle, LineHeightC, TextTransform, WhiteSpace};
+use nexus_css::{ComputedStyle, FontFamily, FontStyle, GenericFamily, InheritedStyle, LineHeightC, TextTransform, WhiteSpace, F32};
 use nexus_dom::NodeId;
 use nexus_text::{Family, Fonts, GroupId, ShapeStyle, MAX_FONT_SIZE};
 
@@ -28,19 +28,28 @@ fn font_size(v: f32) -> f32 {
 #[derive(Default)]
 pub(crate) struct StyleFonts {
     map: HashMap<*const InheritedStyle, (Arc<InheritedStyle>, GroupId, LineMetrics)>,
+    /// The group of each `font-family` list (by its pointer; the styles in `map` keep it alive), weight and style:
+    /// asking the fonts by the names takes far longer.
+    groups: HashMap<(*const FontFamily, u16, FontStyle), GroupId>,
 }
 
 impl StyleFonts {
     pub(crate) fn get(&mut self, fonts: &mut Fonts, style: &Arc<InheritedStyle>) -> (GroupId, LineMetrics) {
         let (_, group, metrics) = self.map.entry(Arc::as_ptr(style)).or_insert_with(|| {
-            let (group, metrics) = font_of(fonts, style);
-            (style.clone(), group, metrics)
+            let key = (style.font_family.as_ptr(), style.font_weight, style.font_style);
+            let group = *self.groups.entry(key).or_insert_with(|| group_of(fonts, style));
+            (style.clone(), group, metrics_of(fonts, style, group))
         });
         (*group, *metrics)
     }
 }
 
 fn font_of(fonts: &mut Fonts, s: &InheritedStyle) -> (GroupId, LineMetrics) {
+    let group = group_of(fonts, s);
+    (group, metrics_of(fonts, s, group))
+}
+
+fn group_of(fonts: &mut Fonts, s: &InheritedStyle) -> GroupId {
     let families: Vec<Family<'_>> = s
         .font_family
         .iter()
@@ -54,7 +63,10 @@ fn font_of(fonts: &mut Fonts, s: &InheritedStyle) -> (GroupId, LineMetrics) {
             FontFamily::Generic(GenericFamily::SystemUi) => Family::SystemUi,
         })
         .collect();
-    let group = fonts.group(&families, s.font_weight, s.font_style == FontStyle::Italic);
+    fonts.group(&families, s.font_weight, s.font_style == FontStyle::Italic)
+}
+
+fn metrics_of(fonts: &Fonts, s: &InheritedStyle, group: GroupId) -> LineMetrics {
     let size = font_size(s.font_size.0);
     let m = fonts.metrics(fonts.primary(group), size);
     // Blink rounds ascent, descent and line gap separately.
@@ -64,8 +76,7 @@ fn font_of(fonts: &mut Fonts, s: &InheritedStyle) -> (GroupId, LineMetrics) {
         LineHeightC::Number(n) => clamp_len(n.0 * size),
         LineHeightC::Px(v) => clamp_len(v.0),
     };
-    let metrics = LineMetrics { ascent, descent, line_height: line_height.max(0.0), x_height: m.x_height, font_size: size };
-    (group, metrics)
+    LineMetrics { ascent, descent, line_height: line_height.max(0.0), x_height: m.x_height, font_size: size }
 }
 
 impl BoxTree {
@@ -137,6 +148,18 @@ pub fn text_width(fonts: &mut Fonts, style: &InheritedStyle, text: &str) -> f32 
     let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
     fonts.shape(text, 0, &shape, &mut runs, &mut glyphs);
     clamp_len(glyphs.iter().map(|g| g.advance).sum())
+}
+
+/// The advance of "0" and the x-height of the font of `style`, for a font size of 1.
+pub fn font_measure(fonts: &mut Fonts, style: &InheritedStyle) -> nexus_css::FontMeasure {
+    const SIZE: f32 = 100.0;
+    let style = InheritedStyle { font_size: F32(SIZE), letter_spacing: F32(0.0), ..style.clone() };
+    let (group, _) = font_of(fonts, &style);
+    let ch = text_width(fonts, &style, "0") / SIZE;
+    let ex = fonts.metrics(fonts.primary(group), SIZE).x_height / SIZE;
+    let or = |v: f32, unknown: f32| if v > 0.0 && v.is_finite() { v } else { unknown };
+    let unknown = nexus_css::FontMeasure::UNKNOWN;
+    nexus_css::FontMeasure { ch: or(ch, unknown.ch), ex: or(ex, unknown.ex) }
 }
 
 /// Ascent, descent and line height of `style`, as layout uses them.

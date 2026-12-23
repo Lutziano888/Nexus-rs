@@ -2,8 +2,11 @@
 //! over boxes), then turns positions relative to the parent's content box into absolute
 //! ones and applies relative positioning.
 
+use std::any::Any;
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 use nexus_css::{Display, Position, SizeC, LP};
 
@@ -42,29 +45,88 @@ pub fn layout_with(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, reuse: 
     run(tree, viewport_w, viewport_h, reuse, None);
 }
 
-fn run(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, reuse: bool, old: Option<BoxTree>) {
-    let vw = clamp_len(viewport_w).max(0.0);
-    let vh = clamp_len(viewport_h).max(0.0);
-    let cell = Mutex::new((tree, old));
-    let run = |cell: &Mutex<(&mut BoxTree, Option<BoxTree>)>| {
-        let mut both = cell.lock().unwrap_or_else(PoisonError::into_inner);
-        let old = both.1.take();
-        let tree = &mut *both.0;
-        let memo = vec![None; tree.boxes.len()];
-        Layouter { tree, vw, vh, memo, cbs: Vec::new(), late: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0), forced_width: None, forced_height: None, center_in: false, center_parent: false, reusable: Vec::new(), known: Vec::new(), asked: Vec::new(), worked: Vec::new(), frags: HashMap::new(), reuse }
-            .run(old);
-    };
-    std::thread::scope(|s| {
-        let spawned = std::thread::Builder::new()
+/// A layout to be made on the thread with the large stack.
+struct Job {
+    tree: BoxTree,
+    old: Option<BoxTree>,
+    viewport: (f32, f32),
+    reuse: bool,
+}
+
+/// The tree laid out, and the panic that ended the layout early if one did.
+type Done = (BoxTree, Option<Box<dyn Any + Send>>);
+
+/// The layout thread of the thread that asks: a page is laid out many times a second, and starting a thread takes
+/// longer than most of these layouts. It ends with the thread that asks.
+struct Worker {
+    jobs: Sender<Job>,
+    done: Receiver<Done>,
+}
+
+thread_local! {
+    static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
+}
+
+impl Worker {
+    fn start() -> Option<Worker> {
+        let (jobs, todo) = channel::<Job>();
+        let (out, done) = channel();
+        std::thread::Builder::new()
             .name("nexus-layout".into())
             .stack_size(LAYOUT_STACK)
-            .spawn_scoped(s, || run(&cell));
-        match spawned {
-            Ok(thread) if SURVIVE.load(std::sync::atomic::Ordering::Relaxed) => drop(thread.join()),
-            Ok(_) => {}
-            Err(_) => run(&cell),
+            .spawn(move || {
+                for job in todo {
+                    if out.send(job.run()).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Worker { jobs, done })
+    }
+
+    /// `Err` gives the job back if the thread is gone.
+    fn run(&self, job: Job) -> Result<Done, Option<Job>> {
+        self.jobs.send(job).map_err(|e| Some(e.0))?;
+        self.done.recv().map_err(|_| None)
+    }
+}
+
+impl Job {
+    fn run(self) -> Done {
+        let Job { mut tree, old, viewport: (vw, vh), reuse } = self;
+        let made = catch_unwind(AssertUnwindSafe(|| {
+            let memo = vec![None; tree.boxes.len()];
+            let tree = &mut tree;
+            Layouter { tree, vw, vh, memo, cbs: Vec::new(), late: Vec::new(), bfcs: Vec::new(), at: (0.0, 0.0), origin: (0.0, 0.0), forced_width: None, forced_height: None, center_in: false, center_parent: false, reusable: Vec::new(), known: Vec::new(), asked: Vec::new(), worked: Vec::new(), frags: HashMap::new(), reuse }
+                .run(old);
+        }));
+        (tree, made.err())
+    }
+}
+
+fn run(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, reuse: bool, old: Option<BoxTree>) {
+    let viewport = (clamp_len(viewport_w).max(0.0), clamp_len(viewport_h).max(0.0));
+    let job = Job { tree: std::mem::take(tree), old, viewport, reuse };
+    let (laid_out, panic) = WORKER.with_borrow_mut(|worker| {
+        if worker.is_none() {
+            *worker = Worker::start();
+        }
+        match worker {
+            Some(w) => w.run(job).unwrap_or_else(|job| {
+                *worker = None;
+                job.expect("the layout thread catches panics").run()
+            }),
+            // No thread to be had: with the stack there is.
+            None => job.run(),
         }
     });
+    *tree = laid_out;
+    if let Some(panic) = panic
+        && !SURVIVE.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        resume_unwind(panic);
+    }
 }
 
 /// Layout state; the parts of layout live in `block.rs`, `inline.rs` and `atomic.rs`.

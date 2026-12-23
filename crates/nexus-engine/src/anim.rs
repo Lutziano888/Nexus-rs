@@ -62,12 +62,6 @@ enum Val {
     Transform(Arc<[TransformOpC]>),
 }
 
-/// The animatable values of one element.
-#[derive(Clone, PartialEq)]
-struct Snap {
-    vals: [Val; 6],
-}
-
 fn canonical_transform(st: &ComputedStyle) -> Arc<[TransformOpC]> {
     let r = &st.reset;
     if !r.transform.is_empty() {
@@ -106,10 +100,6 @@ fn set(st: &mut ComputedStyle, p: Prop, v: &Val) {
         }
         _ => {}
     }
-}
-
-fn snap_of(st: &ComputedStyle) -> Snap {
-    Snap { vals: Prop::ALL.map(|p| get(st, p)) }
 }
 
 struct Run {
@@ -204,7 +194,8 @@ impl Anim {
 
 pub(crate) struct Animator {
     epoch: Instant,
-    prev: Vec<Option<Snap>>,
+    /// What the cascade gave each element the last time.
+    prev: Vec<Option<ComputedStyle>>,
     active: Vec<Run>,
     anims: Vec<Anim>,
 }
@@ -244,40 +235,31 @@ impl Animator {
                 self.prev[i] = None;
                 continue;
             };
-            let cur = snap_of(st);
-            if start && let Some(old) = &self.prev[i] && *old != cur {
-                for (k, p) in Prop::ALL.into_iter().enumerate() {
-                    if old.vals[k] == cur.vals[k] {
-                        continue;
-                    }
+            // Most styles are the very ones of the last time.
+            if self.prev[i].as_ref().is_some_and(|old| Arc::ptr_eq(&old.inherited, &st.inherited) && Arc::ptr_eq(&old.reset, &st.reset)) {
+                continue;
+            }
+            if start && let Some(old) = &self.prev[i] {
+                for p in Prop::ALL {
                     let Some((dur, delay, timing)) = st.reset.transition_for(p.name()) else { continue };
-                    let from = shown
-                        .iter()
-                        .find(|(nd, pr, _)| *nd == node && *pr == p)
-                        .map_or_else(|| old.vals[k].clone(), |s| s.2.clone());
-                    self.active.retain(|r| !(r.node == node && r.prop == p));
-                    if from == cur.vals[k] {
+                    let (was, to) = (get(old, p), get(st, p));
+                    if was == to {
                         continue;
                     }
-                    self.active.push(Run {
-                        node,
-                        prop: p,
-                        from,
-                        to: cur.vals[k].clone(),
-                        start: t,
-                        dur: dur as f64,
-                        delay: delay as f64,
-                        timing,
-                    });
+                    let from = shown.iter().find(|(nd, pr, _)| *nd == node && *pr == p).map_or(was, |s| s.2.clone());
+                    self.active.retain(|r| !(r.node == node && r.prop == p));
+                    if from == to {
+                        continue;
+                    }
+                    self.active.push(Run { node, prop: p, from, to, start: t, dur: dur as f64, delay: delay as f64, timing });
                 }
             }
-            self.prev[i] = Some(cur);
+            self.prev[i] = Some(st.clone());
         }
         // A transition of an element that is gone, or whose target is back where the value is, ends.
         self.active.retain(|r| {
             styles.get(r.node).is_some_and(|st| {
-                let k = Prop::ALL.iter().position(|&p| p == r.prop).unwrap_or(0);
-                get(st, r.prop) == r.to || self.prev.get(r.node.index()).and_then(Option::as_ref).is_some_and(|s| s.vals[k] == r.to)
+                get(st, r.prop) == r.to || self.prev.get(r.node.index()).and_then(Option::as_ref).is_some_and(|s| get(s, r.prop) == r.to)
             })
         });
         self.sync_animations(styles, sheets, device, if start { Some(t) } else { None });
@@ -375,11 +357,11 @@ impl Animator {
             if let Some(st) = styles.get_mut(a.node) {
                 let base = prev.get(a.node.index()).and_then(Option::as_ref);
                 for tr in &a.tracks {
-                    let k = Prop::ALL.iter().position(|&p| p == tr.prop).unwrap_or(0);
                     if let Some(b) = base {
-                        set(st, tr.prop, &b.vals[k]);
+                        let value = get(b, tr.prop);
+                        set(st, tr.prop, &value);
                         if tr.prop == Prop::Transform {
-                            restore_translate(st, &b.vals[k]);
+                            restore_translate(st, &value);
                         }
                     }
                 }

@@ -55,7 +55,7 @@ impl Document {
         let mut out = String::new();
         let raw = self.element(id).is_some_and(|e| RAW.contains(&&*e.name.local));
         for c in self.held(id).chain(self.children(id)) {
-            self.serialize(c, raw, &mut out);
+            self.serialize(c, raw, &|_| None, &mut out);
         }
         out
     }
@@ -67,12 +67,18 @@ impl Document {
 
     /// Serializes `id` itself (the `outerHTML`).
     pub fn outer_html(&self, id: NodeId) -> String {
+        self.outer_html_styled(id, &|_| None)
+    }
+
+    /// Like [`Document::outer_html`], with the declarations `style` gives for an element at the end of its `style`
+    /// attribute.
+    pub fn outer_html_styled(&self, id: NodeId, style: &dyn Fn(NodeId) -> Option<String>) -> String {
         let mut out = String::new();
-        self.serialize(id, false, &mut out);
+        self.serialize(id, false, style, &mut out);
         out
     }
 
-    fn serialize(&self, id: NodeId, raw_parent: bool, out: &mut String) {
+    fn serialize(&self, id: NodeId, raw_parent: bool, style: &dyn Fn(NodeId) -> Option<String>, out: &mut String) {
         match &self.node(id).data {
             NodeData::Text(t) if raw_parent => out.push_str(t),
             NodeData::Text(t) => escape(t, false, out),
@@ -88,18 +94,30 @@ impl Document {
             }
             NodeData::Document => {
                 for c in self.children(id) {
-                    self.serialize(c, false, out);
+                    self.serialize(c, false, style, out);
                 }
             }
             NodeData::Element(e) => {
                 let tag = &*e.name.local;
                 out.push('<');
                 out.push_str(tag);
+                let mut more = style(id);
                 for a in &e.attrs {
                     out.push(' ');
                     out.push_str(&a.name.local);
                     out.push_str("=\"");
                     escape(&a.value, true, out);
+                    if &*a.name.local == "style"
+                        && let Some(more) = more.take()
+                    {
+                        out.push(';');
+                        escape(&more, true, out);
+                    }
+                    out.push('"');
+                }
+                if let Some(more) = more {
+                    out.push_str(" style=\"");
+                    escape(&more, true, out);
                     out.push('"');
                 }
                 out.push('>');
@@ -108,7 +126,7 @@ impl Document {
                 }
                 let raw = RAW.contains(&tag);
                 for c in self.held(id).chain(self.children(id)) {
-                    self.serialize(c, raw, out);
+                    self.serialize(c, raw, style, out);
                 }
                 out.push_str("</");
                 out.push_str(tag);

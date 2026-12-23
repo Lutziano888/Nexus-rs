@@ -63,7 +63,15 @@ pub enum VerticalAlignC {
 pub enum ContentC {
     Normal,
     None,
-    Items(Arc<[Arc<str>]>),
+    Items(Arc<[ContentPart]>),
+}
+
+/// One part of the `content` of a pseudo-element.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ContentPart {
+    Text(Arc<str>),
+    /// A picture, by its address.
+    Image(Arc<str>),
 }
 
 /// Inherited properties.
@@ -881,7 +889,13 @@ impl ComputedStyle {
             "content" => match &r.content {
                 ContentC::Normal => "normal".into(),
                 ContentC::None => "none".into(),
-                ContentC::Items(items) => items.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" "),
+                ContentC::Items(items) => {
+                    let text = |part: &ContentPart| match part {
+                        ContentPart::Text(t) => format!("\"{t}\""),
+                        ContentPart::Image(url) => format!("url(\"{url}\")"),
+                    };
+                    items.iter().map(text).collect::<Vec<_>>().join(" ")
+                }
             },
             "z-index" => match r.z_index {
                 ZIndex::Auto => "auto".into(),

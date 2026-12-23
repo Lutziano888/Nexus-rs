@@ -39,7 +39,9 @@ impl ShadowSheets {
             return Vec::new();
         }
         if self.device.as_ref() != Some(device) {
+            let units = self.scopes.units.clone();
             *self = ShadowSheets { device: Some(*device), ..ShadowSheets::default() };
+            self.scopes.units = units;
         }
         let mut changed = Vec::new();
         let mut adopted: HashMap<*const u8, Key> = HashMap::new();
@@ -91,7 +93,9 @@ impl ShadowSheets {
                 });
                 trees.insert(*root, index.clone());
             }
+            let units = self.scopes.units.clone();
             self.scopes = Scopes::new(browser, trees);
+            self.scopes.units = units;
         }
         changed
     }

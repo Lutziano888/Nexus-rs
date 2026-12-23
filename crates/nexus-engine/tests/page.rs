@@ -862,3 +862,41 @@ fn restyling_after_changes_gives_the_same_as_styling_everything() {
     p.restyle();
     assert_ne!(color(&p, "p1"), RED);
 }
+
+/// GitHub, MDN and others colour the parts of an icon with rules of their own (values as Edge computes them).
+#[test]
+fn style_rules_reach_the_shapes_inside_an_inline_svg() {
+    let icon = |css: &str, inner: &str| svg_pixel(&format!("<style>{css}</style><svg width=8 height=8>{inner}</svg>"));
+    let rect = |attrs: &str| format!("<rect width=8 height=8 {attrs} />");
+    let green = [0, 255, 0, 255];
+    assert_eq!(icon(".p { fill: #00ff00 }", &rect("class=p")), green);
+    assert_eq!(icon(".p { fill: #00ff00 }", &rect("class=p fill=red")), green, "a rule beats the attribute");
+    assert_eq!(icon("svg, .p { fill: #00ff00 }", &rect("class=p fill=red")), green, "also with the parent's colour");
+    assert_eq!(icon("svg { fill: #00ff00 }", &rect("fill=#0000ff")), [0, 0, 255, 255], "without a rule the attribute stays");
+    assert_eq!(icon("svg { fill: red } .p { fill: #00ff00 }", &rect("class=p style='fill:#0000ff'")), [0, 0, 255, 255]);
+    assert_eq!(icon(".p { fill: none }", &rect("class=p")), [0, 0, 0, 0]);
+    assert_eq!(icon(".g { fill: #00ff00 }", &format!("<g class=g>{}</g>", rect(""))), green, "the shapes inherit it");
+    assert_eq!(icon(".g { color: #00ff00 }", &format!("<g class=g>{}</g>", rect("fill=currentColor"))), green, "each part has its own text color");
+    assert_eq!(icon(".p { display: none }", &rect("class=p")), [0, 0, 0, 0], "a part that is not displayed");
+    let gradient = "<linearGradient id=k><stop stop-color='#00ff00'/></linearGradient>";
+    assert_eq!(icon("svg { fill: red }", &format!("{gradient}{}", rect("fill='url(#k)'"))), green, "a gradient stays");
+}
+
+/// The width of the box of `#a`, whose style is `css`, in fonts whose "0" is 1em wide.
+fn width_in_test_font(css: &str) -> f32 {
+    let mut p = load(&format!("<style>body {{ font: 20px Test }} #a {{ {css} }}</style><div id=a>x</div>"), &[]);
+    p.layout(&mut test_fonts());
+    let a = p.doc.descendants(p.doc.root()).find(|&n| p.doc.attr(n, "id") == Some("a")).unwrap();
+    p.boxes.as_ref().unwrap().node_rects().find(|(n, _)| *n == a).unwrap().1.width
+}
+
+/// `ch` is the advance of "0" and `ex` the x-height, both of the font used (DuckDuckGo's heading is `21ch` wide).
+#[test]
+fn ch_and_ex_are_measures_of_the_font() {
+    assert_eq!(width_in_test_font("width: 21ch"), 420.0);
+    assert_eq!(width_in_test_font("width: calc(10ch + 5px)"), 205.0);
+    assert_eq!(width_in_test_font("width: 10ex"), 100.0);
+    assert_eq!(width_in_test_font("width: 10ch; letter-spacing: 3px"), 200.0, "spacing is no part of it");
+    assert_eq!(width_in_test_font("font-size: 2ch; width: 1em"), 40.0, "in font-size the parent's font");
+    assert_eq!(width_in_test_font("width: 10ch; transition: width 1s"), 200.0, "learning the measure is no transition");
+}

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use cssparser::{AtRuleParser, CowRcStr, Parser, ParserState, QualifiedRuleParser, StyleSheetParser, Token};
 
 use crate::declarations::{parse_declarations_from, DeclarationBlock};
-use crate::properties::PropertyDeclaration;
+use crate::properties::{Content, ContentItem, PropertyDeclaration};
 use crate::media::{eval_supports, parse_media_query_list_from, MediaQueryList};
 use crate::selectors::{parse_selector_list_from, SelectorList};
 use crate::values::{err, PErr};
@@ -103,7 +103,7 @@ impl Stylesheet {
                 match rule {
                     CssRule::Style(r) => {
                         let has_image = r.block.decls.iter().any(|d| {
-                            matches!(d.decl, PropertyDeclaration::BackgroundImage(_) | PropertyDeclaration::MaskImage(_))
+                            matches!(d.decl, PropertyDeclaration::BackgroundImage(_) | PropertyDeclaration::MaskImage(_) | PropertyDeclaration::Content(_))
                         });
                         if !has_image {
                             continue;
@@ -115,6 +115,17 @@ impl Stylesheet {
                                     .map(|u| match u.as_deref() {
                                         Some(g) if g.starts_with(crate::GRADIENT_MARK) => u.clone(),
                                         other => other.and_then(resolve),
+                                    })
+                                    .collect();
+                            }
+                            if let PropertyDeclaration::Content(Content::Items(items)) = &mut d.decl
+                                && items.iter().any(|i| matches!(i, ContentItem::Image(_)))
+                            {
+                                *items = items
+                                    .iter()
+                                    .map(|i| match i {
+                                        ContentItem::Image(u) => ContentItem::Image(resolve(u).unwrap_or_else(|| u.clone())),
+                                        other => other.clone(),
                                     })
                                     .collect();
                             }

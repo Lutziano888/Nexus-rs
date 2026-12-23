@@ -12,12 +12,14 @@ use nexus_dom::{Change, Document, NodeId, NodeMap, NodeSet};
 use crate::{ShadowC, TransformOp, TransformOpC};
 use crate::bloom::AncestorFilter;
 use crate::computed::{
-    BgSizeC, ComputedStyle, ContentC, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
+    BgSizeC, ComputedStyle, ContentC, ContentPart, CustomProps, InheritedStyle, LineHeightC, MaxSizeC, ResetStyle, SizeC, VerticalAlignC,
     FONT_SIZE_TABLE, MEDIUM,
 };
 use crate::declarations::{parse_declaration_block, DeclarationBlock};
 use crate::selectors::{Extent, Places, Reach, SelectorList};
+use crate::font_units::{FontMeasure, FontUnits, KnownFonts};
 use crate::hints::presentational_hints;
+use crate::values::take_font_units_used;
 use crate::computed::{DecoThicknessC, TrackBoundC, TrackEntryC, TrackSizeC, UnderlineOffsetC};
 use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
@@ -103,6 +105,8 @@ pub struct Scopes {
     trees: HashMap<NodeId, Arc<RuleIndex>>,
     /// What all these rules can look at.
     reach: Reach,
+    /// The fonts that `ch` and `ex` refer to.
+    pub units: Arc<FontUnits>,
 }
 
 impl Scopes {
@@ -115,7 +119,7 @@ impl Scopes {
                 reach.merge(&t.reach);
             }
         }
-        Scopes { browser: Some(browser), trees, reach }
+        Scopes { browser: Some(browser), trees, reach, units: Arc::default() }
     }
 
     pub fn reach(&self) -> &Reach {
@@ -628,7 +632,7 @@ fn compute_impl(
     ix: Interaction,
     partial: Option<(&StyleMap, &NodeSet)>,
 ) -> StyleMap {
-    let mut styler = Styler::new(doc, device);
+    let mut styler = Styler::new(doc, device, &scopes.units);
     let mut cx = ix.context();
     let mut map = StyleMap {
         styles: vec![None; doc.len()],
@@ -1521,6 +1525,8 @@ fn resolve_customs(
 
 struct Styler<'d> {
     doc: &'d Document,
+    units: &'d FontUnits,
+    fonts: KnownFonts,
     viewport_w: f32,
     /// The user prefers the dark color scheme.
     prefers_dark: bool,
@@ -1562,7 +1568,7 @@ fn blockify(d: Display, is_root: bool) -> Display {
 }
 
 impl<'d> Styler<'d> {
-    fn new(doc: &'d Document, device: &Device) -> Self {
+    fn new(doc: &'d Document, device: &Device, units: &'d FontUnits) -> Self {
         let mut inherited = Interner::new();
         let mut resets = Interner::new();
         let initial_inh = inherited.intern(InheritedStyle::initial());
@@ -1574,6 +1580,8 @@ impl<'d> Styler<'d> {
         let unstyled_reset = resets.intern(unstyled);
         Styler {
             doc,
+            units,
+            fonts: units.lookup(),
             viewport_w: device.width,
             prefers_dark: device.dark,
             viewport_h: device.height,
@@ -1650,12 +1658,11 @@ impl<'d> Styler<'d> {
         let pr = parent.map_or_else(|| self.initial_reset.clone(), |p| p.reset.clone());
         let mut inh = (*pi).clone();
         let mut reset = (*self.initial_reset).clone();
-        let ctx_for = |font_size: f32, root: f32| Context {
-            font_size,
-            root_font_size: root,
-            viewport_w: self.viewport_w,
-            viewport_h: self.viewport_h,
+        let (viewport_w, viewport_h) = (self.viewport_w, self.viewport_h);
+        let ctx_for = |font_size: f32, root_font_size: f32, font: FontMeasure| {
+            Context { font_size, root_font_size, viewport_w, viewport_h, ch: font.ch, ex: font.ex }
         };
+        take_font_units_used();
 
         // 1. font-family (the font-size keyword rule depends on it).
         let family = resolve_value(decls[LonghandId::FontFamily as usize], ua_decls[LonghandId::FontFamily as usize], LonghandId::FontFamily, custom_ref, &mut self.vars);
@@ -1679,7 +1686,7 @@ impl<'d> Styler<'d> {
                 FontSize::Larger => (parent_size * 1.2, None),
                 FontSize::Smaller => (parent_size / 1.2, None),
                 FontSize::Lp(lp) => {
-                    let ctx = ctx_for(parent_size, self.root_font_size.unwrap_or(16.0));
+                    let ctx = ctx_for(parent_size, self.root_font_size.unwrap_or(16.0), self.fonts.get(&pi));
                     (lp.compute(&ctx).map_or(parent_size, |v| v.resolve(parent_size)), None)
                 }
             },
@@ -1696,7 +1703,27 @@ impl<'d> Styler<'d> {
         inh.font_size_keyword = kw;
         let own_size = inh.font_size.0;
         let root_size = if is_root { own_size } else { self.root_font_size.unwrap_or(16.0) };
-        let ctx = ctx_for(own_size, root_size);
+        if take_font_units_used() {
+            self.fonts.used(&pi, self.units);
+        }
+        // `ch` and `ex` are measures of the element's own font, which its weight and style belong to.
+        let font = if self.fonts.is_empty() {
+            FontMeasure::UNKNOWN
+        } else {
+            let mut own = inh.clone();
+            for id in [LonghandId::FontWeight, LonghandId::FontStyle] {
+                match resolve_value(decls[id as usize], ua_decls[id as usize], id, custom_ref, &mut self.vars) {
+                    Val::Initial => copy_field(id, &self.initial_inh, &self.initial_reset, &mut own, &mut reset),
+                    v => match v.decl() {
+                        Some(PropertyDeclaration::FontWeight(w)) => own.font_weight = weight(w, &pi),
+                        Some(PropertyDeclaration::FontStyle(s)) => own.font_style = *s,
+                        _ => {}
+                    },
+                }
+            }
+            self.fonts.get(&own)
+        };
+        let ctx = ctx_for(own_size, root_size, font);
 
         // 3. The color scheme (system colors and `light-dark()` depend on it).
         match resolve_value(decls[LonghandId::ColorScheme as usize], ua_decls[LonghandId::ColorScheme as usize], LonghandId::ColorScheme, custom_ref, &mut self.vars) {
@@ -1791,8 +1818,20 @@ impl<'d> Styler<'d> {
             reset.content = compute_content(&c, self.doc, el, &pi.quotes, &own);
         }
         let inherited = if inh == *pi { pi } else { self.inherited.intern(inh) };
+        if take_font_units_used() {
+            self.fonts.used(&inherited, self.units);
+        }
         let reset = self.resets.intern(reset);
         (ComputedStyle { inherited, reset, custom }, own)
+    }
+}
+
+/// The computed `font-weight`.
+fn weight(w: &FontWeight, parent: &InheritedStyle) -> u16 {
+    match *w {
+        FontWeight::Absolute(v) => v,
+        FontWeight::Bolder => bolder(parent.font_weight),
+        FontWeight::Lighter => lighter(parent.font_weight),
     }
 }
 
@@ -1838,14 +1877,17 @@ fn compute_content(
         Content::Items(items) => ContentC::Items(
             items
                 .iter()
-                .map(|item| match item {
-                    ContentItem::Text(s) => s.clone(),
-                    ContentItem::Attr(name) => Arc::from(doc.attr(el, name).unwrap_or("")),
-                    ContentItem::Counter(name, style) => {
-                        Arc::from(format_counter(counters.get(name).copied().unwrap_or(0), *style))
-                    }
-                    ContentItem::OpenQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.0.clone()),
-                    ContentItem::CloseQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.1.clone()),
+                .map(|item| {
+                    ContentPart::Text(match item {
+                        ContentItem::Image(url) => return ContentPart::Image(url.clone()),
+                        ContentItem::Text(s) => s.clone(),
+                        ContentItem::Attr(name) => Arc::from(doc.attr(el, name).unwrap_or("")),
+                        ContentItem::Counter(name, style) => {
+                            Arc::from(format_counter(counters.get(name).copied().unwrap_or(0), *style))
+                        }
+                        ContentItem::OpenQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.0.clone()),
+                        ContentItem::CloseQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.1.clone()),
+                    })
                 })
                 .collect(),
         ),
@@ -1908,11 +1950,7 @@ fn set_value(
         P::Color(_) | P::FontSize(_) => {}
         P::FontFamily(f) => inh.font_family = f.clone(),
         P::FontWeight(w) => {
-            inh.font_weight = match *w {
-                FontWeight::Absolute(v) => v,
-                FontWeight::Bolder => bolder(parent.font_weight),
-                FontWeight::Lighter => lighter(parent.font_weight),
-            }
+            inh.font_weight = weight(w, parent);
         }
         P::FontStyle(v) => inh.font_style = *v,
         P::LineHeight(l) => {
@@ -2229,7 +2267,7 @@ fn set_value(
 /// for reading the values a keyframe gives. Relative units refer to the element's font size.
 pub fn apply_declarations(base: &ComputedStyle, decls: &[&PropertyDeclaration], device: &Device) -> ComputedStyle {
     let mut st = base.clone();
-    let ctx = Context { font_size: base.inherited.font_size.0, root_font_size: 16.0, viewport_w: device.width, viewport_h: device.height };
+    let ctx = Context { font_size: base.inherited.font_size.0, root_font_size: 16.0, viewport_w: device.width, viewport_h: device.height, ch: 0.5, ex: 0.5 };
     let parent = (*base.inherited).clone();
     let (inh, reset) = (Arc::make_mut(&mut st.inherited), Arc::make_mut(&mut st.reset));
     let mut raw = None;

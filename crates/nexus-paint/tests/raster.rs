@@ -950,7 +950,7 @@ fn inset_shadow_paints_a_band_inside_the_box() {
 fn linear_gradient_runs_from_one_color_to_the_other() {
     let g = nexus_css::parse_gradient_text(
         "linear-gradient(to right, #f00, #00f)",
-        &nexus_css::Context { font_size: 16.0, root_font_size: 16.0, viewport_w: 100.0, viewport_h: 100.0 },
+        &nexus_css::Context { font_size: 16.0, root_font_size: 16.0, viewport_w: 100.0, viewport_h: 100.0, ch: 0.5, ex: 0.5 },
         nexus_css::Rgba { r: 0, g: 0, b: 0, a: 255 },
     )
     .expect("gradient");

@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use nexus_css::{matches_in, parse_selector_list, MatchContext, SelectorList};
 use nexus_dom::{Document, NodeData, NodeId};
@@ -280,12 +281,31 @@ fn list_proto(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     }
 }
 
-fn selectors(scope: &mut v8::PinScope, text: &str) -> Option<SelectorList> {
-    let r = parse_selector_list(text).ok();
-    if r.is_none() {
-        throw(scope, "SyntaxError", &format!("'{text}' is not a valid selector"));
+/// At most this many selector texts are kept as read.
+const MAX_SELECTORS: usize = 1024;
+
+thread_local! {
+    /// Scripts ask with the same few selectors over and over.
+    static SELECTORS: RefCell<HashMap<String, Rc<SelectorList>>> = RefCell::new(HashMap::new());
+}
+
+fn selectors(scope: &mut v8::PinScope, text: &str) -> Option<Rc<SelectorList>> {
+    if let Some(known) = SELECTORS.with(|s| s.borrow().get(text).cloned()) {
+        return Some(known);
     }
-    r
+    let Ok(list) = parse_selector_list(text) else {
+        throw(scope, "SyntaxError", &format!("'{text}' is not a valid selector"));
+        return None;
+    };
+    let list = Rc::new(list);
+    SELECTORS.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.len() >= MAX_SELECTORS {
+            s.clear();
+        }
+        s.insert(text.to_owned(), list.clone());
+    });
+    Some(list)
 }
 
 /// Defines a native: a plain `fn` becomes a property of `target`.
