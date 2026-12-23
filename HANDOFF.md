@@ -1238,3 +1238,44 @@ Brave 159.1.101.68, beide mit leerem Profil, je 3 Läufe, Median. „Inhalt“: 
 - Erstes Bild schon vor den Skripten zeigen (siehe Vergleich).
 - Neben Brave gesehen: Fettes fehlt auf MDN und teils auf GitHub; bei Wikipedia ist die Auswahl unter „Erscheinungsbild“ leer; DuckDuckGo kürzt lange Texte unter den Treffern nicht; heise zeigt den Hinweis auf Englisch; bei MDN fehlt der Text einer Anzeige.
 - Aus Nachtrag 86 sind MDN-Logo, `ch` und Bing-Logo erledigt, die übrigen Punkte gelten weiter.
+
+## Nachtrag 88 – Video-Overlays bei YouTube, Scrollen im Takt des Monitors (23.12.)
+
+Gemessen auf dem Windows-PC des Nutzers (i5-10400F, 165 Hz), V8, Zweig `claude/youtube-overlay-scroll-74dc6b`, leeres Profil. Welches Overlay gemeint war, stand nicht dabei; geprüft und repariert sind alle drei.
+
+### Overlays (je mit Test, Werte aus Edge)
+- **Steuerleiste**: `mousemove`, `mouseover`/`mouseout`, `mouseenter`/`mouseleave`, `pointer…`, Doppelklick kommen jetzt wie im Browser an (`webstd.js`: `__mouse`). Die Leiste erscheint und verschwindet, Wiedergabe, Lautstärke, Einstellungen und die Vorschau über der Zeitleiste gehen.
+- **Vollbild**: `requestFullscreen`/`exitFullscreen` samt `:fullscreen` und Ereignissen. Knopf, `f`, Doppelklick und Escape geprüft.
+- **Vorschau über einem Vorschaubild** war schwarz: Der Player war 0 px breit. Aus fester Höhe und `aspect-ratio` folgt jetzt die Breite (`block.rs`: `width_from_ratio`), auch bei Höhe aus `top` + `bottom`.
+- **Miniplayer** flackerte und ließ sich nicht schließen. Eine fertige `animation` begann bei jedem Neuberechnen der Stile von vorn (`anim.rs`: `spent`), und `animationstart`/`-iteration`/`-end`/`-cancel` gab es nicht (`AnimationEvent`).
+- **Schalter für Autoplay** war oben abgeschnitten: `top` in % gegen eine Höhe, die nicht im Stil steht (`Geometry.definite`).
+
+### Geht weiter nicht
+- **Sprung weit hinter das schon Geladene**: Das Video bleibt stehen. Der Server antwortet dann mit `StreamProtectionStatus` 3 und schickt keine Daten. Das ist der Stream-Schutz von YouTube und wird nicht umgangen. Springen im geladenen Teil geht.
+
+### Scrollen
+Takt vorher: 12 bis 13 ms, also jedes zweite Bild des Monitors. Was es war:
+- `DwmFlush` verpasst das nächste Bild, wenn man es weniger als etwa 1 ms vorher aufruft (gemessen: 5 ms Arbeit → 6,3 ms, 5,5 ms Arbeit → 12,1 ms). `nexus-sys/src/beat.rs` zählt die Bilder in einem eigenen Faden, der nach 100 ms ohne Nachfrage schläft.
+- Overlays (Kopfzeile, Seitenleiste) werden nur dort kopiert und gemalt, wo sie sind, und von den Fäden geteilt (`frame.rs`).
+- Die Zeilen des Fensters werden verschoben, während gemalt wird, statt alle neu zu kopieren (`Frame::render_scrolling`).
+- Gruppen, die nur für `backdrop-filter` da sind oder deren `clip-path` nichts abschneidet, brauchen kein eigenes Bild (`raster.rs`: `needs_no_layer`).
+- Weichzeichnen ab Sigma 24 rechnet auf einem kleineren Bild (höchstens 3 von 255 Abweichung, 2,4 → 0,8 ms). Alles andere ist pixelgleich, jeweils mit Test.
+- Der Lauf beginnt weich und behält beim nächsten Raddreh sein Tempo (`scroll.rs`).
+
+Drei Läufe abwechselnd, YouTube-Suche, großes Fenster:
+
+| | vorher `e93a2ba` | jetzt |
+|---|---|---|
+| Abstand zweier Bilder, Median je Lauf | 12 / 13 / 13 ms | 6 / 6 / 6 ms |
+| 90 % der Abstände unter | 14 / 23 / 19 ms | 9 / 8 / 8 ms |
+| Arbeit je Bild, Median | 11,8 / 13,1 / 12,8 ms | 6,0 / 5,7 / 5,8 ms |
+| Abstände über 30 ms | 0 / 30 / 12 | 1 / 0 / 2 |
+| 5 Treffer stehen, 9 Läufe, Median | 1674 ms | 1595 ms |
+
+- Der längste Aussetzer im neuen Stand war 129 ms (ein Lauf), die Ursache ist nicht untersucht.
+- Nicht gemessen: andere Seiten und das direkte Gefühl gegen Brave.
+- Tests: ganzer Arbeitsbereich 1541 bestanden; der eine rote (`-0` als Zeit von `animationstart`) ist behoben und danach grün. Mit `NEXUS_ENGINE=v8` die 8 bekannten alten Fehler, sonst grün.
+
+### Offen
+- `transitionend` und Verwandte gibt es noch nicht, ebenso `wheel` und `contextmenu` für Seiten, F11, `KeyboardEvent.view`.
+- Skripte und Malen teilen sich weiter einen Faden: Lädt YouTube nach, kann ein Bild ausfallen.
