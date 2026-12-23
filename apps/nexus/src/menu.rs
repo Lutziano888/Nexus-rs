@@ -103,17 +103,17 @@ mod tests {
 
     #[test]
     fn a_click_hits_only_rows_that_do_something() {
-        // 800 px: the menu is 448 ..= 788, from y 51; its first row is 61 ..= 105, the second up to 149, the end 159.
+        // 800 px: the menu is 448 ..= 788, from y 45; its first row is 55 ..= 99, the second up to 143, the end 153.
         let rows = rows();
         let m = place(2, 800.0);
-        assert_eq!((m.x, m.y, m.width, m.height), (448.0, 51.0, 340.0, 108.0));
-        assert_eq!(hit(460.0, 61.0, &rows, 800.0), Some(0));
-        assert_eq!(hit(787.0, 104.9, &rows, 800.0), Some(0));
-        assert_eq!(hit(460.0, 105.0, &rows, 800.0), None);
-        assert_eq!(hit(460.0, 55.0, &rows, 800.0), None);
+        assert_eq!((m.x, m.y, m.width, m.height), (448.0, 45.0, 340.0, 108.0));
+        assert_eq!(hit(460.0, 55.0, &rows, 800.0), Some(0));
+        assert_eq!(hit(787.0, 98.9, &rows, 800.0), Some(0));
+        assert_eq!(hit(460.0, 99.0, &rows, 800.0), None);
+        assert_eq!(hit(460.0, 49.0, &rows, 800.0), None);
         assert_eq!(hit(447.0, 70.0, &rows, 800.0), None);
         assert_eq!(hit(f32::NAN, 70.0, &rows, 800.0), None);
-        assert!(covers(460.0, 158.9, 2, 800.0) && !covers(460.0, 159.0, 2, 800.0));
+        assert!(covers(460.0, 152.9, 2, 800.0) && !covers(460.0, 153.0, 2, 800.0));
         // A narrow window does not push it out at the left.
         assert_eq!(place(2, 100.0).x, 0.0);
     }
@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn the_menu_shows_its_rows_and_the_one_under_the_mouse() {
         let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
-        let row = |list: &DisplayList| list.items.iter().any(|i| matches!(i, Item::Rect { rect, .. } if rect.width == 320.0 && rect.y == 61.0));
+        let row = |list: &DisplayList| list.items.iter().any(|i| matches!(i, Item::Rect { rect, .. } if rect.width == 320.0 && rect.y == 55.0));
         let (plain, region) = build(&rows(), None, false, 800.0, &mut fonts);
         assert_eq!(texts(&plain), [(496.0, 2), (496.0, 2)]);
         assert!(!row(&plain));

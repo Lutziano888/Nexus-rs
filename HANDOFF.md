@@ -1298,7 +1298,7 @@ Der Browser heißt **Lazuli**, die Engine bleibt **Nexus**. Vorlage ist die egui
 - `apps/nexus/src/design.rs`: die Weiche zwischen beiden (Höhe, Treffer, Menü, Startseite). `classic/bar.rs` und `classic/menu.rs` sind die alten Dateien, bis auf den gemeinsamen Typ `BarPart` unverändert. Neue Teile der Leiste gehören in `bar.rs`, `menu.rs`, `look.rs`.
 - Nur im neuen Design: eigene Startseite (alt: DuckDuckGo), Mond/Sonne, Kurzinfos, Laden abbrechen, wachsende Ladelinie. In beiden: Name Lazuli, Strg+Umschalt+T.
 - `apps/nexus/src/look.rs`: Farben hell/dunkel, Formen (Schatten als CSS), Icons, Schrift Archivo (OFL, `assets/fonts/OFL.txt`), Text mit „…“.
-- `bar.rs`: Tabs oben, darunter runde Knöpfe und Adressfeld (108 px statt 70). Knöpfe federn. Beim Laden hüpft die Kugel im Tab, und unten an der Leiste wächst eine Linie. Wie weit es ist, weiß niemand, sie nähert sich nur an.
+- `bar.rs`: Tabs oben, darunter runde Knöpfe und Adressfeld (seit der Überarbeitung unten 80 px, altes Design 70). Knöpfe federn. Beim Laden hüpft die Kugel im Tab, und unten an der Leiste wächst eine Linie. Wie weit es ist, weiß niemand, sie nähert sich nur an.
 - `menu.rs`: Menü als Karte und Kurzinfos nach 0,45 s; beide schweben durchscheinend über der Seite (`nexus_paint::paint_over`).
 - `crates/nexus-engine/src/start.html`: Startseite `lazuli://start` als normales HTML, ohne Netz. Das Feld bleibt dort leer, Webseiten können nicht dorthin verlinken, und sie ist kein Ziel für „Zurück“.
 - Mond/Sonne und Strg+Umschalt+D (gemerkt in `look.txt` im Datenordner; gleich wie das System heißt: folgt wieder dem System), Strg+Umschalt+T öffnet den zuletzt geschlossenen Tab.
@@ -1321,9 +1321,18 @@ Der Browser heißt **Lazuli**, die Engine bleibt **Nexus**. Vorlage ist die egui
 - `NEXUS_ENGINE=v8 … -p nexus-js -p nexus-engine --features nexus-js/v8`: 439 bestanden, 8 rot: 7 in `modules.rs`, `a_click_handler_changes_the_style_after_restyle`.
 
 ### Offen
-- Phase 2: rahmenloses Fenster mit runden Ecken, Fokus-Taste, Tab-Übersicht mit Vorschaubildern, Verlauf beim Gedrückthalten von „Zurück“. Phase 3: Tracker-Sperre; bis dahin fehlt das Schild mit Absicht.
+- Phase 2: Fokus-Taste, Tab-Übersicht mit Vorschaubildern, Verlauf beim Gedrückthalten von „Zurück“. Phase 3: Tracker-Sperre; bis dahin fehlt das Schild mit Absicht.
 - Die eigene Suchmaschine soll wählbar werden. Gesucht wird weiter mit DuckDuckGo.
 - `update.rs` und der Installer sagen noch „Nexus“ (gehört der anderen Sitzung).
 - CSS `stroke`, `stroke-width` usw. wirken bei eingebetteten SVGs nicht, nur als Attribut.
 - Ändert sich etwas Schmales, malt der Maler die ganzen Zeilen neu. Nur die Spalten zu malen, würde alle Seiten mit kleinen Animationen beschleunigen.
 - Der erste Aufbau der Startseite dauert im großen Fenster rund 130 ms, der Schriftzug kommt beim allerersten Mal ein Bild später.
+
+### Überarbeitung nach Wunsch des Nutzers (nur neues Design)
+- Tabs und Leiste haben dieselbe Farbe. Das Adressfeld steht in der Fenstermitte und ist höchstens 640 px breit; in schmalen Fenstern nimmt es den Platz, der da ist.
+- Leiste 80 statt 108 px hoch, und die Titelleiste von Windows fällt weg: Maximiert bleiben der Seite 952 statt 901 px.
+- `crates/nexus-sys/src/caption.rs`: Das Fenster behält Rand, Schatten, runde Ecken und Andocken von Windows, nur die Titelzeile geht (`WM_NCCALCSIZE`). Freie Stellen der Leiste meldet es als Titelleiste (`WM_NCHITTEST`), Verschieben, Doppelklick und Rechtsklick macht also Windows. Neue Teile der Leiste müssen in `bar::parts` stehen, sonst verschieben sie das Fenster; ein Test vergleicht das mit `bar::hit`.
+- Minimieren, Maximieren und Schließen malt die Leiste, sie wirken beim Loslassen. Außerhalb von Windows bleibt die Titelleiste des Systems.
+- Geprüft im echten Fenster: Zonen über `WM_NCHITTEST` (maximiert und klein), Verkleinern, Schließen, Vollbild hin und zurück, Wechsel zum alten Design und zurück, hell und dunkel. Nicht mit der Maus geprüft: Ziehen, Doppelklick, Andocken.
+- Offen: Windows 11 zeigt die Anordnungen beim Zeigen auf „Maximieren“ nicht (Win+Z geht). Dafür müsste der Knopf `HTMAXBUTTON` melden.
+- Tests: ganzer Arbeitsbereich 1582 bestanden, 0 rot; mit `NEXUS_ENGINE=v8` 439 bestanden und die 8 bekannten alten Fehler.

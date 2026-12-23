@@ -14,10 +14,6 @@ pub const BLUE: Rgba = rgb(0x1d10ff);
 pub struct Colors {
     /// The ground of the window and of cards.
     pub clay: Rgba,
-    /// Laid over it behind the tabs.
-    pub strip: Rgba,
-    /// The light along the top edge.
-    pub edge: Rgba,
     pub ink: Rgba,
     pub ink3: Rgba,
     /// The blue as text and as the ring of the focus.
@@ -29,8 +25,6 @@ pub struct Colors {
 
 const LIGHT: Colors = Colors {
     clay: rgb(0xeceae8),
-    strip: rgba(0x0e0e10, 10),
-    edge: rgba(0xffffff, 200),
     ink: rgb(0x0e0e10),
     ink3: rgb(0x4a4a50),
     blue_text: BLUE,
@@ -40,8 +34,6 @@ const LIGHT: Colors = Colors {
 
 const DARK: Colors = Colors {
     clay: rgb(0x232326),
-    strip: rgba(0xffffff, 10),
-    edge: rgba(0xffffff, 22),
     ink: rgb(0xf2f1f0),
     ink3: rgb(0xa9a7ad),
     blue_text: rgb(0x9a95ff),
@@ -213,6 +205,11 @@ const ICONS: &[(&str, f32, &str)] = &[
     ("sun", 16.0, "M16 12A4 4 0 0 1 8 12A4 4 0 0 1 16 12M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"),
     ("moon", 16.0, "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"),
     ("more", 16.0, "M6 12h.01M12 12h.01M18 12h.01"),
+    // Their lines lie in the middle of a pixel, not between two, which would blur them.
+    ("minimize", 16.0, "M5.25 12.75h13.5"),
+    ("maximize", 16.0, "M7.25 5.25h9.5a2 2 0 0 1 2 2v9.5a2 2 0 0 1-2 2h-9.5a2 2 0 0 1-2-2v-9.5a2 2 0 0 1 2-2z"),
+    ("restore", 16.0, "M7.25 8.25h6.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-6.5a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2zM8.75 5.25h6.5a3.5 3.5 0 0 1 3.5 3.5v6.5"),
+    ("quit", 16.0, "M5.25 5.25l13.5 13.5M18.75 5.25L5.25 18.75"),
 ];
 
 /// The icons as pictures for one scale of the window.
@@ -231,7 +228,12 @@ impl Icons {
         self.scale = scale;
         let draw = |&(name, size, path): &(&str, f32, &str)| {
             let side = (size * scale).round().max(1.0) as u32;
-            let stroke = if name == "more" { 3.0 } else { 2.1 };
+            let stroke = match name {
+                "more" => 3.0,
+                // As thin as those of the system.
+                "minimize" | "maximize" | "restore" | "quit" => 1.5,
+                _ => 2.1,
+            };
             let svg = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="#000" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
             );

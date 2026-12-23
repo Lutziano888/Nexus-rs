@@ -1,10 +1,11 @@
-//! The bar of the window: the tabs in a strip at the top, below it the round buttons and the address field. Its display
+//! The bar of the window, which is its title bar too: at the top the tabs and the buttons of the window, below them the
+//! round buttons and in the middle the address field. Its display
 //! list in CSS px (rastered into a frame of its own), the parts a click can hit, the springs that make the buttons give
 //! way, and the caret position for a click in the field. Pure, no window.
 
 use std::collections::HashMap;
 
-use nexus_css::BorderStyle;
+use nexus_css::{BorderStyle, Rgba};
 use nexus_layout::Rect;
 use nexus_paint::{DisplayList, Item, PlacedGlyph, Radii};
 use nexus_text::Fonts;
@@ -13,11 +14,11 @@ use crate::field::TextField;
 use crate::look::{self, around, colors, faded, fill, grown, holds, icon, round, Line, Shape, BLUE};
 
 /// Height of the bar in CSS px: the strip with the tabs, then the row with the buttons and the field.
-pub const BAR_HEIGHT: f32 = STRIP_HEIGHT + 64.0;
-const STRIP_HEIGHT: f32 = 44.0;
+pub const BAR_HEIGHT: f32 = STRIP_HEIGHT + 44.0;
+const STRIP_HEIGHT: f32 = 36.0;
 /// Top, height and distance of the tabs.
-const TAB_TOP: f32 = 10.0;
-const TAB_HEIGHT: f32 = 34.0;
+const TAB_TOP: f32 = 4.0;
+const TAB_HEIGHT: f32 = 28.0;
 const TAB_GAP: f32 = 6.0;
 const TAB_MAX: f32 = 242.0;
 const TAB_MIN: f32 = 40.0;
@@ -27,11 +28,19 @@ const TAB_ACTIVE_MIN: f32 = 150.0;
 const TAB_WIDE: f32 = 100.0;
 
 /// The round buttons: their size, their distance, and that from the edges of the window.
-const ORB: f32 = 40.0;
-const GAP: f32 = 10.0;
-const PAD: f32 = 16.0;
-const ORB_TOP: f32 = STRIP_HEIGHT + 10.0;
-const FIELD_LEFT: f32 = PAD + 3.0 * (ORB + GAP);
+const ORB: f32 = 32.0;
+const GAP: f32 = 8.0;
+const PAD: f32 = 12.0;
+const ORB_TOP: f32 = STRIP_HEIGHT + 3.0;
+/// The field is in the middle of the window and no wider than this; in a narrow window it takes the room there is.
+const FIELD_MAX: f32 = 640.0;
+/// The buttons of the window itself, in its upper right corner: width and height of one.
+const WINDOW_BUTTON: (f32, f32) = (46.0, STRIP_HEIGHT);
+/// They are there where the window has no title bar of the system above the bar.
+pub const OWN_CAPTION: bool = cfg!(any(windows, test));
+const WINDOW_BUTTONS: f32 = if OWN_CAPTION { 3.0 * WINDOW_BUTTON.0 } else { 0.0 };
+/// The close button under the mouse, as in Windows.
+const CLOSE_RED: Rgba = look::rgb(0xc42b1c);
 /// Distance of the text from the left and the right end of the field.
 const TEXT_LEFT: f32 = 18.0;
 const TEXT_RIGHT: f32 = 16.0;
@@ -57,12 +66,21 @@ pub enum BarPart {
     CloseTab(usize),
     NewTab,
     Add,
+    /// The buttons of the window itself; the middle one also gives a maximized window its size back.
+    Minimize,
+    Maximize,
+    Quit,
     None,
 }
 
-/// A button of the strip, the `k`th from the right edge (from 1).
+/// A button of the strip, the `k`th from the right (from 1), left of those of the window.
 fn slot(k: f32, width: f32) -> Rect {
-    Rect { x: width - 12.0 - 34.0 * k, y: 7.0, width: 32.0, height: 32.0 }
+    Rect { x: width - WINDOW_BUTTONS - 6.0 - 32.0 * k, y: 3.0, width: 30.0, height: 30.0 }
+}
+
+/// A button of the window, the `k`th from the right edge (from 1). They reach into the corner of the screen.
+fn window_button(k: f32, width: f32) -> Rect {
+    Rect { x: width - k * WINDOW_BUTTON.0, y: 0.0, width: WINDOW_BUTTON.0, height: WINDOW_BUTTON.1 }
 }
 
 fn mode_rect(width: f32) -> Rect {
@@ -85,8 +103,10 @@ fn add_rect(width: f32) -> Rect {
 
 /// The address field; `None` where there is no room for it.
 fn field_rect(width: f32) -> Option<Rect> {
-    let right = add_rect(width).x - GAP;
-    (right > FIELD_LEFT + ORB).then_some(Rect { x: FIELD_LEFT, y: ORB_TOP, width: right - FIELD_LEFT, height: ORB })
+    let (left, right) = (orb(3.0).x, add_rect(width).x - GAP);
+    let wide = (right - left).min(FIELD_MAX);
+    let x = ((width - wide) / 2.0).min(right - wide).max(left);
+    (wide > ORB).then_some(Rect { x, y: ORB_TOP, width: wide, height: ORB })
 }
 
 /// Where the tabs are.
@@ -143,6 +163,9 @@ pub fn hit(x: f32, y: f32, width: f32, n: usize, active: usize) -> BarPart {
             _ => BarPart::None,
         };
     }
+    if OWN_CAPTION && let Some(k) = (0..3).find(|&k| on(window_button(k as f32 + 1.0, width))) {
+        return [BarPart::Quit, BarPart::Maximize, BarPart::Minimize][k];
+    }
     if on(mode_rect(width)) {
         return BarPart::Mode;
     }
@@ -176,8 +199,30 @@ pub fn place(part: BarPart, width: f32, n: usize, active: usize) -> Option<Rect>
         BarPart::NewTab => tabs(n, active, width).plus,
         BarPart::Tab(i) => *tabs(n, active, width).rects.get(i)?,
         BarPart::Field => field_rect(width)?,
+        BarPart::Quit => window_button(1.0, width),
+        BarPart::Maximize => window_button(2.0, width),
+        BarPart::Minimize => window_button(3.0, width),
         BarPart::CloseTab(_) | BarPart::None => return None,
     })
+}
+
+/// All that can be clicked in a bar `width` px wide. The rest of it is the title bar the window is moved by.
+pub fn parts(width: f32, n: usize, active: usize) -> Vec<Rect> {
+    let width = sane(width);
+    let tabs = tabs(n, active, width);
+    let (from, to) = tabs.view;
+    let seen = tabs.rects.iter().map(|r| {
+        let x = r.x.clamp(from, to);
+        Rect { x, width: (r.x + r.width).clamp(from, to) - x, ..*r }
+    });
+    let mut all: Vec<Rect> = seen.filter(|r| r.width > 0.0).collect();
+    all.push(tabs.plus);
+    all.extend([orb(0.0), orb(1.0), orb(2.0), add_rect(width), menu_rect(width), mode_rect(width)]);
+    all.extend(field_rect(width));
+    if OWN_CAPTION {
+        all.extend([1.0, 2.0, 3.0].map(|k| window_button(k, width)));
+    }
+    all
 }
 
 /// Height of the line at the lower edge of the bar while a page loads.
@@ -232,6 +277,8 @@ pub struct BarView<'a> {
     /// The part under the mouse, and whether the button went down on it and is down still.
     pub hover: BarPart,
     pub down: bool,
+    /// The window is as large as its screen.
+    pub maximized: bool,
     /// Seconds since the load began: the ball of the tab jumps by them.
     pub time: f64,
 }
@@ -267,6 +314,8 @@ impl BarView<'_> {
 #[derive(Default)]
 pub struct Bar {
     scroll_x: f32,
+    /// Left edge of the field as last built.
+    field_x: f32,
     springs: HashMap<BarPart, (f32, f32)>,
 }
 
@@ -317,9 +366,19 @@ impl Bar {
         let mut list = DisplayList::new();
         list.canvas = c.clay;
         list.extent = Rect { x: 0.0, y: 0.0, width, height: BAR_HEIGHT };
-        fill(&mut list, Rect { x: 0.0, y: 0.0, width, height: STRIP_HEIGHT }, 0.0, c.strip);
-        fill(&mut list, Rect { x: 0.0, y: 0.0, width, height: 1.0 }, 0.0, c.edge);
         self.build_tabs(&mut list, view, fonts, width);
+        if OWN_CAPTION {
+            let size = if view.maximized { "restore" } else { "maximize" };
+            for (k, part, name) in [(1.0, BarPart::Quit, "quit"), (2.0, BarPart::Maximize, size), (3.0, BarPart::Minimize, "minimize")] {
+                let (rect, over) = (window_button(k, width), view.hover == part);
+                let quits = over && part == BarPart::Quit;
+                if over {
+                    fill(&mut list, rect, 0.0, if quits { CLOSE_RED } else { c.hover });
+                }
+                let color = if quits { look::rgb(0xffffff) } else { c.ink };
+                icon(&mut list, name, rect.x + rect.width / 2.0, rect.height / 2.0, 1.0, color);
+            }
+        }
         self.quiet(&mut list, view, BarPart::Menu, menu_rect(width), "more");
         self.quiet(&mut list, view, BarPart::Mode, mode_rect(width), if view.dark { "sun" } else { "moon" });
 
@@ -339,6 +398,7 @@ impl Bar {
 
         match field_rect(width) {
             Some(well) => {
+                self.field_x = well.x;
                 look::shape(&mut list, Shape::Well, well, ORB / 2.0, view.dark);
                 if view.focused {
                     list.push(Item::Border {
@@ -477,7 +537,7 @@ impl Bar {
         let text = field.text();
         let group = look::group(fonts, 400);
         let line = Line::shape(fonts, group, FONT_SIZE, text);
-        let target = if x.is_finite() { x - (FIELD_LEFT + TEXT_LEFT) + self.scroll_x } else { 0.0 };
+        let target = if x.is_finite() { x - (self.field_x + TEXT_LEFT) + self.scroll_x } else { 0.0 };
         let mut best = (0usize, f32::MAX);
         for offset in text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())) {
             let d = (line.x_of(offset) - target).abs();
@@ -502,7 +562,6 @@ fn ball(list: &mut DisplayList, x: f32, y: f32, time: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_css::Rgba;
     use nexus_text::testfont;
 
     /// Without the font of the window: every character of the test font is 1 em wide.
@@ -511,7 +570,7 @@ mod tests {
     }
 
     fn view(field: &TextField) -> BarView<'_> {
-        BarView { dark: false, field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[], hover: BarPart::None, down: false, time: 0.0 }
+        BarView { dark: false, field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[], hover: BarPart::None, down: false, maximized: false, time: 0.0 }
     }
 
     fn labels(titles: &[&str], active: usize) -> Vec<TabLabel> {
@@ -547,29 +606,42 @@ mod tests {
 
     #[test]
     fn hits_in_the_row_of_the_field() {
+        // 800 px: the buttons end at 124, the round one at the right begins at 756, the field has the room between.
         let on = |x: f32, y: f32| hit(x, y, 800.0, 1, 0);
-        assert_eq!(on(16.0, 54.0), BarPart::Back);
-        assert_eq!(on(55.9, 93.9), BarPart::Back);
-        assert_eq!(on(56.0, 70.0), BarPart::None);
-        assert_eq!(on(80.0, 70.0), BarPart::Forward);
-        assert_eq!(on(130.0, 70.0), BarPart::Reload);
-        assert_eq!(on(166.0, 70.0), BarPart::Field);
-        assert_eq!(on(733.9, 70.0), BarPart::Field);
-        assert_eq!(on(734.0, 70.0), BarPart::None);
-        assert_eq!(on(744.0, 70.0), BarPart::Add);
-        assert_eq!(on(784.0, 70.0), BarPart::None);
-        assert_eq!(on(400.0, 50.0), BarPart::None);
-        assert_eq!(on(400.0, 94.0), BarPart::None);
+        assert_eq!(on(12.0, 39.0), BarPart::Back);
+        assert_eq!(on(43.9, 70.9), BarPart::Back);
+        assert_eq!(on(44.0, 55.0), BarPart::None);
+        assert_eq!(on(60.0, 55.0), BarPart::Forward);
+        assert_eq!(on(100.0, 55.0), BarPart::Reload);
+        assert_eq!(on(131.9, 55.0), BarPart::None);
+        assert_eq!(on(132.0, 55.0), BarPart::Field);
+        assert_eq!(on(747.9, 55.0), BarPart::Field);
+        assert_eq!(on(748.0, 55.0), BarPart::None);
+        assert_eq!(on(756.0, 55.0), BarPart::Add);
+        assert_eq!(on(788.0, 55.0), BarPart::None);
+        assert_eq!(on(400.0, 38.0), BarPart::None);
+        assert_eq!(on(400.0, 71.0), BarPart::None);
         // Narrow or odd widths: no field, no panic.
-        assert_eq!(hit(170.0, 70.0, 240.0, 1, 0), BarPart::None);
-        assert_eq!(hit(20.0, 70.0, 0.0, 0, 0), BarPart::Back);
-        assert_eq!(hit(f32::NAN, 70.0, 800.0, 1, 0), BarPart::None);
+        assert_eq!(hit(140.0, 55.0, 200.0, 1, 0), BarPart::None);
+        assert_eq!(hit(20.0, 55.0, 0.0, 0, 0), BarPart::Back);
+        assert_eq!(hit(f32::NAN, 55.0, 800.0, 1, 0), BarPart::None);
+    }
+
+    #[test]
+    fn the_field_is_in_the_middle_and_not_too_wide() {
+        for width in [1000.0, 1280.0, 1920.0, 3840.0] {
+            let field = field_rect(width).unwrap();
+            assert_eq!((field.width, field.x + field.width / 2.0), (640.0, width / 2.0), "{width}");
+        }
+        // Where that does not fit it takes the room between the buttons.
+        let field = field_rect(800.0).unwrap();
+        assert_eq!((field.x, field.x + field.width), (132.0, 748.0));
     }
 
     #[test]
     fn hits_in_the_strip() {
         // Two tabs of 242 px, 6 px apart, then the button.
-        let on = |x: f32| hit(x, 25.0, 1280.0, 2, 0);
+        let on = |x: f32| hit(x, 18.0, 1280.0, 2, 0);
         assert_eq!(on(11.9), BarPart::None);
         assert_eq!(on(12.0), BarPart::Tab(0));
         assert_eq!(on(224.9), BarPart::Tab(0));
@@ -579,12 +651,34 @@ mod tests {
         assert_eq!(on(260.0), BarPart::Tab(1));
         assert_eq!(on(490.0), BarPart::CloseTab(1));
         assert_eq!(on(508.0), BarPart::NewTab);
-        assert_eq!(on(542.0), BarPart::None);
-        // At the right the dots, then the moon.
-        assert_eq!(on(1200.0), BarPart::Menu);
-        assert_eq!(on(1240.0), BarPart::Mode);
-        assert_eq!(on(1266.0), BarPart::None);
-        assert_eq!(hit(20.0, 9.9, 1280.0, 2, 0), BarPart::None);
+        assert_eq!(on(536.0), BarPart::None);
+        // At the right the dots, the moon, then the buttons of the window, which reach into the corner.
+        assert_eq!((on(1072.0), on(1104.0), on(1135.0)), (BarPart::Menu, BarPart::Mode, BarPart::None));
+        assert_eq!((on(1142.0), on(1188.0), on(1234.0)), (BarPart::Minimize, BarPart::Maximize, BarPart::Quit));
+        assert_eq!(hit(1279.9, 0.0, 1280.0, 2, 0), BarPart::Quit);
+        assert_eq!(hit(20.0, 3.9, 1280.0, 2, 0), BarPart::None);
+    }
+
+    #[test]
+    fn what_can_be_clicked_is_no_title_bar() {
+        for (width, n, active) in [(1280.0, 2, 0), (800.0, 40, 20), (500.0, 3, 2), (1920.0, 1, 0)] {
+            let parts = parts(width, n, active);
+            for (x, y) in (0..(width / 3.0) as i32).flat_map(|x| (0..27).map(move |y| (x as f32 * 3.0 + 0.5, y as f32 * 3.0 + 0.5))) {
+                let free = !parts.iter().any(|r| holds(r, x, y));
+                assert_eq!(free, hit(x, y, width, n, active) == BarPart::None, "{width} px, {n} tabs, at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_buttons_of_the_window_look_like_those_of_the_system() {
+        let (mut fonts, field) = (fonts(), TextField::new());
+        let mut names = |v: &BarView| icons(&Bar::new().build(v, 1280.0, &mut fonts)).into_iter().map(|i| i.0).collect::<Vec<_>>();
+        let (normal, large) = (names(&view(&field)), names(&BarView { maximized: true, ..view(&field) }));
+        assert!(["minimize", "maximize", "quit"].iter().all(|n| normal.iter().any(|i| i == n)), "{normal:?}");
+        assert!(large.iter().any(|i| i == "restore") && !large.iter().any(|i| i == "maximize"), "{large:?}");
+        let list = Bar::new().build(&BarView { hover: BarPart::Quit, ..view(&field) }, 1280.0, &mut fonts);
+        assert_eq!(boxes(&list, CLOSE_RED), [Rect { x: 1234.0, y: 0.0, width: 46.0, height: 36.0 }]);
     }
 
     #[test]
@@ -595,13 +689,13 @@ mod tests {
             let r = t.rects[active];
             assert!(r.x >= t.view.0 && r.x + r.width <= t.view.1, "{active}: {}..{}", r.x, r.x + r.width);
             let middle = r.x + 20.0;
-            assert_eq!(hit(middle, 25.0, 800.0, 40, active), BarPart::Tab(active));
-            assert_eq!(hit(t.plus.x + 5.0, 25.0, 800.0, 40, active), BarPart::NewTab);
+            assert_eq!(hit(middle, 18.0, 800.0, 40, active), BarPart::Tab(active));
+            assert_eq!(hit(t.plus.x + 5.0, 18.0, 800.0, 40, active), BarPart::NewTab);
         }
         // What is moved out of view is not hit below the buttons.
-        assert_eq!(hit(menu_rect(800.0).x + 1.0, 25.0, 800.0, 40, 0), BarPart::Menu);
+        assert_eq!(hit(menu_rect(800.0).x + 1.0, 18.0, 800.0, 40, 0), BarPart::Menu);
         for (n, width) in [(0, 0.0), (1, 0.0), (3, 50.0), (0, 800.0)] {
-            hit(20.0, 25.0, width, n, 0);
+            hit(20.0, 18.0, width, n, 0);
         }
     }
 
@@ -611,8 +705,8 @@ mod tests {
         let tabs = labels(&["Eins", "Zwei", "Drei"], 1);
         let list = Bar::new().build(&BarView { tabs: &tabs, ..view(&field) }, 1280.0, &mut fonts);
         // The active one is a raised pill with the blue ball.
-        assert_eq!(boxes(&list, look::rgb(0xf7f6f5)), [Rect { x: 260.0, y: 10.0, width: 242.0, height: 34.0 }]);
-        assert_eq!(boxes(&list, BLUE), [Rect { x: 272.0, y: 22.0, width: 10.0, height: 10.0 }]);
+        assert_eq!(boxes(&list, look::rgb(0xf7f6f5)), [Rect { x: 260.0, y: 4.0, width: 242.0, height: 28.0 }]);
+        assert_eq!(boxes(&list, BLUE), [Rect { x: 272.0, y: 13.0, width: 10.0, height: 10.0 }]);
         assert_eq!(icons(&list).iter().filter(|i| i.0 == "close").count(), 3);
         let dump = list.dump(&fonts);
         for x in ["text 42,", "text 290,", "text 538,"] {
@@ -632,8 +726,8 @@ mod tests {
         let list = Bar::new().build(&BarView { can_back: false, ..view(&field) }, 800.0, &mut fonts);
         let all = icons(&list);
         let of = |name: &str| all.iter().find(|i| i.0 == name).cloned().unwrap();
-        assert_eq!(of("back"), ("back".to_owned(), 36.0, 74.0, faded(colors(false).ink3, 0.45)));
-        assert_eq!(of("forward"), ("forward".to_owned(), 86.0, 74.0, colors(false).ink));
+        assert_eq!(of("back"), ("back".to_owned(), 28.0, 55.0, faded(colors(false).ink3, 0.45)));
+        assert_eq!(of("forward"), ("forward".to_owned(), 68.0, 55.0, colors(false).ink));
     }
 
     #[test]
@@ -684,7 +778,7 @@ mod tests {
         assert_eq!(Bar::new().build(&view(&field), 800.0, &mut fonts).glyphs.len(), 4);
         let list = Bar::new().build(&BarView { focused: true, ..view(&field) }, 800.0, &mut fonts);
         assert_eq!(list.glyphs.len(), 17);
-        assert!(list.dump(&fonts).contains("border 164,52 572x44 2 solid #1d10ffff"), "{}", list.dump(&fonts));
+        assert!(list.dump(&fonts).contains("border 130,37 620x36 2 solid #1d10ffff"), "{}", list.dump(&fonts));
     }
 
     #[test]
@@ -692,19 +786,19 @@ mod tests {
         let (mut fonts, mut field) = (fonts(), TextField::new());
         field.set(&"a".repeat(300)); // 14 px per glyph, 4200 px
         let mut bar = Bar::new();
-        // Field 166 ..= 434, text 184 ..= 418.
+        // Field 132 ..= 448, text 150 ..= 432.
         let list = bar.build(&BarView { focused: true, ..view(&field) }, 500.0, &mut fonts);
         let texts: Vec<(f32, Vec<f32>)> = list.items.iter().filter_map(|i| match i {
             Item::Text { x, glyphs, .. } => Some((*x, list.glyphs[glyphs.start as usize..glyphs.end as usize].iter().map(|g| g.x).collect())),
             _ => None,
         }).collect();
         let [(x, glyphs)] = &texts[..] else { panic!("{texts:?}") };
-        assert!(glyphs.len() >= 15 && glyphs.iter().all(|g| x + g >= 184.0 && x + g + 14.0 <= 418.0), "{texts:?}");
+        assert!(glyphs.len() >= 15 && glyphs.iter().all(|g| x + g >= 150.0 && x + g + 14.0 <= 432.0), "{texts:?}");
         let caret = boxes(&list, colors(false).blue_text);
-        assert!(caret.len() == 1 && caret[0].width == 2.0 && caret[0].x >= 184.0 && caret[0].x + 2.0 <= 418.0, "{caret:?}");
+        assert!(caret.len() == 1 && caret[0].width == 2.0 && caret[0].x >= 150.0 && caret[0].x + 2.0 <= 432.0, "{caret:?}");
         // Without focus: no caret, the text from its start.
         let list = bar.build(&view(&field), 500.0, &mut fonts);
-        assert!(list.dump(&fonts).contains("text 184,") && boxes(&list, colors(false).blue_text).is_empty());
+        assert!(list.dump(&fonts).contains("text 150,") && boxes(&list, colors(false).blue_text).is_empty());
     }
 
     #[test]
@@ -713,23 +807,25 @@ mod tests {
         field.set(&"a".repeat(300));
         field.select_all();
         let list = Bar::new().build(&BarView { focused: true, ..view(&field) }, 500.0, &mut fonts);
-        assert_eq!(boxes(&list, colors(false).selection), [Rect { x: 184.0, y: 65.0, width: 232.0, height: 18.0 }]);
+        assert_eq!(boxes(&list, colors(false).selection), [Rect { x: 150.0, y: 46.0, width: 280.0, height: 18.0 }]);
     }
 
     #[test]
     fn click_places_caret() {
         let (mut fonts, mut field) = (fonts(), TextField::new());
         field.set("abcd");
-        let bar = Bar::new();
-        assert_eq!(bar.caret_at(184.0 + 15.0, &field, &mut fonts), 1);
-        assert_eq!(bar.caret_at(184.0 + 13.0, &field, &mut fonts), 1);
-        assert_eq!(bar.caret_at(184.0 + 6.0, &field, &mut fonts), 0);
+        let mut bar = Bar::new();
+        // The text begins in the field, wherever that is.
+        bar.build(&view(&field), 500.0, &mut fonts);
+        assert_eq!(bar.caret_at(150.0 + 15.0, &field, &mut fonts), 1);
+        assert_eq!(bar.caret_at(150.0 + 13.0, &field, &mut fonts), 1);
+        assert_eq!(bar.caret_at(150.0 + 6.0, &field, &mut fonts), 0);
         assert_eq!(bar.caret_at(0.0, &field, &mut fonts), 0);
         assert_eq!(bar.caret_at(10_000.0, &field, &mut fonts), 4);
         assert_eq!(bar.caret_at(f32::NAN, &field, &mut fonts), 0);
         field.set("ä€x"); // multi-byte characters: only char boundaries come back
         assert_eq!(bar.caret_at(10_000.0, &field, &mut fonts), field.text().len());
-        assert!(field.text().is_char_boundary(bar.caret_at(190.0, &field, &mut fonts)));
+        assert!(field.text().is_char_boundary(bar.caret_at(156.0, &field, &mut fonts)));
     }
 
     #[test]
@@ -739,7 +835,7 @@ mod tests {
         let mut bar = Bar::new();
         bar.build(&BarView { focused: true, ..view(&field) }, 500.0, &mut fonts);
         // Scrolled so the end is at the right edge: clicking there gives (about) the end.
-        assert_eq!(bar.caret_at(417.0, &field, &mut fonts), 300);
+        assert_eq!(bar.caret_at(431.0, &field, &mut fonts), 300);
     }
 
     #[test]
@@ -748,7 +844,7 @@ mod tests {
         field.set("hello");
         field.select_all();
         let tabs = labels(&["a", "b", "c"], 2);
-        for w in [0.0, 1.0, 50.0, 80.0, 166.0, 230.0, 272.0, 273.0, 300.0, f32::NAN, f32::INFINITY, -5.0] {
+        for w in [0.0, 1.0, 50.0, 80.0, 132.0, 166.0, 215.0, 216.0, 217.0, 230.0, 300.0, f32::NAN, f32::INFINITY, -5.0] {
             for focused in [false, true] {
                 let mut bar = Bar::new();
                 let dump = bar.build(&BarView { focused, loading: true, tabs: &tabs, ..view(&field) }, w, &mut fonts).dump(&fonts);

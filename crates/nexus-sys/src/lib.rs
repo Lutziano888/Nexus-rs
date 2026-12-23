@@ -1,6 +1,8 @@
-//! Small platform helpers (memory readout, clipboard text, the beat of the screen).
+//! Small platform helpers (memory readout, clipboard text, the beat of the screen, a window with
+//! a title bar of its own).
 
 mod beat;
+pub mod caption;
 pub use beat::Beat;
 
 /// The beat of the screen: one per picture the system puts together. `None` where that is not known.

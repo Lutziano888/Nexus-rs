@@ -190,6 +190,9 @@ enum Held {
 
 struct Gfx {
     window: Rc<Window>,
+    /// Lets the bar of the new design be the title bar.
+    #[cfg(windows)]
+    caption: Option<nexus_sys::caption::OwnCaption>,
     surface: Surface<Rc<Window>, Rc<Window>>,
 }
 
@@ -1163,6 +1166,7 @@ impl App {
         let design = self.bar.design;
         remember(design_file(), (design != Design::default()).then_some(design.name()));
         (self.bar_list, self.bar_frame, self.copied, self.menu) = (None, None, None, None);
+        self.show_caption(self.fullscreen, true);
         self.show_theme();
         self.sync_size();
         if was_home {
@@ -1232,12 +1236,14 @@ impl App {
             tabs: &labels,
             hover: self.bar_hover.0,
             down: self.bar_down,
+            maximized: self.gfx.as_ref().is_some_and(|g| g.window.is_maximized()),
             time: now.duration_since(self.start).as_secs_f64(),
         };
         if self.bar.step(&view, now.duration_since(self.bar_moved).as_secs_f32()) {
             self.bar_due = Some(now + BAR_EVERY);
         }
         self.bar_moved = now;
+        self.tell_caption(w, bar_h, scale);
         let list = self.bar.build(&view, css_px(w as f64, scale), &mut self.fonts);
         self.icons.fit(scale);
         if !fit(&mut self.bar_frame, w, bar_h, scale) {
@@ -1254,6 +1260,36 @@ impl App {
             }
         }
         Some(self.bar_frame.as_mut()?.render_with(self.bar_list.as_ref()?, 0.0, &self.fonts, &mut self.glyphs, &self.icons))
+    }
+
+    /// Tells the system which places of the bar are a title bar: those with nothing to click. While the menu is open there
+    /// are none, for a click beside it closes it.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn tell_caption(&self, w: u32, bar_h: u32, scale: f32) {
+        #[cfg(windows)]
+        if let Some(caption) = self.gfx.as_ref().and_then(|g| g.caption.as_ref())
+            && self.bar.design.own_caption()
+        {
+            let px = |v: f32| (v * scale).round() as i32;
+            let part = |r: nexus_layout::Rect| [px(r.x), px(r.y), px(r.x + r.width), px(r.y + r.height)];
+            let bar = match self.menu {
+                Some(_) => nexus_sys::caption::Bar::default(),
+                None => nexus_sys::caption::Bar {
+                    height: bar_h as i32,
+                    parts: bar::parts(css_px(w as f64, scale), self.tabs.len(), self.active).into_iter().map(part).collect(),
+                },
+            };
+            caption.set_bar(bar);
+        }
+    }
+
+    /// Takes the title bar of the system away where the bar is one, and not from a page that has the whole screen.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn show_caption(&self, fullscreen: bool, now: bool) {
+        #[cfg(windows)]
+        if let Some(caption) = self.gfx.as_ref().and_then(|g| g.caption.as_ref()) {
+            caption.set(self.bar.design.own_caption() && !fullscreen, now);
+        }
     }
 
     /// Puts the bar as last painted into the top rows `out` of a window `w` px wide, and while a page loads the line that
@@ -1583,6 +1619,8 @@ impl App {
         if let Some(gfx) = &self.gfx
             && on != self.fullscreen
         {
+            // The system asks again how the window is made when it changes its size.
+            self.show_caption(on, false);
             gfx.window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
         }
         self.fullscreen = on;
@@ -1682,6 +1720,28 @@ impl App {
         let count = clicks_in_a_row(self.clicks, now, at);
         self.clicks = Some((now, at, count));
         count
+    }
+
+    /// The left button went up: the buttons of the window act now, if it went down on them. True if the window closes.
+    fn window_button(&mut self) -> bool {
+        let part = self.bar_part();
+        let Some(gfx) = self.gfx.as_ref().filter(|_| self.bar_down && self.bar_pressed && part == self.bar_hover.0) else { return false };
+        match part {
+            BarPart::Minimize => gfx.window.set_minimized(true),
+            BarPart::Maximize => gfx.window.set_maximized(!gfx.window.is_maximized()),
+            BarPart::Quit => return true,
+            _ => {}
+        }
+        false
+    }
+
+    fn let_go(&mut self, event_loop: &ActiveEventLoop) {
+        let quit = self.window_button();
+        self.release();
+        if quit {
+            self.save_cookies();
+            event_loop.exit();
+        }
     }
 
     /// The left button is up again: where it went down on the page and is released there, that is a click, with what
@@ -2924,7 +2984,7 @@ impl App {
                     return;
                 }
                 self.press();
-                self.release();
+                self.let_go(event_loop);
             }
             drive::Command::Down(x, y) => {
                 eprintln!("drive: down {x} {y}");
@@ -2934,7 +2994,7 @@ impl App {
             drive::Command::Up(x, y) => {
                 eprintln!("drive: up {x} {y}");
                 self.place_mouse(x, y);
-                self.release();
+                self.let_go(event_loop);
             }
             drive::Command::Move(x, y) => {
                 eprintln!("drive: move {x} {y}");
@@ -3137,6 +3197,7 @@ impl App {
             }
         } else {
             self.pressed = false;
+            self.track_bar();
             let part = self.bar_part();
             (self.bar_down, self.bar_pressed) = (true, true);
             self.hide_tip();
@@ -3188,7 +3249,9 @@ impl ApplicationHandler<UserEvent> for App {
             .with_inner_size(LogicalSize::new(1280.0, 800.0));
         // Diagnostics: a driven window can be measured at the size someone really uses.
         let attrs = if self.drive.on && std::env::var_os("NEXUS_MAXIMIZED").is_some() { attrs.with_maximized(true) } else { attrs };
-        let window = match event_loop.create_window(attrs) {
+        // Nobody is to see the title bar go.
+        let own_caption = self.bar.design.own_caption();
+        let window = match event_loop.create_window(attrs.with_visible(!own_caption)) {
             Ok(w) => Rc::new(w),
             Err(e) => {
                 eprintln!("error: cannot create window: {e}");
@@ -3199,7 +3262,25 @@ impl ApplicationHandler<UserEvent> for App {
         let surface = Context::new(window.clone()).and_then(|ctx| Surface::new(&ctx, window.clone()));
         match surface {
             Ok(surface) => {
-                self.gfx = Some(Gfx { window, surface });
+                #[cfg(windows)]
+                let caption = {
+                    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    let handle = window.window_handle().ok().and_then(|h| match h.as_raw() {
+                        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+                        _ => None,
+                    });
+                    handle.and_then(nexus_sys::caption::OwnCaption::new)
+                };
+                self.gfx = Some(Gfx {
+                    window: window.clone(),
+                    #[cfg(windows)]
+                    caption,
+                    surface,
+                });
+                if own_caption {
+                    self.show_caption(false, true);
+                    window.set_visible(true);
+                }
                 self.show_theme();
                 self.sync_size();
                 self.start_session();
@@ -3324,6 +3405,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Resized(_) => {
                 self.sync_size();
+                self.track_bar();
                 self.request_redraw();
             }
             // The size that goes with the new scale arrives later (`Resized`, or unchanged): the frame syncs then.
@@ -3366,7 +3448,7 @@ impl ApplicationHandler<UserEvent> for App {
                 (ElementState::Pressed, MouseButton::Back) => self.step(Step::Back),
                 (ElementState::Pressed, MouseButton::Forward) => self.step(Step::Forward),
                 (ElementState::Released, MouseButton::Left) => {
-                    self.release();
+                    self.let_go(event_loop);
                 }
                 _ => {}
             },
@@ -3584,19 +3666,19 @@ mod tests {
 
     #[test]
     fn bar_height_in_device_px_in_the_new_design() {
-        assert_eq!(bar_px(NEW, 1.0), 108);
-        assert_eq!(bar_px(NEW, 1.25), 135);
-        assert_eq!(bar_px(NEW, 1.5), 162);
-        assert_eq!(bar_px(NEW, 2.0), 216);
+        assert_eq!(bar_px(NEW, 1.0), 80);
+        assert_eq!(bar_px(NEW, 1.25), 100);
+        assert_eq!(bar_px(NEW, 1.5), 120);
+        assert_eq!(bar_px(NEW, 2.0), 160);
     }
 
     #[test]
     fn page_viewport_lies_below_the_bar_in_the_new_design() {
-        assert_eq!(page_device(NEW, 1280, 800, 1.0), Device { width: 1280.0, height: 692.0, scale: 1.0, dark: false });
-        assert_eq!(page_device(NEW, 1600, 1000, 1.25), Device { width: 1280.0, height: 865.0 / 1.25, scale: 1.25, dark: false });
+        assert_eq!(page_device(NEW, 1280, 800, 1.0), Device { width: 1280.0, height: 720.0, scale: 1.0, dark: false });
+        assert_eq!(page_device(NEW, 1600, 1000, 1.25), Device { width: 1280.0, height: 900.0 / 1.25, scale: 1.25, dark: false });
         assert_eq!(page_device(NEW, 1600, 1000, 1.25).scale, 1.25);
-        // At 1.1 the bar is 119 device px: (800 − 119) / 1.1 CSS px.
-        assert_eq!(page_device(NEW, 1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 681.0 / 1.1, scale: 1.1, dark: false });
+        // At 1.1 the bar is 88 device px: (800 − 88) / 1.1 CSS px.
+        assert_eq!(page_device(NEW, 1100, 800, 1.1), Device { width: 1100.0 / 1.1, height: 712.0 / 1.1, scale: 1.1, dark: false });
         // A window lower than the bar leaves no page.
         assert_eq!(page_device(NEW, 800, 30, 1.0), Device { width: 800.0, height: 0.0, scale: 1.0, dark: false });
     }
@@ -3607,16 +3689,16 @@ mod tests {
         assert_eq!(new_viewport(NEW, current, 1280, 800, 1.0), None);
         assert_eq!(new_viewport(NEW, current, 0, 0, 1.0), None);
         assert_eq!(new_viewport(NEW, current, 1280, 0, 1.0), None);
-        assert_eq!(new_viewport(NEW, current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 792.0, scale: 1.0, dark: false }));
+        assert_eq!(new_viewport(NEW, current, 1280, 900, 1.0), Some(Device { width: 1280.0, height: 820.0, scale: 1.0, dark: false }));
         // Moving to a 125% monitor: winit keeps the logical size, so the CSS viewport stays the same, but the scale
         // is new (`resolution` queries): a real change. Once it is known, the same size is no change any more.
         let moved = new_viewport(NEW, current, 1600, 1000, 1.25).expect("scale changed");
-        assert_eq!((moved.width, moved.height, moved.scale), (1280.0, 865.0 / 1.25, 1.25));
+        assert_eq!((moved.width, moved.height, moved.scale), (1280.0, 900.0 / 1.25, 1.25));
         assert_eq!(new_viewport(NEW, moved, 1600, 1000, 1.25), None);
         // Inside `ScaleFactorChanged` the size is still the old one: that would be a different (wrong) width.
         assert_eq!(new_viewport(NEW, current, 1280, 800, 1.25).map(|d| d.width), Some(1024.0));
         // A scale change without a new physical size (no `Resized` follows) is a real change, synced by the frame.
-        assert_eq!(new_viewport(NEW, current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 292.0, scale: 2.0, dark: false }));
+        assert_eq!(new_viewport(NEW, current, 1280, 800, 2.0), Some(Device { width: 640.0, height: 320.0, scale: 2.0, dark: false }));
     }
 
     #[test]
@@ -3635,10 +3717,10 @@ mod tests {
         assert_eq!(css_px(500.0, 1.25), 400.0);
         assert!(in_bar(OLD, 0.0, 1.0) && in_bar(OLD, 69.9, 1.0) && !in_bar(OLD, 70.0, 1.0));
         assert!(in_bar(OLD, 87.9, 1.25) && !in_bar(OLD, 88.0, 1.25));
-        assert!(in_bar(NEW, 0.0, 1.0) && in_bar(NEW, 107.9, 1.0) && !in_bar(NEW, 108.0, 1.0));
-        assert!(in_bar(NEW, 134.9, 1.25) && !in_bar(NEW, 135.0, 1.25));
+        assert!(in_bar(NEW, 0.0, 1.0) && in_bar(NEW, 79.9, 1.0) && !in_bar(NEW, 80.0, 1.0));
+        assert!(in_bar(NEW, 99.9, 1.25) && !in_bar(NEW, 100.0, 1.25));
         // The bottom device row of the bar maps into the bar's CSS px.
-        assert!(css_px(87.0, 1.25) < OLD.bar_height() && css_px(134.0, 1.25) < NEW.bar_height());
+        assert!(css_px(87.0, 1.25) < OLD.bar_height() && css_px(99.0, 1.25) < NEW.bar_height());
         assert_eq!(sane_scale(0.0), 1.0);
         assert_eq!(sane_scale(f64::NAN), 1.0);
         assert_eq!(sane_scale(1.5), 1.5);
@@ -3692,7 +3774,7 @@ mod tests {
         field.set("https://example.com/");
         for design in [OLD, NEW] {
             let mut bar = Bar::new(design);
-            let mut view = BarView { dark: false, field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[], hover: BarPart::None, down: false, time: 0.0 };
+            let mut view = BarView { dark: false, field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[], hover: BarPart::None, down: false, maximized: false, time: 0.0 };
             let a = bar.build(&view, 800.0, &mut fonts);
             let b = bar.build(&view, 800.0, &mut fonts);
             assert_ne!(a.generation(), b.generation());

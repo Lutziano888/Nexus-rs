@@ -70,6 +70,11 @@ impl Design {
         }
     }
 
+    /// Whether the bar is the title bar of the window too.
+    pub fn own_caption(self) -> bool {
+        self == Design::Lazuli && bar::OWN_CAPTION
+    }
+
     /// Whether `part` has a tip.
     pub fn has_tip(self, part: BarPart) -> bool {
         self == Design::Lazuli && bar::tip(part, false, false).is_some()
@@ -151,7 +156,7 @@ mod tests {
     #[test]
     fn each_design_has_its_own_bar_menu_and_start_page() {
         let (old, new) = (Design::Classic, Design::Lazuli);
-        assert_eq!((old.bar_height(), new.bar_height()), (70.0, 108.0));
+        assert_eq!((old.bar_height(), new.bar_height()), (70.0, 80.0));
         assert_eq!((old.home(), new.home()), (HOME, START));
         // The tabs are below the buttons in the one, above them in the other.
         assert_eq!((old.hit(20.0, 55.0, 800.0, 1, 0), new.hit(20.0, 25.0, 800.0, 1, 0)), (BarPart::Tab(0), BarPart::Tab(0)));
@@ -159,7 +164,7 @@ mod tests {
         let rows = vec![("a".to_owned(), true), ("b".to_owned(), true), ("c".to_owned(), false)];
         for d in [old, new] {
             let width = 800.0;
-            let dots = (0..800).map(|x| x as f32).find(|&x| d.hit(x, 20.0, width, 1, 0) == BarPart::Menu).expect("the three dots");
+            let dots = (0..800).map(|x| x as f32).find(|&x| d.hit(x, 18.0, width, 1, 0) == BarPart::Menu).expect("the three dots");
             let hits: Vec<_> = (0..400).filter_map(|y| d.menu_hit(dots + 10.0, y as f32, &rows, width)).collect();
             assert!(hits.contains(&0) && hits.contains(&1) && !hits.contains(&2), "{d:?}");
             assert!((0..400).any(|y| d.menu_covers(dots + 10.0, y as f32, 3, width)));
