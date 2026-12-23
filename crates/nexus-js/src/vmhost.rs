@@ -36,6 +36,8 @@ struct St {
     /// The address the page gave itself without leaving (`history.pushState`), and where it scrolled itself to.
     address: Option<String>,
     scroll_to: Option<f32>,
+    /// The page asked to have the screen for itself, or to give it back.
+    fullscreen: Option<bool>,
     /// How long the layouts the scripts ask for in this call may still take, in ms (see [`install_layouter`]).
     on_demand: f64,
     /// The document changed since styles were computed; how long scripts may still have them computed in this call.
@@ -67,6 +69,7 @@ impl Default for St {
             form: None,
             address: None,
             scroll_to: None,
+            fullscreen: None,
             on_demand: 0.0,
             restyle: false,
             restyle_for: std::time::Duration::ZERO,
@@ -1853,6 +1856,31 @@ impl VmScripting {
     pub fn take_scroll(&mut self) -> Option<f32> {
         let _active = self.active();
         ST.with(|s| s.borrow_mut().scroll_to.take())
+    }
+
+    /// Whether the page asked to be shown alone on the screen (`requestFullscreen`), or no longer, since the last call.
+    pub fn take_fullscreen(&mut self) -> Option<bool> {
+        let _active = self.active();
+        ST.with(|s| s.borrow_mut().fullscreen.take())
+    }
+
+    /// The window shows the page alone on the screen now, or no longer.
+    pub fn fullscreen_is(&mut self, d: &mut Document, on: bool) {
+        match &mut self.inner {
+            Inner::Nexus(_) => {}
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.fullscreen_is(d, on),
+        }
+    }
+
+    /// What the mouse did over `node` (`None`: not over the page), as the events that makes; see [`crate::MouseKind`].
+    /// `None` where the engine does not know the mouse.
+    pub(crate) fn mouse(&mut self, d: &mut Document, kind: crate::MouseKind, node: Option<NodeId>, props: &[(&str, f64)]) -> Option<bool> {
+        match &mut self.inner {
+            Inner::Nexus(_) => None,
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => Some(r.mouse(d, kind, node, props)),
+        }
     }
 
     /// The address a script asked to navigate to while the page was still loading; the last one counts.

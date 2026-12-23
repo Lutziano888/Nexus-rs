@@ -2001,12 +2001,7 @@ impl V8Realm {
             let tyv = string(scope, ty);
             let b: v8::Local<v8::Value> = v8::Boolean::new(scope, bubbles).into();
             let cls = string(scope, class);
-            let obj = v8::Object::new(scope);
-            for (name, v) in props {
-                let k = v8::String::new(scope, name).unwrap();
-                let v: v8::Local<v8::Value> = if crate::js::is_flag(name) { v8::Boolean::new(scope, *v != 0.0).into() } else { v8::Number::new(scope, *v).into() };
-                obj.set(scope, k.into(), v);
-            }
+            let obj = Self::props(scope, props);
             for (k, v) in texts {
                 let k = v8::String::new(scope, k).unwrap();
                 let v = string(scope, v);
@@ -2018,6 +2013,43 @@ impl V8Realm {
         });
         self.refresh_due();
         r
+    }
+
+    pub(crate) fn mouse(&mut self, d: &mut Document, kind: crate::MouseKind, node: Option<NodeId>, props: &[(&str, f64)]) -> bool {
+        let _active = activate(self.id);
+        let _lend = VmRealm::enter(d);
+        let r = self.scoped(|scope| {
+            let kind = string(scope, kind.name());
+            let node = opt_wrap(scope, node);
+            let props = Self::props(scope, props);
+            let r = Self::call(scope, "__mouse", &[kind, node, props.into()]);
+            Self::checkpoint(scope);
+            !r.is_some_and(|v| v.is_false())
+        });
+        self.refresh_due();
+        r
+    }
+
+    pub(crate) fn fullscreen_is(&mut self, d: &mut Document, on: bool) {
+        let _active = activate(self.id);
+        let _lend = VmRealm::enter(d);
+        self.scoped(|scope| {
+            let on: v8::Local<v8::Value> = v8::Boolean::new(scope, on).into();
+            Self::call(scope, "__fullscreenIs", &[on]);
+            Self::checkpoint(scope);
+        });
+        self.refresh_due();
+    }
+
+    /// What an event carries, as an object.
+    fn props<'s>(scope: &mut v8::PinScope<'s, '_>, props: &[(&str, f64)]) -> v8::Local<'s, v8::Object> {
+        let obj = v8::Object::new(scope);
+        for (name, v) in props {
+            let k = v8::String::new(scope, name).unwrap();
+            let v: v8::Local<v8::Value> = if crate::js::is_flag(name) { v8::Boolean::new(scope, *v != 0.0).into() } else { v8::Number::new(scope, *v).into() };
+            obj.set(scope, k.into(), v);
+        }
+        obj
     }
 
     fn wrapper_of<'s>(scope: &mut v8::PinScope<'s, '_>, node: usize) -> Option<v8::Local<'s, v8::Value>> {

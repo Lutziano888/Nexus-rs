@@ -31,13 +31,13 @@ mod load;
 mod media;
 mod script;
 
-pub use activate::{activate, is_clickable, pressed_by};
+pub use activate::{activate, click_target, is_clickable, pressed_by};
 pub use edit::{control_value, edit, is_text_control, Caret, Edit, Edited, Move};
 pub use focus::focus_order;
 pub use form::{announce_submit, invalid_control, submission, submitter};
 pub use select::OpenSelect;
 pub use nexus_dom::NodeId;
-pub use nexus_js::{Js, NetReply, NetRequest, Scripting};
+pub use nexus_js::{Js, MouseKind, NetReply, NetRequest, Scripting};
 mod nav;
 mod shadow_sheets;
 mod scroll;

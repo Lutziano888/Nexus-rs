@@ -12,6 +12,7 @@ pub(super) fn install(scope: &mut v8::PinScope, g: v8::Local<v8::Object>) {
     def(scope, g, "__digest", digest);
     def(scope, g, "__setUrl", set_url);
     def(scope, g, "__scrollTo", scroll_to);
+    def(scope, g, "__fullscreen", fullscreen);
     def(scope, g, "__storeGet", store_get);
     def(scope, g, "__storeSet", store_set);
 }
@@ -114,6 +115,12 @@ fn scroll_to(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     if let Some(y) = a.get(0).number_value(scope).filter(|y| y.is_finite()) {
         ST.with(|s| s.borrow_mut().scroll_to = Some(y as f32));
     }
+}
+
+/// `__fullscreen(on)`: a script asks the window to show the page alone on the screen, or no longer.
+fn fullscreen(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    let on = a.get(0).boolean_value(scope);
+    ST.with(|s| s.borrow_mut().fullscreen = Some(on));
 }
 
 fn store_get(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {

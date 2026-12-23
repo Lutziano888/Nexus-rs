@@ -35,7 +35,7 @@ pub use modules::{fetches_modules, static_imports, set_form_encoder, set_http_fe
 pub use bridge::{set_cookie_hooks, set_storage_dir, Scripting};
 pub use modules::{import_specifiers, ImportMap, ModuleSet};
 pub use frame_host::{About, fire, set_frame_host, with_lent, with_page, FrameHost};
-pub use js::Js;
+pub use js::{Js, MouseKind};
 pub use media_host::{set_media_host, MediaHost};
 pub use vmhost::{install_layouter, install_styler, Answer, Ask, CanvasAnswer, CanvasAsk, Pseudo, StyleAsk, StylerGuard, LayoutOut, LayouterGuard, VmScripting};
 pub use net::{NetReply, NetRequest};

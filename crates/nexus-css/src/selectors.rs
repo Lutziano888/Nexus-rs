@@ -802,7 +802,6 @@ const NEVER_PSEUDO_CLASSES: &[&str] = &[
     "in-range",
     "out-of-range",
     "default",
-    "fullscreen",
     "modal",
     "popover-open",
     "open",
@@ -814,6 +813,11 @@ const NEVER_PSEUDO_CLASSES: &[&str] = &[
 
 const OTHER_PSEUDO_ELEMENTS: &[&str] =
     &["placeholder", "selection", "marker", "first-line", "first-letter", "backdrop", "file-selector-button", "cue"];
+
+/// `:fullscreen`: the attribute that the scripts give the element (webstd.js).
+fn fullscreen() -> Simple {
+    Simple::Attr { name: "data-nexus-fullscreen".into(), op: AttrOp::Exists, value: String::new(), ci: false }
+}
 
 /// After a `:`. Returns a simple selector, or a pseudo-element.
 fn parse_pseudo<'i>(input: &mut Parser<'i>) -> Result<(Simple, Option<PseudoElement>), PErr> {
@@ -862,6 +866,8 @@ fn parse_pseudo<'i>(input: &mut Parser<'i>) -> Result<(Simple, Option<PseudoElem
                 "focus-within" => Simple::FocusWithin,
                 "host" => Simple::Host(None),
                 "scope" => Simple::Scope,
+                // The scripts mark the element (webstd.js).
+                "fullscreen" | "-webkit-full-screen" => fullscreen(),
                 "placeholder-shown" => Simple::PlaceholderShown,
                 "required" => Simple::Required,
                 "optional" => Simple::Optional,

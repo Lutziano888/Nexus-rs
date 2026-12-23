@@ -318,7 +318,7 @@ impl Layouter<'_> {
             b.geo.y = clamp_len(b.geo.y + oy + dy);
             let out_of_flow = b.level == Level::OutOfFlow;
             let fixed = b.style.reset.position == Position::Fixed;
-            let mut definite = size(b.style.reset.height, cb_h).is_some();
+            let mut definite = b.geo.definite || size(b.style.reset.height, cb_h).is_some();
             if out_of_flow {
                 let r = &b.style.reset;
                 definite |= r.height != SizeC::Auto || (r.inset[0] != SizeC::Auto && r.inset[2] != SizeC::Auto);

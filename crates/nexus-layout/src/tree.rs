@@ -293,6 +293,8 @@ pub struct Geometry {
     pub margin: [f32; 4],
     pub border: [f32; 4],
     pub padding: [f32; 4],
+    /// The height was known before the content was laid out: percentages of it count.
+    pub definite: bool,
 }
 
 impl Geometry {

@@ -28,7 +28,72 @@ pub(crate) fn is_flag(name: &str) -> bool {
     matches!(name, "ctrlKey" | "altKey" | "shiftKey" | "metaKey" | "repeat")
 }
 
+/// What the mouse did; see [`Js::mouse`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MouseKind {
+    Move,
+    /// It stands still, but the page moved or changed under it.
+    Look,
+    Down,
+    Up,
+}
+
+impl MouseKind {
+    #[cfg_attr(not(feature = "v8"), allow(dead_code))]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            MouseKind::Move => "move",
+            MouseKind::Look => "look",
+            MouseKind::Down => "down",
+            MouseKind::Up => "up",
+        }
+    }
+}
+
 impl Js {
+    /// Sends the page's scripts the events of what the mouse did over `node` (`None`: it is not over the page). `props`
+    /// is what they carry: `clientX`, `buttons`, `detail` (the clicks in a row). False when a script prevented what the
+    /// browser does next: the focus after `Down`, the click's action after `Up`. The engines other than V8 only
+    /// hear of the button.
+    pub fn mouse(&mut self, doc: &mut Document, kind: MouseKind, node: Option<NodeId>, props: &[(&str, f64)]) -> bool {
+        if let Js::Vm(j) = self
+            && let Some(go_on) = j.mouse(doc, kind, node, props)
+        {
+            return go_on;
+        }
+        let props = [props, &[("which", 1.0)]].concat();
+        let mut send = |ty: &str| self.dispatch(doc, node, ty, true, "MouseEvent", &props);
+        match kind {
+            _ if node.is_none() => true,
+            MouseKind::Move | MouseKind::Look => true,
+            MouseKind::Down => {
+                send("pointerdown");
+                send("mousedown");
+                true
+            }
+            MouseKind::Up => {
+                send("pointerup");
+                send("mouseup");
+                send("click")
+            }
+        }
+    }
+
+    /// See [`crate::VmScripting::take_fullscreen`].
+    pub fn take_fullscreen(&mut self) -> Option<bool> {
+        match self {
+            Js::Boa(_) => None,
+            Js::Vm(j) => j.take_fullscreen(),
+        }
+    }
+
+    /// See [`crate::VmScripting::fullscreen_is`].
+    pub fn fullscreen_is(&mut self, doc: &mut Document, on: bool) {
+        if let Js::Vm(j) = self {
+            j.fullscreen_is(doc, on);
+        }
+    }
+
     pub fn run(&mut self, doc: &mut Document, source: &str) -> Result<(), String> {
         match self {
             Js::Boa(j) => j.run(doc, source),

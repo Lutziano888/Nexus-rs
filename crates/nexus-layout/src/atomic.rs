@@ -250,6 +250,8 @@ impl Layouter<'_> {
                 min = min.min(outer(len(lp, 0.0)));
             }
             (min, w)
+        } else if let Some(w) = self.ratio_of_fixed_height(id, h_edges) {
+            (w + h_edges, w + h_edges)
         } else {
             let (min, max) = self.content_sizes(id);
             (min + h_edges, max + h_edges)
@@ -258,6 +260,21 @@ impl Layouter<'_> {
         let min_w = size(r.min_width, None).map_or(0.0, outer);
         let limit = |v: f32| clamp_len(max_w.map_or(v, |m| v.min(m)).max(min_w));
         (limit(min), limit(max))
+    }
+
+    /// The content width of a box with a height in px and an `aspect-ratio`.
+    fn ratio_of_fixed_height(&mut self, id: BoxId, h_edges: f32) -> Option<f32> {
+        let style = self.tree.get(id).style.clone();
+        let r = &style.reset;
+        if r.aspect_ratio.is_none() || r.width_intrinsic != 0 {
+            return None;
+        }
+        let e = edges(&style, 0.0);
+        let v_edges = e.border[0] + e.border[2] + e.padding[0] + e.padding[2];
+        let content = |v: f32| if r.box_sizing == BoxSizing::BorderBox { (v - v_edges).max(0.0) } else { v.max(0.0) };
+        let h = content(size(r.height, None)?);
+        let h = max_size(r.max_height, None).map_or(h, |m| h.min(content(m))).max(size(r.min_height, None).map_or(0.0, content));
+        self.width_from_ratio(id, h, h_edges, v_edges)
     }
 
     /// Min- and max-content width of the content box of `id`, once per layout run: the

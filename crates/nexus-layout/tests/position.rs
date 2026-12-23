@@ -412,3 +412,19 @@ fn percent_height_child_of_stretched_absolute_in_auto_height_box() {
                  <div id=c style=\"height:100%\"></div></div></div></div>");
     assert_eq!(rect(&l, "c").3, 200.0, "50% of the 400px container");
 }
+
+/// A percentage of `top` needs a height that is known: also one given by a stretching flex container, a percentage of
+/// it, or `aspect-ratio`; not one that `min-height` or the content makes. The numbers are Edge's.
+#[test]
+fn relative_percent_top_against_heights_from_elsewhere() {
+    let top = |around: [&str; 2]| rect(&lay(&format!("{}<div id=a style=\"position:relative;top:50%;height:18px;width:30px\"></div>{}", around[0], around[1])), "a").1;
+    assert_eq!(top(["<div style=\"height:40px\">", "</div>"]), 20.0);
+    assert_eq!(top(["<div><span style=\"height:40px;display:inline-block\">", "</span></div>"]), 20.0);
+    assert_eq!(top(["<div style=\"display:flex;height:40px\"><div style=\"width:48px\">", "</div></div>"]), 20.0);
+    // The autoplay switch of a YouTube player.
+    let button = "<button style=\"width:48px;border:0;padding:0;line-height:56px\"><div style=\"display:inline-block;width:100%;height:100%\">";
+    assert_eq!(top([&format!("<div style=\"display:flex;height:40px\">{button}"), "</div></button></div>"]), 20.0);
+    assert_eq!(top(["<div style=\"width:80px;aspect-ratio:2\">", "</div>"]), 20.0);
+    assert_eq!(top(["<div><div>", "</div></div>"]), 0.0);
+    assert_eq!(top(["<div style=\"min-height:40px\">", "</div>"]), 0.0);
+}

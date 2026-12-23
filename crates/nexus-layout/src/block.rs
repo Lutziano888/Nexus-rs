@@ -340,6 +340,18 @@ impl Layouter<'_> {
         (self.forced_width, self.forced_height) = forced;
     }
 
+    /// The content width that `aspect-ratio` gives a box with the content height `h`: at least what its content needs,
+    /// unless `min-width` or `overflow` say otherwise (CSS Sizing 4 §4.1, §5.1). `None` without a ratio.
+    pub(crate) fn width_from_ratio(&mut self, id: BoxId, h: f32, h_edges: f32, v_edges: f32) -> Option<f32> {
+        let style = self.tree.get(id).style.clone();
+        let r = &style.reset;
+        let ratio = r.aspect_ratio.map(|f| f.0).filter(|v| v.is_finite() && *v > 0.0)?;
+        let w = if r.box_sizing == BoxSizing::BorderBox { ((h + v_edges) * ratio - h_edges).max(0.0) } else { h * ratio };
+        let holds = size(r.min_width, Some(0.0)).is_none() && matches!(r.overflow_x, nexus_css::Overflow::Visible);
+        let least = if holds { self.content_sizes(id).0 } else { 0.0 };
+        Some(clamp_len(w.max(least)))
+    }
+
     fn layout_box_in(&mut self, id: BoxId, cb_w: f32, cb_h: Option<f32>, fit: Fit) -> Flow {
         self.tree.work += 1;
         if self.reuse {
@@ -377,6 +389,23 @@ impl Layouter<'_> {
         // A table is never narrower than its columns need, whatever `width` says (unless its layout is fixed).
         if let (Some(w), true) = (width, forced.is_none() && r.display == Display::Table && r.table_layout != TableLayout::Fixed) {
             width = Some(w.max(self.content_sizes(id).0));
+        }
+        // The height between `top` and `bottom` (CSS 2.1 §10.6.4).
+        let out_of_flow = matches!(r.position, nexus_css::Position::Absolute | nexus_css::Position::Fixed) && self.tree.get(id).level == Level::OutOfFlow;
+        let between = cb_h.filter(|_| out_of_flow).and_then(|ch| {
+            let (t, b) = (size(r.inset[0], Some(ch))?, size(r.inset[2], Some(ch))?);
+            Some((ch - t - b - e.margin[0].unwrap_or(0.0) - e.margin[2].unwrap_or(0.0) - v_edges).max(0.0))
+        });
+        // `aspect-ratio` with an `auto` width and a height that is known: the width follows the height.
+        let mut from_ratio = false;
+        if width.is_none() && r.width_intrinsic == 0 && r.display != Display::Table {
+            let h = forced_h.map(|h| (h - v_edges).max(0.0)).or_else(|| size(r.height, cb_h).map(|h| content(h, v_edges)));
+            if let Some(h) = h.or(between.filter(|_| !matches!(fit, Fit::Fill(_)))) {
+                let min_h = size(r.min_height, cb_h).map_or(0.0, |h| content(h, v_edges));
+                let max_h = max_size(r.max_height, cb_h).map(|h| content(h, v_edges));
+                width = self.width_from_ratio(id, max_h.map_or(h, |m| h.min(m)).max(min_h), h_edges, v_edges);
+                from_ratio = width.is_some();
+            }
         }
         // `width: min-content | max-content | fit-content`: shrink-to-fit with nothing, everything or the usual room.
         let shrink = match (width, r.width_intrinsic) {
@@ -416,7 +445,7 @@ impl Layouter<'_> {
         // `aspect-ratio` with an `auto` height: the height follows the used width (of the border box with
         // `box-sizing: border-box`). `min-height` and `max-height` apply afterwards, as for any height.
         let height = match (height, r.aspect_ratio) {
-            (None, Some(ratio)) if ratio.0.is_finite() && ratio.0 > 0.0 => {
+            (None, Some(ratio)) if ratio.0.is_finite() && ratio.0 > 0.0 && !from_ratio => {
                 let box_w = if border_box { w + h_edges } else { w };
                 let h = box_w / ratio.0;
                 Some(if border_box { (h - v_edges).max(0.0) } else { h })
@@ -425,15 +454,7 @@ impl Layouter<'_> {
         };
         // An out-of-flow box with `top` and `bottom` and an `auto` height fills its containing block (CSS 2.1 §10.6.4):
         // that height is definite for the percentage heights of its children.
-        let height = match (height, cb_h) {
-            (None, Some(ch)) if matches!(r.position, nexus_css::Position::Absolute | nexus_css::Position::Fixed) && self.tree.get(id).level == Level::OutOfFlow => {
-                match (size(r.inset[0], Some(ch)), size(r.inset[2], Some(ch))) {
-                    (Some(t), Some(b)) => Some((ch - t - b - e.margin[0].unwrap_or(0.0) - e.margin[2].unwrap_or(0.0) - v_edges).max(0.0)),
-                    _ => height,
-                }
-            }
-            _ => height,
-        };
+        let height = height.or(between);
         let min_h = size(r.min_height, cb_h).map_or(0.0, |h| content(h, v_edges));
         let max_h = max_size(r.max_height, cb_h).map(|h| content(h, v_edges));
         let limit = |h: f32| max_h.map_or(h, |m| h.min(m)).max(min_h);
@@ -441,6 +462,7 @@ impl Layouter<'_> {
 
         let g = &mut self.tree.get_mut(id).geo;
         g.width = w;
+        g.definite = definite.is_some();
         g.margin = [e.margin[0].unwrap_or(0.0), mr, e.margin[2].unwrap_or(0.0), ml];
         g.border = e.border;
         g.padding = e.padding;

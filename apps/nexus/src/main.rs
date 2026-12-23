@@ -16,7 +16,7 @@ use nexus_engine::{
     control_value, error_page, HOME, interpret_input, is_text_control, load_target, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
-use nexus_engine::{frames, ImageEvent, ImageService, ImageSource, NodeId, Js, Target, Update, Url};
+use nexus_engine::{frames, ImageEvent, ImageService, ImageSource, MouseKind, NodeId, Js, Target, Update, Url};
 use nexus_image::{DecodedCache, DECODED_BUDGET};
 use nexus_net::Client;
 use nexus_paint::{DisplayList, Frame};
@@ -43,6 +43,13 @@ use bar::{hit as bar_hit, Bar, BarPart, BarView, BAR_HEIGHT};
 use field::{classify_key, FieldKey, TextField};
 use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, reload_key, Step};
 
+/// The scripts of the page hear of a moving mouse at most this often, about once per picture (as in Chrome).
+const MOUSE_EVERY: Duration = Duration::from_millis(7);
+/// When the page changed under a mouse that stands still, what is under it now is looked up this much later.
+const MOUSE_LOOK: Duration = Duration::from_millis(50);
+/// Presses this close to each other, in time and place (CSS px), count as a double click.
+const DOUBLE_CLICK: (Duration, f32) = (Duration::from_millis(500), 4.0);
+
 const BACKGROUND: u32 = 0x00FF_FFFF;
 const DARK_BACKGROUND: u32 = 0x0012_1212;
 
@@ -63,6 +70,14 @@ fn timer_time(due: Instant, gliding: bool, ran: Option<(Instant, Duration)>) -> 
 /// While a wheel glide runs, what the scripts changed is laid out and painted at most this often: such a frame takes
 /// twice as long as one that only moves the page, and pages change something on most steps.
 const GLIDE_UPDATE_GAP: Duration = Duration::from_millis(120);
+
+/// How many times in a row the button went down with a press at `at` now; `last`: the press before, and its number.
+fn clicks_in_a_row(last: Option<(Instant, (f32, f32), u32)>, now: Instant, at: (f32, f32)) -> u32 {
+    match last {
+        Some((t, (x, y), n)) if now.duration_since(t) <= DOUBLE_CLICK.0 && (x - at.0).abs() <= DOUBLE_CLICK.1 && (y - at.1).abs() <= DOUBLE_CLICK.1 => n + 1,
+        _ => 1,
+    }
+}
 
 /// Whether a frame takes over what the scripts changed; `last`: when a frame did so before.
 fn update_now(gliding: bool, last: Option<Instant>, now: Instant) -> bool {
@@ -152,6 +167,13 @@ struct Shown {
     refresh: Option<(Instant, Option<Url>)>,
 }
 
+/// Where on the page the mouse button went down.
+#[derive(Clone, Copy)]
+enum Held {
+    Page(NodeId),
+    Frame(frames::Hit),
+}
+
 struct Gfx {
     window: Rc<Window>,
     surface: Surface<Rc<Window>, Rc<Window>>,
@@ -198,6 +220,19 @@ struct App {
     cursor: (f64, f64),
     /// The left mouse button is down (a drag selects text in a field).
     pressed: bool,
+    /// Where the button went down on the page, until it is up again.
+    held: Option<Held>,
+    /// When and where (CSS px) the button went down last, and how many times in a row.
+    clicks: Option<(Instant, (f32, f32), u32)>,
+    /// When the page is told next where the mouse is, and whether it moved since the last time.
+    mouse_due: Option<Instant>,
+    mouse_moved: bool,
+    /// When the page was told last.
+    mouse_told: Option<Instant>,
+    /// The page has the whole screen: no bar.
+    fullscreen: bool,
+    /// The page has not heard yet that this changed.
+    fullscreen_news: bool,
     /// The mouse cursor icon as last set on the window.
     icon: CursorIcon,
     /// Time from [`App::start`] to the first presented frame of the page shown.
@@ -511,6 +546,13 @@ impl App {
             modifiers: ModifiersState::empty(),
             cursor: (0.0, 0.0),
             pressed: false,
+            held: None,
+            clicks: None,
+            mouse_due: None,
+            mouse_moved: false,
+            mouse_told: None,
+            fullscreen: false,
+            fullscreen_news: false,
             icon: CursorIcon::Default,
             first_frame_ms: None,
             frame_ms: 0.0,
@@ -778,6 +820,12 @@ impl App {
             (Instant::now() + after, url)
         });
         self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, scroll, frame, refresh }));
+        // The screen was given to the page before; a button that is still down was pressed there.
+        if self.fullscreen {
+            self.set_fullscreen(false);
+        }
+        self.held = None;
+        self.mouse_due = Some(Instant::now() + MOUSE_LOOK);
         self.pump_net();
         self.frame_work();
         // Scroll and anchor first: the images due depend on the position.
@@ -953,7 +1001,9 @@ impl App {
         let size = gfx.window.inner_size();
         let scale = sane_scale(gfx.window.scale_factor());
         let wanted = Device { dark: prefers_dark(gfx.window.theme()), ..self.device };
-        let device = new_viewport(wanted, size.width, size.height, scale).unwrap_or(wanted);
+        // Without the bar its height belongs to the page too.
+        let height = if self.fullscreen { size.height.saturating_add(bar_px(scale)) } else { size.height };
+        let device = new_viewport(wanted, size.width, height, scale).unwrap_or(wanted);
         if device == self.device {
             return;
         }
@@ -981,10 +1031,22 @@ impl App {
         self.redraw_frame();
         nexus_engine::perf(started, format_args!("frame (all of it)"));
         self.last_redraw = Some((Instant::now(), started.elapsed()));
+        // One picture of a glide per picture of the monitor, each at the place that belongs to its time: more would
+        // never be seen, and at uneven distances the page stutters.
+        if self.gliding() {
+            let t = Instant::now();
+            nexus_sys::wait_for_screen();
+            nexus_engine::perf(t, format_args!("wait for the screen"));
+        }
     }
 
     fn redraw_frame(&mut self) {
         self.sync_size();
+        if std::mem::take(&mut self.fullscreen_news) {
+            let on = self.fullscreen;
+            self.with_js(|js, doc| js.fullscreen_is(doc, on));
+            self.after_script();
+        }
         self.glide();
         self.animate();
         self.media_work();
@@ -1016,7 +1078,7 @@ impl App {
         let Ok(mut buf) = gfx.surface.buffer_mut() else { return };
         let scale = sane_scale(gfx.window.scale_factor());
         let (w, h) = (w.get(), h.get());
-        let bar_h = bar_px(scale).min(h);
+        let bar_h = if self.fullscreen { 0 } else { bar_px(scale).min(h) };
         // Whether the buffer still holds what was put there the last time.
         let kept = buf.age() == 1;
         let copied = self.copied.take();
@@ -1042,8 +1104,12 @@ impl App {
         let t = Instant::now();
         let ready = fit(&mut self.bar_frame, w, bar_h, scale);
         if let (true, Some(frame), Some(list)) = (ready, &mut self.bar_frame, &self.bar_list) {
-            ms += frame.render(list, 0.0, &self.fonts, &mut self.glyphs).ms;
-            frame.copy_xrgb(bar_buf);
+            let stats = frame.render(list, 0.0, &self.fonts, &mut self.glyphs);
+            ms += stats.ms;
+            // The window has it already, unless the bar changed.
+            if stats.rows > 0 || !kept || copied.is_none_or(|(_, cw, ch)| (cw, ch) != (w, h)) {
+                frame.copy_xrgb(bar_buf);
+            }
         } else {
             bar_buf.fill(empty);
         }
@@ -1214,6 +1280,175 @@ impl App {
         }
     }
 
+    /// The height of the bar in device px; a page that has the whole screen has no bar above it.
+    fn bar_height(&self, scale: f32) -> u32 {
+        if self.fullscreen { 0 } else { bar_px(scale) }
+    }
+
+    /// Whether the mouse is over the bar.
+    fn in_bar(&self, scale: f32) -> bool {
+        if self.fullscreen { self.cursor.1 < 0.0 } else { in_bar(self.cursor.1, scale) }
+    }
+
+    /// Gives the page the whole screen (`requestFullscreen`), or shows it below the bar again. The page hears of it with
+    /// the next frame, when it has its new size.
+    fn set_fullscreen(&mut self, on: bool) {
+        if let Some(gfx) = &self.gfx
+            && on != self.fullscreen
+        {
+            gfx.window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+        }
+        self.fullscreen = on;
+        self.fullscreen_news = true;
+        self.menu = None;
+        self.copied = None;
+        self.request_redraw();
+    }
+
+    fn gliding(&self) -> bool {
+        self.shown.as_ref().is_some_and(|s| s.scroll.gliding())
+    }
+
+    /// Diagnostics: puts the mouse at a place of the page's viewport (CSS px).
+    fn place_mouse(&mut self, x: f32, y: f32) {
+        let Some(gfx) = &self.gfx else { return };
+        let scale = sane_scale(gfx.window.scale_factor());
+        self.cursor = (f64::from(x * scale), f64::from(y * scale) + f64::from(self.bar_height(scale)));
+    }
+
+    /// The mouse moved. The page hears of it at once, or, when it only just heard of the last move, a little later: a mouse
+    /// may report a thousand places a second.
+    fn mouse_to(&mut self) {
+        self.mouse_moved = true;
+        let now = Instant::now();
+        let due = self.mouse_told.map_or(now, |t| t + MOUSE_EVERY).max(now);
+        self.mouse_due = Some(due);
+        if due <= now {
+            self.tell_mouse();
+        }
+    }
+
+    /// Tells the page where the mouse is, if that is due: its scripts, `:hover`, the cursor. While the page glides that
+    /// waits until it rests, as in Chrome: restyling on every step would stall the glide.
+    fn tell_mouse(&mut self) {
+        if self.gliding() || self.mouse_due.is_none_or(|t| t > Instant::now()) {
+            return;
+        }
+        self.mouse_due = None;
+        let moved = std::mem::take(&mut self.mouse_moved);
+        if self.pressed {
+            self.drag_select();
+        } else {
+            self.update_cursor();
+            self.track_hover();
+        }
+        self.send_mouse(if moved { MouseKind::Move } else { MouseKind::Look });
+        self.mouse_told = Some(Instant::now());
+    }
+
+    /// The scripts of the page, or of the frame under the mouse, hear where it is.
+    fn send_mouse(&mut self, kind: MouseKind) {
+        let props = self.mouse_props(u8::from(self.pressed), 0);
+        let mut node = self.element_under_mouse().map(|(n, ..)| n);
+        // Dragged out of the window the mouse still belongs to the page.
+        if node.is_none() && matches!(self.held, Some(Held::Page(_))) {
+            node = self.shown.as_ref().and_then(|s| s.page.doc.find_first("html"));
+        }
+        let at = if frames::any() && !matches!(self.held, Some(Held::Page(_))) { self.frame_under_mouse() } else { None };
+        // Over a frame the page itself only learns that the mouse came there.
+        let own = if at.is_some() { MouseKind::Look } else { kind };
+        self.with_js(|js, doc| js.mouse(doc, own, node, &props));
+        if frames::any()
+            && let Some(s) = &mut self.shown
+        {
+            frames::mouse_move(&mut s.page, &mut self.fonts, at, kind, &props);
+        }
+        self.after_script();
+    }
+
+    /// What the events of the mouse carry: the place in the window and on the screen, the buttons, the modifier keys and
+    /// the number of clicks in a row.
+    fn mouse_props(&self, buttons: u8, clicks: u32) -> Vec<(&'static str, f64)> {
+        let (scale, origin) = self.gfx.as_ref().map_or((1.0, (0, 0)), |g| {
+            (f64::from(sane_scale(g.window.scale_factor())), g.window.inner_position().map_or((0, 0), |p| (p.x, p.y)))
+        });
+        let (x, y) = self.cursor;
+        let flag = |b: bool| f64::from(u8::from(b));
+        vec![
+            ("clientX", x / scale),
+            ("clientY", (y - f64::from(self.bar_height(scale as f32))) / scale),
+            ("screenX", (x + f64::from(origin.0)) / scale),
+            ("screenY", (y + f64::from(origin.1)) / scale),
+            ("button", 0.0),
+            ("buttons", f64::from(buttons)),
+            ("detail", f64::from(clicks)),
+            ("ctrlKey", flag(self.modifiers.control_key())),
+            ("altKey", flag(self.modifiers.alt_key())),
+            ("shiftKey", flag(self.modifiers.shift_key())),
+            ("metaKey", flag(self.modifiers.super_key())),
+        ]
+    }
+
+    /// The button goes down at `at` (CSS px). How many times in a row it did there, this one included.
+    fn count_click(&mut self, at: (f32, f32)) -> u32 {
+        let now = Instant::now();
+        let count = clicks_in_a_row(self.clicks, now, at);
+        self.clicks = Some((now, at, count));
+        count
+    }
+
+    /// The left button is up again: where it went down on the page and is released there, that is a click, with what
+    /// follows from it (a link, a control, a form).
+    fn release(&mut self) {
+        let held = self.held.take();
+        let clicks = self.clicks.map_or(1, |(.., n)| n);
+        if let Some(held) = held {
+            self.release_at(held, clicks);
+        }
+        self.pressed = false;
+        self.track_active(false);
+    }
+
+    fn release_at(&mut self, held: Held, clicks: u32) {
+        let props = self.mouse_props(0, clicks);
+        let under = self.element_under_mouse();
+        let pressed = match held {
+            Held::Frame(down) => {
+                let at = self.frame_under_mouse();
+                let to = self.shown.as_mut().zip(at).and_then(|(s, at)| frames::mouse_up(&mut s.page, &mut self.fonts, down, at, &props));
+                return self.leave_frame(to);
+            }
+            Held::Page(node) => node,
+        };
+        let Some(s) = &self.shown else { return };
+        let node = under.map(|(n, ..)| n).or_else(|| s.page.doc.find_first("html"));
+        let clicked = node.and_then(|n| nexus_engine::click_target(&s.page.doc, pressed, n));
+        let go_on = self.with_js(|js, doc| js.mouse(doc, MouseKind::Up, node, &props)).unwrap_or(true);
+        if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
+            eprintln!("  default prevented by script: {}", !go_on);
+        }
+        self.after_script();
+        let (Some(clicked), true) = (clicked, go_on) else { return self.request_redraw() };
+        // The controls of a video or audio element take the click.
+        if let Some((node, px, py, ..)) = under
+            && self.shown.as_ref().is_some_and(|s| s.page.media_click(node, px, py))
+        {
+            return self.request_redraw();
+        }
+        let link = self.shown.as_ref().and_then(|s| s.page.link_of_node(clicked));
+        if let Some(button) = self.shown.as_ref().and_then(|s| nexus_engine::submitter(&s.page.doc, clicked)) {
+            self.submit(button, Some(button));
+            return;
+        }
+        if self.default_action(clicked) {
+            self.relayout_now();
+        } else if let Some(url) = link {
+            self.follow(&url);
+        }
+        self.request_redraw();
+    }
+
+
     /// Marks the element under the mouse as pressed (`:active`), or clears it.
     fn track_active(&mut self, down: bool) {
         let node = if down { self.element_under_mouse().map(|(n, ..)| n) } else { None };
@@ -1253,7 +1488,8 @@ impl App {
             // One more turn of the event loop, so the timers that waited for the glide run now.
             self.request_redraw();
             let t = Instant::now();
-            self.track_hover();
+            self.mouse_due = Some(t);
+            self.tell_mouse();
             nexus_engine::perf(t, format_args!("hover after scroll"));
         }
     }
@@ -1282,14 +1518,14 @@ impl App {
     fn link_under_mouse(&self) -> Option<Url> {
         let gfx = self.gfx.as_ref()?;
         let scale = sane_scale(gfx.window.scale_factor());
-        if in_bar(self.cursor.1, scale) {
+        if self.in_bar(scale) {
             return None;
         }
         let shown = self.shown.as_ref()?;
         let scroll = shown.scroll.y();
-        let (x, y) = page_point(self.cursor.0, self.cursor.1, scale, bar_px(scale), scroll);
+        let (x, y) = page_point(self.cursor.0, self.cursor.1, scale, self.bar_height(scale), scroll);
         // `fixed` and `sticky` boxes are where they are painted for this scroll position.
-        let view_h = css_px(gfx.window.inner_size().height as f64 - bar_px(scale) as f64, scale).max(0.0);
+        let view_h = css_px(gfx.window.inner_size().height as f64 - self.bar_height(scale) as f64, scale).max(0.0);
         if frames::any()
             && let Some(node) = shown.page.element_at_scrolled(x, y, scroll, view_h)
             && let Some(at) = frames::hit(&shown.page, node, x, y)
@@ -1304,21 +1540,20 @@ impl App {
     fn element_under_mouse(&self) -> Option<(NodeId, f32, f32, f32, f32)> {
         let gfx = self.gfx.as_ref()?;
         let scale = sane_scale(gfx.window.scale_factor());
-        if in_bar(self.cursor.1, scale) {
+        if self.in_bar(scale) {
             return None;
         }
         let shown = self.shown.as_ref()?;
         let scroll = shown.scroll.y();
-        let (x, y) = page_point(self.cursor.0, self.cursor.1, scale, bar_px(scale), scroll);
-        let view_h = css_px(gfx.window.inner_size().height as f64 - bar_px(scale) as f64, scale).max(0.0);
+        let (x, y) = page_point(self.cursor.0, self.cursor.1, scale, self.bar_height(scale), scroll);
+        let view_h = css_px(gfx.window.inner_size().height as f64 - self.bar_height(scale) as f64, scale).max(0.0);
         let node = shown.page.element_at_scrolled(x, y, scroll, view_h)?;
         Some((node, x, y, x, y - scroll))
     }
 
-    /// The click's default action on the element under the mouse (checkbox, radio, label, details); true when the
+    /// The click's default action on `node` (checkbox, radio, label, details); true when the
     /// document changed. A script gets `change` for a control that changed.
-    fn default_action(&mut self) -> bool {
-        let Some((node, ..)) = self.element_under_mouse() else { return false };
+    fn default_action(&mut self, node: NodeId) -> bool {
         let Some(s) = &mut self.shown else { return false };
         let Some(changed) = nexus_engine::activate(&mut s.page.doc, node) else { return false };
         self.with_js(|js, doc| js.dispatch(doc, Some(changed), "change", true, "Event", &[]));
@@ -1468,6 +1703,9 @@ impl App {
         if self.shown.as_ref().is_some_and(|s| s.page.canvas_changed()) || frames::canvas_changed() {
             self.request_redraw();
         }
+        if let Some(on) = self.shown.as_mut().and_then(|s| s.js.as_mut()).and_then(Js::take_fullscreen) {
+            self.set_fullscreen(on);
+        }
         let selected = self.take_pending_selection();
         if let Some(url) = self.shown.as_mut().and_then(|s| s.js.as_mut()).and_then(Js::take_address).and_then(|a| Url::parse(&a).ok()) {
             self.session.page_address(&url);
@@ -1582,6 +1820,10 @@ impl App {
             s.scroll.set_extent(s.page.content_height(), self.device.height);
             self.request_images();
             self.update_cursor();
+            // Something else may lie under the mouse now.
+            if self.mouse_due.is_none() {
+                self.mouse_due = Some(Instant::now() + MOUSE_LOOK);
+            }
         }
     }
 
@@ -1640,7 +1882,7 @@ impl App {
         let (mx, my) = self.cursor;
         let Some(s) = &self.shown else { return false };
         let Some(open) = s.page.open_select() else { return false };
-        let (x, y) = page_point(mx, my, scale, bar_px(scale), s.scroll.y());
+        let (x, y) = page_point(mx, my, scale, self.bar_height(scale), s.scroll.y());
         if let Some((option, _)) =
             open.options.iter().find(|(_, r)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
         {
@@ -1714,7 +1956,7 @@ impl App {
     fn update_cursor(&mut self) {
         let Some(gfx) = &self.gfx else { return };
         let scale = sane_scale(gfx.window.scale_factor());
-        let icon = if in_bar(self.cursor.1, scale) {
+        let icon = if self.in_bar(scale) {
             let width = css_px(gfx.window.inner_size().width as f64, scale);
             let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width, self.tabs.len());
             bar_cursor(part, self.session.can_back(), self.session.can_forward())
@@ -1876,6 +2118,10 @@ impl App {
         if self.menu.is_some() && event.logical_key == Key::Named(NamedKey::Escape) {
             self.menu = None;
             self.request_redraw();
+            return;
+        }
+        if self.fullscreen && event.logical_key == Key::Named(NamedKey::Escape) {
+            self.set_fullscreen(false);
             return;
         }
         if self.tab_key(&event.logical_key) {
@@ -2229,7 +2475,7 @@ impl App {
     fn drag_select(&mut self) {
         let Some(gfx) = &self.gfx else { return };
         let scale = sane_scale(gfx.window.scale_factor());
-        if in_bar(self.cursor.1, scale) {
+        if self.in_bar(scale) {
             return;
         }
         let Some((node, px, py, ..)) = self.element_under_mouse() else { return };
@@ -2370,27 +2616,29 @@ impl App {
     fn run_drive(&mut self, event_loop: &ActiveEventLoop, command: drive::Command) {
         match command {
             drive::Command::Click(x, y) => {
-                let Some(gfx) = &self.gfx else { return };
-                let scale = sane_scale(gfx.window.scale_factor());
                 eprintln!("drive: click {x} {y}");
-                self.cursor = (f64::from(x * scale), f64::from(y * scale) + f64::from(bar_px(scale)));
+                self.place_mouse(x, y);
                 if self.menu_click() {
                     return;
                 }
-                self.pressed = true;
-                self.click();
-                self.track_active(true);
-                self.pressed = false;
-                self.track_active(false);
+                self.press();
+                self.release();
+            }
+            drive::Command::Down(x, y) => {
+                eprintln!("drive: down {x} {y}");
+                self.place_mouse(x, y);
+                self.press();
+            }
+            drive::Command::Up(x, y) => {
+                eprintln!("drive: up {x} {y}");
+                self.place_mouse(x, y);
+                self.release();
             }
             drive::Command::Move(x, y) => {
-                let Some(gfx) = &self.gfx else { return };
-                let scale = sane_scale(gfx.window.scale_factor());
                 eprintln!("drive: move {x} {y}");
-                self.cursor = (f64::from(x * scale), f64::from(y * scale) + f64::from(bar_px(scale)));
-                self.update_cursor();
+                self.place_mouse(x, y);
                 let t = Instant::now();
-                self.track_hover();
+                self.mouse_to();
                 nexus_engine::perf(t, format_args!("hover after move"));
             }
             drive::Command::Scroll(dy) => {
@@ -2452,31 +2700,45 @@ impl App {
         }
     }
 
-    /// A left click (on press) at the mouse position: into the field focuses it and places the caret; on an active
-    /// button steps through the history; into the page takes the focus away and follows a link under the mouse.
-    fn click(&mut self) {
+    /// The left button goes down at the mouse position: into the field focuses it and places the caret; on an active
+    /// button steps through the history; into the page moves the focus. What is a click there follows in [`App::release`].
+    fn press(&mut self) {
+        if self.menu_click() {
+            return;
+        }
+        // The page hears where the mouse is before it hears of the button.
+        if self.mouse_due.is_some() {
+            self.mouse_due = Some(Instant::now());
+            self.tell_mouse();
+        }
+        self.pressed = true;
+        self.held = None;
+        self.press_at();
+        self.track_active(true);
+    }
+
+    fn press_at(&mut self) {
         let Some(gfx) = &self.gfx else { return };
         let scale = sane_scale(gfx.window.scale_factor());
         let width = css_px(gfx.window.inner_size().width as f64, scale);
         let (x, y) = (css_px(self.cursor.0, scale), css_px(self.cursor.1, scale));
-        if !in_bar(self.cursor.1, scale) {
+        if !self.in_bar(scale) {
             self.focused = false;
             if self.select_page_click() {
                 self.request_redraw();
                 return;
             }
-            let mut prevented = false;
-            let focused;
+            let count = self.count_click((x, y));
+            let mut focused = false;
             let mut caret = false;
-            let mut clicked = None;
-            let mut link = None;
-            if let Some((node, px, py, cx, cy)) = self.element_under_mouse() {
-                clicked = Some(node);
+            if let Some((node, px, py, ..)) = self.element_under_mouse() {
                 // A click on a frame belongs to the document in it alone.
                 if let Some(at) = frames::hit(&self.shown.as_ref().expect("an element of a page").page, node, px, py) {
                     self.focus_node(Some(node));
-                    let to = self.shown.as_mut().and_then(|s| frames::click(&mut s.page, &mut self.fonts, at));
-                    self.leave_frame(to);
+                    let props = self.mouse_props(1, count);
+                    let down = self.shown.as_mut().and_then(|s| frames::mouse_down(&mut s.page, &mut self.fonts, at, &props));
+                    self.held = down.map(Held::Frame);
+                    self.leave_frame(None);
                     return;
                 }
                 if let Some(s) = &mut self.shown {
@@ -2540,42 +2802,20 @@ impl App {
                         eprintln!("  listeners: {report}");
                     }
                 }
-                // A real click carries `detail` 1 (the click count) and `which`; gesture libraries such as Polymer's
-                // `tap` ignore a click without them as synthetic.
-                let props = [
-                    ("clientX", cx as f64), ("clientY", cy as f64), ("screenX", cx as f64), ("screenY", cy as f64),
-                    ("pageX", px as f64), ("pageY", py as f64), ("button", 0.0), ("which", 1.0), ("detail", 1.0),
-                ];
-                let down = [props.as_slice(), &[("buttons", 1.0)]].concat();
-                let up = [props.as_slice(), &[("buttons", 0.0)]].concat();
-                if let Some(not_prevented) = self.with_js(|js, doc| {
-                    js.dispatch(doc, Some(node), "pointerdown", true, "MouseEvent", &down);
-                    js.dispatch(doc, Some(node), "mousedown", true, "MouseEvent", &down);
-                    js.dispatch(doc, Some(node), "pointerup", true, "MouseEvent", &up);
-                    js.dispatch(doc, Some(node), "mouseup", true, "MouseEvent", &up);
-                    js.dispatch(doc, Some(node), "click", true, "MouseEvent", &up)
-                }) {
-                    prevented = !not_prevented;
-                    if std::env::var_os("NEXUS_JS_CONSOLE").is_some() {
-                        eprintln!("  default prevented by script: {prevented}");
-                    }
-                }
+                self.held = Some(Held::Page(node));
+                let props = self.mouse_props(1, count);
+                let go_on = self.with_js(|js, doc| js.mouse(doc, MouseKind::Down, Some(node), &props)).unwrap_or(true);
                 self.after_script();
-                // The controls of a video or audio element take the click.
-                if !prevented && self.shown.as_ref().is_some_and(|s| s.page.media_click(node, px, py)) {
-                    self.request_redraw();
-                    return;
-                }
                 // The link or control clicked takes the focus (`:focus`), plain content takes it away; a field then
                 // shows its ring and, for a text control, the caret at the click. A link about to be followed is
                 // not focused: that would restyle and lay out the page it leaves.
-                if !prevented {
-                    link = self.shown.as_ref().and_then(|s| s.page.link_of_node(node));
-                }
-                let target = self.shown.as_ref().and_then(|s| s.page.click_focus(node));
-                focused = self.focus_node(if link.is_some() { None } else { target });
-                if let Some(s) = &mut self.shown {
-                    if is_text_control(&s.page.doc, node) {
+                if go_on {
+                    let link = self.shown.as_ref().and_then(|s| s.page.link_of_node(node));
+                    let target = self.shown.as_ref().and_then(|s| s.page.click_focus(node));
+                    focused = self.focus_node(if link.is_some() { None } else { target });
+                    if let Some(s) = &mut self.shown
+                        && is_text_control(&s.page.doc, node)
+                    {
                         let at = s.page.caret_at(node, px, py, &mut self.fonts);
                         s.page.caret = Some(Caret { node, anchor: at, head: at });
                         caret = true;
@@ -2584,28 +2824,11 @@ impl App {
             } else {
                 focused = self.focus_node(None);
             }
-            if !prevented {
-                let button = clicked
-                    .and_then(|n| self.shown.as_ref().and_then(|s| nexus_engine::submitter(&s.page.doc, n)));
-                if let Some(button) = button {
-                    self.submit(button, Some(button));
-                    return;
-                }
-                if self.default_action() {
-                    self.relayout_now();
-                } else {
-                    // A link is followed whether or not the focus moved.
-                    if focused || caret {
-                        self.layout_now();
-                    }
-                    if let Some(url) = link {
-                        self.follow(&url);
-                    }
-                }
-            } else if focused || caret {
+            if focused || caret {
                 self.layout_now();
             }
         } else {
+            self.pressed = false;
             let part = bar_hit(x, y, width, self.tabs.len());
             if let BarPart::Tab(i) = part {
                 self.switch_tab(i);
@@ -2746,6 +2969,13 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(t) = self.media_due {
             wake = wake.min(t);
         }
+        if self.mouse_due.is_some_and(|t| t <= Instant::now()) {
+            busy(Some("the mouse"));
+            self.tell_mouse();
+        }
+        if let Some(t) = self.mouse_due.filter(|_| !self.gliding()) {
+            wake = wake.min(t);
+        }
         if let Some(t) = self.redraw_due {
             wake = wake.min(t);
         }
@@ -2777,15 +3007,16 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
-                if self.menu_hover() {
-                } else if self.pressed {
-                    self.drag_select();
-                } else {
-                    self.update_cursor();
-                    self.track_hover();
+                if !self.menu_hover() {
+                    self.mouse_to();
                 }
             }
+            // With the button down the window goes on hearing of the mouse.
+            WindowEvent::CursorLeft { .. } if self.pressed => {}
             WindowEvent::CursorLeft { .. } => {
+                // Somewhere above the window: over nothing of the page.
+                self.cursor = (-1.0, -1.0);
+                self.mouse_to();
                 if let Some(s) = &mut self.shown {
                     let update = s.page.set_hover(None);
                     self.apply(update);
@@ -2796,7 +3027,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Middle, .. } => {
                 if let Some(gfx) = &self.gfx {
                     let scale = sane_scale(gfx.window.scale_factor());
-                    if in_bar(self.cursor.1, scale) {
+                    if self.in_bar(scale) {
                         let width = css_px(gfx.window.inner_size().width as f64, scale);
                         let part = bar_hit(css_px(self.cursor.0, scale), css_px(self.cursor.1, scale), width, self.tabs.len());
                         if let BarPart::Tab(i) | BarPart::CloseTab(i) = part {
@@ -2807,17 +3038,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
                 (ElementState::Pressed, MouseButton::Left) => {
-                    if !self.menu_click() {
-                        self.pressed = true;
-                        self.click();
-                        self.track_active(true);
-                    }
+                    self.press();
                 }
                 (ElementState::Pressed, MouseButton::Back) => self.step(Step::Back),
                 (ElementState::Pressed, MouseButton::Forward) => self.step(Step::Forward),
                 (ElementState::Released, MouseButton::Left) => {
-                    self.pressed = false;
-                    self.track_active(false);
+                    self.release();
                 }
                 _ => {}
             },
@@ -3122,6 +3348,18 @@ mod tests {
         assert!(update_now(true, None, t));
         assert!(!update_now(true, Some(t), t + GLIDE_UPDATE_GAP / 2));
         assert!(update_now(true, Some(t), t + GLIDE_UPDATE_GAP));
+    }
+
+    #[test]
+    fn presses_count_as_one_double_click_only_close_together() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(clicks_in_a_row(None, t, (5.0, 5.0)), 1);
+        let first = Some((t, (5.0, 5.0), 1));
+        assert_eq!(clicks_in_a_row(first, t + ms(200), (7.0, 4.0)), 2);
+        assert_eq!(clicks_in_a_row(first, t + ms(600), (5.0, 5.0)), 1);
+        assert_eq!(clicks_in_a_row(first, t + ms(200), (15.0, 5.0)), 1);
+        assert_eq!(clicks_in_a_row(Some((t, (5.0, 5.0), 2)), t + ms(200), (5.0, 5.0)), 3);
     }
 
     #[test]

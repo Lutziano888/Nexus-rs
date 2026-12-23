@@ -121,3 +121,9 @@ pub fn is_clickable(doc: &Document, node: NodeId) -> bool {
     }
     false
 }
+/// The element that a button pressed at `down` and released at `up` clicks: the innermost one that holds both.
+pub fn click_target(doc: &Document, down: NodeId, up: NodeId) -> Option<NodeId> {
+    let line = doc.around(down);
+    doc.around(up).into_iter().find(|n| line.contains(n))
+}
+

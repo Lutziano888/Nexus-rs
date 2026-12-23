@@ -78,3 +78,49 @@ fn replaced_element_height_given() {
     let l = lay("<div><img id=a style=\"height:40px;aspect-ratio:2\"></div>");
     assert_eq!((rect(&l, "a").2, rect(&l, "a").3), (80.0, 40.0));
 }
+
+/// The other way round: an `auto` width follows a definite height. All numbers from Edge.
+#[test]
+fn width_follows_a_definite_height() {
+    let block = |style: &str| rect(&lay(&format!("<div id=a style=\"height:50px;aspect-ratio:2;{style}\"></div>")), "a");
+    assert_eq!(block(""), (0.0, 0.0, 100.0, 50.0));
+    assert_eq!(block("margin:0 auto"), (350.0, 0.0, 100.0, 50.0));
+    assert_eq!(block("float:left"), (0.0, 0.0, 100.0, 50.0));
+    assert_eq!(block("box-sizing:border-box;padding:10px 20px"), (0.0, 0.0, 100.0, 50.0));
+    assert_eq!(block("padding:10px 20px"), (0.0, 0.0, 140.0, 70.0));
+    assert_eq!(block("max-width:70px"), (0.0, 0.0, 70.0, 50.0));
+    assert_eq!(block("max-height:30px"), (0.0, 0.0, 60.0, 30.0));
+    assert_eq!(block("min-height:80px"), (0.0, 0.0, 160.0, 80.0));
+    let l = lay("<div><span id=a style=\"display:inline-block;height:50px;aspect-ratio:2\">ab</span></div>");
+    assert_eq!((rect(&l, "a").2, rect(&l, "a").3), (100.0, 50.0));
+    // A percentage of an `auto` height is `auto`: the height follows the width.
+    let l = lay("<div><div id=a style=\"height:50%;aspect-ratio:2\"></div></div>");
+    assert_eq!(rect(&l, "a"), (0.0, 0.0, 800.0, 400.0));
+}
+
+#[test]
+fn width_of_an_absolute_box_follows_its_height() {
+    let abs = |style: &str| rect(&lay(&format!("<div style=\"position:relative;width:300px;height:100px\"><div id=a style=\"position:absolute;{style}\"></div></div>")), "a");
+    assert_eq!(abs("height:50px;aspect-ratio:2"), (0.0, 0.0, 100.0, 50.0));
+    // The preview that plays on a YouTube thumbnail.
+    assert_eq!(abs("height:calc(100% + 2px);width:auto;aspect-ratio:1.5;top:-1px;left:calc(-1px*1.5)"), (-1.5, -1.0, 153.0, 102.0));
+    assert_eq!(abs("top:10px;bottom:10px;aspect-ratio:2"), (0.0, 10.0, 160.0, 80.0));
+    assert_eq!(abs("left:0;right:0;height:50px;aspect-ratio:2"), (0.0, 0.0, 100.0, 50.0));
+    assert_eq!(abs("right:0;height:50px;aspect-ratio:2"), (200.0, 0.0, 100.0, 50.0));
+}
+
+#[test]
+fn the_width_from_the_ratio_holds_the_content() {
+    let with = |style: &str| rect(&lay(&format!("<div id=a style=\"height:50px;aspect-ratio:2;{style}\"><div style=\"width:180px;height:5px\"></div></div>")), "a");
+    assert_eq!(with(""), (0.0, 0.0, 180.0, 50.0));
+    assert_eq!(with("overflow:hidden"), (0.0, 0.0, 100.0, 50.0));
+    assert_eq!(with("min-width:0"), (0.0, 0.0, 100.0, 50.0));
+}
+
+#[test]
+fn a_flex_item_with_a_height_and_a_ratio() {
+    let l = lay("<div style=\"display:flex;width:400px\"><div id=a style=\"height:50px;aspect-ratio:2\"></div></div>");
+    assert_eq!(rect(&l, "a"), (0.0, 0.0, 100.0, 50.0));
+    let l = lay("<div style=\"display:flex;flex-direction:column;width:400px\"><div id=a style=\"height:50px;aspect-ratio:2\"></div></div>");
+    assert_eq!(rect(&l, "a"), (0.0, 0.0, 400.0, 50.0));
+}

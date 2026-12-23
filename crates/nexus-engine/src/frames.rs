@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use nexus_css::Device;
 use nexus_dom::{Document, NodeId};
-use nexus_js::{Js, LayoutOut, VmScripting};
+use nexus_js::{Js, LayoutOut, MouseKind, VmScripting};
 use nexus_net::{Client, ScriptRequest};
 use nexus_paint::DisplayList;
 use nexus_text::Fonts;
@@ -986,6 +986,8 @@ thread_local! {
     static FOCUS: Cell<Option<u32>> = const { Cell::new(None) };
     /// The frame the mouse is over.
     static HOVER: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The frame whose scripts were told last that the mouse is there.
+    static MOUSE: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 fn focused() -> Option<u32> {
@@ -1083,9 +1085,35 @@ fn scroll_to(f: &Frame, y: f32) -> bool {
     true
 }
 
-/// A click at a place in a frame, as [`hit`] found it. The address the page itself is to go to, if any (a link with
-/// `target=_top`).
+/// Tells the scripts of a frame what the mouse did there; see [`Js::mouse`].
+fn mouse(page: &mut Page, fonts: &mut Fonts, at: Hit, kind: MouseKind, props: &[(&str, f64)]) -> bool {
+    let Some(f) = frame(at.frame) else { return true };
+    // Where the mouse is in the window of the frame.
+    let props = [props, &[("clientX", f64::from(at.x)), ("clientY", f64::from(at.client_y))]].concat();
+    with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || f.with_js(|js, doc| js.mouse(doc, kind, Some(at.node), &props)))).unwrap_or(true)
+}
+
+/// The mouse moved to a place in a frame (or to none): the frame it was in before hears that it left. `props`: what the
+/// events carry besides the place.
+pub fn mouse_move(page: &mut Page, fonts: &mut Fonts, at: Option<Hit>, kind: MouseKind, props: &[(&str, f64)]) {
+    let before = MOUSE.with(|m| m.replace(at.map(|h| h.frame)));
+    if let Some(f) = before.filter(|&b| at.is_none_or(|h| h.frame != b)).and_then(frame) {
+        with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || f.with_js(|js, doc| js.mouse(doc, MouseKind::Look, None, props))));
+    }
+    if let Some(at) = at {
+        mouse(page, fonts, at, kind, props);
+    }
+}
+
+/// A click at a place in a frame, as [`hit`] found it: [`mouse_down`] and [`mouse_up`] there.
 pub fn click(page: &mut Page, fonts: &mut Fonts, at: Hit) -> Option<Target> {
+    let pressed = mouse_down(page, fonts, at, &[("button", 0.0), ("buttons", 1.0), ("detail", 1.0)])?;
+    mouse_up(page, fonts, pressed, at, &[("button", 0.0), ("buttons", 0.0), ("detail", 1.0)])
+}
+
+/// The mouse button goes down at a place in a frame. What [`mouse_up`] is to be told then; `None` when an open list took
+/// the click.
+pub fn mouse_down(page: &mut Page, fonts: &mut Fonts, at: Hit, props: &[(&str, f64)]) -> Option<Hit> {
     let f = frame(at.frame)?;
     if let Some(open) = f.page().open_select() {
         // The list takes the click: a row is picked, elsewhere it closes.
@@ -1106,21 +1134,11 @@ pub fn click(page: &mut Page, fonts: &mut Fonts, at: Hit) -> Option<Target> {
             return None;
         }
     }
-    let (x, y, cy) = (f64::from(at.x), f64::from(at.y), f64::from(at.client_y));
-    let props = [("clientX", x), ("clientY", cy), ("screenX", x), ("screenY", cy), ("pageX", x), ("pageY", y), ("button", 0.0), ("which", 1.0), ("detail", 1.0)];
-    let down = [props.as_slice(), &[("buttons", 1.0)]].concat();
-    let up = [props.as_slice(), &[("buttons", 0.0)]].concat();
-    let node = Some(at.node);
-    let go_on = with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || {
-        f.with_js(|js, doc| {
-            for (ty, props) in [("pointerdown", &down), ("mousedown", &down), ("pointerup", &up), ("mouseup", &up)] {
-                js.dispatch(doc, node, ty, true, "MouseEvent", props);
-            }
-            js.dispatch(doc, node, "click", true, "MouseEvent", &up)
-        })
-    }))
-    .unwrap_or(true);
+    let go_on = mouse(page, fonts, at, MouseKind::Down, props);
     FOCUS.with(|c| c.set(Some(f.id)));
+    if !go_on {
+        return Some(at);
+    }
     let new = f.page().click_focus(at.node);
     with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || focus(&f, new)));
     if f.page().doc.local_name(at.node) == Some("select") && f.page().doc.attr(at.node, "disabled").is_none() {
@@ -1135,10 +1153,19 @@ pub fn click(page: &mut Page, fonts: &mut Fonts, at: Hit) -> Option<Target> {
         f.page().boxes = None;
         f.dirty.set(true);
     }
-    if !go_on {
+    Some(at)
+}
+
+/// The mouse button that went down at `pressed` goes up at `at`: a click where both are. The address the page itself is
+/// to go to, if any (a link with `target=_top`).
+pub fn mouse_up(page: &mut Page, fonts: &mut Fonts, pressed: Hit, at: Hit, props: &[(&str, f64)]) -> Option<Target> {
+    let f = frame(at.frame)?;
+    let node = (pressed.frame == at.frame).then(|| crate::click_target(&f.page().doc, pressed.node, at.node)).flatten();
+    if !mouse(page, fonts, at, MouseKind::Up, props) {
         return None;
     }
-    with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || act(&f, at.node)))
+    let node = node?;
+    with_fonts(fonts, || nexus_js::with_page(&mut page.doc, || act(&f, node)))
 }
 
 /// What a click on `node` does by itself: sends a form, switches a control or follows a link.

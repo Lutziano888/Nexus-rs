@@ -1,4 +1,17 @@
-//! Small platform helpers (memory readout, clipboard text).
+//! Small platform helpers (memory readout, clipboard text, the beat of the screen).
+
+/// Waits until the system has put together its next picture, a few milliseconds at most: who draws right after it draws
+/// once per picture of the monitor. False (at once) where that is not known.
+#[cfg(windows)]
+pub fn wait_for_screen() -> bool {
+    // SAFETY: takes nothing and returns a status.
+    unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() == 0 }
+}
+
+#[cfg(not(windows))]
+pub fn wait_for_screen() -> bool {
+    false
+}
 
 /// Current working set (resident memory) of this process in bytes.
 /// `None` where the platform is unsupported or the query fails.

@@ -954,8 +954,7 @@
     checkVisibility() { return this.isConnected && !!g.__rect(this) && g.getComputedStyle(this).visibility !== 'hidden'; },
     getAnimations() { return (this.__anims || []).slice(); },
     setHTMLUnsafe(h) { this.innerHTML = h; }, getHTML() { return this.innerHTML; },
-    setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture() { return false; }, requestPointerLock() {},
-    requestFullscreen() { return Promise.reject(new TypeError('Fullscreen request denied')); }, attachInternals() { return internals(this); },
+    requestPointerLock() {}, attachInternals() { return internals(this); },
     showPopover() { popover(this, true); }, hidePopover() { popover(this, false); }, togglePopover(f) { const want = f === undefined ? !this.__pop : !!(typeof f === 'object' ? f.force : f); popover(this, want); return want; }
   });
   for (const [k, v] of Object.entries({ DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32 })) { g.Node[k] = v; NP[k] = v; }
@@ -1201,6 +1200,13 @@
   prop(NP, 'activeElement', activeOf, function (v) { hide(this, '__active', v); });
   // The way of an event through shadow trees: from a slotted node into its slot, from a root to its host. Each place
   // sees as the target what its own tree holds of it.
+  // What the tree of `place` holds of `node`: what lies in a shadow tree next door is seen as its host.
+  const heldIn = (node, place) => {
+    if (!anyShadow || !isNode(node)) return node;
+    const roots = []; for (let t = place; t; t = t.getRootNode().__host) roots.push(t.getRootNode());
+    while (node && !roots.includes(node.getRootNode())) node = node.getRootNode().__host || null;
+    return node;
+  };
   g.__shadowPath = (target, ev) => {
     if (!anyShadow || !isNode(target)) return null;
     const path = [], targets = []; let seen = target, into = 0, crossed = false;
@@ -1212,7 +1218,7 @@
       if (n.parentNode) { n = n.parentNode; continue; }
       const host = n.__host; if (!host) break;
       crossed = true;
-      if (into) into--; else { if (!ev.composed) break; seen = host; }
+      if (into) into--; else { if (!ev.composed) break; seen = host; if (ev.relatedTarget && heldIn(ev.relatedTarget, host) === host) break; }
       n = host;
     }
     return crossed ? { path, targets } : null;
@@ -1461,6 +1467,131 @@
   };
 
 
+  // Some things only someone who clicks or types may start (`navigator.userActivation`).
+  let acted = -Infinity, everActed = false; const activate = () => { acted = Date.now(); everActed = true; };
+
+  // ---- Fullscreen ----
+  // The window decides: `__fullscreen` asks it, `__fullscreenIs` is its answer once the page has its new size. The
+  // element is marked for the style sheet of the browser (`:fullscreen`), as an open dialog is.
+  let fullscreenOf;
+  {
+    const MARK = 'data-nexus-fullscreen', stack = [], waiting = [];
+    const change = (el, type) => fireAt(el.isConnected ? el : g.document, type, null, { bubbles: true, composed: true });
+    const refuse = (el, why) => { if (el) task(() => change(el, 'fullscreenerror')); return Promise.reject(new TypeError(why)); };
+    const pop = () => { const el = stack.pop(); if (el) el.removeAttribute(MARK); return el; };
+    methods(NP, { requestFullscreen() {
+      if (!this.isConnected) return refuse(this, 'Element is not connected');
+      if (ME[0] || !g.__fullscreen) return refuse(this, 'Disallowed by permissions policy');
+      if (Date.now() - acted > 5000) return refuse(this, 'Permissions check failed');
+      if (stack[stack.length - 1] === this) return Promise.resolve();
+      acted = -Infinity;
+      return new Promise((ok, no) => { waiting.push([this, ok, no]); g.__fullscreen(true); });
+    } });
+    g.__fullscreenIs = (on) => {
+      for (const [el, ok, no] of waiting.splice(0)) {
+        if (!on || !el.isConnected) { refuse(el, 'not granted').catch(no); continue; }
+        const i = stack.indexOf(el); if (i >= 0) stack.splice(i, 1); stack.push(el); el.setAttribute(MARK, '');
+        change(el, 'fullscreenchange'); ok();
+      }
+      if (on) return;
+      const el = stack[stack.length - 1]; while (stack.length) pop();
+      if (el) change(el, 'fullscreenchange'); for (const done of leaving.splice(0)) done();
+    };
+    const leaving = [];
+    // An element that left the page takes its fullscreen along.
+    const check = () => { if (!stack.length || stack[stack.length - 1].isConnected) return; while (stack.length && !stack[stack.length - 1].isConnected) pop(); change(g.document, 'fullscreenchange'); if (!stack.length) g.__fullscreen(false); };
+    g.__fullscreenCheck = () => { if (stack.length) task(check); };
+    fullscreenOf = (d, fixed) => {
+      hide(d, 'exitFullscreen', function exitFullscreen() {
+        if (!stack.length) return Promise.reject(new TypeError("Failed to execute 'exitFullscreen' on 'Document': Document not active"));
+        if (stack.length > 1) { change(pop(), 'fullscreenchange'); return Promise.resolve(); }
+        return new Promise((ok) => { leaving.push(ok); g.__fullscreen(false); });
+      });
+      fixed('fullscreenElement', () => stack[stack.length - 1] || null); fixed('fullscreen', () => stack.length > 0); fixed('fullscreenEnabled', () => !ME[0] && !!g.__fullscreen);
+    };
+  }
+
+  // ---- The mouse ----
+  // The window says where the mouse is and what its button does. Which events that makes, in which order and at whom,
+  // follows UI Events and Pointer Events (order and values compared with Edge).
+  {
+    const flatParent = (n) => (anyShadow && slotOf(n)) || n.parentNode || n.__host || null;
+    const around = (n) => { const l = []; for (; n; n = flatParent(n)) if (n.nodeType === 1) l.push(n); return l; };
+    // `over`: the element the last event found under the mouse; `inside`: that one and all around it.
+    let over = null, inside = [], pressed = null, quiet = false, catcher = null, wanted = null, at = null;
+    const send = (type, target, p, more) => {
+      const pointer = type === 'click' || type === 'auxclick' || /pointer/.test(type), edge = /(enter|leave)$/.test(type);
+      const init = { bubbles: !edge, cancelable: !edge && !/capture$/.test(type), composed: !edge, view: g, ...p, ...more };
+      if (pointer) init.pressure = p.buttons ? 0.5 : 0;
+      if (init.relatedTarget) init.relatedTarget = heldIn(init.relatedTarget, target);
+      const ev = new (pointer ? g.PointerEvent : g.MouseEvent)(type, init); ev.isTrusted = true;
+      return dispatch(target, ev);
+    };
+    const cross = (to, p, button) => {
+      if (to === over && (!to || to.isConnected)) return;
+      // Where the mouse was may be gone from the page: what is left around it takes its place.
+      const were = inside.filter((n) => n.isConnected), from = over && over.isConnected ? over : were[0] || null, now = to ? around(to) : [];
+      const left = were.filter((n) => !now.includes(n)), entered = now.filter((n) => !were.includes(n)).reverse(), out = over && over.isConnected && from !== to;
+      over = to; inside = now;
+      for (const kind of ['pointer', 'mouse']) {
+        const b = { button: kind === 'mouse' ? 0 : button, detail: 0 };
+        if (out) send(kind + 'out', from, p, { ...b, relatedTarget: to });
+        for (const n of left) send(kind + 'leave', n, p, { ...b, relatedTarget: to });
+        if (to) send(kind + 'over', to, p, { ...b, relatedTarget: from });
+        for (const n of entered) send(kind + 'enter', n, p, { ...b, relatedTarget: from });
+      }
+    };
+    // `setPointerCapture` counts from the next event on.
+    const settle = (p, button) => {
+      if (wanted === catcher) return;
+      const before = catcher; catcher = wanted;
+      if (before) send('lostpointercapture', before.isConnected ? before : g.document, p, { button, detail: 0 });
+      if (catcher) send('gotpointercapture', catcher, p, { button, detail: 0 });
+    };
+    const capturing = () => { if (wanted && !wanted.isConnected) wanted = null; return wanted; };
+    methods(NP, {
+      setPointerCapture(id) {
+        if (id !== 1) throw new DOMException("Failed to execute 'setPointerCapture' on 'Element': No active pointer with the given id is found.", 'NotFoundError');
+        if (!this.isConnected) throw new DOMException("Failed to execute 'setPointerCapture' on 'Element': InvalidStateError", 'InvalidStateError');
+        if (pressed) wanted = this;
+      },
+      releasePointerCapture(id) {
+        if (id !== 1) throw new DOMException("Failed to execute 'releasePointerCapture' on 'Element': No active pointer with the given id is found.", 'NotFoundError');
+        if (wanted === this) wanted = null;
+      },
+      hasPointerCapture(id) { return id === 1 && wanted === this; },
+    });
+    const kinds = {
+      move(node, p) {
+        const d = { movementX: at ? p.screenX - at[0] : 0, movementY: at ? p.screenY - at[1] : 0 };
+        capturing(); settle(p, -1); const to = catcher || node; cross(to, p, -1);
+        if (!to) return; send('pointermove', to, p, { ...d, button: -1 }); if (!quiet) send('mousemove', to, p, d);
+      },
+      // The page moved or changed under a mouse that stands still.
+      look(node, p) { if (!catcher) cross(node, p, -1); },
+      down(node, p) {
+        activate();
+        capturing(); settle(p, -1); cross(node, p, 0); pressed = node; if (!node) return true;
+        quiet = !send('pointerdown', node, p, { detail: 0 });
+        return quiet || send('mousedown', node, p);
+      },
+      up(node, p) {
+        activate();
+        const from = pressed; capturing(); settle(p, -1);
+        const caught = catcher, to = caught || node; cross(to, p, 0);
+        if (to) { send('pointerup', to, p, { detail: 0 }); if (!quiet) send('mouseup', to, p); }
+        quiet = false; pressed = null; wanted = null; settle(p, 0);
+        // A click belongs to what holds both the place of the press and that of the release.
+        const line = to && from ? around(from) : [], goal = caught || (to && around(to).find((n) => line.includes(n)));
+        let ok = true;
+        if (goal && goal.isConnected && from.isConnected) { ok = send('click', goal, p); if (p.detail && p.detail % 2 === 0) send('dblclick', goal, p); }
+        if (caught) cross(node, p, 0);
+        return ok;
+      },
+    };
+    g.__mouse = (kind, node, p) => { const r = kinds[kind](node, p); at = [p.screenX, p.screenY]; return r; };
+  }
+
   // ---- the document ----
   const boot = g.__bootDocument;
   g.__bootDocument = (d) => { boot(d); standards(d); g.__declaredShadows(d); namedOf(d); };
@@ -1478,7 +1609,7 @@
     prop(d, 'title', () => { const t = d.querySelector('title'); return t ? t.textContent.replace(/[\t\n\f\r ]+/g, ' ').trim() : ''; }, (v) => { let t = d.querySelector('title'); if (!t) { if (!d.head) return; t = d.head.appendChild(d.createElement('title')); } t.textContent = String(v); });
     const fixed = (k, v) => prop(d, k, typeof v === 'function' ? v : () => v, () => {});
     fixed('hidden', false); fixed('visibilityState', 'visible'); fixed('characterSet', 'UTF-8'); fixed('charset', 'UTF-8'); fixed('inputEncoding', 'UTF-8'); fixed('contentType', 'text/html'); fixed('compatMode', () => { const t = d.firstChild; return !t || d.childNodes.some((n) => n.nodeType === 10) ? 'CSS1Compat' : 'BackCompat'; });
-    fixed('referrer', () => ME[3] || g.__referrer || ''); fixed('scrollingElement', () => d.documentElement); fixed('fullscreenElement', null); fixed('fullscreenEnabled', false); fixed('pictureInPictureEnabled', false); fixed('pointerLockElement', null); fixed('lastModified', () => new Date().toLocaleString('en-US')); fixed('doctype', () => d.childNodes.find((n) => n.nodeType === 10) || null); fixed('timeline', () => timeline); fixed('featurePolicy', { allowsFeature: () => false, features: () => [], allowedFeatures: () => [], getAllowlistForFeature: () => [] }); fixed('prerendering', false); fixed('wasDiscarded', false);
+    fixed('referrer', () => ME[3] || g.__referrer || ''); fixed('scrollingElement', () => d.documentElement); fullscreenOf(d, fixed); fixed('pictureInPictureEnabled', false); fixed('pointerLockElement', null); fixed('lastModified', () => new Date().toLocaleString('en-US')); fixed('doctype', () => d.childNodes.find((n) => n.nodeType === 10) || null); fixed('timeline', () => timeline); fixed('featurePolicy', { allowsFeature: () => false, features: () => [], allowedFeatures: () => [], getAllowlistForFeature: () => [] }); fixed('prerendering', false); fixed('wasDiscarded', false);
     fixed('applets', () => asList([])); fixed('plugins', () => d.embeds);
     for (const k of ['forms', 'images', 'links', 'scripts', 'anchors', 'embeds']) { const get = Object.getOwnPropertyDescriptor(d, k).get; prop(d, k, () => { const l = get(); if (k === 'forms' || k === 'images') for (const e of l) for (const n of [e.id, e.getAttribute('name')]) if (n && !(n in l)) hide(l, n, e); return l; }); }
     d.dir = ''; d.designMode = 'off';
@@ -1491,7 +1622,7 @@
       adoptNode(n) { if (isNode(n) && n.parentNode) n.parentNode.removeChild(n); return n; }, importNode(n, deep) { const r = n.cloneNode(!!deep); g.__upgradeTree(r); return r; },
       getElementsByName: (n) => d.querySelectorAll(`[name="${String(n).replace(/["\\]/g, '\\$&')}"]`), getElementsByTagNameNS: (ns, n) => d.getElementsByTagName(n),
       elementFromPoint(x, y) { return elementsAt(x, y)[0] || null; }, elementsFromPoint: elementsAt, caretRangeFromPoint: () => null,
-      open(...a) { if (a.length > 2) return g.open(...a); if (d.readyState === 'loading') return d; written.clear(); return d; }, close() { written.end(); }, clear() {}, queryCommandSupported: () => false, queryCommandEnabled: () => false, queryCommandState: () => false, execCommand: () => false, exitFullscreen: () => Promise.resolve(), exitPointerLock() {}, hasStorageAccess: () => Promise.resolve(true), requestStorageAccess: () => Promise.resolve(), getAnimations: () => [], startViewTransition: undefined,
+      open(...a) { if (a.length > 2) return g.open(...a); if (d.readyState === 'loading') return d; written.clear(); return d; }, close() { written.end(); }, clear() {}, queryCommandSupported: () => false, queryCommandEnabled: () => false, queryCommandState: () => false, execCommand: () => false, exitPointerLock() {}, hasStorageAccess: () => Promise.resolve(true), requestStorageAccess: () => Promise.resolve(), getAnimations: () => [], startViewTransition: undefined,
       // While the page loads, written HTML lands behind the script that writes it; later there is no parser to take it,
       // unless the document was opened again (the document of a frame opens by itself).
       write(...parts) { const s = d.currentScript, html = parts.join(''); if (written.on || (d.readyState !== 'loading' && ME[0])) { written.add(html); return; } const to = s && s.isConnected ? s : null; const f = scriptsLive(d.createElement('div'), html); if (to) { const ref = to.__wrote && to.__wrote.isConnected ? to.__wrote : to; const last = f.lastChild; ref.parentNode.insertBefore(f, ref.nextSibling); if (last) hide(to, '__wrote', last); } else if (d.body && d.readyState === 'loading') d.body.appendChild(f); },
@@ -2043,10 +2174,10 @@
   const lookDue = () => { if (due) lookAll(); }, oldPlaces = g.__placesOld; delete g.__placesOld; let waited = 0;
   const lookAll = () => { if (waited < 3 && oldPlaces()) { waited++; due = true; task(lookDue, 4); return; } waited = 0; due = false; if (sizes.size) lookSizes(); if (sights.size) lookSights(); looked = Date.now(); };
   const lookSoon = () => { if (due || !(sizes.size || sights.size)) return; due = true; task(lookDue); };
-  g.__layoutDone = () => { if (due) task(lookDue); else lookSoon(); };
+  g.__layoutDone = () => { if (due) task(lookDue); else lookSoon(); if (g.__fullscreenCheck) g.__fullscreenCheck(); };
   // Looked at before any timer of the page gets its turn; while the page glides, right after the scroll event.
   const timers = g.__runTimers; g.__runTimers = (now, limit) => { if (due) lookAll(); return timers(now, limit); };
-  for (const name of ['__dispatch', '__dispatchEx']) { const send = g[name]; g[name] = (t, type, ...rest) => { const moved = type === 'scroll' || type === 'resize'; if (moved) lookSoon(); const r = send(t, type, ...rest); if (moved && due && Date.now() - looked >= 120) lookAll(); return r; }; }
+  for (const name of ['__dispatch', '__dispatchEx']) { const send = g[name]; g[name] = (t, type, ...rest) => { if (type === 'keydown' && !(rest[2] && rest[2].key === 'Escape')) activate(); const moved = type === 'scroll' || type === 'resize'; if (moved) lookSoon(); const r = send(t, type, ...rest); if (moved && due && Date.now() - looked >= 120) lookAll(); return r; }; }
   Object.assign(g, { ResizeObserver, ResizeObserverEntry, ResizeObserverSize, IntersectionObserver, IntersectionObserverEntry });
 
   // ---- `onclick="…"` in the page's HTML: made into a function when the event first gets there ----
@@ -2153,7 +2284,7 @@
   g.open = (url) => { if (url && g.__navigate) { const p = parseUrl(String(url), g.document.baseURI); if (p && /^https?:$/.test(p.protocol)) g.__navigate(p.href); } return null; };
   g.getMatchedCSSRules = undefined; delete g.getMatchedCSSRules;
   const N = g.navigator; Object.assign(N, { appName: 'Netscape', appCodeName: 'Mozilla', appVersion: N.userAgent.replace(/^Mozilla\//, ''), product: 'Gecko', productSub: '20030107', vendorSub: '', doNotTrack: null, pdfViewerEnabled: false, plugins: asList([]), mimeTypes: asList([]) });
-  N.javaEnabled = () => false; N.vibrate = () => false; N.getGamepads = () => []; N.userActivation = { isActive: false, hasBeenActive: false }; N.permissions = { query: (d) => Promise.resolve(Object.assign(new ET(), { name: d && d.name, state: 'denied', onchange: null })) };
+  N.javaEnabled = () => false; N.vibrate = () => false; N.getGamepads = () => []; N.userActivation = { get isActive() { return Date.now() - acted < 5000; }, get hasBeenActive() { return everActed; } }; N.permissions = { query: (d) => Promise.resolve(Object.assign(new ET(), { name: d && d.name, state: 'denied', onchange: null })) };
   N.clipboard = Object.assign(new ET(), { writeText: () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')), readText: () => Promise.reject(new DOMException('Read permission denied.', 'NotAllowedError')), write: () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')), read: () => Promise.reject(new DOMException('Read permission denied.', 'NotAllowedError')) });
   N.storage = { estimate: () => Promise.resolve({ quota: 1e9, usage: 0 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }; N.locks = { request(name, o, f) { const run = typeof o === 'function' ? o : f, wait = this._l[name] || Promise.resolve(), r = wait.then(() => run({ name, mode: 'exclusive' })); this._l[name] = r.catch(() => {}); return r; }, query: () => Promise.resolve({ held: [], pending: [] }), _l: {} };
   delete N.userAgentData; const Navigator = function Navigator() { throw new TypeError('Illegal constructor'); }; Object.setPrototypeOf(N, Navigator.prototype); tag(Navigator, 'Navigator'); hide(g, 'Navigator', Navigator);

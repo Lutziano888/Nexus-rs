@@ -1,6 +1,6 @@
 //! Diagnostics: `NEXUS_DRIVE=<file>` drives the window without a mouse, for tests on a real desktop. One step per
 //! line, `<seconds after start> <command>`: `click <x> <y>` (CSS px in the page's viewport), `move <x> <y>` (the mouse,
-//! without a click), `scroll <dy>` (like the wheel), `tap <css selector>` (scrolls to the first shown element that
+//! without a click), `down <x> <y>` and `up <x> <y>` (the button, for dragging), `scroll <dy>` (like the wheel), `tap <css selector>` (scrolls to the first shown element that
 //! matches and clicks it like the mouse), `type <text>` and `key <name>` (`Enter`, `Tab`; like the keyboard),
 //! `shot <file.png>`
 //! (the page as it was last drawn), `eval <file.js>` (runs on the shown page, console printed)
@@ -18,6 +18,8 @@ use nexus_engine::Page;
 pub enum Command {
     Click(f32, f32),
     Move(f32, f32),
+    Down(f32, f32),
+    Up(f32, f32),
     /// Like the mouse wheel: CSS px, down is positive.
     Scroll(f32),
     Tap(String),
@@ -73,9 +75,14 @@ fn step(line: &str, start: Instant) -> Option<(Instant, Command)> {
             let (x, y) = arg.trim().split_once(' ')?;
             Command::Click(x.trim().parse().ok()?, y.trim().parse().ok()?)
         }
-        "move" => {
+        "move" | "down" | "up" => {
             let (x, y) = arg.trim().split_once(' ')?;
-            Command::Move(x.trim().parse().ok()?, y.trim().parse().ok()?)
+            let (x, y) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+            match name {
+                "move" => Command::Move(x, y),
+                "down" => Command::Down(x, y),
+                _ => Command::Up(x, y),
+            }
         }
         "scroll" => Command::Scroll(arg.trim().parse().ok()?),
         "tap" if !arg.is_empty() => Command::Tap(arg.trim().to_string()),
