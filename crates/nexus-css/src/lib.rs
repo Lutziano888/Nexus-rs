@@ -5,8 +5,10 @@ mod cascade;
 mod color;
 mod gradient;
 mod computed;
+mod counters;
 mod declarations;
 mod font_units;
+mod hash;
 mod hints;
 mod interner;
 mod media;
@@ -17,11 +19,12 @@ mod ua;
 mod values;
 
 pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
-pub use cascade::{apply_declarations, compute_styles_in, compute_styles_indexed, has_changed_nodes, RuleIndex, Scopes, dirty_for_changes, recompute_styles, state_changed_nodes, Interaction, compute_styles, compute_styles_with, StyleMap};
+pub use cascade::{apply_declarations, compute_styles_in, compute_styles_indexed, has_changed_nodes, RuleIndex, Scopes, dirty_for_changes, recompute_styles, state_changed_nodes, state_changed_since, Interaction, compute_styles, compute_styles_with, StyleMap};
 pub use computed::{transform_matrix, ClipShapeC, FilterOpC, AnimationC, Timing, TransformOpC, ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, font_features, BgSizeC, ComputedStyle, ContentC, ContentPart, CustomProps, DecoThicknessC, InheritedStyle, LineHeightC, MaxSizeC,
     ResetStyle, SizeC, UnderlineOffsetC, VerticalAlignC,
 };
+pub use counters::{list_start, parse_integer};
 pub use declarations::{parse_declaration_block, Declaration, DeclarationBlock};
 pub use font_units::{FontMeasure, FontUnits};
 pub use hints::parse_legacy_color;

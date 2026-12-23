@@ -941,7 +941,48 @@ fn math_functions_where_only_a_length_fits() {
 
 fn part_text(part: &nexus_css::ContentPart) -> String {
     match part {
-        nexus_css::ContentPart::Text(t) => t.to_string(),
+        nexus_css::ContentPart::Text(t) | nexus_css::ContentPart::Counter { text: t, .. } => t.to_string(),
         nexus_css::ContentPart::Image(url) => panic!("a picture: {url}"),
+    }
+}
+
+/// Elements with the same rules under the same inherited values share one computation. An own `style` attribute that
+/// says nothing new prevents that: with and without it, random pages have the same styles.
+#[test]
+fn a_shared_style_is_the_one_an_element_has_by_itself() {
+    let css = "div{font-size:1.1em;padding:1em} .a{border:2px solid;color:red;width:50%} .b{all:unset} .c{border:inherit;padding:inherit;display:inherit}
+        .d{--x:3px;margin:var(--x)} .e{--x:calc(var(--x) + 1px);width:var(--x)} .f{display:flex;color:inherit} .g{display:contents}
+        .a .b{font-size:larger;line-height:2em} .a > .c{background:currentcolor;font-weight:bolder} button{display:flex} .d::before{content:attr(title) 'x' open-quote;border:inherit}
+        .e::after{content:'';display:inline-block;width:2em;font-size:1.5em} .f::before{content:counter(n)} .g > *{float:left;height:var(--x, 7px)}
+        .c .d{quotes:'<' '>';overflow-x:hidden} .h{color-scheme:dark;color:light-dark(#111,#eee);width:3ch} .h .a{color:initial;font:revert}";
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let classes = ["a", "b", "c", "d", "e", "f", "g", "h", "a b", "c d", "e f", ""];
+    for page in 0..200 {
+        let (mut plain, mut own, mut open) = (String::new(), String::new(), Vec::new());
+        for i in 0..60 {
+            let tag = ["div", "div", "p", "button", "span", "b"][next(6)];
+            let start = format!("<{tag} title=t{} class='{}'", next(3), classes[next(classes.len())]);
+            plain += &format!("{start}>");
+            own += &format!("{start} style='counter-set:none'>");
+            open.push(tag);
+            while !open.is_empty() && (i == 59 || next(5) > 1) {
+                let end = format!("</{}>", open.pop().unwrap());
+                plain += &end;
+                own += &end;
+            }
+        }
+        let ((d, shared), (e, alone)) = (style(&plain, css), style(&own, css));
+        assert_eq!(d.len(), e.len());
+        for n in (0..d.len()).map(nexus_dom::NodeId::from_index) {
+            assert_eq!(shared.get(n), alone.get(n), "page {page} node {}: {plain}", n.index());
+            assert_eq!(shared.before(n), alone.before(n), "page {page} ::before of {}: {plain}", n.index());
+            assert_eq!(shared.after(n), alone.after(n), "page {page} ::after of {}: {plain}", n.index());
+        }
     }
 }

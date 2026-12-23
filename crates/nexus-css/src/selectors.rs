@@ -1,12 +1,12 @@
 //! Own selector engine: parsing, specificity and right-to-left matching.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use cssparser::{Parser, Token};
-use nexus_dom::{Document, LocalName, NodeData, NodeId};
+use nexus_dom::{Document, LocalName, NodeData, NodeId, NodeMap};
 
 use crate::bloom;
+use crate::hash::FastMap;
 use crate::values::{err, PErr};
 
 /// Selectors with more compounds than this are rejected (bounds matcher recursion).
@@ -479,18 +479,52 @@ impl Selector {
                 .filter(|(c, _)| matches!(c, Combinator::Child | Combinator::Descendant))
                 .flat_map(|(_, compound)| compound)
         };
+        // `:where(.x)` with nothing beside it asks for the same as `.x`.
+        fn named(s: &Simple) -> &Simple {
+            match s {
+                Simple::Is(list) => match list.as_slice() {
+                    [only] => match only.compounds[0].as_slice() {
+                        [one] => named(one),
+                        _ => s,
+                    },
+                    _ => s,
+                },
+                _ => s,
+            }
+        }
         // Ids and classes first: they reject far more often than tags.
-        let names = ancestors().filter_map(|s| match s {
+        let names = ancestors().map(named).filter_map(|s| match s {
             Simple::Id(v) => Some(bloom::hash(bloom::Name::Id, v)),
             Simple::Class(v) => Some(bloom::hash(bloom::Name::Class, v)),
             _ => None,
         });
-        let tags = ancestors().filter_map(|s| match s {
+        let tags = ancestors().map(named).filter_map(|s| match s {
             Simple::Tag(v) => Some(bloom::hash(bloom::Name::Tag, v)),
             _ => None,
         });
         let mut out = [0; 4];
         for (slot, h) in out.iter_mut().zip(names.chain(tags)) {
+            *slot = h;
+        }
+        out
+    }
+
+    /// Hashes of names the subject itself must have, for [`bloom::AncestorFilter::of`]; `known`: the one its bucket
+    /// has seen to already.
+    pub(crate) fn own_hashes(&self, known: Option<&Bucket>) -> [u32; 2] {
+        let name = |s: &Simple| match s {
+            Simple::Id(v) if !matches!(known, Some(Bucket::Id(k)) if k == v) => Some(bloom::hash(bloom::Name::Id, v)),
+            Simple::Class(v) if !matches!(known, Some(Bucket::Class(k)) if k == v) => Some(bloom::hash(bloom::Name::Class, v)),
+            Simple::Attr { name, .. } if !matches!(known, Some(Bucket::Attr(k)) if k == name) => Some(bloom::hash(bloom::Name::Attr, name)),
+            _ => None,
+        };
+        let tag = |s: &Simple| match s {
+            Simple::Tag(v) if !matches!(known, Some(Bucket::Tag(k)) if k == v) => Some(bloom::hash(bloom::Name::Tag, v)),
+            _ => None,
+        };
+        let subject = &self.compounds[0];
+        let mut out = [0; 2];
+        for (slot, h) in out.iter_mut().zip(subject.iter().filter_map(name).chain(subject.iter().filter_map(tag))) {
             *slot = h;
         }
         out
@@ -508,6 +542,62 @@ impl Selector {
             return RuleKey::Tag(t.clone());
         }
         RuleKey::Universal
+    }
+}
+
+/// Where the rule index keeps a selector: with what an element must have for it to match.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Bucket {
+    Id(LocalName),
+    /// The element has no parent element.
+    Root,
+    Class(LocalName),
+    /// The name of an attribute.
+    Attr(LocalName),
+    Tag(LocalName),
+}
+
+impl Bucket {
+    /// How many elements it is likely to be about.
+    fn width(&self) -> u8 {
+        match self {
+            Bucket::Id(_) => 0,
+            Bucket::Root => 1,
+            Bucket::Class(_) => 2,
+            Bucket::Attr(_) => 3,
+            Bucket::Tag(_) => 4,
+        }
+    }
+}
+
+impl Selector {
+    /// Every element this matches is in one of these; `None` if it can be any element.
+    pub(crate) fn buckets(&self) -> Option<Vec<Bucket>> {
+        self.compounds[0].iter().filter_map(simple_buckets).min_by_key(|l| l.iter().map(Bucket::width).max())
+    }
+}
+
+fn simple_buckets(s: &Simple) -> Option<Vec<Bucket>> {
+    let attr = |name: &str| Some(vec![Bucket::Attr(name.into())]);
+    match s {
+        Simple::Id(v) => Some(vec![Bucket::Id(v.clone())]),
+        Simple::Class(v) => Some(vec![Bucket::Class(v.clone())]),
+        Simple::Tag(v) => Some(vec![Bucket::Tag(v.clone())]),
+        Simple::Attr { name, .. } => Some(vec![Bucket::Attr(name.clone())]),
+        Simple::Root => Some(vec![Bucket::Root]),
+        Simple::Link => attr("href"),
+        Simple::Disabled => attr("disabled"),
+        Simple::PlaceholderShown => attr("placeholder"),
+        // One of the selectors in the brackets matches the element itself.
+        Simple::Is(list) => {
+            let mut all: Vec<Bucket> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for s in list {
+                all.extend(s.buckets()?.into_iter().filter(|b| seen.insert(b.clone())));
+            }
+            Some(all)
+        }
+        _ => None,
     }
 }
 
@@ -955,10 +1045,10 @@ enum MatchResult {
 pub struct MatchContext {
     /// Results of `:is()`/`:not()` arguments that contain combinators, per
     /// (selector address, element). Without it, nested `:is(… *)` is exponential.
-    memo: HashMap<(usize, NodeId), bool>,
-    /// 1-based position among element siblings, per (element, kind); kind bit 0 = from the
-    /// end, bit 1 = of the same type. Filled for all siblings at once, so `:nth-*` is linear.
-    nth: HashMap<(NodeId, u8), i32>,
+    memo: FastMap<(usize, NodeId), bool>,
+    /// 1-based positions among element siblings; place in the list: bit 0 = from the end, bit 1 = of the same type.
+    /// Filled for all siblings at once, so `:nth-*` is linear.
+    nth: NodeMap<[i32; 4]>,
     /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`).
     focused: Option<NodeId>,
     /// The element under the mouse (`:hover`, for it and its ancestors) and the one being pressed (`:active`).
@@ -978,7 +1068,7 @@ pub struct MatchContext {
 }
 
 /// Answers of `:has()` by its address and the element. The `Arc` keeps the address from being used again.
-pub(crate) type HasMemo = HashMap<(usize, NodeId), (Arc<Has>, bool)>;
+pub(crate) type HasMemo = FastMap<(usize, NodeId), (Arc<Has>, bool)>;
 
 impl MatchContext {
     pub fn new() -> Self {
@@ -998,6 +1088,11 @@ impl MatchContext {
     /// A context with the focused, hovered and pressed element.
     pub fn with_state(focused: Option<NodeId>, hovered: Option<NodeId>, pressed: Option<NodeId>) -> Self {
         Self { focused, hovered, pressed, ..Self::default() }
+    }
+
+    /// The chains around the focused, hovered and pressed element as they were, not as the document has them now.
+    pub(crate) fn set_chains(&mut self, chains: &[Vec<NodeId>; 3]) {
+        self.chains = chains.each_ref().map(|c| Some(c.clone()));
     }
 
     /// Forgets the `:is()`/`:not()` results (bounds memory; call between elements).
@@ -1033,31 +1128,28 @@ fn matches_memo(sel: &Selector, doc: &Document, el: NodeId, cx: &mut MatchContex
 /// 1-based index of `el` among its element siblings (optionally only those of its type,
 /// optionally counted from the end).
 fn nth_index(doc: &Document, el: NodeId, from_end: bool, of_type: bool, cx: &mut MatchContext) -> i32 {
-    let kind = u8::from(from_end) | (u8::from(of_type) << 1);
-    if let Some(&i) = cx.nth.get(&(el, kind)) {
-        return i;
+    let kind = usize::from(from_end) | (usize::from(of_type) << 1);
+    if let Some(places) = cx.nth.get(&el) {
+        return places[kind];
     }
     let siblings: Vec<NodeId> = match doc.node(el).parent {
         Some(p) => doc.element_children(p).collect(),
         None => vec![el],
     };
-    let mut type_total: HashMap<&str, i32> = HashMap::new();
+    let mut type_total: FastMap<&str, i32> = FastMap::default();
     for &s in &siblings {
         *type_total.entry(doc.local_name(s).unwrap_or("")).or_default() += 1;
     }
     let total = siblings.len() as i32;
-    let mut type_seen: HashMap<&str, i32> = HashMap::new();
+    let mut type_seen: FastMap<&str, i32> = FastMap::default();
     for (pos, &s) in siblings.iter().enumerate() {
         let name = doc.local_name(s).unwrap_or("");
         let seen = type_seen.entry(name).or_default();
         *seen += 1;
         let pos = pos as i32;
-        cx.nth.insert((s, 0), pos + 1);
-        cx.nth.insert((s, 1), total - pos);
-        cx.nth.insert((s, 2), *seen);
-        cx.nth.insert((s, 3), type_total[name] - *seen + 1);
+        cx.nth.insert(s, [pos + 1, total - pos, *seen, type_total[name] - *seen + 1]);
     }
-    cx.nth.get(&(el, kind)).copied().unwrap_or(1)
+    cx.nth.get(&el).map_or(1, |places| places[kind])
 }
 
 /// `compounds[i]` already matched `el`; match the rest to the left.
@@ -1127,7 +1219,7 @@ fn compound_matches(compound: &[Simple], doc: &Document, el: NodeId, cx: &mut Ma
 }
 
 fn has_class(doc: &Document, el: NodeId, class: &str) -> bool {
-    doc.attr(el, "class").is_some_and(|v| v.split_ascii_whitespace().any(|c| c == class))
+    doc.attr(el, "class").is_some_and(|v| v.len() >= class.len() && v.split_ascii_whitespace().any(|c| c == class))
 }
 
 fn simple_matches(s: &Simple, doc: &Document, el: NodeId, cx: &mut MatchContext) -> bool {
@@ -1282,7 +1374,9 @@ fn nth_matches(a: i32, b: i32, index: i32) -> bool {
 fn attr_matches(op: AttrOp, actual: &str, expected: &str, ci: bool) -> bool {
     let eq = |x: &str, y: &str| if ci { x.eq_ignore_ascii_case(y) } else { x == y };
     let lower;
-    let (actual, expected) = if ci {
+    // Whole words are compared without a copy.
+    let inside = matches!(op, AttrOp::Prefix | AttrOp::Suffix | AttrOp::Substring | AttrOp::DashMatch);
+    let (actual, expected) = if ci && inside {
         lower = (actual.to_ascii_lowercase(), expected.to_ascii_lowercase());
         (lower.0.as_str(), lower.1.as_str())
     } else {
@@ -1292,7 +1386,7 @@ fn attr_matches(op: AttrOp, actual: &str, expected: &str, ci: bool) -> bool {
         AttrOp::Exists => true,
         AttrOp::Equals => eq(actual, expected),
         AttrOp::Includes => !expected.is_empty() && actual.split_ascii_whitespace().any(|w| eq(w, expected)),
-        AttrOp::DashMatch => eq(actual, expected) || actual.starts_with(&format!("{expected}-")),
+        AttrOp::DashMatch => eq(actual, expected) || actual.strip_prefix(expected).is_some_and(|rest| rest.starts_with('-')),
         AttrOp::Prefix => !expected.is_empty() && actual.starts_with(expected),
         AttrOp::Suffix => !expected.is_empty() && actual.ends_with(expected),
         AttrOp::Substring => !expected.is_empty() && actual.contains(expected),

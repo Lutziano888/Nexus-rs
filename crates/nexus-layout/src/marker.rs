@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use nexus_css::ListStyleType;
+use nexus_css::{list_start, parse_integer, ListStyleType};
 use nexus_dom::{Document, NodeId};
 
 /// Ordinal counters per list owner (HTML §4.4.8).
@@ -15,7 +15,7 @@ pub(crate) struct Counters {
 impl Counters {
     /// The ordinal value of list item `item` in the list of `owner`; advances that list.
     pub(crate) fn value(&mut self, doc: &Document, owner: NodeId, item: NodeId) -> i64 {
-        let entry = self.next.entry(owner).or_insert_with(|| start(doc, owner));
+        let entry = self.next.entry(owner).or_insert_with(|| list_start(doc, owner));
         if doc.local_name(item) == Some("li") {
             if let Some(v) = doc.attr(item, "value").and_then(parse_integer) {
                 entry.0 = v;
@@ -25,42 +25,6 @@ impl Counters {
         entry.0 = value.saturating_add(entry.1);
         value
     }
-}
-
-/// First value and step of the list of `owner`.
-fn start(doc: &Document, owner: NodeId) -> (i64, i64) {
-    if doc.local_name(owner) != Some("ol") {
-        return (1, 1);
-    }
-    let reversed = doc.attr(owner, "reversed").is_some();
-    let first = doc.attr(owner, "start").and_then(parse_integer).unwrap_or_else(|| {
-        if reversed {
-            doc.element_children(owner).filter(|&c| doc.local_name(c) == Some("li")).count() as i64
-        } else {
-            1
-        }
-    });
-    (first, if reversed { -1 } else { 1 })
-}
-
-/// HTML "rules for parsing integers", clamped to the 32-bit range.
-pub(crate) fn parse_integer(s: &str) -> Option<i64> {
-    let s = s.trim_start_matches([' ', '\t', '\n', '\x0C', '\r']);
-    let (negative, digits) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let digits = &digits[..digits.bytes().take_while(u8::is_ascii_digit).count()];
-    if digits.is_empty() {
-        return None;
-    }
-    let mut v: i64 = 0;
-    for d in digits.bytes() {
-        v = (v * 10 + i64::from(d - b'0')).min(1 << 32);
-    }
-    let v = if negative { -v } else { v };
-    Some(v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)))
 }
 
 /// Marker text of list item `value`, with its trailing space; `None` for `none`.

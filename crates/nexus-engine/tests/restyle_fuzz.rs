@@ -42,6 +42,17 @@ const BODY: &str = "<div class=fix id=n0>fix</div>
 <div class='c6' id=n16><div class='card' id=n17>in Skala <span id=n18>x</span></div></div>
 <div id=n19 style='height:700px'>lang</div><div id=n20 class=card>ganz unten</div>";
 
+/// Counters on top of `CSS`: on classes that come and go, on pseudo-elements, nested, on list items.
+const COUNTERS: &str = "
+div { counter-increment: n } .card { counter-reset: n 4 m } .rel::before { content: counters(n, '.') ' ' } span::before { content: counter(n) }
+.c0 { counter-increment: n 5 } .c1 { counter-reset: n } .c2::before { content: 'b'; counter-increment: n 2 } .c3 { counter-set: n 7 }
+.c5::after { counter-increment: m; content: counter(m, upper-roman) } .c9 { counter-reset: m 3 } .c13::after { content: counters(m, '-') }
+.c20::before { content: counter(list-item) '. ' } #list { counter-reset: n 1 } #list > div::before { content: counter(n, lower-alpha) ') ' }
+li::before { content: '(' counters(list-item, '.') ')' } li { display: list-item }";
+
+const LISTS: &str = "<ol id=n21 start=3><li id=n22>a</li><li id=n23>b<ul id=n24><li id=n25>c</li><li id=n26>d</li></ul></li><li id=n27>e</li></ol>
+<div id=n28 class=rel>f</div>";
+
 const IDS: usize = 21;
 const WORDS: [&str; 9] = ["a", "0:07", "0:08", "1:11", "mehr Text hier", "0:07 / 3:32", "ein sehr langer Satz der \u{fc}ber die Zeile hinaus l\u{e4}uft", "x y", ""];
 
@@ -147,6 +158,38 @@ fn mutate(p: &mut Page, rng: &mut Rng, fresh_id: &mut usize) -> String {
     }
 }
 
+/// Like [`mutate`], for pages with counters: also moves and hides elements and changes counters in `style`.
+fn mutate_counting(p: &mut Page, rng: &mut Rng, fresh_id: &mut usize) -> String {
+    let (id, to) = (format!("n{}", rng.next(COUNTING_IDS)), format!("n{}", rng.next(COUNTING_IDS)));
+    let (Some(n), Some(at)) = (by_id(p, &id), by_id(p, &to)) else { return mutate(p, rng, fresh_id) };
+    match rng.next(8) {
+        0 | 1 => {
+            let (what, name) = (["reset", "increment", "set"][rng.next(3)], ["n", "n", "m", "list-item"][rng.next(4)]);
+            let style = [format!("counter-{what}: {name} {}", rng.next(9) as i32 - 2), "display: none".into(), "display: contents".into(), String::new()];
+            let style = &style[rng.next(6).saturating_sub(2)];
+            p.doc.set_attr(n, "style", style);
+            format!("{id} style='{style}'")
+        }
+        2 | 3 if !p.doc.descendants(n).any(|x| x == at) => {
+            p.doc.detach(n);
+            if rng.next(2) == 0 {
+                p.doc.append(at, n);
+            } else {
+                p.doc.insert_before(at, n);
+            }
+            format!("{id} moved to {to}")
+        }
+        4 => {
+            let class = format!("c{}", rng.next(21));
+            p.doc.set_attr(n, "class", &class);
+            format!("{id} class='{class}'")
+        }
+        _ => mutate(p, rng, fresh_id),
+    }
+}
+
+const COUNTING_IDS: usize = 29;
+
 fn pictures(list: &DisplayList) -> String {
     let overlays: Vec<_> = list.overlays.iter().map(|o| (&o.list.items, &o.list.bounds, &o.list.glyphs, o.at, o.until)).collect();
     format!("{:?}\n{:?}\n{:?}\n{:?}", list.items, list.bounds, list.glyphs, overlays)
@@ -172,14 +215,24 @@ fn repaint(p: &mut Page, fonts: &nexus_text::Fonts, frame: &mut Frame) {
 
 #[test]
 fn the_short_ways_show_what_a_fresh_page_shows() {
+    compare(&format!("<!doctype html><style>{CSS}</style>{BODY}"), IDS, mutate);
+}
+
+#[test]
+fn the_short_ways_count_like_a_fresh_page() {
+    compare(&format!("<!doctype html><style>{CSS}{COUNTERS}</style>{BODY}{LISTS}"), COUNTING_IDS, mutate_counting);
+}
+
+/// Changes the page `html` (whose elements are `n0` to `n{ids}`) with `mutate`, for many seeds.
+fn compare(html: &str, ids: usize, mutate: fn(&mut Page, &mut Rng, &mut usize) -> String) {
     let seeds: u64 = std::env::var("NEXUS_FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-    let html = format!("<!doctype html><style>{CSS}</style>{BODY}");
     let mut failures = Vec::new();
+    let (mut frames, mut compared) = (0, 0);
     for seed in 1..=seeds {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut fonts = test_fonts();
         let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
-        let mut p = load(&html);
+        let mut p = load(html);
         p.restyle();
         p.layout(&mut fonts);
         p.paint(&fonts);
@@ -194,7 +247,7 @@ fn the_short_ways_show_what_a_fresh_page_shows() {
             // What happens between two frames: some changes of scripts, perhaps the mouse, perhaps a scroll.
             for _ in 0..1 + rng.next(3) {
                 if rng.next(6) == 0 {
-                    let target = (rng.next(4) > 0).then(|| format!("n{}", rng.next(IDS)));
+                    let target = (rng.next(4) > 0).then(|| format!("n{}", rng.next(ids)));
                     let node = target.as_deref().and_then(|t| by_id(&p, t));
                     hovered = node.and(target);
                     let update = p.set_hover(node);
@@ -229,7 +282,14 @@ fn the_short_ways_show_what_a_fresh_page_shows() {
 
             let mut anew_fonts = test_fonts();
             let root = p.doc.find_first("html").expect("root");
-            let mut anew = load(&format!("<!doctype html>{}", p.doc.outer_html(root)));
+            frames += 1;
+            let written = p.doc.outer_html(root);
+            let mut anew = load(&format!("<!doctype html>{written}"));
+            // Some trees that moves make cannot be written as HTML (`<li>` in `<li>`).
+            if anew.doc.find_first("html").map(|root| anew.doc.outer_html(root)).as_deref() != Some(&*written) {
+                continue;
+            }
+            compared += 1;
             anew.restyle();
             anew.layout(&mut anew_fonts);
             // A removed or hidden element cannot stay under the mouse.
@@ -254,7 +314,7 @@ fn the_short_ways_show_what_a_fresh_page_shows() {
                 }
             }
             if let Some(wrong) = wrong {
-                let tail = log[log.len().saturating_sub(12)..].join("\n");
+                let tail = log[log.len().saturating_sub(if std::env::var_os("NEXUS_FUZZ_LOG").is_some() { 1000 } else { 12 })..].join("\n");
                 failures.push(format!("seed {seed} step {step}: {wrong}\n{tail}"));
                 break;
             }
@@ -263,5 +323,7 @@ fn the_short_ways_show_what_a_fresh_page_shows() {
             break;
         }
     }
+    println!("{compared} of {frames} frames compared");
+    assert!(compared * 2 > frames, "only {compared} of {frames} frames could be compared");
     assert!(failures.is_empty(), "{} failures\n\n{}", failures.len(), failures.join("\n\n"));
 }

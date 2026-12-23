@@ -441,6 +441,19 @@ impl CounterStyle {
     }
 }
 
+impl CounterStyle {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            CounterStyle::Decimal => "decimal",
+            CounterStyle::DecimalLeadingZero => "decimal-leading-zero",
+            CounterStyle::LowerAlpha => "lower-alpha",
+            CounterStyle::UpperAlpha => "upper-alpha",
+            CounterStyle::LowerRoman => "lower-roman",
+            CounterStyle::UpperRoman => "upper-roman",
+        }
+    }
+}
+
 /// Counter value `value` written in `style`; an unsupported range falls back to decimal.
 pub fn format_counter(value: i64, style: CounterStyle) -> String {
     match style {
@@ -511,6 +524,8 @@ pub enum ContentItem {
     Text(Arc<str>),
     Attr(LocalName),
     Counter(Arc<str>, CounterStyle),
+    /// `counters()`: the values of all counters of that name in scope, with this text between them.
+    Counters(Arc<str>, Arc<str>, CounterStyle),
     /// A picture, by its address.
     Image(Arc<str>),
     OpenQuote,
@@ -2618,17 +2633,26 @@ fn parse_content<'i>(input: &mut Parser<'i>) -> Result<Content, PErr> {
                 })?;
                 ContentItem::Attr(LocalName::from(name))
             }
-            Token::Function(ref f) if f.eq_ignore_ascii_case("counter") => {
-                let (name, style) = input.parse_nested_block(|i| {
+            Token::Function(ref f) if f.eq_ignore_ascii_case("counter") || f.eq_ignore_ascii_case("counters") => {
+                let all = f.len() > "counter".len();
+                input.parse_nested_block(|i| {
                     let n: Arc<str> = Arc::from(&*i.expect_ident()?.clone());
+                    let between: Option<Arc<str>> = if all {
+                        i.expect_comma()?;
+                        Some(i.expect_string()?.as_ref().into())
+                    } else {
+                        None
+                    };
                     let style = if i.try_parse(|i| i.expect_comma()).is_ok() {
                         CounterStyle::from_ident(i.expect_ident()?).ok_or_else(|| err(i))?
                     } else {
                         CounterStyle::Decimal
                     };
-                    Ok::<_, PErr>((n, style))
-                })?;
-                ContentItem::Counter(name, style)
+                    Ok::<_, PErr>(match between {
+                        Some(between) => ContentItem::Counters(n, between, style),
+                        None => ContentItem::Counter(n, style),
+                    })
+                })?
             }
             _ => return Err(err(input)),
         };

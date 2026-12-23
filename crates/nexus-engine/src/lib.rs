@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nexus_css::{
-    compute_styles_indexed, dirty_for_changes, has_changed_nodes, RuleIndex, parse_media_query_list, recompute_styles, state_changed_nodes, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
+    compute_styles_indexed, dirty_for_changes, has_changed_nodes, RuleIndex, parse_media_query_list, recompute_styles, state_changed_since, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
     Rgba, StyleMap, Stylesheet,
 };
 pub use nexus_dom::Document;
@@ -422,8 +422,8 @@ impl Page {
         let ix = self.interaction();
         let mut users = units.take_users();
         let same_rules = self.rules.as_ref().is_some_and(|(d, _)| *d == self.device);
-        // The root's font size is what `rem` is, and a partial computation does not carry counters over.
-        let everywhere = users.iter().any(|&n| self.doc.parent_element(n).is_none()) || uses_counters(&self.styles) || forced_full_restyle();
+        // The root's font size is what `rem` is.
+        let everywhere = users.iter().any(|&n| self.doc.parent_element(n).is_none()) || forced_full_restyle();
         let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
         let scopes = &self.shadow_sheets.scopes;
         if everywhere || !same_rules || self.styles.len() != self.doc.len() {
@@ -1016,7 +1016,7 @@ impl Page {
         let mut quiet = false;
         let mut texts = Vec::new();
         let mut pictures = Vec::new();
-        if let Some(changes) = changes.filter(|_| same_rules && same_state && !self.styles.is_empty() && !uses_counters(&self.styles) && !forced_full_restyle()) {
+        if let Some(changes) = changes.filter(|_| same_rules && same_state && !self.styles.is_empty() && !forced_full_restyle()) {
             quiet = boxes_current && !new_sheets && self.caret.is_none() && self.select_node.is_none() && changes.iter().all(|c| {
                 if only_styles_change(&self.doc, c) {
                     return true;
@@ -1040,6 +1040,8 @@ impl Page {
             for host in rehosted {
                 dirty.extend(self.doc.flat().descendants(host).filter(|&n| self.doc.element(n).is_some()));
             }
+            // What is under the mouse may be somewhere else now.
+            dirty.extend(state_changed_since(&self.doc, &sheets_of(&self.doc, &self.stylesheets), scopes, &self.device, &self.styles, ix));
             // What moves holds its animated value in the old styles; the animator wants the cascade's.
             dirty.extend(self.anim.nodes());
             touched = Some(images::touched_svgs(&self.doc, &changes, dirty.iter()));
@@ -1408,9 +1410,8 @@ impl Page {
         if self.hover == node {
             return Update::None;
         }
-        let before = self.interaction();
         self.hover = node;
-        self.state_changed(before)
+        self.state_changed()
     }
 
     /// The element being pressed (`:active`), or `None` once the button is up.
@@ -1418,17 +1419,16 @@ impl Page {
         if self.active == node {
             return Update::None;
         }
-        let before = self.interaction();
         self.active = node;
-        self.state_changed(before)
+        self.state_changed()
     }
 
-    fn state_changed(&mut self, before: Interaction) -> Update {
+    fn state_changed(&mut self) -> Update {
         let after = self.interaction();
         self.styled_ix = Some(after);
         let t = Instant::now();
         let sheets = sheets_of(&self.doc, &self.stylesheets);
-        let mut dirty = state_changed_nodes(&self.doc, &sheets, &self.shadow_sheets.scopes, &self.device, before, after);
+        let mut dirty = state_changed_since(&self.doc, &sheets, &self.shadow_sheets.scopes, &self.device, &self.styles, after);
         if !self.styles.is_empty() {
             let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
             dirty.extend(has_changed_nodes(&self.doc, &mut self.styles, &[index.reach(), self.shadow_sheets.scopes.reach()], after, None));
@@ -1437,16 +1437,10 @@ impl Page {
         if dirty.is_empty() {
             return Update::None;
         }
-        let uses_counters = uses_counters(&self.styles);
         let step = Instant::now();
-        let old = self.styles.clone();
-        if uses_counters {
-            let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
-            self.styles = compute_styles_indexed(&self.doc, index, &self.shadow_sheets.scopes, &self.device, after);
-        } else {
-            let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
-            self.styles = recompute_styles(&self.doc, index, &self.shadow_sheets.scopes, &self.device, after, &self.styles, &dirty);
-        }
+        let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
+        let new = recompute_styles(&self.doc, index, &self.shadow_sheets.scopes, &self.device, after, &self.styles, &dirty);
+        let old = std::mem::replace(&mut self.styles, new);
         perf(step, format_args!("hover: styles again"));
         let step = Instant::now();
         self.anim.update(&mut self.styles, Instant::now(), true, &self.doc, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
@@ -1774,15 +1768,6 @@ fn rule_index<'a>(cache: &'a mut Option<(Device, RuleIndex)>, doc: &Document, au
         *cache = Some((*device, RuleIndex::new(&sheets_of(doc, author), device)));
     }
     &cache.as_ref().expect("filled above").1
-}
-
-/// Whether a style uses counters, which a partial restyle does not carry over.
-fn uses_counters(styles: &StyleMap) -> bool {
-    (0..styles.len()).any(|i| {
-        styles.get(NodeId::from_index(i)).is_some_and(|s| {
-            !s.reset.counter_reset.is_empty() || !s.reset.counter_increment.is_empty() || !s.reset.counter_set.is_empty()
-        })
-    })
 }
 
 /// Diagnostics: where the styles of a partial computation (`now`) are not those of a `full` one.
