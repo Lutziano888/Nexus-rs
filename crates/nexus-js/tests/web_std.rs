@@ -142,6 +142,22 @@ fn forms_are_found_by_name_on_the_document() {
     check(&[("[document.login === f, document.forms.login === f, 'nobody' in document, (document.login = 5, document.login)]", "[true,true,false,5]")]);
 }
 
+/// core-js puts the methods of arrays on the prototypes of collections; they run on the collection.
+#[test]
+fn collections_work_with_the_methods_of_arrays() {
+    check(&[
+        ("[NamedNodeMap.prototype[Symbol.iterator] === [][Symbol.iterator], NodeList.prototype[Symbol.iterator] === [][Symbol.iterator], [...f.attributes].map((a) => a.name), Array.prototype.map.call(f.attributes, (a) => a.value), f.attributes.getNamedItem('id').value]", "[true,true,[\"id\",\"name\"],[\"f\",\"login\"],\"f\"]"),
+        ("[!!document.all, 'all' in document, undefined === document.all]", "[false,true,false]"),
+        ("(() => { const r = indexedDB.open('x'); return [r instanceof IDBOpenDBRequest, r instanceof EventTarget, typeof r.addEventListener, r.readyState, r.onerror]; })()", "[true,true,\"function\",\"pending\",null]"),
+    ]);
+}
+
+/// A listener may be an object with `handleEvent`, on the target too.
+#[test]
+fn listeners_may_be_objects() {
+    check(&[("(() => { const l = { n: 0, handleEvent(e) { this.n += e.eventPhase; } }; f.addEventListener('zip', l); f.dispatchEvent(new Event('zip')); return [l.n, MediaError.MEDIA_ERR_DECODE]; })()", "[2,3]")]);
+}
+
 /// Names that belong to the document or to shadow roots are free on elements (YouTube's polyfill keeps a `host`).
 #[test]
 fn elements_keep_what_a_page_puts_on_them() {

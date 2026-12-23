@@ -170,6 +170,23 @@ fn modules_are_imported_at_run_time_and_failures_are_told() {
 }
 
 #[test]
+fn modules_come_from_data_and_blob_addresses() {
+    if !VmScripting::runs_modules() {
+        return;
+    }
+    let out = run_modules(
+        &["https://ex.test/app.js"],
+        &[("https://ex.test/app.js", "import { v } from 'data:text/javascript,export%20const%20v%20=%201'; console.log('static', v);
+               import('data:text/javascript;base64,ZXhwb3J0IGNvbnN0IHYgPSAn5p2xJw==').then(m => console.log('data', m.v));
+               import(URL.createObjectURL(new Blob(['export const v = 3'], { type: 'text/javascript' }))).then(m => console.log('blob', m.v));")],
+        None,
+    );
+    for line in ["static 1", "data 東", "blob 3"] {
+        assert!(out.iter().any(|l| l == line), "{line} missing in {out:?}");
+    }
+}
+
+#[test]
 fn search_params_are_iterable_like_a_map() {
     if !VmScripting::runs_modules() {
         return;

@@ -17,7 +17,7 @@
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   // This window: its number, that of the one around it (or -1), its name, the page it was opened from, and
   // for a frame its origin and what addresses in it are relative to when its own says nothing (`about:blank`).
-  const ME = g.__frameMeta(), originNow = () => ME[4] || here.origin;
+  const ME = g.__frameMeta(), originNow = () => ME[4] || (here ? here.origin : 'null');
   if (ME[5]) g.__baseHref = ME[5];
   if (ME[6]) Object.defineProperty(g, '__noScripts', { value: true });
   const isNode = (v) => { try { return v !== null && typeof v === 'object' && typeof v.nodeType === 'number'; } catch (e) { return false; } };
@@ -30,7 +30,8 @@
   const ET = function EventTarget() { if (g.__pending && g.Node.prototype.isPrototypeOf(this)) return g.__pending; };
   methods(ET.prototype, { addEventListener: NP.addEventListener, removeEventListener: NP.removeEventListener,
     dispatchEvent(ev) {
-      if (!(ev instanceof g.Event)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
+      // An event may come from another window of the same origin, which has an `Event` of its own.
+      if (!(ev instanceof g.Event) && !(ev && typeof ev.type === 'string' && typeof ev.composedPath === 'function' && 'eventPhase' in ev)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
       return dispatch(this == null ? g : this, ev);
     } });
   hide(ET.prototype, 'constructor', ET); tag(ET, 'EventTarget');
@@ -350,7 +351,7 @@
     static createObjectURL(o) {
       if (o instanceof g.MediaSource) return g.__mseUrl(o);
       if (!(o instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
-      const u = `blob:${g.location.origin}/nexus-${++blobId}`; blobUrls.set(u, o); if (g.__blobUrl) g.__blobUrl(u, o._u, o.type); return u;
+      const u = `blob:${originNow()}/nexus-${++blobId}`; blobUrls.set(u, o); if (g.__blobUrl) g.__blobUrl(u, o._u, o.type); return u;
     }
     static revokeObjectURL(u) { u = String(u); if (blobUrls.delete(u) && g.__blobUrl) task(() => g.__blobUrl(u, null, ''), 10000); }
   }
@@ -577,6 +578,7 @@
     const b64 = /;\s*base64\s*$/i.test(m[1]), type = m[1].replace(/;\s*base64\s*$/i, '') || 'text/plain;charset=US-ASCII', raw = latin(utf8(m[2].split('#')[0])).replace(/%([0-9a-f]{2})/gi, (x, h) => String.fromCharCode(parseInt(h, 16)));
     return { bytes: unlatin(b64 ? g.atob(raw) : raw), type };
   };
+  hide(g, '__localText', (u) => { const r = localUrl(u); return r ? new g.TextDecoder().decode(r.bytes) : null; });
   g.fetch = function fetch(input, o) {
     let req; try { req = new Request(input, o); } catch (e) { return Promise.reject(e); }
     return new Promise((ok, no) => {
@@ -765,7 +767,7 @@
     constructor(el) {
       hide(this, '_e', el);
       return new Proxy(this, {
-        get: (t, k) => { if (typeof k === 'string') { const c = k.charCodeAt(0); if (c >= 48 && c <= 57 && /^\d+$/.test(k)) return t.item(+k) || undefined; if (k === 'length') return attrAt.call(t._e); } if (k in t) { const v = Reflect.get(t, k, t); return typeof v === 'function' ? v.bind(t) : v; } return typeof k === 'string' ? t.getNamedItem(k) || undefined : undefined; },
+        get: (t, k) => { if (typeof k === 'string') { const c = k.charCodeAt(0); if (c >= 48 && c <= 57 && /^\d+$/.test(k)) return t.item(+k) || undefined; if (k === 'length') return attrAt.call(t._e); } if (k in t) return Reflect.get(t, k); return typeof k === 'string' ? t.getNamedItem(k) || undefined : undefined; },
         has: (t, k) => k in t || (typeof k === 'string' && (/^\d+$/.test(k) ? +k < t.length : t._e.hasAttribute(k))),
         ownKeys: (t) => [...Array(t.length).keys()].map(String), getOwnPropertyDescriptor: (t, k) => { const v = typeof k === 'string' && /^\d+$/.test(k) ? t.item(+k) : null; return v ? { value: v, configurable: true, enumerable: true, writable: false } : undefined; }
       });
@@ -776,8 +778,8 @@
     getNamedItemNS(ns, n) { return this.getNamedItem(n); }
     setNamedItem(a) { return this._e.setAttributeNode(a); } setNamedItemNS(a) { return this._e.setAttributeNode(a); }
     removeNamedItem(n) { const a = this.getNamedItem(n); if (!a) throw new DOMException("Failed to execute 'removeNamedItem' on 'NamedNodeMap': No item with name '" + n + "' was found.", 'NotFoundError'); const v = a.value; this._e.removeAttribute(n); a._o = null; a._v = v; return a; }
-    [Symbol.iterator]() { return this._e.getAttributeNames().map((n) => attrNode(this._e, n))[Symbol.iterator](); }
   }
+  hide(NamedNodeMap.prototype, Symbol.iterator, Array.prototype.values);
   tag(NamedNodeMap, 'NamedNodeMap'); g.NamedNodeMap = NamedNodeMap;
   const attrNode = (el, n) => { let m = el.__attrs; if (!m) { m = new Map(); hide(el, '__attrs', m); } let a = m.get(n); if (!a || a._o !== el) m.set(n, a = new Attr(n, '', el)); return a; };
   prop(NP, 'attributes', function () { if (this.nodeType !== 1) return undefined; let m = this.__nnm; if (!m) hide(this, '__nnm', m = new NamedNodeMap(this)); return m; });
@@ -1545,6 +1547,14 @@
   }
   handlers(BroadcastChannel.prototype, 'message messageerror');
   Object.assign(g, { MessagePort, MessageChannel, BroadcastChannel });
+
+  class MediaError { constructor() { throw new TypeError('Illegal constructor'); } } tag(MediaError, 'MediaError'); hide(g, 'MediaError', MediaError); ['MEDIA_ERR_ABORTED', 'MEDIA_ERR_NETWORK', 'MEDIA_ERR_DECODE', 'MEDIA_ERR_SRC_NOT_SUPPORTED'].forEach((k, i) => { MediaError[k] = MediaError.prototype[k] = i + 1; });
+
+  // ---- IndexedDB: there is none; a request fails, as in a browser whose user has switched it off ----
+  class IDBRequest extends ET { constructor() { super(); for (const [k, v] of [['readyState', 'pending'], ['error', null], ['source', null], ['transaction', null]]) hide(this, k, v); } get result() { if (this.readyState === 'pending') throw new DOMException("Failed to read the 'result' property from 'IDBRequest': The request has not finished.", 'InvalidStateError'); return undefined; } }
+  handlers(IDBRequest.prototype, 'success error'); tag(IDBRequest, 'IDBRequest'); hide(g, 'IDBRequest', IDBRequest);
+  class IDBOpenDBRequest extends IDBRequest {} handlers(IDBOpenDBRequest.prototype, 'blocked upgradeneeded'); tag(IDBOpenDBRequest, 'IDBOpenDBRequest'); hide(g, 'IDBOpenDBRequest', IDBOpenDBRequest);
+  g.indexedDB.open = g.indexedDB.deleteDatabase = () => { const r = new IDBOpenDBRequest(); setTimeout(() => { r.readyState = 'done'; r.error = new DOMException('IndexedDB is not available', 'UnknownError'); fireAt(r, 'error', null, { bubbles: true, cancelable: true }); }, 0); return r; };
 
   // ---- storage ----
   const values = new WeakMap();

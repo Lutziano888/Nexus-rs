@@ -30,7 +30,14 @@ fn compile<'s>(scope: &mut v8::PinScope<'s, '_>, key: &str, json: bool) -> Optio
         return Some(v8::Local::new(scope, &m));
     }
     let known = V.with(|v| v.borrow().modules.sources.get(key).cloned());
-    let Some(text) = known.or_else(|| key.starts_with("http").then(|| fetch_text(key)).flatten()) else {
+    let known = known.or_else(|| key.starts_with("http").then(|| fetch_text(key)).flatten());
+    // `data:` and `blob:` addresses are the business of webstd.js.
+    let known = known.or_else(|| {
+        let key = string(scope, key);
+        let text = V8Realm::call(scope, "__localText", &[key]).filter(|t| t.is_string())?;
+        Some(text.to_rust_string_lossy(scope))
+    });
+    let Some(text) = known else {
         throw(scope, "TypeError", &format!("Failed to fetch dynamically imported module: {key}"));
         return None;
     };

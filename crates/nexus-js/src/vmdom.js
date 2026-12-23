@@ -75,7 +75,7 @@
     ev.eventPhase = 1;
     for (var i = path.length - 1; i > 0 && !ev._stop; i--) fire(path[i], ev, 1);
     ev.eventPhase = 2;
-    if (!ev._stop) { var l = target.__l && target.__l[ev.type]; if (l) { ev.currentTarget = target; var c = l.slice(); for (var j = 0; j < c.length; j++) { var h = c[j]; if (h.once) removeL.call(target, ev.type, h.f, h.c ? true : false); try { h.f.call(target, ev); } catch (e) { g.__reportError(e); } if (ev._stop === 2) break; } } }
+    if (!ev._stop) { var l = target.__l && target.__l[ev.type]; if (l) { ev.currentTarget = target; var c = l.slice(); for (var j = 0; j < c.length; j++) { var h = c[j]; if (h.once) removeL.call(target, ev.type, h.f, h.c ? true : false); try { if (typeof h.f === 'function') h.f.call(target, ev); else if (h.f && h.f.handleEvent) h.f.handleEvent(ev); } catch (e) { g.__reportError(e); } if (ev._stop === 2) break; } } }
     if (ev.bubbles) { ev.eventPhase = 3; for (var k = 1; k < path.length && !ev._stop; k++) fire(path[k], ev, 3); }
     ev.currentTarget = null; ev.eventPhase = 0;
     return !ev.defaultPrevented;
@@ -369,7 +369,7 @@
 
   // ---- document, window and the rest of the browser surface ----
   g.__bootDocument = function (d) {
-    d.all = { length: 0 }; /* a truthy stand-in: page code compares values with document.all to tell undefined apart */ d.readyState = 'loading'; Object.defineProperty(d, 'cookie', { configurable: true, enumerable: true, get: function () { return g.__cookieGet(); }, set: function (v) { v = String(v); try { console.log('cookie set: ' + v.split('=')[0]); } catch (x) {} g.__cookieSet(v); } }); d.defaultView = g; d.hidden = false; d.visibilityState = 'visible'; d.title = '';
+    d.all = NaN; /* in browsers an object that counts as false (what is true here is Internet Explorer); page code compares values with it to tell undefined apart, so it equals nothing */ d.readyState = 'loading'; Object.defineProperty(d, 'cookie', { configurable: true, enumerable: true, get: function () { return g.__cookieGet(); }, set: function (v) { v = String(v); try { console.log('cookie set: ' + v.split('=')[0]); } catch (x) {} g.__cookieSet(v); } }); d.defaultView = g; d.hidden = false; d.visibilityState = 'visible'; d.title = '';
     d.characterSet = 'UTF-8'; d.contentType = 'text/html'; d.compatMode = 'CSS1Compat'; d.referrer = ''; d.activeElement = null;
     d.createElementNS = function (ns, n) { return d.createElement(n); };
     d.createEvent = function (n) { n = String(n); var C = g[n] || g[n.replace(/s$/, '')] || Event; return new C(''); };

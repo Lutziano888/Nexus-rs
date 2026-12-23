@@ -1561,7 +1561,7 @@ impl V8Realm {
     }
 
     /// Calls the global function `name`; `None` when it does not exist or threw (the error goes to the console).
-    fn call<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str, args: &[v8::Local<v8::Value>]) -> Option<v8::Local<'s, v8::Value>> {
+    pub(super) fn call<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str, args: &[v8::Local<v8::Value>]) -> Option<v8::Local<'s, v8::Value>> {
         v8::tc_scope!(let tc, scope);
         let g = tc.get_current_context().global(tc);
         let k = v8::String::new(tc, name)?;
