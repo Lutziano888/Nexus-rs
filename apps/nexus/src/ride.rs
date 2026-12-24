@@ -6,6 +6,9 @@
 //! of the screen, paints what comes into sight and puts it into the window. The window's thread only tells it what
 //! changed ([`Ride::show`], [`Ride::picture`], [`Ride::wheel`]), and takes the frame back ([`Ride::land`]) when the page
 //! rests or something has to be drawn that this thread knows nothing of.
+//!
+//! A page that stands still but whose scripts keep changing it goes on a ride as well: they need not wait until their
+//! last change is painted.
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +29,8 @@ const LONGEST_STEP: f32 = 0.05;
 const AHEAD: Duration = Duration::from_millis(4);
 /// How often the window's thread is to look for the wheel while the page stands still.
 const LOOK: Duration = Duration::from_millis(8);
+/// A page that was changed stays with the thread for so long: more changes are likely.
+const LINGER: Duration = Duration::from_millis(300);
 /// So many rows at a time.
 const ROWS_AHEAD: u32 = 16;
 
@@ -108,7 +113,17 @@ impl Rider {
     pub fn start(&self, job: Job) -> Ride {
         *lock(&self.view) = View { scroll: job.scroll, heard: 0 };
         let area = (job.below, job.frame.width(), job.frame.height());
-        let ride = Ride { news: self.news.clone(), view: self.view.clone(), sent: job.list.clone(), said: Arc::new(AtomicU64::new(1)), area, landed: false };
+        let moves = job.scroll.gliding();
+        let ride = Ride {
+            news: self.news.clone(),
+            view: self.view.clone(),
+            sent: job.list.clone(),
+            said: Arc::new(AtomicU64::new(1)),
+            area,
+            landed: false,
+            moves,
+            until: Instant::now() + if moves { Duration::ZERO } else { LINGER },
+        };
         let _ = self.news.send(News::Start(Box::new(job)));
         ride
     }
@@ -124,6 +139,22 @@ pub struct Ride {
     /// The first row of the page area in the window, its width and height.
     pub area: (u32, u32, u32),
     landed: bool,
+    /// It glides, or did so the last time somebody looked ([`Ride::look`]).
+    moves: bool,
+    /// Until then it goes on though the page rests.
+    until: Instant,
+}
+
+/// What became of a ride since the last look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now {
+    Glides,
+    /// The page has just come to rest.
+    Rests,
+    /// It stands still, and may change again soon.
+    Stands,
+    /// Nothing happened for a while: time to land.
+    Over,
 }
 
 impl Ride {
@@ -143,6 +174,37 @@ impl Ride {
         (view.scroll, view.heard == self.said.load(Ordering::SeqCst) && !view.scroll.gliding())
     }
 
+    /// The wheel turned.
+    pub fn turn(&mut self, dy: f32) {
+        self.moves = true;
+        self.wheel().turn(dy);
+    }
+
+    /// Whether the page glides, as far as the last [`Ride::look`] knows.
+    pub fn moves(&self) -> bool {
+        self.moves
+    }
+
+    /// When a page that stands still is to land.
+    pub fn until(&self) -> Option<Instant> {
+        (!self.moves).then_some(self.until)
+    }
+
+    /// Where the page is at `now`, and what it does.
+    pub fn look(&mut self, now: Instant) -> (Scroll, Now) {
+        let (scroll, resting) = self.at();
+        // The thread may have heard of the wheel before this one.
+        self.moves |= scroll.gliding();
+        let does = match (self.moves, resting) {
+            (true, true) => Now::Rests,
+            (true, false) => Now::Glides,
+            (false, true) if now >= self.until => Now::Over,
+            (false, _) => Now::Stands,
+        };
+        self.moves &= does != Now::Rests;
+        (scroll, does)
+    }
+
     /// The page looks like `list` now, unless it does already; its content is `extent.0` px high, the view `extent.1`.
     pub fn show(&mut self, list: &Arc<DisplayList>, fonts: &Arc<Fonts>, extent: (f32, f32)) {
         if Arc::ptr_eq(list, &self.sent) {
@@ -152,6 +214,7 @@ impl Ride {
         let rows = list.changed_rows(&self.sent);
         nexus_engine::perf(t, format_args!("ride: new list, {} items, rows {rows:?}", list.items.len()));
         self.sent = list.clone();
+        self.until = Instant::now() + LINGER;
         self.say(News::Show { list: list.clone(), rows, fonts: fonts.clone(), extent });
     }
 
@@ -253,7 +316,7 @@ fn run(news: &Receiver<News>, view: &Mutex<View>, beat: Option<&Beat>, mut put: 
 fn hear(tour: &mut Option<Tour>, news: News) {
     let news = match news {
         News::Start(job) => {
-            *tour = Some(Tour { job, heard: 1, moved: None, due: false, shown: false });
+            *tour = Some(Tour { job, heard: 1, moved: None, due: true, shown: false });
             return;
         }
         News::Land(give) => {
@@ -445,6 +508,44 @@ mod tests {
         ride.show(after.display.as_ref().unwrap(), &painting, (300.0, SIZE.1 as f32));
         assert_eq!(rest(&ride), 150.0);
         looks_like(&window, &after, 150.0, &fonts);
+    }
+
+    /// Scripts change a page that stands still: it is painted while they go on, and handed back when nothing comes any
+    /// more.
+    #[test]
+    fn a_page_that_stands_still_is_painted_elsewhere_too() {
+        let mut fonts = test_fonts();
+        let (before, after) = (page(50, &mut fonts), page(120, &mut fonts));
+        let window = window();
+        let rider = rider(&window);
+        // Changed, and not painted yet.
+        let mut job = job(&before, &fonts, 0.0);
+        let list = after.display.clone().unwrap();
+        job.frame.list_changed(&list, &job.list);
+        job.list = list;
+        let mut ride = rider.start(job);
+        assert!(!ride.moves());
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ride.at().1 {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        looks_like(&window, &after, 0.0, &fonts);
+        let over = ride.until().unwrap();
+        assert_eq!(ride.look(over - Duration::from_millis(1)).1, Now::Stands);
+        assert_eq!(ride.look(over).1, Now::Over);
+        // Another change: it goes on for longer.
+        ride.show(before.display.as_ref().unwrap(), &Arc::new(fonts.for_painting()), (before.content_height(), SIZE.1 as f32));
+        assert!(ride.until().unwrap() > over);
+        assert_eq!(rest(&ride), 0.0);
+        looks_like(&window, &before, 0.0, &fonts);
+        // The wheel sets it in motion; that it came to rest is said once.
+        ride.turn(200.0);
+        assert!(ride.moves() && ride.until().is_none());
+        assert_eq!(rest(&ride), 200.0);
+        let far = Instant::now() + Duration::from_secs(9);
+        assert_eq!((ride.look(far).1, ride.look(far).1), (Now::Rests, Now::Over));
+        looks_like(&window, &before, 200.0, &fonts);
     }
 
     /// The window's thread is busy; whoever is asked to look for the wheel keeps the page going, also after it rested.

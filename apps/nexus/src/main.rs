@@ -93,6 +93,11 @@ const GLIDE_UPDATE_GAP: Duration = Duration::from_millis(120);
 /// The same while a thread of its own moves the page (see [`ride`]): the glide does not wait for it.
 const RIDE_UPDATE_GAP: Duration = Duration::from_millis(30);
 
+/// While scripts have timers due, pictures that arrive are drawn at most this often.
+const PICTURES_GAP: Duration = Duration::from_millis(16);
+/// Between two display lists of an animated page that another thread paints.
+const ANIMATED_GAP: Duration = Duration::from_millis(4);
+
 /// How many times in a row the button went down with a press at `at` now; `last`: the press before, and its number.
 fn clicks_in_a_row(last: Option<(Instant, (f32, f32), u32)>, now: Instant, at: (f32, f32)) -> u32 {
     match last {
@@ -1717,6 +1722,9 @@ impl App {
         let video = self.place_video((size.width, size.height - bar_h), scale, covered);
         // The thread that moves the page and the one that shows the video do not know of each other.
         self.keep_riding((bar_h, size.width, size.height - bar_h), covered || video.is_some());
+        if !covered && video.is_none() && self.still == 0 {
+            self.paint_elsewhere((bar_h, size.width, size.height - bar_h), scale);
+        }
         let t = Instant::now();
         // Waits for the font scan on the very first draw.
         let bar_stats = if size.width > 0 { self.paint_bar(size.width, bar_h, scale) } else { None };
@@ -1855,8 +1863,16 @@ impl App {
         };
         drop(stage);
         nexus_engine::perf(t, format_args!("present"));
-        if self.shown.as_ref().is_some_and(|s| s.ride.is_some() || s.scroll.gliding() || s.page.animating() || frames::animating()) {
+        if self.shown.as_ref().is_some_and(|s| s.ride.as_ref().is_some_and(ride::Ride::moves) || s.scroll.gliding()) {
             gfx.window.request_redraw();
+        } else if let Some(s) = &self.shown
+            && (s.page.animating() || frames::animating())
+        {
+            // The thread that paints shows one picture per picture of the monitor; there is no use for more lists.
+            match (&s.ride, self.last_redraw) {
+                (Some(_), Some((end, _))) => self.redraw_due = Some(end + ANIMATED_GAP),
+                _ => gfx.window.request_redraw(),
+            }
         }
         if !covered && video.is_none() && self.still == 0 {
             self.start_ride(bar_h);
@@ -2071,7 +2087,7 @@ impl App {
     }
 
     fn gliding(&self) -> bool {
-        self.shown.as_ref().is_some_and(|s| s.ride.is_some() || s.scroll.gliding())
+        self.shown.as_ref().is_some_and(|s| s.ride.as_ref().is_some_and(ride::Ride::moves) || s.scroll.gliding())
     }
 
     /// Whether this thread moves the page: whatever else it does stalls the glide.
@@ -2084,7 +2100,7 @@ impl App {
         let Some(s) = &mut self.shown else { return false };
         let moved = s.scroll.glide_by(dy);
         if let Some(ride) = &mut s.ride {
-            ride.wheel().turn(dy);
+            ride.turn(dy);
         }
         moved
     }
@@ -2092,9 +2108,29 @@ impl App {
     /// The page that glides goes to the thread that moves it, with `below` rows of the window above it. Nothing happens
     /// if that is not possible, or its frame has not painted what the page looks like now.
     fn start_ride(&mut self, below: u32) {
+        if self.shown.as_ref().is_some_and(|s| s.scroll.gliding()) {
+            self.hand_over(below);
+        }
+    }
+
+    /// The page changed since the window shows it: the thread that moves it paints that, and its scripts go on. Not if
+    /// all of it has to be painted (that is another page, or it has another size), nor if nothing has to.
+    fn paint_elsewhere(&mut self, area: (u32, u32, u32), scale: f32) {
+        let Some(s) = &self.shown else { return };
+        let (Some(list), Some(frame)) = (&s.page.display, &s.frame) else { return };
+        let (below, w, h) = area;
+        if self.copied == Some((s.generation, w, below + h))
+            && (frame.width(), frame.height(), frame.scale()) == (w, h, scale)
+            && frame.pending(list).is_some_and(|rows| rows.is_some())
+        {
+            self.hand_over(below);
+        }
+    }
+
+    fn hand_over(&mut self, below: u32) {
         let (Some(rider), Some(s)) = (&self.rider, &mut self.shown) else { return };
         let (Some(list), Some(frame)) = (&s.page.display, &s.frame) else { return };
-        if s.ride.is_some() || !s.scroll.gliding() || frame.pending(list).is_none() {
+        if s.ride.is_some() || frame.pending(list).is_none() {
             return;
         }
         let t = Instant::now();
@@ -2332,14 +2368,14 @@ impl App {
     /// Advances a wheel glide by the time since the last frame; like any scroll, it tells the page's scripts.
     fn glide(&mut self) {
         let Some(s) = &mut self.shown else { return };
-        let (moved, resting) = if let Some(ride) = &s.ride {
+        let (moved, resting) = if let Some(ride) = &mut s.ride {
             let before = s.scroll.y();
-            let (scroll, resting) = ride.at();
+            let (scroll, does) = ride.look(Instant::now());
             s.scroll = scroll;
-            if resting {
+            if does == ride::Now::Over {
                 self.land_ride();
             }
-            (self.scroll_y() != before, resting)
+            (self.scroll_y() != before, does == ride::Now::Rests)
         } else if s.scroll.gliding() {
             let now = Instant::now();
             let dt = self.last_glide.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).min(0.05);
@@ -4258,8 +4294,9 @@ impl ApplicationHandler<UserEvent> for App {
         busy(Some("events"));
         if self.next_timer().is_some_and(|t| t <= Instant::now()) {
             busy(Some("timers"));
-            // Images that came in while the last batch ran are drawn before the next batch starts.
-            if self.take_images() {
+            // Images that came in while the last batches ran are drawn before the next batch starts, unless the window
+            // was drawn a moment ago: scripts need not wait for more pictures than anyone sees.
+            if self.take_images() && self.last_redraw.is_none_or(|(end, _)| end.elapsed() > PICTURES_GAP) {
                 self.redraw();
             }
             self.run_timers();
@@ -4271,12 +4308,20 @@ impl ApplicationHandler<UserEvent> for App {
             self.redraw_due = None;
             self.request_redraw();
         }
+        // Nothing changed for a while: the page comes back.
+        let lands = self.shown.as_ref().and_then(|s| s.ride.as_ref()?.until());
+        if lands.is_some_and(|t| t <= Instant::now()) {
+            self.request_redraw();
+        }
         if self.rest_due.is_some_and(|t| t <= Instant::now()) {
             self.finish_scripts();
         }
         busy(Some("events"));
         self.refresh_page();
         let mut wake = Instant::now() + TITLE_REFRESH;
+        if let Some(t) = lands {
+            wake = wake.min(t.max(Instant::now() + Duration::from_millis(1)));
+        }
         if let Some((t, _)) = self.shown.as_ref().and_then(|s| s.refresh.as_ref()) {
             wake = wake.min(*t);
         }
