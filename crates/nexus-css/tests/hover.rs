@@ -141,12 +141,16 @@ fn the_element_under_the_mouse_moves_in_the_document() {
         let old = full(&d, &sh, ix);
         d.track_changes();
         change(&mut d);
+        let loose = d.take_loose();
         let changes = d.take_changes().unwrap();
         let mut dirty = dirty_for_changes(&d, &changes, index.reach());
         dirty.extend(state_changed_since(&d, &[&sh], &scopes, &device, &old, ix));
+        let gone = gone_nodes(&d, &changes, loose).expect("no slots");
         let (partial, want) = (recompute_styles(&d, &index, &scopes, &device, ix, &old, &dirty), full(&d, &sh, ix));
+        let short = recompute_changed(&d, &index, &scopes, &device, ix, &old, &dirty, &gone);
         for n in d.descendants(d.root()) {
             assert_eq!(partial.get(n), want.get(n), "<{}> id={:?}", d.local_name(n).unwrap_or("-"), d.attr(n, "id"));
+            assert_eq!(short.get(n), want.get(n), "<{}> id={:?}", d.local_name(n).unwrap_or("-"), d.attr(n, "id"));
         }
         assert!(state_changed_since(&d, &[&sh], &scopes, &device, &partial, ix).is_empty());
     }

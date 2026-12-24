@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use cssparser::{Parser, Token};
-use nexus_dom::{Document, LocalName, NodeData, NodeId, NodeMap};
+use nexus_dom::{local_name, ns, Document, LocalName, NodeData, NodeId, NodeMap};
 
 use crate::bloom;
 use crate::hash::FastMap;
@@ -245,8 +245,8 @@ impl Names {
         let tag = |t: &str| self.tags.contains::<str>(t) || (t.bytes().any(|c| c.is_ascii_uppercase()) && self.tags.contains(t.to_ascii_lowercase().as_str()));
         self.all
             || (!self.tags.is_empty() && doc.local_name(el).is_some_and(tag))
-            || (!self.ids.is_empty() && doc.attr(el, "id").is_some_and(|v| self.ids.contains::<str>(v)))
-            || (!self.classes.is_empty() && doc.attr(el, "class").is_some_and(|v| v.split_ascii_whitespace().any(|c| self.classes.contains::<str>(c))))
+            || (!self.ids.is_empty() && doc.id_of(el).is_some_and(|v| self.ids.contains::<str>(v)))
+            || (!self.classes.is_empty() && doc.class_of(el).is_some_and(|v| v.split_ascii_whitespace().any(|c| self.classes.contains::<str>(c))))
     }
 }
 
@@ -450,7 +450,7 @@ impl Selector {
             let hashes = compound.iter().filter_map(|s| match s {
                 Simple::Id(v) => Some(bloom::hash(bloom::Name::Id, v)),
                 Simple::Class(v) => Some(bloom::hash(bloom::Name::Class, v)),
-                Simple::Tag(v) => Some(bloom::hash(bloom::Name::Tag, v)),
+                Simple::Tag(v) => Some(bloom::hash_atom(bloom::Name::Tag, v)),
                 _ => None,
             });
             for (slot, h) in names.iter_mut().zip(hashes) {
@@ -499,7 +499,7 @@ impl Selector {
             _ => None,
         });
         let tags = ancestors().map(named).filter_map(|s| match s {
-            Simple::Tag(v) => Some(bloom::hash(bloom::Name::Tag, v)),
+            Simple::Tag(v) => Some(bloom::hash_atom(bloom::Name::Tag, v)),
             _ => None,
         });
         let mut out = [0; 4];
@@ -515,11 +515,11 @@ impl Selector {
         let name = |s: &Simple| match s {
             Simple::Id(v) if !matches!(known, Some(Bucket::Id(k)) if k == v) => Some(bloom::hash(bloom::Name::Id, v)),
             Simple::Class(v) if !matches!(known, Some(Bucket::Class(k)) if k == v) => Some(bloom::hash(bloom::Name::Class, v)),
-            Simple::Attr { name, .. } if !matches!(known, Some(Bucket::Attr(k)) if k == name) => Some(bloom::hash(bloom::Name::Attr, name)),
+            Simple::Attr { name, .. } if !matches!(known, Some(Bucket::Attr(k)) if k == name) => Some(bloom::hash_atom(bloom::Name::Attr, name)),
             _ => None,
         };
         let tag = |s: &Simple| match s {
-            Simple::Tag(v) if !matches!(known, Some(Bucket::Tag(k)) if k == v) => Some(bloom::hash(bloom::Name::Tag, v)),
+            Simple::Tag(v) if !matches!(known, Some(Bucket::Tag(k)) if k == v) => Some(bloom::hash_atom(bloom::Name::Tag, v)),
             _ => None,
         };
         let subject = &self.compounds[0];
@@ -1218,24 +1218,29 @@ fn compound_matches(compound: &[Simple], doc: &Document, el: NodeId, cx: &mut Ma
     compound.iter().all(|s| simple_matches(s, doc, el, cx))
 }
 
-fn has_class(doc: &Document, el: NodeId, class: &str) -> bool {
-    doc.attr(el, "class").is_some_and(|v| v.len() >= class.len() && v.split_ascii_whitespace().any(|c| c == class))
+/// Whether the `class` attribute `of` has the word `class` in it.
+fn has_class(of: &str, class: &str) -> bool {
+    match of.len().cmp(&class.len()) {
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => of == class,
+        std::cmp::Ordering::Greater => of.as_bytes().split(u8::is_ascii_whitespace).any(|c| c == class.as_bytes()),
+    }
 }
 
 fn simple_matches(s: &Simple, doc: &Document, el: NodeId, cx: &mut MatchContext) -> bool {
     let Some(data) = doc.element(el) else { return false };
+    // What nearly all selectors ask for.
+    match s {
+        Simple::Tag(t) => return data.name.local == *t || (data.name.ns != ns!(html) && *data.tag() == *t),
+        Simple::Universal => return true,
+        Simple::Id(id) => return data.value_of(&local_name!("id")) == Some(&**id),
+        Simple::Class(c) => return data.value_of(&local_name!("class")).is_some_and(|v| has_class(v, c)),
+        Simple::Attr { name, op, value, ci } => return data.value_of(name).is_some_and(|v| attr_matches(*op, v, value, *ci)),
+        _ => {}
+    }
     let local = &*data.name.local;
     match s {
-        Simple::Tag(t) => local.eq_ignore_ascii_case(t),
-        Simple::Universal => true,
-        Simple::Id(id) => doc.attr(el, "id") == Some(&**id),
-        Simple::Class(c) => has_class(doc, el, c),
-        Simple::Attr { name, op, value, ci } => {
-            let Some(v) = data.attrs.iter().find(|a| a.name.local == *name).map(|a| &*a.value) else {
-                return false;
-            };
-            attr_matches(*op, v, value, *ci)
-        }
+        Simple::Tag(_) | Simple::Universal | Simple::Id(_) | Simple::Class(_) | Simple::Attr { .. } => unreachable!("answered above"),
         Simple::Root => doc.parent_element(el).is_none() && doc.node(el).parent == Some(doc.root()),
         Simple::Empty => doc.children(el).all(|c| match &doc.node(c).data {
             NodeData::Comment(_) => true,

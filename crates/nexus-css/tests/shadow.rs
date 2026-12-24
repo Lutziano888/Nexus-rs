@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nexus_css::{
-    compute_styles_indexed, dirty_for_changes, has_changed_nodes, parse_stylesheet, recompute_styles, state_changed_nodes, ua_stylesheet, Device,
+    compute_styles_indexed, dirty_for_changes, gone_nodes, has_changed_nodes, parse_stylesheet, recompute_changed, recompute_styles, state_changed_nodes, ua_stylesheet, Device,
     Interaction, Origin, RuleIndex, Scopes, StyleMap, Stylesheet,
 };
 use nexus_dom::{parse_html, Document, NodeId};
@@ -64,13 +64,18 @@ impl Page {
 
     /// Restyles what the changes reach and checks that against styling everything.
     fn restyle(&mut self, ix: Interaction) {
+        let loose = self.doc.take_loose();
         let changes = self.doc.take_changes().expect("known");
         let reaches = [self.index.reach(), self.scopes.reach()];
         let mut reach = self.index.reach().clone();
         reach.merge(self.scopes.reach());
         let mut dirty = dirty_for_changes(&self.doc, &changes, &reach);
         dirty.extend(has_changed_nodes(&self.doc, &mut self.styles, &reaches, ix, Some(&changes)));
+        let short = gone_nodes(&self.doc, &changes, loose)
+            .map(|gone| recompute_changed(&self.doc, &self.index, &self.scopes, &self.device, ix, &self.styles, &dirty, &gone));
         self.styles = recompute_styles(&self.doc, &self.index, &self.scopes, &self.device, ix, &self.styles, &dirty);
+        self.check(ix);
+        self.styles = short.unwrap_or(self.styles.clone());
         self.check(ix);
     }
 
@@ -85,7 +90,7 @@ impl Page {
         let (before, after) = (Interaction::default(), Interaction { hover: Some(by_id(&self.doc, id)), ..Interaction::default() });
         let mut dirty = state_changed_nodes(&self.doc, &[ua_stylesheet(), &self.sheet], &self.scopes, &self.device, before, after);
         dirty.extend(has_changed_nodes(&self.doc, &mut self.styles, &[self.index.reach(), self.scopes.reach()], after, None));
-        self.styles = recompute_styles(&self.doc, &self.index, &self.scopes, &self.device, after, &self.styles, &dirty);
+        self.styles = recompute_changed(&self.doc, &self.index, &self.scopes, &self.device, after, &self.styles, &dirty, &[]);
         self.check(after);
     }
 }

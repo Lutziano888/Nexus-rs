@@ -1,7 +1,7 @@
 //! Ancestor Bloom filter: a selector like `.a p` is rejected without walking up the tree when no
 //! ancestor can have the class `a`. False positives are fine (the matcher decides), false negatives are not.
 
-use nexus_dom::{Document, NodeId};
+use nexus_dom::{Document, LocalName, NodeId};
 
 /// What a name is: the same text as id, class and tag hashes differently.
 #[derive(Clone, Copy, PartialEq)]
@@ -13,14 +13,19 @@ pub(crate) enum Name {
     Attr,
 }
 
-/// FNV-1a of one name, never 0. Tags match case-insensitively, ids and classes exactly.
+/// FNV-1a of an id or a class, never 0.
 pub(crate) fn hash(kind: Name, name: &str) -> u32 {
     let mut h = 0x811c_9dc5u32 ^ kind as u32;
     for b in name.bytes() {
-        let b = if kind == Name::Tag { b.to_ascii_lowercase() } else { b };
         h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
     }
     h | 0x8000_0000
+}
+
+/// The same for a tag (in lower case) or the name of an attribute, which carry a hash already.
+pub(crate) fn hash_atom(kind: Name, name: &LocalName) -> u32 {
+    let h = u64::from(name.get_hash());
+    ((h ^ (h >> 32)) as u32 ^ kind as u32).wrapping_mul(0x9e37_79b1) | 0x8000_0000
 }
 
 /// Word and bit of a hash in the filter.
@@ -41,9 +46,9 @@ impl AncestorFilter {
 
     /// Adds the names of `el`: the filter then holds for the children of `el`.
     pub(crate) fn add(&mut self, doc: &Document, el: NodeId) {
-        let id = doc.attr(el, "id").map(|v| hash(Name::Id, v));
-        let tag = doc.local_name(el).map(|v| hash(Name::Tag, v));
-        let classes = doc.attr(el, "class").unwrap_or("").split_ascii_whitespace().map(|v| hash(Name::Class, v));
+        let id = doc.id_of(el).map(|v| hash(Name::Id, v));
+        let tag = doc.element(el).map(|e| hash_atom(Name::Tag, &e.tag()));
+        let classes = doc.class_of(el).unwrap_or("").split_ascii_whitespace().map(|v| hash(Name::Class, v));
         for h in id.into_iter().chain(tag).chain(classes) {
             let (word, bit) = slot(h);
             self.0[word] |= bit;
@@ -55,7 +60,7 @@ impl AncestorFilter {
         let mut own = AncestorFilter::default();
         own.add(doc, el);
         for a in doc.element(el).iter().flat_map(|d| &d.attrs) {
-            let (word, bit) = slot(hash(Name::Attr, &a.name.local));
+            let (word, bit) = slot(hash_atom(Name::Attr, &a.name.local));
             own.0[word] |= bit;
         }
         own

@@ -53,7 +53,7 @@ fn find(d: &Document, root: NodeId, kind: Kind, wanted: &str) -> Rc<[NodeId]> {
         Kind::Tag => below().filter(|&n| d.local_name(n).is_some_and(|t| wanted == "*" || t == wanted)).collect(),
         Kind::Class => {
             let want: Vec<&str> = wanted.split_ascii_whitespace().collect();
-            let has = |n: NodeId| d.attr(n, "class").is_some_and(|c| want.iter().all(|w| c.split_ascii_whitespace().any(|x| x == *w)));
+            let has = |n: NodeId| d.class_of(n).is_some_and(|c| want.iter().all(|w| c.split_ascii_whitespace().any(|x| x == *w)));
             if want.is_empty() { Rc::new([]) } else { below().filter(|&n| has(n)).collect() }
         }
     }

@@ -232,9 +232,11 @@ fn a_partial_restyle_counts_like_a_full_one() {
                     }
                 }
             }
+            let loose = d.take_loose();
             let changes = d.take_changes().expect("tracked");
             let dirty = dirty_for_changes(&d, &changes, index.reach());
-            m = recompute_styles(&d, &index, &scopes, &device, ix, &m, &dirty);
+            let gone = gone_nodes(&d, &changes, loose).expect("no slots");
+            m = recompute_changed(&d, &index, &scopes, &device, ix, &m, &dirty, &gone);
             let full = compute_styles_indexed(&d, &index, &scopes, &device, ix);
             for n in (0..d.len()).map(NodeId::from_index) {
                 let same = m.get(n) == full.get(n) && m.before(n) == full.before(n) && m.after(n) == full.after(n);

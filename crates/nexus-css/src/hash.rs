@@ -1,16 +1,17 @@
 //! A fast hash for the tables of the cascade. Their keys are the page's own names and values, and what they hold is
 //! thrown away with the page, so there is nothing to defend against.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 /// SipHash was 3 % of a YouTube page load in the rule index alone, and 13 % of styling Wikipedia in the table of
 /// `reset` styles.
 #[derive(Default, Clone, Copy)]
-pub(crate) struct FastHasher(u64);
+pub struct FastHasher(u64);
 
-pub(crate) type FastBuild = BuildHasherDefault<FastHasher>;
-pub(crate) type FastMap<K, V> = HashMap<K, V, FastBuild>;
+pub type FastBuild = BuildHasherDefault<FastHasher>;
+pub type FastMap<K, V> = HashMap<K, V, FastBuild>;
+pub type FastSet<K> = HashSet<K, FastBuild>;
 
 impl FastHasher {
     fn add(&mut self, w: u64) {

@@ -18,18 +18,85 @@ fn check(html: &str, css: &str, mutate: impl Fn(&mut Document)) -> usize {
     let old = compute_styles_indexed(&d, &index, &nexus_css::Scopes::default(), &device, ix);
     d.track_changes();
     mutate(&mut d);
+    let loose = d.take_loose();
     let changes = d.take_changes().expect("the changes are known");
     let dirty = dirty_for_changes(&d, &changes, index.reach());
-    let partial = recompute_styles(&d, &index, &nexus_css::Scopes::default(), &device, ix, &old, &dirty);
-    let full = compute_styles_indexed(&d, &index, &nexus_css::Scopes::default(), &device, ix);
+    let gone = gone_nodes(&d, &changes, loose).expect("no slots");
+    let scopes = nexus_css::Scopes::default();
+    let full = compute_styles_indexed(&d, &index, &scopes, &device, ix);
+    for (way, partial) in [
+        ("everywhere", recompute_styles(&d, &index, &scopes, &device, ix, &old, &dirty)),
+        ("changes only", recompute_changed(&d, &index, &scopes, &device, ix, &old, &dirty, &gone)),
+    ] {
+        same(&d, &partial, &full, way);
+    }
+    dirty.len()
+}
+
+fn same(d: &Document, partial: &StyleMap, full: &StyleMap, way: &str) {
     for i in 0..d.len() {
         let n = NodeId::from_index(i);
-        let name = format!("node {i} <{}> id={:?}", d.local_name(n).unwrap_or("-"), d.attr(n, "id"));
+        let name = format!("{way}: node {i} <{}> id={:?}", d.local_name(n).unwrap_or("-"), d.attr(n, "id"));
         assert_eq!(partial.get(n), full.get(n), "{name}: style");
         assert_eq!(partial.before(n), full.before(n), "{name}: ::before");
         assert_eq!(partial.after(n), full.after(n), "{name}: ::after");
     }
-    dirty.len()
+}
+
+/// Elements that come, go, move and are taken apart outside of the document, change their classes and are hidden, many
+/// at a time and in any order: looking only at what changed gives what styling everything gives.
+#[test]
+fn any_changes_give_what_styling_everything_gives() {
+    let css = "li:first-child{color:red} .a > .b{margin:1px} .a .c{padding:2px} .b + *{color:blue} .hide{display:none} .thru{display:contents}
+        .flex{display:flex} .c::before{content:'x'} .a:empty{width:3px} .big{font-size:2em} span{width:1em} p:nth-last-child(2){height:4px}
+        .c ~ .a span{color:green} [title] .b{--v:7px} .b{margin-left:var(--v, 1px)} :not(.a) > span::after{content:'y'}";
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let (device, ix, scopes) = (Device::DESKTOP, Interaction::default(), nexus_css::Scopes::default());
+    let index = RuleIndex::new(&[&sheet], &device);
+    let seeds: u64 = std::env::var("NEXUS_FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    for seed in 1..=seeds {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut d = parse_html("<div class=a><ul><li>1<li class=c>2</ul><p class=b><span>x</span></p></div><div class=flex><p><span></span></p></div>");
+        let mut all: Vec<NodeId> = d.descendants(d.find_first("body").unwrap()).filter(|&n| d.element(n).is_some()).collect();
+        let body = all.remove(0);
+        let mut styles = compute_styles_indexed(&d, &index, &scopes, &device, ix);
+        d.track_changes();
+        for step in 0..30 {
+            for _ in 0..1 + next(5) {
+                let (n, at) = (all[next(all.len())], if next(8) == 0 { body } else { all[next(all.len())] });
+                match next(9) {
+                    0 | 1 => {
+                        let class = ["a", "b", "c", "a b", "hide", "thru", "flex", "big", "thru c", ""][next(10)];
+                        d.set_attr(n, "class", class);
+                    }
+                    2 => d.detach(n),
+                    3 | 4 if !d.is_inclusive_descendant(at, n) => d.append(at, n),
+                    5 if at != body && d.node(at).parent.is_some() && !d.is_inclusive_descendant(at, n) => d.insert_before(at, n),
+                    6 => {
+                        let new = d.create_element(["p", "li", "span", "div"][next(4)]);
+                        d.append(at, new);
+                        all.push(new);
+                    }
+                    7 => {
+                        d.set_attr(n, "title", "t");
+                    }
+                    _ => d.remove_attr(n, "title"),
+                }
+            }
+            let loose = d.take_loose();
+            let changes = d.take_changes().expect("known");
+            let dirty = dirty_for_changes(&d, &changes, index.reach());
+            let gone = gone_nodes(&d, &changes, loose).expect("no slots");
+            styles = recompute_changed(&d, &index, &scopes, &device, ix, &styles, &dirty, &gone);
+            same(&d, &styles, &compute_styles_indexed(&d, &index, &scopes, &device, ix), &format!("seed {seed} step {step}"));
+        }
+    }
 }
 
 const LIST: &str = "<div id=box><ul id=list><li id=a>a</li><li id=b>b</li><li id=c>c</li></ul><p id=p>p</p><div id=empty></div></div>";

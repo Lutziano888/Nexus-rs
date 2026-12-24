@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 
 use html5ever::tree_builder::QuirksMode;
-use html5ever::{ns, LocalName, QualName};
+use html5ever::{local_name, ns, LocalName, QualName};
 
 /// Handle to a node in a [`Document`]: index + 1, so `Option<NodeId>` is 4 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -70,6 +70,25 @@ pub struct ElementData {
     pub template_contents: Option<NodeId>,
 }
 
+impl ElementData {
+    /// The value of the attribute `name`.
+    #[inline]
+    pub fn value_of(&self, name: &LocalName) -> Option<&str> {
+        self.attrs.iter().find(|a| a.name.local == *name).map(|a| &*a.value)
+    }
+
+    /// The name as selectors ask for it: in lower case. (That of an HTML element is, only SVG has others.)
+    #[inline]
+    pub fn tag(&self) -> std::borrow::Cow<'_, LocalName> {
+        let name = &self.name.local;
+        if self.name.ns == ns!(html) || !name.bytes().any(|b| b.is_ascii_uppercase()) {
+            std::borrow::Cow::Borrowed(name)
+        } else {
+            std::borrow::Cow::Owned(LocalName::from(name.to_ascii_lowercase()))
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Node {
     pub data: NodeData,
@@ -87,6 +106,8 @@ pub struct Document {
     tracking: bool,
     overflowed: bool,
     changes: Vec<Change>,
+    /// Elements taken out of a tree that is itself not in the document (see [`Document::take_loose`]).
+    loose: Vec<NodeId>,
     /// Goes up with every change of a link between nodes.
     tree_version: u64,
     /// Goes up with every change of an `id` or `name` attribute.
@@ -134,7 +155,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), loose: Vec::new(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
         doc.create(NodeData::Document);
         doc
     }
@@ -291,6 +312,7 @@ impl Document {
         self.tracking = true;
         self.overflowed = false;
         self.changes.clear();
+        self.loose.clear();
     }
 
     /// The changes since [`Document::track_changes`] or the last call, or `None` if they are not known (not
@@ -300,6 +322,13 @@ impl Document {
         self.overflowed = false;
         let list = std::mem::take(&mut self.changes);
         known.then_some(list)
+    }
+
+    /// Elements that were taken out of a tree which is not in the document, while [`Document::take_changes`] listed the
+    /// changes to what is: what a script takes apart after removing it. Whatever has left the document in that time is
+    /// below one of these or of the removed nodes. Ask before `take_changes`; starts a new list.
+    pub fn take_loose(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.loose)
     }
 
     fn note(&mut self, change: Change) {
@@ -472,6 +501,12 @@ impl Document {
                 if self.is_connected(p) {
                     let next = self.nodes[id.index()].next_sibling;
                     self.note(Change::Removed { parent: p, next, node: id });
+                } else if self.element(id).is_some() {
+                    if self.loose.len() < MAX_CHANGES {
+                        self.loose.push(id);
+                    } else {
+                        self.overflowed = true;
+                    }
                 }
             }
         }
@@ -538,6 +573,18 @@ impl Document {
             .iter()
             .find(|a| &*a.name.local == name)
             .map(|a| &*a.value)
+    }
+
+    /// `attr(id, "class")`, without comparing any names letter by letter: styling asks for it more than for all else.
+    #[inline]
+    pub fn class_of(&self, id: NodeId) -> Option<&str> {
+        self.element(id)?.value_of(&local_name!("class"))
+    }
+
+    /// `attr(id, "id")`; see [`Document::class_of`].
+    #[inline]
+    pub fn id_of(&self, id: NodeId) -> Option<&str> {
+        self.element(id)?.value_of(&local_name!("id"))
     }
 
     /// Pre-order iteration over `id` and all its descendants, without recursion.

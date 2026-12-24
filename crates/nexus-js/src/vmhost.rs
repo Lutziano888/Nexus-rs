@@ -336,7 +336,7 @@ fn query(doc: &Document, root: NodeId, list: &SelectorList, first_only: bool) ->
     let mut cx = if doc.element(root).is_some() { MatchContext::scoped(root) } else { MatchContext::new() };
     for n in doc.descendants(root) {
         let fits = match id {
-            Some(id) => doc.attr(n, "id") == Some(id),
+            Some(id) => doc.id_of(n) == Some(id),
             None => doc.element(n).is_some() && list.0.iter().any(|s| matches_in(s, doc, n, &mut cx)),
         };
         if fits && n != root {

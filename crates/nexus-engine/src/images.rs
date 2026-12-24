@@ -1,11 +1,11 @@
 //! The images of one page: which ones it needs now (with the lazy range), what their headers said, what a new
 //! header means for the page (relayout or repaint) and the device sizes to decode them at.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use nexus_css::hash::{FastMap, FastSet};
 use nexus_css::{ComputedStyle, ContentC, ContentPart, Device, Display, Position, SizeC, StyleMap, SvgFill};
-use nexus_dom::{Change, Document, NodeId, NodeMap, NodeSet};
+use nexus_dom::{local_name, Change, Document, NodeId, NodeMap, NodeSet};
 use nexus_layout::{BoxTree, Children, FragKind, ImageState, ImageStates, Source};
 use nexus_paint::{DisplayList, ImageLookup, Item};
 use url::Url;
@@ -83,6 +83,8 @@ struct Svg {
     /// What it inherited then.
     inherited: Option<Arc<nexus_css::InheritedStyle>>,
     selected: Option<Selected>,
+    /// Something in it may have changed since: see [`PageImages::settle`].
+    stale: bool,
 }
 
 /// A requested key.
@@ -114,14 +116,18 @@ pub struct PageImages {
     selected: NodeMap<Option<Selected>>,
     /// The inline `<svg>`s as last written: writing and parsing their URLs again costs far more than comparing.
     svgs: NodeMap<Svg>,
+    /// The `<img>`s and the outermost `<svg>`s, as of this version of the tree.
+    places: Option<(u64, Vec<NodeId>, Vec<NodeId>)>,
+    /// What the `<img>`s were chosen for.
+    device: Option<Device>,
     /// Requested keys (at most [`MAX_IMAGES`]) and what is known about them.
-    entries: HashMap<Arc<str>, State>,
+    entries: FastMap<Arc<str>, State>,
     /// Keys not requested because the page has [`MAX_IMAGES`] already.
-    skipped: HashSet<Arc<str>>,
+    skipped: FastSet<Arc<str>>,
     /// Background URLs as written in the styles and their keys (`None`: not allowed).
-    backgrounds: HashMap<Arc<str>, Option<(Url, Arc<str>)>>,
+    backgrounds: FastMap<Arc<str>, Option<(Url, Arc<str>)>>,
     /// The same for the pictures in the `content` of pseudo-elements.
-    contents: HashMap<Arc<str>, Option<(Url, Arc<str>)>>,
+    contents: FastMap<Arc<str>, Option<(Url, Arc<str>)>>,
     /// The source of each `<img>` its scripts were told about, and whether it loaded.
     told: NodeMap<(Arc<str>, bool)>,
     /// `<img>`s outside of the document (`new Image()`) whose picture a script waits for.
@@ -148,63 +154,78 @@ impl PageImages {
         let file_page = page_url.is_some_and(|u| u.scheme() == "file");
         let mut images = PageImages { base: base.cloned(), file_page, order: order.collect(), ..PageImages::default() };
         images.select(doc, device, styles, None);
+        images.settle(doc, styles);
         images
     }
 
-    /// Chooses the source of every `<img>` for `device` again. `touched`: the inline `<svg>`s that changes of the document
-    /// or of the rules for their parts can have reached since the last time (see [`touched_svgs`]), if that is known.
+    /// Chooses the source of every `<img>` for `device` again. `touched`: the pictures that changes of the document or of
+    /// the rules for their parts can have reached since the last time (see [`touched_pictures`]), if that is known.
+    ///
+    /// The inline `<svg>`s are pictures too, but none is written here: see [`PageImages::settle`].
     pub(crate) fn select(&mut self, doc: &Document, device: &Device, styles: &StyleMap, touched: Option<&NodeSet>) {
-        let (mut imgs, mut svgs) = (Vec::new(), Vec::new());
-        for n in doc.descendants_deep(doc.root()) {
-            match doc.local_name(n) {
-                Some("img") => imgs.push(n),
-                Some("svg") if is_outer_svg(doc, n) => svgs.push(n),
-                _ => {}
-            }
+        let now = doc.tree_version();
+        let (imgs, svgs) = match self.places.take() {
+            Some((then, imgs, svgs)) if then == now => (imgs, svgs),
+            _ => pictures(doc),
+        };
+        let touched = touched.filter(|_| self.device == Some(*device));
+        self.device = Some(*device);
+        let mut before = std::mem::take(&mut self.selected);
+        for &n in &imgs {
+            let known = before.remove(&n).filter(|_| touched.is_some_and(|t| !t.contains(&n)));
+            let sel = known.unwrap_or_else(|| {
+                let (written, density) = select_image(doc, n, device)?;
+                let (url, key) = self.resolve(&written)?;
+                Some(Selected { url, key, density })
+            });
+            self.selected.insert(n, sel);
         }
-        self.selected = imgs
-            .into_iter()
-            .map(|n| {
-                let sel = select_image(doc, n, device).and_then(|(written, density)| {
-                    let (url, key) = self.resolve(&written)?;
-                    Some(Selected { url, key, density })
-                });
-                (n, sel)
-            })
-            .collect();
-        // Inline `<svg>`s are pictures too: their markup travels as a `data:` URL.
         let mut before = std::mem::take(&mut self.svgs);
-        for n in svgs {
-            let was = before.remove(&n);
-            let inherited = styles.get(n).map(|s| s.inherited.clone());
+        for &n in &svgs {
+            let inherited = styles.get(n).map(|s| &s.inherited);
+            let mut svg = before.remove(&n).unwrap_or_else(|| Svg { markup: String::new(), inherited: None, selected: None, stale: true });
             // Beside its own changes only what it inherits gets in.
-            if let (Some(touched), Some(svg)) = (touched, &was)
-                && !touched.contains(&n)
-                && match (&svg.inherited, &inherited) {
-                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                    (a, b) => a.is_none() && b.is_none(),
-                }
-            {
-                self.selected.insert(n, svg.selected.clone());
-                self.svgs.extend(was.map(|svg| (n, svg)));
-                continue;
-            }
-            let markup = doc.outer_html_styled(n, &|part| svg_style(doc, styles, n, part));
-            let svg = match was {
-                Some(svg) if svg.markup == markup => Svg { inherited, ..svg },
-                _ => {
-                    let selected = svg_data_url(&markup).and_then(|written| {
-                        let (url, key) = self.resolve(&written)?;
-                        Some(Selected { url, key, density: 1.0 })
-                    });
-                    Svg { markup, inherited, selected }
-                }
-            };
+            svg.stale |= touched.is_none_or(|t| t.contains(&n))
+                || match (&svg.inherited, inherited) {
+                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                    (a, b) => a.is_some() || b.is_some(),
+                };
             self.selected.insert(n, svg.selected.clone());
             self.svgs.insert(n, svg);
         }
+        self.places = Some((now, imgs, svgs));
         self.uses = None;
         self.news = true;
+    }
+
+    /// Writes the inline `<svg>`s that may have changed again: their markup travels as a `data:` URL. That takes long for
+    /// a large one, and their boxes do not depend on it, so it waits until the page is painted, however often scripts
+    /// measure something in between. Returns those that are other pictures now.
+    pub(crate) fn settle(&mut self, doc: &Document, styles: &StyleMap) -> Vec<NodeId> {
+        let stale: Vec<NodeId> = self.svgs.iter().filter(|(_, svg)| svg.stale).map(|(&n, _)| n).collect();
+        let mut changed = Vec::new();
+        for n in stale {
+            let markup = doc.outer_html_styled(n, &|part| svg_style(doc, styles, n, part));
+            let was = self.svgs.get(&n).filter(|svg| svg.markup == markup && !markup.is_empty());
+            let selected = match was {
+                Some(svg) => svg.selected.clone(),
+                None => {
+                    changed.push(n);
+                    svg_data_url(&markup).and_then(|written| {
+                        let (url, key) = self.resolve(&written)?;
+                        Some(Selected { url, key, density: 1.0 })
+                    })
+                }
+            };
+            self.selected.insert(n, selected.clone());
+            let inherited = styles.get(n).map(|s| s.inherited.clone());
+            self.svgs.insert(n, Svg { markup, inherited, selected, stale: false });
+        }
+        if !changed.is_empty() {
+            self.uses = None;
+            self.news = true;
+        }
+        changed
     }
 
     /// Chooses the source of the `<img>` `n` again after its `src` changed. `false` if its box may change with it: the
@@ -394,8 +415,10 @@ impl PageImages {
             .collect();
         due.sort_by_key(|&(hidden, order, i)| (hidden, order, i));
         let mut out = Vec::new();
+        // Many places show the same picture, and the key of an inline one is all of its markup.
+        let mut seen: FastSet<*const u8> = FastSet::default();
         for (url, key) in due.iter().map(|&(_, _, i)| (&uses[i].url, &uses[i].key)).chain(self.loose.iter().map(|(_, url, key)| (url, key))) {
-            if self.entries.contains_key(key) || self.skipped.contains(key) {
+            if !seen.insert(key.as_ptr()) || self.entries.contains_key(key) || self.skipped.contains(key) {
                 continue;
             }
             if self.entries.len() >= MAX_IMAGES {
@@ -528,7 +551,7 @@ impl PageImages {
             let d = (v * scale).ceil();
             if d.is_finite() && d > 0.0 { d.min(u32::MAX as f32) as u32 } else { 0 }
         };
-        let mut wanted: HashMap<&Arc<str>, (u32, u32, u32, u32)> = HashMap::new();
+        let mut wanted: FastMap<&Arc<str>, (u32, u32, u32, u32)> = FastMap::default();
         // The overlays (`fixed` and `sticky` boxes) are on screen wherever the page is scrolled to.
         let page = display.items.iter().map(|i| (i, false));
         let overlays = display.overlays.iter().flat_map(|o| o.list.items.iter()).map(|i| (i, true));
@@ -624,8 +647,22 @@ fn known_side(doc: &Document, styles: &StyleMap, n: NodeId, side: fn(&ComputedSt
     }
 }
 
-/// The outermost `<svg>`s around the changed places and the elements `restyled`, whose rules may match differently.
-pub(crate) fn touched_svgs<'a>(doc: &Document, changes: &[Change], restyled: impl Iterator<Item = &'a NodeId>) -> NodeSet {
+/// The `<img>`s and the outermost `<svg>`s of `doc`, in document order.
+fn pictures(doc: &Document) -> (Vec<NodeId>, Vec<NodeId>) {
+    let (mut imgs, mut svgs) = (Vec::new(), Vec::new());
+    for n in doc.descendants_deep(doc.root()) {
+        match doc.element(n).map(|e| &e.name.local) {
+            Some(name) if *name == local_name!("img") => imgs.push(n),
+            Some(name) if *name == local_name!("svg") && is_outer_svg(doc, n) => svgs.push(n),
+            _ => {}
+        }
+    }
+    (imgs, svgs)
+}
+
+/// The outermost `<svg>`s around the changed places and the elements `restyled`, whose rules may match differently, and
+/// the `<img>`s that may have another source: those changed themselves and those of a changed `<picture>`.
+pub(crate) fn touched_pictures<'a>(doc: &Document, changes: &[Change], restyled: impl Iterator<Item = &'a NodeId>) -> NodeSet {
     let places = changes.iter().map(|c| match *c {
         Change::Attr(n, _) | Change::Added(n) | Change::Text(n) | Change::Shadow(n) => n,
         Change::Removed { parent, .. } => parent,
@@ -637,8 +674,14 @@ pub(crate) fn touched_svgs<'a>(doc: &Document, changes: &[Change], restyled: imp
         let mut at = Some(n);
         // What was looked at before has been climbed from.
         while let Some(n) = at.filter(|&n| seen.insert(n)) {
-            if doc.local_name(n) == Some("svg") {
-                outer = Some(n);
+            if let Some(e) = doc.element(n) {
+                if e.name.local == local_name!("svg") {
+                    outer = Some(n);
+                } else if e.name.local == local_name!("img") {
+                    out.insert(n);
+                } else if e.name.local == local_name!("picture") {
+                    out.extend(doc.children(n));
+                }
             }
             at = doc.node(n).parent;
         }
@@ -716,13 +759,14 @@ fn svg_data_url(markup: &str) -> Option<String> {
     if markup.contains("href=") && !markup.contains("xmlns:xlink") {
         markup = markup.replacen("<svg", "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\"", 1);
     }
-    let mut url = String::with_capacity(markup.len() + 24);
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut url = String::with_capacity(markup.len() * 3 / 2 + 24);
     url.push_str("data:image/svg+xml,");
     for b in markup.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~/:=".contains(&b) {
             url.push(b as char);
         } else {
-            url.push_str(&format!("%{b:02X}"));
+            url.extend(['%', HEX[usize::from(b >> 4)] as char, HEX[usize::from(b & 15)] as char]);
         }
     }
     Some(url)

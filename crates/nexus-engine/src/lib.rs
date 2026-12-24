@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nexus_css::{
-    compute_styles_indexed, dirty_for_changes, has_changed_nodes, RuleIndex, parse_media_query_list, recompute_styles, state_changed_since, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
+    compute_styles_indexed, dirty_for_changes, has_changed_nodes, RuleIndex, parse_media_query_list, gone_nodes, recompute_changed, recompute_styles, state_changed_since, Interaction, ComputedStyle, parse_stylesheet, ua_stylesheet, CssRule, Cursor, Device, FontFace, Origin,
     Rgba, StyleMap, Stylesheet,
 };
 pub use nexus_dom::Document;
@@ -446,7 +446,7 @@ impl Page {
         }
         // What moves holds its animated value; the animator wants the cascade's.
         users.extend(self.anim.nodes());
-        self.styles = recompute_styles(&self.doc, index, scopes, &self.device, ix, &self.styles, &users);
+        self.styles = recompute_changed(&self.doc, index, scopes, &self.device, ix, &self.styles, &users, &[]);
         if restyle_check() {
             let full = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix);
             report_differences(&self.doc, &self.styles, &full, users.len());
@@ -594,6 +594,7 @@ impl Page {
 
     /// Builds the display list from the laid-out boxes; does nothing before [`Page::layout`].
     pub fn paint(&mut self, fonts: &Fonts) {
+        self.settle_pictures();
         let Some(tree) = &self.boxes else { return };
         self.unpainted = Update::None;
         let t = Instant::now();
@@ -1037,6 +1038,7 @@ impl Page {
         new_sheets |= !rehosted.is_empty();
         let ix = self.interaction();
         // What the document changed since the styles were computed, if that is known (see `Document::take_changes`).
+        let loose = self.doc.take_loose();
         let changes = self.doc.take_changes();
         let sheets_before = self.left_out.sheets.len();
         if self.left_out.look(&self.doc, changes.as_deref()) {
@@ -1087,13 +1089,16 @@ impl Page {
             dirty.extend(state_changed_since(&self.doc, &sheets_of(&self.doc, &self.stylesheets), scopes, &self.device, &self.styles, ix));
             // What moves holds its animated value in the old styles; the animator wants the cascade's.
             dirty.extend(self.anim.nodes());
-            touched = Some(images::touched_svgs(&self.doc, &changes, dirty.iter()));
-            partial = Some((changes.len(), dirty));
+            touched = Some(images::touched_pictures(&self.doc, &changes, dirty.iter()));
+            partial = Some((changes.len(), dirty, gone_nodes(&self.doc, &changes, loose)));
         }
         let mut old = None;
         match &partial {
-            Some((_, dirty)) => {
-                let new = recompute_styles(&self.doc, index, scopes, &self.device, ix, &self.styles, dirty);
+            Some((_, dirty, gone)) => {
+                let new = match gone {
+                    Some(gone) => recompute_changed(&self.doc, index, scopes, &self.device, ix, &self.styles, dirty, gone),
+                    None => recompute_styles(&self.doc, index, scopes, &self.device, ix, &self.styles, dirty),
+                };
                 old = Some(std::mem::replace(&mut self.styles, new)).filter(|_| quiet);
                 if restyle_check() {
                     let full = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix);
@@ -1128,7 +1133,7 @@ impl Page {
             self.unpainted = self.unpainted.max(update);
         }
         match &partial {
-            Some((changes, dirty)) => perf(t, format_args!("restyle (partial: {changes} changes, {} elements, {update:?})", dirty.len())),
+            Some((changes, dirty, _)) => perf(t, format_args!("restyle (partial: {changes} changes, {} elements, {update:?})", dirty.len())),
             None => perf(t, format_args!("restyle")),
         }
         update
@@ -1155,6 +1160,13 @@ impl Page {
             }
         }
         Some(update)
+    }
+
+    /// Brings the pictures made of the inline `<svg>`s up to date, in the boxes too.
+    fn settle_pictures(&mut self) {
+        for n in self.images.settle(&self.doc, &self.styles) {
+            self.show_picture(n);
+        }
     }
 
     /// Puts the picture of the `<img>` `n`, as far as it is known, into its box, whose size does not depend on it.
@@ -1491,7 +1503,7 @@ impl Page {
         }
         let step = Instant::now();
         let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
-        let new = recompute_styles(&self.doc, index, &self.shadow_sheets.scopes, &self.device, after, &self.styles, &dirty);
+        let new = recompute_changed(&self.doc, index, &self.shadow_sheets.scopes, &self.device, after, &self.styles, &dirty, &[]);
         let old = std::mem::replace(&mut self.styles, new);
         perf(step, format_args!("hover: styles again"));
         let step = Instant::now();
@@ -1656,6 +1668,7 @@ impl Page {
     /// Due are `<img>`s without `loading=lazy` that have a box, and lazy ones and background layers whose box
     /// is [`near`] what is shown at `scroll_y`. Nothing before [`Page::layout`].
     pub fn image_requests(&mut self, scroll_y: f32) -> Vec<ImageRequest> {
+        self.settle_pictures();
         self.images.requests(&self.doc, self.boxes.as_ref(), scroll_y, self.viewport.1)
     }
 
