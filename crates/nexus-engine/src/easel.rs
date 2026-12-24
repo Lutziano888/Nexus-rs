@@ -1,9 +1,12 @@
 //! Draws on the canvases of the pages from a thread of its own.
 //!
 //! Scripts only say what is to be drawn ([`Sheet::draw`]) and go on. Everything is carried out in the order it was
-//! said, on whichever canvas; whoever wants to see one ([`Sheet::seen`]) waits until all of it is there.
+//! said, on whichever canvas; whoever wants to see one ([`Sheet::seen`]) waits until all of it is there. What is waiting
+//! and will be cleared again before anybody sees it costs next to nothing: a page that draws the same chart ten times in
+//! one go gets the last one drawn.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -47,6 +50,50 @@ pub(crate) struct Drawing {
 struct Job {
     on: Arc<Sheet>,
     drawing: Drawing,
+    /// What it draws before this place of its operations is cleared again unseen.
+    wiped: usize,
+    /// How many jobs had come when that was found out.
+    looked: u64,
+}
+
+/// What waits to be drawn, oldest first.
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    came: u64,
+}
+
+impl Queue {
+    fn push(&mut self, job: Job) {
+        self.jobs.push_back(job);
+        self.came += 1;
+    }
+
+    fn next(&mut self) -> Option<Job> {
+        self.look();
+        self.jobs.pop_front()
+    }
+
+    /// Finds out what of the drawings on the canvas that is next nobody will see.
+    fn look(&mut self) {
+        let Some(first) = self.jobs.front().filter(|j| j.looked < self.came && j.wiped < usize::MAX) else { return };
+        let sheet = first.on.clone();
+        let mut wipes = lock(&sheet.canvas).wipes();
+        let mut last = None;
+        for (i, job) in self.jobs.iter_mut().enumerate() {
+            // Seen here, by another canvas or itself.
+            if job.drawing.pictures.iter().any(|(_, p)| matches!(p, From::Sheet(s) if Arc::ptr_eq(s, &sheet))) {
+                break;
+            }
+            if Arc::ptr_eq(&job.on, &sheet) {
+                job.looked = self.came;
+                last = wipes.last_in(&job.drawing.ops).map(|at| (i, at)).or(last);
+            }
+        }
+        let Some((at, place)) = last else { return };
+        self.jobs[at].wiped = place;
+        self.jobs.iter_mut().take(at).filter(|j| Arc::ptr_eq(&j.on, &sheet)).for_each(|j| j.wiped = usize::MAX);
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -57,9 +104,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 static PAINTER: LazyLock<Option<Mutex<Sender<Job>>>> = LazyLock::new(|| {
     let (say, heard) = channel::<Job>();
     let run = move || {
+        let mut queue = Queue::default();
         while let Ok(job) = heard.recv() {
-            // A drawing that fails must not take the others along; whoever waits for it is told by `Turn`.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()));
+            queue.push(job);
+            loop {
+                heard.try_iter().for_each(|job| queue.push(job));
+                let Some(job) = queue.next() else { break };
+                // A drawing that fails must not take the others along; whoever waits for it is told by `Turn`.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()));
+            }
         }
     };
     std::thread::Builder::new().name("canvas".into()).spawn(run).ok().map(|_| Mutex::new(say))
@@ -86,7 +139,7 @@ impl Drop for Turn {
 
 impl Job {
     fn run(self) {
-        let Job { on, drawing: Drawing { ops, prepared, pictures, fonts } } = self;
+        let Job { on, drawing: Drawing { ops, prepared, pictures, fonts }, wiped, .. } = self;
         let turns: Vec<Turn> = pictures.iter().filter_map(|(_, p)| if let From::Sheet(s) = p { Some(Turn(s.clone())) } else { None }).collect();
         // Nobody else has it any more: its page is gone.
         let gone = Arc::strong_count(&on) == 1;
@@ -96,7 +149,7 @@ impl Job {
                 From::Picture(p) => Some(p.clone()),
                 From::Sheet(s) => lock(&s.canvas).picture(),
             };
-            GLYPHS.with_borrow_mut(|glyphs| lock(&turn.0.canvas).run(&ops, &prepared, &mut Tools { fonts: &fonts, glyphs, picture: &mut picture }));
+            GLYPHS.with_borrow_mut(|glyphs| lock(&turn.0.canvas).run_wiped(&ops, &prepared, &mut Tools { fonts: &fonts, glyphs, picture: &mut picture }, wiped));
         }
         drop(turns);
     }
@@ -133,7 +186,7 @@ impl Sheet {
                 s.owe();
             }
         }
-        let job = Job { on: self.clone(), drawing };
+        let job = Job { on: self.clone(), drawing, wiped: 0, looked: 0 };
         let left = match PAINTER.as_ref() {
             Some(painter) => lock(painter).send(job).err().map(|e| e.0),
             None => Some(job),
@@ -184,6 +237,57 @@ mod tests {
         let alone = Sheet::new(Canvas::new(600, 600, false));
         alone.draw(drawing(fill(0x80, 600, 1), Vec::new()));
         assert!(alone.seen().data().unwrap() == seen);
+    }
+
+    /// Runs `list` one by one, each on the sheet of its number, as the thread does when all of them wait; how many
+    /// were left out whole.
+    fn all_waiting(sheets: &[Arc<Sheet>], list: Vec<(usize, Drawing)>) -> usize {
+        let mut queue = Queue::default();
+        for (on, drawing) in list {
+            sheets[on].owe();
+            drawing.pictures.iter().for_each(|(_, p)| if let From::Sheet(s) = p { s.owe() });
+            queue.push(Job { on: sheets[on].clone(), drawing, wiped: 0, looked: 0 });
+        }
+        let mut left_out = 0;
+        while let Some(job) = queue.next() {
+            left_out += usize::from(job.wiped == usize::MAX);
+            job.run();
+        }
+        left_out
+    }
+
+    #[test]
+    fn what_is_cleared_unseen_is_left_out() {
+        let clear = |side: u32| [op::CLEAR_RECT, 0, 0, side, side].map(f64::from).to_vec();
+        let chart = |gray| [clear(100), fill(gray, 50, 1)].concat();
+        let new = || Sheet::new(Canvas::new(100, 100, false));
+        let shown = |s: &Arc<Sheet>| s.seen().data().unwrap().to_vec();
+        let alone = |ops: Vec<f64>| {
+            let s = new();
+            all_waiting(&[s.clone()], vec![(0, drawing(ops, Vec::new()))]);
+            shown(&s)
+        };
+        // Only the last chart counts.
+        let a = new();
+        assert_eq!(all_waiting(&[a.clone()], (1..=5).map(|i| (0, drawing(chart(i * 0x20), Vec::new()))).collect()), 4);
+        assert!(shown(&a) == alone(chart(0xA0)));
+        // Not all of it cleared: everything counts.
+        let b = new();
+        let part = vec![(0, drawing(fill(0x40, 100, 1), Vec::new())), (0, drawing([clear(99), fill(0x80, 50, 1)].concat(), Vec::new()))];
+        assert_eq!(all_waiting(&[b.clone()], part), 0);
+        assert!(shown(&b) == alone([fill(0x40, 100, 1), clear(99), fill(0x80, 50, 1)].concat()));
+        // Another canvas showed the one in between.
+        let (c, d) = (new(), new());
+        let list = vec![
+            (0, drawing(chart(0x20), Vec::new())),
+            (0, drawing(chart(0x40), Vec::new())),
+            (1, drawing(picture(-1.0, 100.0), vec![(-1, From::Sheet(c.clone()))])),
+            (0, drawing(chart(0x60), Vec::new())),
+            (0, drawing(chart(0x80), Vec::new())),
+        ];
+        assert_eq!(all_waiting(&[c.clone(), d.clone()], list), 2);
+        assert!(shown(&c) == alone(chart(0x80)));
+        assert!(shown(&d) == alone(chart(0x40)));
     }
 
     /// A canvas drawn on another shows what it showed when that was said, though it changed since.

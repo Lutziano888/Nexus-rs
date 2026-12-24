@@ -284,6 +284,60 @@ pub struct Canvas {
     pub tainted: bool,
     /// Something was drawn since the last [`Canvas::take_changed`].
     changed: bool,
+    /// What is drawn now will be cleared before anybody sees it: only what stays of an operation is done.
+    idle: bool,
+}
+
+/// Looks for the last time everything drawn so far is cleared, without drawing (see [`Canvas::wipes`]).
+pub struct Wipes {
+    size: (f32, f32),
+    ctm: Transform,
+    clipped: bool,
+    maps: usize,
+    stack: Vec<(Transform, bool)>,
+}
+
+impl Wipes {
+    /// Where in `ops`, the next to be carried out, the last operation is that clears the whole canvas.
+    pub fn last_in(&mut self, ops: &[f64]) -> Option<usize> {
+        let (mut last, mut i) = (None, 0);
+        while i < ops.len() {
+            let (what, rest) = (ops[i] as u32, &ops[i + 1..]);
+            let Some(n) = op::len(what, rest) else { break };
+            match (what, &rest[..n]) {
+                (op::SAVE, _) => self.stack.push((self.ctm, self.clipped)),
+                (op::RESTORE, _) => (self.ctm, self.clipped) = self.stack.pop().unwrap_or((self.ctm, self.clipped)),
+                (op::TRANSFORM, &[a, b, c, d, e, f]) => self.ctm = matrix([a, b, c, d, e, f]),
+                (op::CLIP, _) => self.clipped = true,
+                (op::MAP, _) => self.maps += 1,
+                (op::UNMAP, _) => self.maps = self.maps.saturating_sub(1),
+                (op::CLEAR_RECT, &[x, y, w, h]) if !self.clipped && self.maps == 0 => {
+                    if build(&rectangle(self.ctm, [x, y, w, h])).is_some_and(|p| covers(self.ctm, p.bounds(), self.size)) {
+                        last = Some(i);
+                    }
+                }
+                _ => {}
+            }
+            i += 1 + n;
+        }
+        last
+    }
+}
+
+/// Whether a rectangle under `ctm` with these bounds is all of a canvas.
+fn covers(ctm: Transform, b: Rect, (w, h): (f32, f32)) -> bool {
+    !ctm.has_skew() && b.left() <= 0.0 && b.top() <= 0.0 && b.right() >= w && b.bottom() >= h
+}
+
+/// The point `x`, `y` under `m`.
+fn place(m: Transform, x: f64, y: f64) -> Point {
+    let (a, b, c, d, e, f) = (f64::from(m.sx), f64::from(m.ky), f64::from(m.kx), f64::from(m.sy), f64::from(m.tx), f64::from(m.ty));
+    point(a * x + c * y + e, b * x + d * y + f)
+}
+
+fn rectangle(m: Transform, [x, y, w, h]: [f64; 4]) -> [Seg; 5] {
+    let line = |x, y| Seg::Line(place(m, x, y));
+    [Seg::Move(place(m, x, y)), line(x + w, y), line(x + w, y + h), line(x, y + h), Seg::Close]
 }
 
 fn color(packed: f64) -> Rgba {
@@ -393,6 +447,7 @@ impl Canvas {
             maps: Vec::new(),
             tainted: false,
             changed: false,
+            idle: false,
         };
         c.reset(width, height);
         c
@@ -506,9 +561,7 @@ impl Canvas {
     }
 
     fn at(&self, x: f64, y: f64) -> Point {
-        let m = self.matrix();
-        let (a, b, c, d, e, f) = (f64::from(m.sx), f64::from(m.ky), f64::from(m.kx), f64::from(m.sy), f64::from(m.tx), f64::from(m.ty));
-        point(a * x + c * y + e, b * x + d * y + f)
+        place(self.matrix(), x, y)
     }
 
     /// Where the path is now, in its own units; `None` without one.
@@ -684,7 +737,15 @@ impl Canvas {
         }
     }
 
+    /// Whether nothing at all is left of what is drawn now. (Not so for a pattern: its picture may be of another origin.)
+    fn skips(&self, stroke: bool) -> bool {
+        self.idle && !matches!(if stroke { &self.state.stroke } else { &self.state.fill }, Style::Pattern { .. })
+    }
+
     fn draw(&mut self, shape: &Shape<'_>) {
+        if self.idle {
+            return;
+        }
         let Some(mut pm) = self.pixels.take() else { return };
         let to = Arc::make_mut(&mut pm);
         self.draw_on(to, shape);
@@ -744,7 +805,7 @@ impl Canvas {
     /// Draws `path` (in pixels of the bitmap) with the fill or stroke style.
     fn draw_path(&mut self, path: &Path, rule: FillRule, stroke: bool) {
         // A matrix without area draws nothing.
-        if self.state.ctm.invert().is_none() {
+        if self.skips(stroke) || self.state.ctm.invert().is_none() {
             return;
         }
         let style = if stroke { self.state.stroke.clone() } else { self.state.fill.clone() };
@@ -772,23 +833,19 @@ impl Canvas {
     }
 
     fn own_rect(&self, r: [f64; 4]) -> Option<Path> {
-        let mut c = Vec::with_capacity(5);
-        let [x, y, w, h] = r;
-        c.push(Seg::Move(self.at(x, y)));
-        c.extend([(x + w, y), (x + w, y + h), (x, y + h)].map(|(x, y)| Seg::Line(self.at(x, y))));
-        c.push(Seg::Close);
-        build(&c)
+        build(&rectangle(self.matrix(), r))
     }
 
     fn clear_rect(&mut self, r: [f64; 4]) {
+        if self.idle {
+            return;
+        }
         let Some(path) = self.own_rect(r) else { return };
-        let (w, h) = (self.width as f32, self.height as f32);
         let Some(pm) = self.pixels.as_mut().map(Arc::make_mut) else { return };
         let b = path.bounds();
         let st = &self.state;
         let clear = if self.opaque { Color::BLACK } else { Color::TRANSPARENT };
-        let straight = !st.ctm.has_skew();
-        if straight && st.clip.is_none() && b.left() <= 0.0 && b.top() <= 0.0 && b.right() >= w && b.bottom() >= h {
+        if st.clip.is_none() && covers(st.ctm, b, (self.width as f32, self.height as f32)) {
             pm.fill(clear);
         } else {
             let blend = if self.opaque { BlendMode::SourceOver } else { BlendMode::Clear };
@@ -839,6 +896,9 @@ impl Canvas {
         let place = [dx + (x0 - sx) * kx, dy + (y0 - sy) * ky, (x1 - x0) * kx, (y1 - y0) * ky];
         let Some(path) = self.own_rect(place) else { return };
         self.tainted |= picture.tainted;
+        if self.idle {
+            return;
+        }
         let mut at = mul(self.state.ctm, Transform::from_row(kx as f32, 0.0, 0.0, ky as f32, (dx - sx * kx) as f32, (dy - sy * ky) as f32));
         let plain = at.sx == 1.0 && at.sy == 1.0 && !at.has_skew() && at.tx.fract() == 0.0 && at.ty.fract() == 0.0;
         let mut quality = if self.state.smoothing && !plain { FilterQuality::Bilinear } else { FilterQuality::Nearest };
@@ -874,7 +934,7 @@ impl Canvas {
     }
 
     fn text(&mut self, tools: &mut Tools<'_>, laid: &Laid, x: f64, y: f64, max: f64, stroke: bool) {
-        if self.state.ctm.invert().is_none() || self.pixels.is_none() {
+        if self.skips(stroke) || self.state.ctm.invert().is_none() || self.pixels.is_none() {
             return;
         }
         let st = &self.state;
@@ -916,9 +976,28 @@ impl Canvas {
     /// Carries out `ops`: operations (see [`op`]) with their numbers, for which [`Letters`] `prepared` the texts. What
     /// is not finite was dropped by the caller.
     pub fn run(&mut self, ops: &[f64], prepared: &Prepared, tools: &mut Tools<'_>) {
+        self.run_wiped(ops, prepared, tools, 0);
+    }
+
+    /// From here on, where everything is cleared.
+    pub fn wipes(&self) -> Wipes {
+        let of = |s: &State| (s.ctm, s.clip.is_some());
+        let (ctm, clipped) = of(&self.state);
+        Wipes { size: (self.width as f32, self.height as f32), ctm, clipped, maps: self.maps.len(), stack: self.stack.iter().map(of).collect() }
+    }
+
+    /// Like [`Canvas::run`], when what `ops` draws before the place `wiped` is cleared before anybody sees it: no pixel
+    /// is drawn for it.
+    pub fn run_wiped(&mut self, ops: &[f64], prepared: &Prepared, tools: &mut Tools<'_>, wiped: usize) {
+        self.carry_out(ops, prepared, tools, wiped);
+        self.idle = false;
+    }
+
+    fn carry_out(&mut self, ops: &[f64], prepared: &Prepared, tools: &mut Tools<'_>, wiped: usize) {
         let mut i = 0;
         let mut texts = prepared.texts.iter();
         while i < ops.len() {
+            self.idle = i < wiped;
             let what = ops[i] as u32;
             i += 1;
             let rest = &ops[i..];
@@ -1039,12 +1118,12 @@ impl Canvas {
                 }
                 op::FILL => {
                     let rule = if take!(1)[0] != 0.0 { FillRule::EvenOdd } else { FillRule::Winding };
-                    if let Some(path) = build(&self.path) {
+                    if !self.skips(false) && let Some(path) = build(&self.path) {
                         self.draw_path(&path, rule, false);
                     }
                 }
                 op::STROKE => {
-                    if let Some(path) = build(&self.path) {
+                    if !self.skips(true) && let Some(path) = build(&self.path) {
                         self.draw_path(&path, FillRule::Winding, true);
                     }
                 }
@@ -1247,5 +1326,84 @@ mod tests {
             }
         }
         assert_eq!(seen, 3 * 38);
+    }
+
+    /// Whatever is drawn, leaving out what [`Wipes`] says is cleared again changes no pixel of the end.
+    #[test]
+    fn leaving_out_what_is_cleared_changes_nothing() {
+        let seeds: u64 = std::env::var("NEXUS_FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+        let mut fonts = Fonts::from_static(&[nexus_text::testfont::test()], "Test");
+        let strange = Picture::new(4, 4, [200, 100, 50, 255].repeat(16), true).unwrap();
+        let known = Picture::new(4, 4, [20, 200, 90, 128].repeat(16), false).unwrap();
+        let mut wiped = 0;
+        for seed in 1..=seeds {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut next = |n: u32| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % u64::from(n)) as u32
+            };
+            let mut ops: Vec<f64> = Vec::new();
+            for _ in 0..4 + next(40) {
+                let mut one = |list: &[f64]| ops.extend(list);
+                let (x, y, w, h) = (f64::from(next(30)) - 5.0, f64::from(next(30)) - 5.0, f64::from(next(40)), f64::from(next(40)));
+                let o = f64::from;
+                match next(24) {
+                    0..=2 => one(&[o(op::SAVE)]),
+                    3..=5 => one(&[o(op::RESTORE)]),
+                    6 => one(&[o(op::TRANSFORM), 1.0 + o(next(3)) / 2.0, 0.0, 0.0, 1.0, x / 4.0, y / 4.0]),
+                    7 => one(&[o(op::TRANSFORM), 1.0, o(next(2)) / 5.0, 0.0, 1.0, 0.0, 0.0]),
+                    8 => one(&[o(op::BEGIN), o(op::RECT), x, y, w, h, o(op::CLIP), o(next(2))]),
+                    9 => one(&[o(op::ALPHA), o(next(3)) / 2.0]),
+                    10 => one(&[o(op::COMPOSITE), o(next(9))]),
+                    11 => one(&[o(op::COLOR), o(next(2)), o(next(u32::MAX))]),
+                    12 => one(&[o(op::PATTERN), o(next(2)), o(1 + next(2)), 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                    13 => one(&[o(op::SHADOW), o(next(u32::MAX)), o(next(4)), 2.0, 1.0]),
+                    14 => one(&[o(op::BEGIN), o(op::MOVE), x, y, o(op::LINE), w, h, o(op::STROKE)]),
+                    15 => one(&[o(op::LINE), x, y, o(op::LINE), w, y, o(op::FILL), 0.0]),
+                    16 => one(&[o(op::STROKE_RECT), x, y, w, h]),
+                    17 => one(&[o(op::IMAGE), o(1 + next(2)), 0.0, 0.0, 4.0, 4.0, x, y, w, h]),
+                    18 => one(&[o(op::MAP), 1.0, 0.0, 0.0, 1.0, x, y]),
+                    19 => one(&[o(op::UNMAP)]),
+                    20 => one(&[o(op::CLEAR_RECT), x, y, w, h]),
+                    21 | 22 => one(&[o(op::CLEAR_RECT), 0.0, 0.0, 24.0, 24.0]),
+                    _ => one(&[o(op::FILL_RECT), x, y, w, h]),
+                }
+            }
+            let prepared = Letters::default().prepare(&ops, &[], &mut fonts);
+            let opaque = next(3) == 0;
+            let mut end = |cuts: &[usize], leave_out: bool| {
+                let mut c = Canvas::new(24, 24, opaque);
+                let mut glyphs = GlyphCache::default();
+                let mut picture = |id: i64| Some(if id == 1 { known.clone() } else { strange.clone() });
+                let mut tools = Tools { fonts: &fonts, glyphs: &mut glyphs, picture: &mut picture };
+                let mut from = 0;
+                for &to in cuts.iter().chain([&ops.len()]) {
+                    let part = &ops[from..to];
+                    let place = c.wipes().last_in(part).filter(|_| leave_out);
+                    wiped += usize::from(place.is_some_and(|p| p > 0));
+                    c.run_wiped(part, &prepared, &mut tools, place.unwrap_or(0));
+                    from = to;
+                }
+                // What stays beyond the pixels shows in what is drawn next.
+                let after = [op::FILL_RECT, 3, 3, 9, 9, op::LINE, 20, 20, op::LINE, 2, 20, op::STROKE, op::RESTORE, op::FILL_RECT, 0, 0, 5, 24].map(f64::from);
+                let pixels = c.data().unwrap().to_vec();
+                c.run(&after, &prepared, &mut tools);
+                (pixels, c.tainted, c.data().unwrap().to_vec())
+            };
+            // A cut only between two operations.
+            let mut starts = Vec::new();
+            let mut i = 0;
+            while i < ops.len() {
+                starts.push(i);
+                i += 1 + op::len(ops[i] as u32, &ops[i + 1..]).unwrap();
+            }
+            let cut = starts[starts.len() / 2];
+            let want = end(&[], false);
+            assert!(end(&[], true) == want, "seed {seed}");
+            assert!(end(&[cut], true) == want, "seed {seed} in two");
+        }
+        assert!(wiped as u64 > seeds / 4, "only {wiped}");
     }
 }
