@@ -7,7 +7,8 @@
 //! changed ([`Ride::show`], [`Ride::picture`], [`Ride::wheel`]), and takes the frame back ([`Ride::land`]) when the page
 //! rests or something has to be drawn that this thread knows nothing of.
 
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,8 @@ const LONGEST_STEP: f32 = 0.05;
 /// So long after a picture was begun rows are painted ahead: with the last of them it must be ready before the next one,
 /// 6 ms later on the fastest common screens.
 const AHEAD: Duration = Duration::from_millis(4);
+/// How often the window's thread is to look for the wheel while the page stands still.
+const LOOK: Duration = Duration::from_millis(8);
 /// So many rows at a time.
 const ROWS_AHEAD: u32 = 16;
 
@@ -35,6 +38,23 @@ pub struct Job {
     pub scroll: Scroll,
     /// The first row of the page area in the window.
     pub below: u32,
+    /// Called over and over during the ride: has the window's thread look for turns of the wheel though it is busy, and
+    /// say them with [`Wheel::turn`].
+    pub look: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Turns of the wheel for a ride, from whoever hears of them before the window does.
+#[derive(Clone)]
+pub struct Wheel {
+    news: Sender<News>,
+    said: Arc<AtomicU64>,
+}
+
+impl Wheel {
+    pub fn turn(&self, dy: f32) {
+        self.said.fetch_add(1, Ordering::SeqCst);
+        let _ = self.news.send(News::Wheel(dy));
+    }
 }
 
 /// What the window's thread has to say.
@@ -88,7 +108,7 @@ impl Rider {
     pub fn start(&self, job: Job) -> Ride {
         *lock(&self.view) = View { scroll: job.scroll, heard: 0 };
         let area = (job.below, job.frame.width(), job.frame.height());
-        let ride = Ride { news: self.news.clone(), view: self.view.clone(), sent: job.list.clone(), said: 1, area, landed: false };
+        let ride = Ride { news: self.news.clone(), view: self.view.clone(), sent: job.list.clone(), said: Arc::new(AtomicU64::new(1)), area, landed: false };
         let _ = self.news.send(News::Start(Box::new(job)));
         ride
     }
@@ -100,7 +120,7 @@ pub struct Ride {
     view: Arc<Mutex<View>>,
     /// The list the thread has.
     sent: Arc<DisplayList>,
-    said: u64,
+    said: Arc<AtomicU64>,
     /// The first row of the page area in the window, its width and height.
     pub area: (u32, u32, u32),
     landed: bool,
@@ -108,19 +128,19 @@ pub struct Ride {
 
 impl Ride {
     fn say(&mut self, news: News) {
-        self.said += 1;
+        self.said.fetch_add(1, Ordering::SeqCst);
         let _ = self.news.send(news);
     }
 
-    /// The wheel turned.
-    pub fn wheel(&mut self, dy: f32) {
-        self.say(News::Wheel(dy));
+    /// For turns of the wheel.
+    pub fn wheel(&self) -> Wheel {
+        Wheel { news: self.news.clone(), said: self.said.clone() }
     }
 
     /// Where the page is, and whether it has come to rest.
     pub fn at(&self) -> (Scroll, bool) {
         let view = *lock(&self.view);
-        (view.scroll, view.heard == self.said && !view.scroll.gliding())
+        (view.scroll, view.heard == self.said.load(Ordering::SeqCst) && !view.scroll.gliding())
     }
 
     /// The page looks like `list` now, unless it does already; its content is `extent.0` px high, the view `extent.1`.
@@ -190,10 +210,20 @@ fn run(news: &Receiver<News>, view: &Mutex<View>, beat: Option<&Beat>, mut put: 
     let mut tour: Option<Tour> = None;
     loop {
         let busy = tour.as_ref().is_some_and(|t| t.due || t.job.scroll.gliding());
+        let look = tour.as_ref().and_then(|t| t.job.look.clone());
+        if let Some(look) = &look {
+            look();
+        }
         if !busy {
-            match news.recv() {
+            // The window's thread has not taken the page back yet: it is busy, and there may be more to come.
+            let heard = match look {
+                Some(_) => news.recv_timeout(LOOK),
+                None => news.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match heard {
                 Ok(n) => hear(&mut tour, n),
-                Err(_) => return,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
         while let Ok(n) = news.try_recv() {
@@ -349,7 +379,7 @@ mod tests {
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), SIZE.1 as f32);
         scroll.glide_by(glide);
-        Job { frame, list, fonts: Arc::new(fonts.for_painting()), bitmaps: DecodedCache::new(1 << 20), scroll, below: BELOW }
+        Job { frame, list, fonts: Arc::new(fonts.for_painting()), bitmaps: DecodedCache::new(1 << 20), scroll, below: BELOW, look: None }
     }
 
     /// Waits until the page rests; where it is then.
@@ -383,13 +413,13 @@ mod tests {
         let page = page(50, &mut fonts);
         let window = window();
         let rider = rider(&window);
-        let mut ride = rider.start(job(&page, &fonts, 300.0));
+        let ride = rider.start(job(&page, &fonts, 300.0));
         assert!(!ride.at().1, "at rest before it began");
-        ride.wheel(100.0);
+        ride.wheel().turn(100.0);
         assert_eq!(rest(&ride), 400.0);
         looks_like(&window, &page, 400.0, &fonts);
         // Back up, further than there is page; then the frame comes back and knows what it shows.
-        ride.wheel(-900.0);
+        ride.wheel().turn(-900.0);
         assert_eq!(rest(&ride), 0.0);
         looks_like(&window, &page, 0.0, &fonts);
         let job = ride.land().unwrap();
@@ -415,6 +445,40 @@ mod tests {
         ride.show(after.display.as_ref().unwrap(), &painting, (300.0, SIZE.1 as f32));
         assert_eq!(rest(&ride), 150.0);
         looks_like(&window, &after, 150.0, &fonts);
+    }
+
+    /// The window's thread is busy; whoever is asked to look for the wheel keeps the page going, also after it rested.
+    #[test]
+    fn the_wheel_is_looked_for_as_long_as_the_ride_lasts() {
+        let mut fonts = test_fonts();
+        let page = page(50, &mut fonts);
+        let window = window();
+        let rider = rider(&window);
+        let (wheel, turns) = (Arc::new(Mutex::new(None::<Wheel>)), Arc::new(AtomicU64::new(0)));
+        let mut job = job(&page, &fonts, 100.0);
+        let (to, asked) = (wheel.clone(), turns.clone());
+        job.look = Some(Arc::new(move || {
+            let n = asked.load(Ordering::SeqCst);
+            if let Some(wheel) = to.lock().unwrap().as_ref().filter(|_| n > 0) {
+                asked.store(n - 1, Ordering::SeqCst);
+                wheel.turn(100.0);
+            }
+        }));
+        let ride = rider.start(job);
+        *wheel.lock().unwrap() = Some(ride.wheel());
+        assert_eq!(rest(&ride), 100.0);
+        for y in [200.0, 300.0] {
+            turns.store(1, Ordering::SeqCst);
+            while turns.load(Ordering::SeqCst) > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(rest(&ride), y);
+        }
+        ride.land().unwrap();
+        turns.store(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(turns.load(Ordering::SeqCst), 1, "nobody looks after the ride");
+        looks_like(&window, &page, 300.0, &fonts);
     }
 
     #[test]

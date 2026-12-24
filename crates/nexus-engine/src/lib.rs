@@ -39,7 +39,7 @@ pub use focus::focus_order;
 pub use form::{announce_submit, invalid_control, submission, submitter};
 pub use select::OpenSelect;
 pub use nexus_dom::NodeId;
-pub use nexus_js::{Js, MouseKind, NetReply, NetRequest, Scripting};
+pub use nexus_js::{look_while_scripts_run, Js, MouseKind, NetReply, NetRequest, Scripting};
 mod nav;
 mod shadow_sheets;
 mod scroll;

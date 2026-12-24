@@ -196,3 +196,30 @@ fn search_params_are_iterable_like_a_map() {
     js.run(&mut doc, "const p = new URLSearchParams('a=1&b=2'); let c = []; for (const [k, v] of p) c.push(k + v); console.log(c.join(), new Set(p.keys()).size, `${new URLSearchParams(p)}`)").unwrap();
     assert_eq!(js.take_console(), ["a1,b2 2 a=1&b=2"]);
 }
+
+/// Somebody else has this thread look at something while a script keeps it busy.
+#[test]
+fn a_busy_script_is_interrupted_for_a_look() {
+    if std::env::var("NEXUS_ENGINE").map_or(true, |v| v != "v8") {
+        return;
+    }
+    let mut doc = nexus_dom::parse_html("<html><body><p id=a>x</p></body></html>");
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "var one = 1;").unwrap();
+    let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let own = looks.clone();
+    let ask = nexus_js::look_while_scripts_run(move || own.set(own.get() + 1)).expect("there were scripts");
+    let asking = std::thread::spawn(move || {
+        for _ in 0..20 {
+            ask();
+            ask();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+    js.run(&mut doc, "var n = 0; for (var t = Date.now(); Date.now() - t < 400;) n++; document.getElementById('a').setAttribute('data-n', String(n > 0));").unwrap();
+    asking.join().unwrap();
+    // Not once for each of the 40 calls: two at a time are one.
+    assert!((5..=21).contains(&looks.get()), "{} looks", looks.get());
+    let p = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("a")).unwrap();
+    assert_eq!(doc.attr(p, "data-n"), Some("true"));
+}

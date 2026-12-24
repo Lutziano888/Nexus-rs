@@ -1451,6 +1451,13 @@ thread_local! {
 /// The isolate of the window's thread, for [`report_stuck_script`].
 static STUCK: std::sync::OnceLock<v8::IsolateHandle> = std::sync::OnceLock::new();
 
+/// For interrupting the scripts of this thread; `None` before the first one.
+pub(crate) fn isolate_handle() -> Option<v8::IsolateHandle> {
+    let isolate = ISOLATE.with(std::cell::Cell::get);
+    // SAFETY: the pointer is null or valid for the life of the process, and only this thread uses it.
+    unsafe { isolate.as_ref() }.map(|isolate| isolate.thread_safe_handle())
+}
+
 /// Asks the running script, from another thread, to print where it is (stderr, `hang:` lines) and go on. Nothing is
 /// printed while no script runs.
 pub(crate) fn report_stuck_script() {

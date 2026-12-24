@@ -384,6 +384,10 @@ struct App {
     cinema: Option<cinema::Cinema>,
     /// Moves the page while it glides; `None` where only the window's thread can draw.
     rider: Option<ride::Rider>,
+    /// Has this thread look for turns of the wheel while a script runs, see [`ride::Job::look`].
+    look: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Where those go: the ride that is on.
+    wheel_to: Rc<std::cell::RefCell<Option<ride::Wheel>>>,
     /// Above 0 no ride begins.
     still: u32,
     /// The fonts as the rider needs them, and how many faces they had.
@@ -843,6 +847,8 @@ impl App {
             media_due: None,
             cinema: None,
             rider: None,
+            look: None,
+            wheel_to: Default::default(),
             still: 0,
             painting_fonts: None,
             placed: None,
@@ -889,6 +895,7 @@ impl App {
     /// Puts the active tab to the background: remembers its title and scroll position and drops its page (and
     /// scripts), which frees the memory.
     fn park_active(&mut self) {
+        self.land_ride();
         let title = self.shown.as_ref().and_then(|s| page_title(&s.page)).unwrap_or_default();
         self.tabs[self.active].title = title;
         let scroll = self.scroll_y();
@@ -1707,8 +1714,9 @@ impl App {
         let bar_h = self.bar_height(scale).min(size.height);
         // What floats above the page is not in its list.
         let covered = menu.is_some() || self.popup.is_some() || self.tip || self.word.is_some();
-        self.keep_riding((bar_h, size.width, size.height - bar_h), covered);
         let video = self.place_video((size.width, size.height - bar_h), scale, covered);
+        // The thread that moves the page and the one that shows the video do not know of each other.
+        self.keep_riding((bar_h, size.width, size.height - bar_h), covered || video.is_some());
         let t = Instant::now();
         // Waits for the font scan on the very first draw.
         let bar_stats = if size.width > 0 { self.paint_bar(size.width, bar_h, scale) } else { None };
@@ -1864,7 +1872,7 @@ impl App {
     fn keep_riding(&mut self, area: (u32, u32, u32), covered: bool) {
         let Some(s) = &mut self.shown else { return };
         let Some(ride) = &mut s.ride else { return };
-        if covered || ride.area != area || s.page.media_moving().is_some() {
+        if covered || ride.area != area {
             return self.land_ride();
         }
         // Laid out, but not painted yet: the thread goes on with what it has.
@@ -2076,7 +2084,7 @@ impl App {
         let Some(s) = &mut self.shown else { return false };
         let moved = s.scroll.glide_by(dy);
         if let Some(ride) = &mut s.ride {
-            ride.wheel(dy);
+            ride.wheel().turn(dy);
         }
         moved
     }
@@ -2091,9 +2099,27 @@ impl App {
         }
         let t = Instant::now();
         let fonts = painting_fonts(&mut self.painting_fonts, &self.fonts);
+        if self.look.is_none()
+            && !self.drive.on
+            && let Some(window) = self.gfx.as_ref().and_then(|g| system_handle(&g.window))
+        {
+            // A script can take half a second: the page glides on, and turns of the wheel must not wait for its end.
+            let to = self.wheel_to.clone();
+            let look = nexus_engine::look_while_scripts_run(move || {
+                if let Some(wheel) = to.try_borrow().ok().and_then(|w| w.clone()) {
+                    let notches = nexus_sys::take_wheel(window);
+                    if notches != 0.0 {
+                        wheel.turn(-notches * Scroll::WHEEL);
+                    }
+                }
+            });
+            self.look = look.map(|look| Arc::new(look) as Arc<dyn Fn() + Send + Sync>);
+        }
         let Some(frame) = s.frame.take() else { return };
-        let job = ride::Job { frame, list: list.clone(), fonts, bitmaps: self.bitmaps.clone(), scroll: s.scroll, below };
-        s.ride = Some(rider.start(job));
+        let job = ride::Job { frame, list: list.clone(), fonts, bitmaps: self.bitmaps.clone(), scroll: s.scroll, below, look: self.look.clone() };
+        let ride = rider.start(job);
+        *self.wheel_to.borrow_mut() = Some(ride.wheel());
+        s.ride = Some(ride);
         nexus_engine::perf(t, format_args!("ride: starts"));
     }
 
@@ -2112,6 +2138,7 @@ impl App {
     fn land_ride(&mut self) {
         let Some(s) = &mut self.shown else { return };
         let Some(ride) = s.ride.take() else { return };
+        *self.wheel_to.borrow_mut() = None;
         let t = Instant::now();
         if let Some(job) = ride.land() {
             s.scroll = came_back(job.scroll, &s.page, self.device.height);

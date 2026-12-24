@@ -7,6 +7,8 @@ mod pick;
 pub use beat::Beat;
 mod painter;
 pub use painter::WindowPainter;
+mod wheel;
+pub use wheel::take_wheel;
 pub use pick::pick_file;
 
 /// The beat of the screen: one per picture the system puts together. `None` where that is not known.

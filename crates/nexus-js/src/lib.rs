@@ -13,10 +13,12 @@ mod js;
 mod media_host;
 mod modules;
 mod net;
+mod pause;
 mod storage;
 mod vmhost;
 
 pub use events::timer_profile;
+pub use pause::look_while_scripts_run;
 
 /// Whether the user prefers dark pages. That is a wish of the person at the computer: the same for every page.
 static PREFERS_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
