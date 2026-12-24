@@ -236,7 +236,7 @@ fn stylesheets_are_fetched_once() {
 #[test]
 fn the_start_page_needs_no_network_fits_every_window_and_comes_to_rest() {
     use std::time::{Duration, Instant};
-    let (home, _) = interpret_input(START).unwrap();
+    let (home, _) = interpret_input(START, Search::default()).unwrap();
     for (width, height, dark) in [(1280.0, 692.0, false), (500.0, 900.0, true), (2560.0, 600.0, false), (200.0, 40.0, true)] {
         let device = Device { width, height, dark, ..Device::DESKTOP };
         let mut l = load_target(&home, &device, &Client::new()).ok().expect("the start page loads");

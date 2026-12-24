@@ -405,6 +405,8 @@ pub struct FrameLoaded {
     pub serial: u64,
     /// The document with its address; `None`: nothing that can be shown.
     page: Option<Box<(Page, String)>>,
+    /// It is something that is left out: the frame takes no room.
+    blocked: bool,
 }
 
 impl FrameLoad {
@@ -423,12 +425,20 @@ impl FrameLoad {
         {
             return self.run_with(&FileLoader);
         }
-        let loader = NetLoader::new(client);
+        let document = match &self.what {
+            What::Html(..) => client.clone(),
+            What::Get(url) | What::Post(url, _) => client.for_page(url),
+        };
+        let loader = NetLoader::new(&document);
         let (url, method, body) = match &self.what {
             What::Html(..) => return self.run_with(&loader),
             What::Get(url) => (url, "GET", Vec::new()),
             What::Post(url, body) => (url, "POST", body.clone()),
         };
+        let left_out = |url: &Url| client.ask(url, nexus_net::What::Frame) != nexus_net::Answer::Go;
+        if left_out(url) {
+            return FrameLoaded { blocked: true, ..self.nothing() };
+        }
         let mut headers = vec![("accept".to_owned(), "text/html,*/*;q=0.8".to_owned())];
         if method == "POST" {
             headers.push(("content-type".into(), "application/x-www-form-urlencoded".into()));
@@ -448,8 +458,12 @@ impl FrameLoad {
         if !self.around.iter().all(|a| Url::parse(a).is_ok_and(|a| related(&a, url))) {
             headers.push(("x-nexus-omit-cookies".into(), "1".into()));
         }
-        let reply = client.send(&ScriptRequest { method: method.into(), url: url.clone(), headers, body });
+        let reply = client.for_browser().send(&ScriptRequest { method: method.into(), url: url.clone(), headers, body });
         let Ok(reply) = reply else { return self.nothing() };
+        if reply.url != *url && left_out(&reply.url) {
+            return FrameLoaded { blocked: true, ..self.nothing() };
+        }
+        document.arrived_at(&reply.url);
         let head = |name: &str| reply.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
         if !may_be_framed(&reply.url, &head("x-frame-options"), &head("content-security-policy"), &self.around) {
             return self.nothing();
@@ -464,7 +478,7 @@ impl FrameLoad {
             What::Html(html, base) => {
                 let mut page = Page::load(html.as_bytes(), Some("text/html; charset=utf-8"), base.as_ref(), loader, &self.device);
                 self.strip(&mut page);
-                FrameLoaded { frame: self.frame, serial: self.serial, page: Some(Box::new((page, "about:srcdoc".into()))) }
+                FrameLoaded { frame: self.frame, serial: self.serial, page: Some(Box::new((page, "about:srcdoc".into()))), blocked: false }
             }
             What::Get(url) | What::Post(url, _) => match loader.load(url) {
                 Some(body) => {
@@ -477,7 +491,7 @@ impl FrameLoad {
     }
 
     fn nothing(&self) -> FrameLoaded {
-        FrameLoaded { frame: self.frame, serial: self.serial, page: None }
+        FrameLoaded { frame: self.frame, serial: self.serial, page: None, blocked: false }
     }
 
     fn strip(&self, page: &mut Page) {
@@ -505,7 +519,7 @@ impl FrameLoad {
         };
         let mut page = Page::load(body, kind, Some(&url), loader, &self.device);
         self.strip(&mut page);
-        FrameLoaded { frame: self.frame, serial: self.serial, page: Some(Box::new((page, url.into()))) }
+        FrameLoaded { frame: self.frame, serial: self.serial, page: Some(Box::new((page, url.into()))), blocked: false }
     }
 }
 
@@ -779,6 +793,12 @@ pub fn loaded(page: &mut Page, fonts: &mut Fonts, done: FrameLoaded) -> bool {
     let Some(f) = frame(done.frame).filter(|f| f.serial.get() == done.serial) else { return false };
     let towards = f.towards.borrow_mut().take().unwrap_or_default();
     let from = site(f.parent);
+    let mark = |doc: &mut nexus_dom::Document| match done.blocked {
+        true => _ = doc.set_attr(f.node, crate::left_out::BLOCKED, ""),
+        false if doc.attr(f.node, crate::left_out::BLOCKED).is_some() => doc.remove_attr(f.node, crate::left_out::BLOCKED),
+        false => {}
+    };
+    if f.parent == 0 { mark(&mut page.doc) } else if let Some(p) = frame(f.parent) { mark(&mut p.page().doc) }
     match done.page {
         Some(new) => {
             let (new, url) = *new;

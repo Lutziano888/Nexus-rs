@@ -32,10 +32,11 @@ nexus-text = { path = "crates/nexus-text" }
 nexus-layout = { path = "crates/nexus-layout" }
 nexus-paint = { path = "crates/nexus-paint" }
 nexus-net = { path = "crates/nexus-net" }
+nexus-block = { path = "crates/nexus-block" }
 nexus-image = { path = "crates/nexus-image" }
 nexus-media = { path = "crates/nexus-media" }
 resvg = { version = "0.51", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
 
 [profile.release]
 lto = "fat"

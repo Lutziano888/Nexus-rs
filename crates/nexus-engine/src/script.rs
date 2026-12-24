@@ -127,6 +127,8 @@ pub(crate) fn drop_noscript_content(doc: &mut Document) {
         for child in children {
             doc.detach(child);
         }
+        // It shows nothing, not even as an empty item of a flex box.
+        doc.set_attr(n, "hidden", "");
     }
 }
 

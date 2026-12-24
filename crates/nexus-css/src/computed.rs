@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
+use crate::hash::FastMap;
 use crate::properties::{
-    BorderCollapse, BorderStyle, BoxSizing, Clear, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
+    BorderCollapse, BorderStyle, BoxSizing, Clear, CounterStyle, Display, Float, FontFamily, FontStyle, GenericFamily, ListStylePosition,
     FontVariantCaps, Hyphens, LigatureVariant, ListStyleType, NumericVariant, ObjectFit, Overflow, OverflowWrap, Position, TextAlign,
     TextDecorationStyle, TextWrap, TextTransform, Visibility,
     WhiteSpace, WordBreak, ZIndex, TableLayout, TextOverflow, GridAutoFlow, GridLine, RepeatCount, FlexDirection, FlexWrap, JustifyContent, AlignItems, AlignSelf, AlignContent,
@@ -72,6 +73,18 @@ pub enum ContentPart {
     Text(Arc<str>),
     /// A picture, by its address.
     Image(Arc<str>),
+    /// `counter(name)`, or `counters(name, between)`, with what it says at this place (see `counters.rs`).
+    Counter { name: Arc<str>, between: Option<Arc<str>>, style: CounterStyle, text: Arc<str> },
+}
+
+impl ContentPart {
+    /// What it writes; `None` for a picture.
+    pub fn text(&self) -> Option<&Arc<str>> {
+        match self {
+            ContentPart::Text(text) | ContentPart::Counter { text, .. } => Some(text),
+            ContentPart::Image(_) => None,
+        }
+    }
 }
 
 /// Inherited properties.
@@ -686,7 +699,7 @@ pub struct CustomProps {
     /// Shared properties; a base has no base itself, so a lookup takes at most two steps.
     base: Option<Arc<CustomProps>>,
     /// Changes on top of `base`; `None` unsets a property.
-    own: HashMap<Arc<str>, Option<Arc<str>>>,
+    own: FastMap<Arc<str>, Option<Arc<str>>>,
 }
 
 impl CustomProps {
@@ -909,6 +922,12 @@ impl ComputedStyle {
                     let text = |part: &ContentPart| match part {
                         ContentPart::Text(t) => format!("\"{t}\""),
                         ContentPart::Image(url) => format!("url(\"{url}\")"),
+                        ContentPart::Counter { name, between, style, .. } => {
+                            let kind = if between.is_some() { "counters" } else { "counter" };
+                            let between = between.as_ref().map(|b| format!(", \"{b}\"")).unwrap_or_default();
+                            let style = if *style == CounterStyle::Decimal { String::new() } else { format!(", {}", style.name()) };
+                            format!("{kind}({name}{between}{style})")
+                        }
                     };
                     items.iter().map(text).collect::<Vec<_>>().join(" ")
                 }

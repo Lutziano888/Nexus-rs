@@ -1,0 +1,39 @@
+* { box-sizing: border-box }
+body { margin: 0; padding: 48px 24px 80px; background: #f4f3f2; color: #1b1a1c; font: 15px/1.5 "Segoe UI", sans-serif }
+main { max-width: 760px; margin: 0 auto }
+h1 { font-size: 30px; font-weight: 600; margin: 0 0 6px }
+nav { margin: 0 0 28px }
+nav a { margin-right: 18px }
+a { color: #1d10ff; text-decoration: none }
+a:hover { text-decoration: underline }
+section { background: #fff; border-radius: 16px; padding: 20px 24px; margin: 0 0 18px }
+h2 { font-size: 18px; font-weight: 600; margin: 0 0 4px }
+p { margin: 0 0 12px }
+.faint { color: #6b6870 }
+.choice a { display: inline-block; padding: 8px 18px; margin: 4px 6px 4px 0; border-radius: 12px; background: #efedec; color: inherit }
+.choice a:hover { background: #e2dfdd; text-decoration: none }
+.choice a.on, .choice a.on:hover { background: #1d10ff; color: #fff }
+/* Stays in sight: the buttons it answers may be far down the page. */
+.notice { position: sticky; top: 12px; z-index: 1; background: #e3e1ff; border-radius: 12px; padding: 10px 16px; margin: 0 0 18px }
+.row { display: flex; align-items: center; gap: 14px; padding: 7px 0; border-top: 1px solid #efedec }
+.row:first-of-type { border-top: 0 }
+.row .page { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.row .host { margin-left: 10px; font-size: 13px }
+.do { font-size: 13px; white-space: nowrap }
+.head { display: flex; align-items: center; gap: 14px }
+.head h2 { flex: 1; min-width: 0 }
+input { font: inherit; width: 340px; padding: 6px 10px; border: 1px solid #c9c6c4; border-radius: 10px; background: #fff; color: inherit }
+button { font: inherit; padding: 7px 16px; border: 0; border-radius: 10px; background: #1d10ff; color: #fff }
+@media (prefers-color-scheme: dark) {
+  body { background: #17171a; color: #eceaee }
+  section { background: #222226 }
+  a { color: #a49dff }
+  .faint { color: #9a97a0 }
+  .choice a { background: #323238 }
+  .choice a:hover { background: #3d3d44 }
+  .choice a.on, .choice a.on:hover { background: #4a3fff }
+  .notice { background: #2c2860 }
+  .row { border-color: #323238 }
+  input { background: #17171a; border-color: #46464e }
+  button { background: #4a3fff }
+}

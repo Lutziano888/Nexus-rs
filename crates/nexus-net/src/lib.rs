@@ -133,6 +133,8 @@ pub enum NetErrorKind {
     TooManyRedirects,
     /// A stylesheet or an image over its size limit.
     TooLarge,
+    /// The page may not load this (see [`Gate`]).
+    Blocked,
     /// Anything else: bad HTTP, bad encoding, bad URL.
     Protocol,
 }
@@ -154,6 +156,7 @@ impl NetError {
             NetErrorKind::Tls => "Die sichere Verbindung ist fehlgeschlagen.",
             NetErrorKind::Timeout => "Der Server hat nicht rechtzeitig geantwortet.",
             NetErrorKind::TooManyRedirects => "Zu viele Weiterleitungen.",
+            NetErrorKind::Blocked => "Das wird nicht geladen.",
             NetErrorKind::TooLarge | NetErrorKind::Protocol => "Die Antwort des Servers ist fehlerhaft.",
         }
     }
@@ -193,6 +196,7 @@ fn kind_of(err: &ureq::Error) -> NetErrorKind {
     }
 }
 
+mod gate;
 mod h2;
 mod import;
 
@@ -212,6 +216,7 @@ pub fn text_of_slice(bytes: &[u8]) -> String {
         Err(_) => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
+pub use gate::{Answer, Extras, From, Gate, What};
 pub use import::Imported;
 
 /// An HTTP(S) client. Clones share connections and cookies.
@@ -224,6 +229,10 @@ pub struct Client {
     jar: std::sync::Arc<std::sync::Mutex<cookie_store::CookieStore>>,
     /// Directory of the on-disk cache for scripts and stylesheets (see [`Client::set_cache_dir`]).
     cache: std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
+    /// Asked about what pages load; see `gate.rs`.
+    gate: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn Gate>>>>,
+    /// The document whose requests this client makes, if it is for one.
+    page: Option<gate::ForPage>,
 }
 
 impl Default for Client {
@@ -325,7 +334,7 @@ impl Client {
             .tls_config(tls_config())
             .build();
         let h2 = h2::H2Pool::new(limits.connect, limits.total, user_agent()).map(std::sync::Arc::new);
-        Client { agent: ureq::Agent::new_with_config(config), h2, limits, jar: Default::default(), cache: std::sync::Arc::new(std::sync::Mutex::new(std::env::var_os("NEXUS_CACHE_DIR").map(Into::into))) }
+        Client { agent: ureq::Agent::new_with_config(config), h2, limits, jar: Default::default(), gate: Default::default(), page: None, cache: std::sync::Arc::new(std::sync::Mutex::new(std::env::var_os("NEXUS_CACHE_DIR").map(Into::into))) }
     }
 
     /// The `name=value; ...` string a script on `url` may read (no `HttpOnly` cookies).
@@ -369,7 +378,7 @@ impl Client {
 
     /// Runs one request with the jar's cookies, following redirects itself so that every `Set-Cookie` on the way is
     /// kept. Returns the final response and its URL.
-    fn call(&self, method: &str, url: &Url, headers: &[(String, String)], body: &[u8]) -> Result<(h2::Raw, Url), NetError> {
+    fn call(&self, method: &str, url: &Url, headers: &[(String, String)], body: &[u8], what: Option<What>) -> Result<(h2::Raw, Url), NetError> {
         let mut method = method.to_owned();
         let mut body = body.to_vec();
         let mut url = url.clone();
@@ -413,6 +422,10 @@ impl Client {
                     url.set_fragment(None);
                     if !matches!(url.scheme(), "http" | "https") {
                         return Err(NetError { kind: NetErrorKind::Scheme, detail: format!("scheme {}", url.scheme()) });
+                    }
+                    // Not even by a detour.
+                    if let Some(what) = what && self.ask(&url, what) != Answer::Go {
+                        return Err(NetError { kind: NetErrorKind::Blocked, detail: url.to_string() });
                     }
                 }
                 _ => return Ok((res, url)),
@@ -525,6 +538,9 @@ impl Client {
         }
         let mut target = url.clone();
         target.set_fragment(None);
+        if let Some(what) = kind.what() && let Some(instead) = self.stopped(&target, what)? {
+            return Ok(instead);
+        }
         let cacheable = match cache_level() {
             0 => false,
             1 => matches!(kind, Kind::Script | Kind::Stylesheet),
@@ -535,7 +551,7 @@ impl Client {
             return Ok(hit);
         }
         let headers = vec![("accept".to_owned(), kind.accept().to_owned()), ("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned())];
-        let (mut res, final_url) = self.call("GET", &target, &headers, &[])?;
+        let (mut res, final_url) = self.call("GET", &target, &headers, &[], kind.what())?;
         let status = res.status;
         let content_type = res.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
         let max_age = cache_max_age(&res.headers);
@@ -595,6 +611,9 @@ impl Client {
         }
         let mut target = req.url.clone();
         target.set_fragment(None);
+        if let Some(instead) = self.stopped(&target, What::Fetch)? {
+            return Ok(gate::reply(instead));
+        }
         let mut headers: Vec<(String, String)> = req.headers.clone();
         if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept")) {
             headers.push(("accept".to_owned(), "*/*".to_owned()));
@@ -617,7 +636,7 @@ impl Client {
             }
             return Ok(ScriptReply { url: hit.url, status: 200, headers, body: hit.body });
         }
-        let (mut res, url) = self.call(&req.method, &target, &headers, &req.body)?;
+        let (mut res, url) = self.call(&req.method, &target, &headers, &req.body, Some(What::Fetch))?;
         let status = res.status;
         let max_age = cache_max_age(&res.headers);
         let content_type = res.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
@@ -650,8 +669,11 @@ impl Client {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(NetError { kind: NetErrorKind::Scheme, detail: format!("scheme {}", url.scheme()) });
         }
+        if let Some(instead) = self.stopped(url, What::Media)? {
+            return Ok((instead.body, instead.content_type));
+        }
         let headers = vec![("accept".to_owned(), "video/*,audio/*;q=0.9,*/*;q=0.5".to_owned()), ("accept-language".to_owned(), ACCEPT_LANGUAGE.to_owned())];
-        let (mut res, _) = self.call("GET", url, &headers, &[])?;
+        let (mut res, _) = self.call("GET", url, &headers, &[], Some(What::Media))?;
         if !(200..300).contains(&res.status) {
             return Err(NetError { kind: NetErrorKind::Protocol, detail: format!("status {}", res.status) });
         }

@@ -18,6 +18,8 @@ use crate::computed::{
 use crate::declarations::{parse_declaration_block, DeclarationBlock};
 use crate::selectors::{Extent, Places, Reach, SelectorList};
 use crate::font_units::{FontMeasure, FontUnits, KnownFonts};
+use crate::counters;
+use crate::hash::{FastBuild, FastMap};
 use crate::hints::presentational_hints;
 use crate::values::take_font_units_used;
 use crate::computed::{DecoThicknessC, TrackBoundC, TrackEntryC, TrackSizeC, UnderlineOffsetC};
@@ -25,12 +27,12 @@ use crate::properties::{TrackBound, TrackEntry, TrackSize};
 use crate::interner::Interner;
 use crate::media::Device;
 use crate::properties::{
-    format_counter, parse_property, AccentColor, CaretColor, AspectRatio, SvgFill, BgPos, BgSize, BorderStyle, Content, ContentItem,
+    parse_property, AccentColor, CaretColor, AspectRatio, SvgFill, BgPos, BgSize, BorderStyle, Content, ContentItem,
     CssWideKeyword, Display, Float, FontSize, FontWeight,
     LineHeight, LonghandId, MaxSize, Overflow, Position, PropertyDeclaration, Quotes, Size, TextDecorationThickness,
     TextUnderlineOffset, UnparsedValue, VerticalAlign,
 };
-use crate::selectors::{flat_chain, matches_in, HasMemo, MatchContext, PseudoElement, RuleKey, Selector};
+use crate::selectors::{flat_chain, matches_in, Bucket, HasMemo, MatchContext, PseudoElement, RuleKey, Selector};
 use crate::stylesheet::{CssRule, Origin, Stylesheet};
 use crate::values::{err, Color, Context, Ink, Length, LengthPercentage, PErr, F32, LP};
 
@@ -51,39 +53,6 @@ const ENTRY_BYTES: usize = std::mem::size_of::<(Arc<str>, Option<Arc<str>>)>() +
 /// derive from it, so deriving never copies more than this many entries.
 const MAX_OWN: usize = 64;
 
-/// Counter values visible at one element, by counter name.
-type CounterScope = HashMap<Arc<str>, i64>;
-
-/// The counter values of an element: its parent's, with its own resets, increments and sets applied in tree
-/// order. Increments of a counter the parent already has go back to `parent`, so later siblings see them.
-fn apply_counters(
-    parent: &mut CounterScope,
-    reset: &[(Arc<str>, i64)],
-    increment: &[(Arc<str>, i64)],
-    set: &[(Arc<str>, i64)],
-) -> CounterScope {
-    let mut own = parent.clone();
-    for (name, value) in reset {
-        own.insert(name.clone(), *value);
-    }
-    let resetted = |name: &str| reset.iter().any(|(n, _)| &**n == name);
-    for (name, delta) in increment {
-        let shared = !resetted(name) && parent.contains_key(name);
-        let v = own.entry(name.clone()).or_insert(0);
-        *v = v.saturating_add(*delta);
-        if shared && let Some(v) = parent.get_mut(name) {
-            *v = v.saturating_add(*delta);
-        }
-    }
-    for (name, value) in set {
-        own.insert(name.clone(), *value);
-        if !resetted(name) && let Some(v) = parent.get_mut(name) {
-            *v = *value;
-        }
-    }
-    own
-}
-
 /// Computed styles of one document, indexed by node.
 #[derive(Clone)]
 pub struct StyleMap {
@@ -95,6 +64,31 @@ pub struct StyleMap {
     selection: NodeMap<ComputedStyle>,
     /// What each `:has()` said when these styles were computed (see [`has_changed_nodes`]).
     has: HasMemo,
+    /// The counters that texts in these styles (or earlier ones) ask for.
+    counted: counters::Asked,
+    /// What the user was doing when these styles were computed.
+    state: State,
+}
+
+/// An interaction with the elements it is about: each one and those it was shown in at the time, which another place in
+/// the tree changes.
+#[derive(Clone, Default, PartialEq)]
+struct State {
+    ix: Interaction,
+    /// Of the focus, the mouse and the press.
+    chains: [Vec<NodeId>; 3],
+}
+
+impl State {
+    fn new(doc: &Document, ix: Interaction) -> State {
+        State { ix, chains: [ix.focus, ix.hover, ix.active].map(|n| n.map(|n| flat_chain(doc, n)).unwrap_or_default()) }
+    }
+
+    fn context(&self) -> MatchContext {
+        let mut cx = self.ix.context();
+        cx.set_chains(&self.chains);
+        cx
+    }
 }
 
 /// The rules of the shadow trees of a document, by shadow root. A tree without an entry has only the browser's own.
@@ -246,8 +240,7 @@ pub fn compute_styles_indexed(doc: &Document, index: &RuleIndex, scopes: &Scopes
 
 /// The styles of `old` with those of the `dirty` elements computed again for `ix`, and of the elements below them
 /// as far as a changed style reaches them by inheritance. The same as [`compute_styles_in`] if `dirty` holds every
-/// element whose own rules match differently (see [`state_changed_nodes`]); counters (`counter-reset` …) are not
-/// carried over, so a page that uses them needs the full computation.
+/// element whose own rules match differently (see [`state_changed_nodes`]).
 pub fn recompute_styles(
     doc: &Document,
     index: &RuleIndex,
@@ -455,6 +448,16 @@ pub fn state_changed_nodes(
     before: Interaction,
     after: Interaction,
 ) -> Vec<NodeId> {
+    state_changed(doc, sheets, scopes, device, &State::new(doc, before), &State::new(doc, after))
+}
+
+/// [`state_changed_nodes`] from what was so when `styles` were computed to `now`. That differs too when the element
+/// under the mouse (or with the focus) is in another place of the document, or out of it.
+pub fn state_changed_since(doc: &Document, sheets: &[&Stylesheet], scopes: &Scopes, device: &Device, styles: &StyleMap, now: Interaction) -> Vec<NodeId> {
+    state_changed(doc, sheets, scopes, device, &styles.state, &State::new(doc, now))
+}
+
+fn state_changed(doc: &Document, sheets: &[&Stylesheet], scopes: &Scopes, device: &Device, before: &State, after: &State) -> Vec<NodeId> {
     if before == after {
         return Vec::new();
     }
@@ -467,11 +470,9 @@ pub fn state_changed_nodes(
         return Vec::new();
     }
     // The elements whose own state flips: the chains from each changed element up.
-    let chain = |n: Option<NodeId>| n.map(|n| flat_chain(doc, n)).unwrap_or_default();
     let mut flipped: NodeSet = NodeSet::default();
-    for (a, b) in [(before.hover, after.hover), (before.active, after.active), (before.focus, after.focus)] {
-        if a != b {
-            let (ca, cb) = (chain(a), chain(b));
+    for (ca, cb) in before.chains.iter().zip(&after.chains) {
+        if ca != cb {
             flipped.extend(ca.iter().filter(|n| !cb.contains(n)));
             flipped.extend(cb.iter().filter(|n| !ca.contains(n)));
         }
@@ -479,7 +480,7 @@ pub fn state_changed_nodes(
     // Most state rules are for other elements than these: drop them before looking at the document. The focused
     // element stays on the chain when the focus moves below it, so it counts as well.
     let mut names = AncestorFilter::default();
-    for &n in flipped.iter().chain(before.focus.iter()).chain(after.focus.iter()) {
+    for &n in flipped.iter().chain(before.ix.focus.iter()).chain(after.ix.focus.iter()) {
         names.add(doc, n);
     }
     let mut live: NameMap<Vec<&Selector>> = NameMap::default();
@@ -612,7 +613,7 @@ fn stateful_selectors<'a>(rules: &'a [CssRule], device: &Device, out: &mut Vec<&
 }
 
 /// `a == b`, remembering how two sets of custom properties compared (they are `Arc`s kept alive by the caller).
-fn same_style(a: &ComputedStyle, b: &ComputedStyle, equal: &mut HashMap<(usize, usize), bool>) -> bool {
+fn same_style(a: &ComputedStyle, b: &ComputedStyle, equal: &mut FastMap<(usize, usize), bool>) -> bool {
     (Arc::ptr_eq(&a.inherited, &b.inherited) || a.inherited == b.inherited)
         && (Arc::ptr_eq(&a.reset, &b.reset) || a.reset == b.reset)
         && match (&a.custom, &b.custom) {
@@ -640,7 +641,9 @@ fn compute_impl(
         after: NodeMap::default(),
         placeholder: NodeMap::default(),
         selection: NodeMap::default(),
-        has: HasMemo::new(),
+        has: HasMemo::default(),
+        counted: counters::Asked::default(),
+        state: State::new(doc, ix),
     };
     let flat = doc.flat();
     let shadows = doc.has_shadows();
@@ -659,18 +662,18 @@ fn compute_impl(
     }
     // Whether the children of each element are items of a flex or grid container (`display: contents` passes it on).
     let mut items = vec![false; doc.len()];
+    // Partial: the same as it was before.
+    let mut were_items = vec![false; if partial.is_some() { doc.len() } else { 0 }];
     let (mut matched, mut main, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut placeholder = Vec::new();
     let mut selection = Vec::new();
     let mut hints = Vec::new();
-    // Counter values of each element, for its children and its `::before`/`::after`.
-    let mut counters: Vec<Option<CounterScope>> = vec![None; doc.len()];
     // The names on each element and its ancestors, to reject selectors for its children early.
     let mut filters = Filters { made: vec![AncestorFilter::default()], at: vec![0; doc.len()] };
     // Partial: which elements got another style than before (their children inherit it).
     let mut changed = vec![false; doc.len()];
     // Custom property sets already compared (a page has a thousand of them on most elements, shared by many).
-    let mut equal: HashMap<(usize, usize), bool> = HashMap::new();
+    let mut equal: FastMap<(usize, usize), bool> = FastMap::default();
     if let Some((old, _)) = partial {
         if let Some(root) = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some()) {
             styler.root_font_size = old.get(root).map(|s| s.inherited.font_size.0);
@@ -699,6 +702,7 @@ fn compute_impl(
         selection.clear();
         cx.clear_memo();
         if let Some((old, dirty)) = partial {
+            were_items[el.index()] = old.get(el).is_some_and(|s| makes_items(s, parent_node.is_some_and(|p| were_items[p.index()])));
             let parent_changed = parent_node.is_some_and(|p| changed[p.index()]);
             // Not shown before (in no slot, say): it has no style to keep.
             let new = shadows && old.get(el).is_none();
@@ -739,35 +743,31 @@ fn compute_impl(
         hints.clear();
         presentational_hints(doc, el, &mut hints);
         let item = parent_node.is_some_and(|p| items[p.index()]);
-        let mut parent_scope = parent_node.and_then(|p| counters[p.index()].clone()).unwrap_or_default();
-        let (style, own_scope) = styler.compute(parent.as_ref(), item, &main, &hints, inline.as_ref(), el, is_root, &mut parent_scope);
-        if let Some(p) = parent_node {
-            counters[p.index()] = Some(parent_scope);
-        }
+        let style = styler.compute(parent.as_ref(), item, &main, &hints, inline.as_ref(), el, is_root);
         items[el.index()] = makes_items(&style, item);
         if style.reset.display != Display::None {
-            let pseudo_scope = own_scope.clone();
             for (rules, target) in [(&before, &mut map.before), (&after, &mut map.after)] {
                 if rules.is_empty() {
                     continue;
                 }
-                let (pseudo, _) = styler.compute(Some(&style), items[el.index()], rules, &[], None, el, false, &mut pseudo_scope.clone());
+                let pseudo = styler.compute(Some(&style), items[el.index()], rules, &[], None, el, false);
                 if matches!(pseudo.reset.content, ContentC::Items(_)) && pseudo.reset.display != Display::None {
                     target.insert(el, pseudo);
                 }
             }
             if !placeholder.is_empty() {
-                let (pseudo, _) = styler.compute(Some(&style), false, &placeholder, &[], None, el, false, &mut pseudo_scope.clone());
+                let pseudo = styler.compute(Some(&style), false, &placeholder, &[], None, el, false);
                 map.placeholder.insert(el, pseudo);
             }
             if !selection.is_empty() {
-                let (pseudo, _) = styler.compute(Some(&style), false, &selection, &[], None, el, false, &mut pseudo_scope.clone());
+                let pseudo = styler.compute(Some(&style), false, &selection, &[], None, el, false);
                 map.selection.insert(el, pseudo);
             }
         }
-        counters[el.index()] = Some(own_scope);
         if let Some((old, _)) = partial {
-            changed[el.index()] = !old.get(el).is_some_and(|o| same_style(o, &style, &mut equal));
+            // With `display: contents` the children can become items of another container, or no longer be any, while
+            // the style between stays the same.
+            changed[el.index()] = items[el.index()] != were_items[el.index()] || !old.get(el).is_some_and(|o| same_style(o, &style, &mut equal));
         }
         map.styles[el.index()] = Some(style);
     }
@@ -778,6 +778,11 @@ fn compute_impl(
         }
     }
     map.has = cx.has;
+    map.counted = styler.counted;
+    if let Some((old, _)) = partial {
+        map.counted.merge(old.counted);
+    }
+    counters::number(doc, &mut map.styles, &mut map.before, &mut map.after, map.counted);
     map
 }
 
@@ -822,42 +827,19 @@ struct IndexedRule {
     origin: Origin,
     specificity: u32,
     order: u32,
-    /// Names the selector needs on ancestors.
+}
+
+/// A rule in a bucket of the index.
+struct Slot {
+    /// Its place in `RuleIndex::rules`.
+    rule: u32,
+    /// Names the selector needs on ancestors: most rules are rejected by them, without a look at the rule itself.
     ancestors: [u32; 4],
+    /// Names it needs on the element itself, beside that of the bucket.
+    own: [u32; 2],
 }
 
-/// A fast hash for the short names of the rule index (SipHash was 3 % of a YouTube page load; the keys are the page's
-/// own class names, so there is nothing to defend against).
-#[derive(Default, Clone, Copy)]
-struct NameHasher(u64);
-
-impl std::hash::Hasher for NameHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        const K: u64 = 0x517c_c1b7_2722_0a95;
-        let mut h = self.0;
-        let mut chunks = bytes.chunks_exact(8);
-        for w in &mut chunks {
-            h = (h.rotate_left(5) ^ u64::from_le_bytes(w.try_into().expect("8 bytes"))).wrapping_mul(K);
-        }
-        let rest = chunks.remainder();
-        if !rest.is_empty() {
-            let mut b = [0u8; 8];
-            b[..rest.len()].copy_from_slice(rest);
-            h = (h.rotate_left(5) ^ u64::from_le_bytes(b)).wrapping_mul(K);
-        }
-        self.0 = h;
-    }
-
-    fn write_u8(&mut self, i: u8) {
-        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 32)
-    }
-}
-
-type NameMap<V> = HashMap<Box<str>, V, std::hash::BuildHasherDefault<NameHasher>>;
+type NameMap<V> = FastMap<Box<str>, V>;
 
 impl IndexedRule {
     fn selector(&self) -> &Selector {
@@ -865,18 +847,22 @@ impl IndexedRule {
     }
 }
 
-/// Style rules bucketed by the rightmost compound's id, class, tag or none. It only depends on the sheets and the
-/// device, so a page builds it once for many stylings.
+/// Style rules bucketed by what the rightmost compound asks of the element: an id, a class, an attribute, a tag, being
+/// the root, or none of these. `:is(.a, .b)` is in the bucket of each name. The index only depends on the sheets and
+/// the device, so a page builds it once for many stylings.
 #[derive(Default)]
 pub struct RuleIndex {
-    ids: NameMap<Vec<IndexedRule>>,
-    classes: NameMap<Vec<IndexedRule>>,
-    tags: NameMap<Vec<IndexedRule>>,
-    universal: Vec<IndexedRule>,
+    rules: Vec<IndexedRule>,
+    ids: NameMap<Vec<Slot>>,
+    classes: NameMap<Vec<Slot>>,
+    attrs: NameMap<Vec<Slot>>,
+    tags: NameMap<Vec<Slot>>,
+    root: Vec<Slot>,
+    universal: Vec<Slot>,
     /// `:host`, `::slotted()` and `::part()` rules: for elements outside the tree of the sheet.
-    hosts: Vec<IndexedRule>,
-    slotted: Vec<IndexedRule>,
-    parts: Vec<IndexedRule>,
+    hosts: Vec<Slot>,
+    slotted: Vec<Slot>,
+    parts: Vec<Slot>,
     reach: Reach,
     /// Whether a rule asks for the focus, the mouse or a press.
     stateful: bool,
@@ -946,41 +932,49 @@ impl RuleIndex {
                         }
                         selector.note_reach(&mut self.reach);
                         self.stateful |= selector.is_stateful();
-                        let rule = IndexedRule {
+                        let at_rules = self.rules.len() as u32;
+                        self.rules.push(IndexedRule {
                             selectors: r.selectors.clone(),
                             at: at as u32,
                             block: r.block.clone(),
                             origin,
                             specificity: selector.specificity(),
                             order: *order,
-                            ancestors: selector.ancestor_hashes(),
-                        };
+                        });
+                        let ancestors = selector.ancestor_hashes();
+                        let slot = |known: Option<&Bucket>| Slot { rule: at_rules, ancestors, own: selector.own_hashes(known) };
                         // `get_mut` first: most keys exist already, and `entry` would allocate a new key each time.
-                        fn push(map: &mut NameMap<Vec<IndexedRule>>, k: &str, rule: IndexedRule) {
-                            match map.get_mut(k) {
-                                Some(v) => v.push(rule),
-                                None => {
-                                    map.insert(Box::from(k), vec![rule]);
-                                }
+                        let push = |map: &mut NameMap<Vec<Slot>>, k: &str, slot: Slot| match map.get_mut(k) {
+                            Some(v) => v.push(slot),
+                            None => {
+                                map.insert(Box::from(k), vec![slot]);
                             }
-                        }
+                        };
                         if selector.is_for_host() {
-                            self.hosts.push(rule);
+                            self.hosts.push(slot(None));
                             continue;
                         }
                         if selector.is_for_slotted() {
-                            self.slotted.push(rule);
+                            self.slotted.push(slot(None));
                             continue;
                         }
                         if selector.is_for_part() {
-                            self.parts.push(rule);
+                            self.parts.push(slot(None));
                             continue;
                         }
-                        match selector.key() {
-                            RuleKey::Id(k) => push(&mut self.ids, &k, rule),
-                            RuleKey::Class(k) => push(&mut self.classes, &k, rule),
-                            RuleKey::Tag(k) => push(&mut self.tags, &k, rule),
-                            RuleKey::Universal => self.universal.push(rule),
+                        let Some(buckets) = selector.buckets() else {
+                            self.universal.push(slot(None));
+                            continue;
+                        };
+                        for bucket in &buckets {
+                            let slot = slot(Some(bucket));
+                            match bucket {
+                                Bucket::Id(k) => push(&mut self.ids, k, slot),
+                                Bucket::Class(k) => push(&mut self.classes, k, slot),
+                                Bucket::Attr(k) => push(&mut self.attrs, k, slot),
+                                Bucket::Tag(k) => push(&mut self.tags, k, slot),
+                                Bucket::Root => self.root.push(slot),
+                            }
                         }
                     }
                     *order += 1;
@@ -996,10 +990,11 @@ impl RuleIndex {
     }
 
     /// Those of `list` that match `el`, weakest first.
-    fn pick<'s>(&'s self, list: &'s [IndexedRule], doc: &Document, el: NodeId, ancestors: &AncestorFilter, cx: &mut MatchContext, out: &mut Vec<&'s IndexedRule>) {
+    fn pick<'s>(&'s self, list: &[Slot], doc: &Document, el: NodeId, ancestors: &AncestorFilter, cx: &mut MatchContext, out: &mut Vec<&'s IndexedRule>) {
         cx.clear_memo();
         let from = out.len();
-        out.extend(list.iter().filter(|r| ancestors.may_contain(&r.ancestors) && matches_in(r.selector(), doc, el, cx)));
+        let may = list.iter().filter(|r| ancestors.may_contain(&r.ancestors)).map(|r| &self.rules[r.rule as usize]);
+        out.extend(may.filter(|r| matches_in(r.selector(), doc, el, cx)));
         out[from..].sort_by_key(|r| (r.specificity, r.order));
     }
 
@@ -1031,15 +1026,24 @@ impl RuleIndex {
         out: &mut Vec<&'s IndexedRule>,
     ) {
         let from = out.len();
-        let mut consider = |list: Option<&'s Vec<IndexedRule>>| {
-            for r in list.into_iter().flatten() {
-                if ancestors.may_contain(&r.ancestors) && matches_in(r.selector(), doc, el, cx) {
-                    out.push(r);
+        let own = AncestorFilter::of(doc, el);
+        let mut consider = |list: Option<&Vec<Slot>>| {
+            for r in list.into_iter().flatten().filter(|r| ancestors.may_contain(&r.ancestors) && own.may_contain(&r.own)) {
+                let rule = &self.rules[r.rule as usize];
+                if matches_in(rule.selector(), doc, el, cx) {
+                    out.push(rule);
                 }
             }
         };
+        let Some(data) = doc.element(el) else { return };
+        for a in &data.attrs {
+            consider(self.attrs.get(&*a.name.local));
+        }
         if let Some(id) = doc.attr(el, "id") {
             consider(self.ids.get(id));
+        }
+        if !self.root.is_empty() && doc.parent_element(el).is_none() {
+            consider(Some(&self.root));
         }
         if let Some(class) = doc.attr(el, "class") {
             for (i, c) in class.split_ascii_whitespace().enumerate() {
@@ -1057,6 +1061,15 @@ impl RuleIndex {
         }
         consider(Some(&self.universal));
         out[from..].sort_by_key(|r| (r.specificity, r.order));
+        // `:is(.a, .b)` is found twice for an element with both classes.
+        let mut kept = from;
+        for i in from..out.len() {
+            if kept == from || !std::ptr::eq(out[kept - 1], out[i]) {
+                out[kept] = out[i];
+                kept += 1;
+            }
+        }
+        out.truncate(kept);
     }
 }
 
@@ -1226,16 +1239,16 @@ struct Vars {
     limits: Limits,
     /// Computed custom properties per (inherited map, declarations): elements that declare
     /// the same custom properties under the same parent map share one map.
-    customs: HashMap<CustomKey, Option<Arc<CustomProps>>>,
+    customs: FastMap<CustomKey, Option<Arc<CustomProps>>>,
     /// Substituted-and-parsed values (all longhands of a shorthand) per (value, map).
-    values: HashMap<ValueKey, Option<Vec<PropertyDeclaration>>>,
+    values: FastMap<ValueKey, Option<Vec<PropertyDeclaration>>>,
     /// Flattened copies of maps with many own changes, shared by the maps derived from them.
-    flat: HashMap<ByPtr<CustomProps>, Arc<CustomProps>>,
+    flat: FastMap<ByPtr<CustomProps>, Arc<CustomProps>>,
 }
 
 impl Vars {
     fn new() -> Self {
-        Vars { limits: Limits::new(), customs: HashMap::new(), values: HashMap::new(), flat: HashMap::new() }
+        Vars { limits: Limits::new(), customs: FastMap::default(), values: FastMap::default(), flat: FastMap::default() }
     }
 
     fn customs(
@@ -1438,9 +1451,9 @@ enum CustomState {
 /// Resolves the custom properties declared on one element (memoized, cycle-safe).
 struct CustomResolver<'c> {
     /// name → raw value; later declarations already won.
-    declared: HashMap<&'c str, &'c Arc<str>>,
+    declared: FastMap<&'c str, &'c Arc<str>>,
     inherited: Option<&'c CustomProps>,
-    state: HashMap<&'c str, CustomState>,
+    state: FastMap<&'c str, CustomState>,
     limits: &'c mut Limits,
 }
 
@@ -1498,11 +1511,11 @@ fn resolve_customs(
     let mut resolver = CustomResolver {
         declared: declared.iter().map(|&(n, v)| (&**n, v)).collect(),
         inherited,
-        state: HashMap::new(),
+        state: FastMap::default(),
         limits,
     };
     // Declaration order, so that reference cycles resolve the same way every time.
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_hasher(FastBuild::default());
     let mut changes = Vec::new();
     for &(name, _) in declared {
         if !seen.insert(&**name) {
@@ -1541,6 +1554,18 @@ struct Styler<'d> {
     unstyled_reset: Arc<ResetStyle>,
     root_font_size: Option<f32>,
     vars: Vars,
+    /// The styles that rules alone gave under a parent, to be given again (see [`Styler::compute`]).
+    shared: FastMap<Vec<usize>, Shared>,
+    key: Vec<usize>,
+    counted: counters::Asked,
+}
+
+/// A computed style that the next element with the same rules and the same inherited values gets as well.
+struct Shared {
+    style: ComputedStyle,
+    /// What the key names by address, kept so that no other can take the place.
+    _inherited: Arc<InheritedStyle>,
+    _custom: Option<Arc<CustomProps>>,
 }
 
 fn is_flex_or_grid(d: Display) -> bool {
@@ -1593,9 +1618,14 @@ impl<'d> Styler<'d> {
             unstyled_reset,
             root_font_size: None,
             vars: Vars::new(),
+            shared: FastMap::default(),
+            key: Vec::new(),
+            counted: counters::Asked::default(),
         }
     }
 
+    /// The style of an element (or pseudo-element) from the declarations that apply to it. Most elements of a page have
+    /// the same rules under the same inherited values as another one, and get its style.
     fn compute(
         &mut self,
         parent: Option<&ComputedStyle>,
@@ -1605,8 +1635,7 @@ impl<'d> Styler<'d> {
         inline: Option<&DeclarationBlock>,
         el: NodeId,
         is_root: bool,
-        counters: &mut CounterScope,
-    ) -> (ComputedStyle, CounterScope) {
+    ) -> ComputedStyle {
         let blockify_ctx = is_root || item;
         let parent_custom = parent.and_then(|p| p.custom.clone());
         let pi = parent.map_or_else(|| self.initial_inh.clone(), |p| p.inherited.clone());
@@ -1617,10 +1646,26 @@ impl<'d> Styler<'d> {
             if is_root {
                 self.root_font_size = Some(pi.font_size.0);
             }
-            return (ComputedStyle { inherited: pi, reset, custom: parent_custom }, counters.clone());
+            return ComputedStyle { inherited: pi, reset, custom: parent_custom };
         }
 
-        // Cascade, lowest priority first. `content` is resolved after the counters of the element are known.
+        // The user-agent sheet makes a button a centering column (see below).
+        let button = self.doc.local_name(el) == Some("button");
+        // Only what the key says goes into the style. What else can (the parent's `reset` values, attributes in
+        // `content`, the measures of a font) clears this on the way.
+        let mut shareable = !is_root && hints.is_empty() && inline.is_none_or(|b| b.decls.is_empty());
+        if shareable {
+            self.key.clear();
+            let custom = parent_custom.as_ref().map_or(0, |c| Arc::as_ptr(c) as usize);
+            self.key.extend([Arc::as_ptr(&pi) as usize, custom, usize::from(item) | usize::from(button) << 1]);
+            self.key.extend(rules.iter().map(|&r| std::ptr::from_ref(r) as usize));
+            if let Some(hit) = self.shared.get(&self.key) {
+                return hit.style.clone();
+            }
+        }
+        let inherited_custom = parent_custom.clone();
+
+        // Cascade, lowest priority first.
         let mut raw_content: Option<Content> = None;
         let mut decls: [Option<&PropertyDeclaration>; N] = [None; N];
         let mut customs = Vec::new();
@@ -1704,7 +1749,8 @@ impl<'d> Styler<'d> {
         let own_size = inh.font_size.0;
         let root_size = if is_root { own_size } else { self.root_font_size.unwrap_or(16.0) };
         if take_font_units_used() {
-            self.fonts.used(&pi, self.units);
+            self.fonts.used(el, &pi, self.units);
+            shareable = false;
         }
         // `ch` and `ex` are measures of the element's own font, which its weight and style belong to.
         let font = if self.fonts.is_empty() {
@@ -1760,7 +1806,10 @@ impl<'d> Styler<'d> {
             }
             match resolve_value(decls[id as usize], ua_decls[id as usize], id, custom_ref, &mut self.vars) {
                 Val::Unspecified => {}
-                Val::Inherit => copy_field(id, &pi, &pr, &mut inh, &mut reset),
+                Val::Inherit => {
+                    shareable &= id.inherited();
+                    copy_field(id, &pi, &pr, &mut inh, &mut reset);
+                }
                 Val::Initial => copy_field(id, &self.initial_inh, &self.initial_reset, &mut inh, &mut reset),
                 Val::Decl(d) => set_value(d, &ctx, &pi, &mut inh, &mut reset, &mut raw_content),
                 Val::Owned(d) => set_value(&d, &ctx, &pi, &mut inh, &mut reset, &mut raw_content),
@@ -1774,7 +1823,7 @@ impl<'d> Styler<'d> {
             (Some(_), None) => true,
             _ => false,
         };
-        if by_author(LonghandId::Display) && self.doc.local_name(el) == Some("button") {
+        if button && by_author(LonghandId::Display) {
             if !by_author(LonghandId::FlexDirection) {
                 reset.flex_direction = crate::FlexDirection::Row;
             }
@@ -1813,16 +1862,21 @@ impl<'d> Styler<'d> {
         if is_root {
             self.root_font_size = Some(own_size);
         }
-        let own = apply_counters(counters, &reset.counter_reset, &reset.counter_increment, &reset.counter_set);
         if let Some(c) = raw_content {
-            reset.content = compute_content(&c, self.doc, el, &pi.quotes, &own);
+            shareable &= !matches!(&c, Content::Items(l) if l.iter().any(|i| matches!(i, ContentItem::Attr(_))));
+            reset.content = compute_content(&c, self.doc, el, &pi.quotes, &mut self.counted);
         }
-        let inherited = if inh == *pi { pi } else { self.inherited.intern(inh) };
+        let inherited = if inh == *pi { pi.clone() } else { self.inherited.intern(inh) };
         if take_font_units_used() {
-            self.fonts.used(&inherited, self.units);
+            self.fonts.used(el, &inherited, self.units);
+            shareable = false;
         }
         let reset = self.resets.intern(reset);
-        (ComputedStyle { inherited, reset, custom }, own)
+        let style = ComputedStyle { inherited, reset, custom };
+        if shareable {
+            self.shared.insert(self.key.clone(), Shared { style: style.clone(), _inherited: pi, _custom: inherited_custom });
+        }
+        style
     }
 }
 
@@ -1869,8 +1923,13 @@ fn compute_content(
     doc: &Document,
     el: NodeId,
     quotes: &[(Arc<str>, Arc<str>)],
-    counters: &CounterScope,
+    counted: &mut counters::Asked,
 ) -> ContentC {
+    // What it says is found once all styles are there (see `counters.rs`).
+    let mut counter = |name: &Arc<str>, between: Option<&Arc<str>>, style| {
+        counted.note(name);
+        ContentPart::Counter { name: name.clone(), between: between.cloned(), style, text: Arc::from("") }
+    };
     match c {
         Content::Normal => ContentC::Normal,
         Content::None => ContentC::None,
@@ -1882,9 +1941,8 @@ fn compute_content(
                         ContentItem::Image(url) => return ContentPart::Image(url.clone()),
                         ContentItem::Text(s) => s.clone(),
                         ContentItem::Attr(name) => Arc::from(doc.attr(el, name).unwrap_or("")),
-                        ContentItem::Counter(name, style) => {
-                            Arc::from(format_counter(counters.get(name).copied().unwrap_or(0), *style))
-                        }
+                        ContentItem::Counter(name, style) => return counter(name, None, *style),
+                        ContentItem::Counters(name, between, style) => return counter(name, Some(between), *style),
                         ContentItem::OpenQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.0.clone()),
                         ContentItem::CloseQuote => quotes.first().map_or_else(|| Arc::from(""), |p| p.1.clone()),
                     })

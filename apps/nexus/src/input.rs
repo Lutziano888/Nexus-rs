@@ -53,7 +53,7 @@ pub fn button_step(part: BarPart, can_back: bool, can_forward: bool) -> Option<S
 pub fn bar_cursor(part: BarPart, can_back: bool, can_forward: bool) -> CursorIcon {
     match part {
         BarPart::Field => CursorIcon::Text,
-        BarPart::Reload | BarPart::Menu | BarPart::Mode | BarPart::Add | BarPart::NewTab => CursorIcon::Pointer,
+        BarPart::Star | BarPart::Shelf(_) | BarPart::Reload | BarPart::Menu | BarPart::Mode | BarPart::Add | BarPart::NewTab => CursorIcon::Pointer,
         BarPart::Back | BarPart::Forward if button_step(part, can_back, can_forward).is_some() => CursorIcon::Pointer,
         _ => CursorIcon::Default,
     }

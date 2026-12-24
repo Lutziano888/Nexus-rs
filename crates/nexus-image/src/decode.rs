@@ -11,6 +11,8 @@ pub enum Format {
     Jpeg,
     Gif,
     Webp,
+    /// An icon file with one or more pictures (`favicon.ico`): the largest counts.
+    Ico,
     /// Vector image: rasterized at the size asked for (no text, no embedded raster images).
     Svg,
 }
@@ -81,6 +83,8 @@ pub fn sniff(bytes: &[u8]) -> Option<Format> {
         Some(Format::Gif)
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Some(Format::Webp)
+    } else if bytes.len() > 6 && bytes[..4] == [0, 0, 1, 0] && bytes[4..6] != [0, 0] {
+        Some(Format::Ico)
     } else if looks_like_svg(bytes) {
         Some(Format::Svg)
     } else {
@@ -107,6 +111,7 @@ fn to_image_format(f: Format) -> image::ImageFormat {
         Format::Jpeg => image::ImageFormat::Jpeg,
         Format::Gif => image::ImageFormat::Gif,
         Format::Webp => image::ImageFormat::WebP,
+        Format::Ico => image::ImageFormat::Ico,
         Format::Svg => unreachable!("SVG is not decoded by the image crate"),
     }
 }

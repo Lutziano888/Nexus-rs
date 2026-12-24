@@ -23,13 +23,13 @@ fn gen_of(actions: &[Action]) -> u64 {
 
 #[test]
 fn input_is_interpreted() {
-    let t = |s: &str| interpret_input(s).map(|(t, f)| (t, f));
+    let t = |s: &str| interpret_input(s, Search::default());
     assert_eq!(t("  https://a.de/x#k "), Some((target("https://a.de/x"), Some("k".to_string()))));
     assert_eq!(t("de.wikipedia.org/wiki/Rust"), Some((target("https://de.wikipedia.org/wiki/Rust"), None)));
     assert_eq!(t("müller.de"), Some((target("https://xn--mller-kva.de/"), None)));
     assert_eq!(t("localhost:8080/x"), Some((target("https://localhost:8080/x"), None)));
     assert_eq!(t("192.168.0.1"), Some((target("https://192.168.0.1/"), None)));
-    assert_eq!(t("rust"), Some((Target::Url(search_url("rust")), None)));
+    assert_eq!(t("rust"), Some((target("https://start.duckduckgo.com/?q=rust"), None)));
     assert_eq!(
         t("Borrow Checker"),
         Some((target("https://start.duckduckgo.com/?q=Borrow+Checker"), None))
@@ -42,7 +42,28 @@ fn input_is_interpreted() {
     assert_eq!(t(""), None);
     assert_eq!(t("   "), None);
     let long = "a".repeat(10_000);
-    assert_eq!(t(&long), Some((Target::Url(search_url(&long)), None)));
+    assert_eq!(t(&long), Some((Target::Url(Search::DuckDuckGo.url(&long)), None)));
+}
+
+#[test]
+fn what_is_no_address_goes_to_the_chosen_search_engine() {
+    let t = |s: Search| interpret_input("a b&c", s).unwrap().0;
+    assert_eq!(t(Search::Google), target("https://www.google.com/search?q=a+b%26c"));
+    assert_eq!(t(Search::Yahoo), target("https://search.yahoo.com/search?p=a+b%26c"));
+    for s in Search::ALL {
+        assert_eq!(Search::named(&format!("{}\n", s.name())), Some(s));
+        assert_eq!(interpret_input("a.de", s).unwrap().0, target("https://a.de/"));
+        assert_eq!(interpret_input(s.home(), s).unwrap().0, target(s.home()));
+    }
+    assert_eq!((Search::named("else"), Search::default()), (None, Search::DuckDuckGo));
+}
+
+#[test]
+fn the_pages_of_the_browser_itself_have_addresses_no_page_of_the_web_leads_to() {
+    let own = "lazuli://settings?look=dark";
+    assert_eq!(interpret_input(own, Search::default()), Some((target(own), None)));
+    assert_eq!(interpret_input("lazuli:x", Search::default()).unwrap().0, target("https://start.duckduckgo.com/?q=lazuli%3Ax"));
+    assert!(!link_allowed(&url("https://x/a"), &url(own)));
 }
 
 #[test]
@@ -410,7 +431,7 @@ fn a_page_that_changes_its_address_is_reloaded_from_there() {
 
 #[test]
 fn the_start_page_is_built_in_has_no_address_and_is_no_place_to_go_back_to() {
-    let (home, fragment) = interpret_input(START).unwrap();
+    let (home, fragment) = interpret_input(START, Search::default()).unwrap();
     assert_eq!((&home, fragment), (&target(START), None));
     let mut s = Session::new();
     let g = gen_of(&s.open(home, None, 0.0));
@@ -442,4 +463,13 @@ fn a_stopped_load_leaves_the_page_shown() {
     assert!(s.stop() && !s.loading());
     assert_eq!(s.bar_text(), "https://x/a");
     assert_eq!(s.loaded(g, url("https://x/b"), url("https://x/b")), None);
+}
+
+#[test]
+fn a_tab_in_the_background_waits_with_its_page_until_it_is_looked_at() {
+    let (target, fragment) = interpret_input("https://a.de/x#y", Search::default()).unwrap();
+    let mut tab = Session::waiting(target, fragment);
+    assert!(!tab.loading() && !tab.can_back());
+    assert_eq!(tab.bar_text(), "https://a.de/x#y");
+    assert!(matches!(&tab.resume()[..], [Action::Load { target: Target::Url(u), .. }] if u.as_str() == "https://a.de/x"));
 }

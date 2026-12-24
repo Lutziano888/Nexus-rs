@@ -61,6 +61,14 @@ impl Design {
         }
     }
 
+    /// Where the star is in the field of a bar `width` px wide.
+    pub fn star(self, width: f32) -> Option<Rect> {
+        match self {
+            Design::Classic => classic::bar::star(width),
+            Design::Lazuli => bar::star(width),
+        }
+    }
+
     /// Whether the bar is the title bar of the window too.
     pub fn own_caption(self) -> bool {
         self == Design::Lazuli && bar::OWN_CAPTION
@@ -109,8 +117,8 @@ impl Bar {
         match self.design {
             Design::Classic => {
                 let tabs: Vec<_> = view.tabs.iter().map(|t| (t.title.clone(), t.active)).collect();
-                let &BarView { dark, field, focused, can_back, can_forward, loading, .. } = view;
-                self.classic.build(&classic::bar::BarView { dark, field, focused, can_back, can_forward, loading, tabs: &tabs }, width, fonts)
+                let &BarView { dark, field, focused, can_back, can_forward, loading, star, .. } = view;
+                self.classic.build(&classic::bar::BarView { dark, field, focused, can_back, can_forward, loading, tabs: &tabs, star }, width, fonts)
             }
             Design::Lazuli => self.lazuli.build(view, width, fonts),
         }
@@ -142,6 +150,44 @@ mod tests {
             assert_eq!(Design::named(&format!("{}\n", d.name())), d);
             assert!(d.other() != d && d.other().other() == d);
         }
+    }
+
+    #[test]
+    fn the_field_ends_in_a_star_that_is_filled_when_the_page_is_remembered() {
+        let mut fonts = Fonts::from_static(&[nexus_text::testfont::test()], "Test");
+        let mut field = TextField::new();
+        field.set(&format!("https://{}", "a".repeat(200)));
+        for design in [Design::Classic, Design::Lazuli] {
+            let star = design.star(800.0).expect("a star");
+            let (x, y) = (star.x + star.width / 2.0, star.y + star.height / 2.0);
+            assert_eq!(design.hit(x, y, 800.0, 1, 0), BarPart::Field, "inside the field");
+            assert_ne!(design.hit(star.x + star.width + 16.0, y, 800.0, 1, 0), BarPart::Field, "at its end");
+            let mut ends = Vec::new();
+            for (kept, name) in [(None, None), (Some(false), Some("star")), (Some(true), Some("starred"))] {
+                let view = BarView {
+                    dark: false, field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[], hover: BarPart::None,
+                    down: false, maximized: false, time: 0.0, star: kept,
+                };
+                let list = Bar::new(design).build(&view, 800.0, &mut fonts);
+                let icons: Vec<_> = list.items.iter().filter_map(|i| match i {
+                    nexus_paint::Item::Image { key, .. } if key.starts_with("star") => Some(key.to_string()),
+                    _ => None,
+                }).collect();
+                assert_eq!(icons.first().map(String::as_str), name, "{design:?}");
+                // The address ends before it.
+                let end = list.items.iter().filter_map(|i| match i {
+                    // The letters of the test font are 1 em wide.
+                    nexus_paint::Item::Text { x, y, glyphs, size, .. } if (star.y..star.y + star.height).contains(y) => {
+                        Some(x + list.glyphs[glyphs.start as usize..glyphs.end as usize].last()?.x + size)
+                    }
+                    _ => None,
+                }).fold(0.0, f32::max);
+                ends.push(end);
+            }
+            assert!(ends[0] > ends[1] && ends[1] <= star.x && ends[1] == ends[2], "{design:?} {ends:?} {star:?}");
+        }
+        // No room for a field: none for a star.
+        assert_eq!((Design::Classic.star(100.0), Design::Lazuli.star(100.0)), (None, None));
     }
 
     #[test]

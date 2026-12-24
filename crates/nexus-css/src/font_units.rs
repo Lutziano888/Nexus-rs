@@ -4,6 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use nexus_dom::NodeId;
+
 use crate::computed::InheritedStyle;
 use crate::properties::{FontFamily, FontStyle};
 
@@ -41,6 +43,8 @@ pub struct FontUnits {
     known: Mutex<Arc<Known>>,
     /// One style for each font that was asked for and is not known.
     asked: Mutex<HashMap<FontKey, Arc<InheritedStyle>>>,
+    /// The elements whose styles were computed without such a measure.
+    users: Mutex<Vec<NodeId>>,
 }
 
 impl FontUnits {
@@ -56,6 +60,11 @@ impl FontUnits {
             table.insert(key, measure(&style));
         }
         true
+    }
+
+    /// The elements whose styles lacked a measure since the last call (some may be named twice).
+    pub fn take_users(&self) -> Vec<NodeId> {
+        std::mem::take(&mut *self.users.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(crate) fn lookup(&self) -> KnownFonts {
@@ -86,10 +95,14 @@ impl KnownFonts {
         self.known.get(&FontKey::of(style)).copied().unwrap_or(FontMeasure::UNKNOWN)
     }
 
-    /// `style` used `ch` or `ex`: asks for its font if that is not known.
-    pub(crate) fn used(&mut self, style: &Arc<InheritedStyle>, units: &FontUnits) {
+    /// `style`, that of `el` or its parent, used `ch` or `ex` for `el`: asks for its font if that is not known.
+    pub(crate) fn used(&mut self, el: NodeId, style: &Arc<InheritedStyle>, units: &FontUnits) {
         let key = FontKey::of(style);
-        if !self.known.contains_key(&key) && self.missing.insert(key) {
+        if self.known.contains_key(&key) {
+            return;
+        }
+        units.users.lock().unwrap_or_else(PoisonError::into_inner).push(el);
+        if self.missing.insert(key) {
             units.ask(style);
         }
     }

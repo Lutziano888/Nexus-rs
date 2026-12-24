@@ -1,11 +1,13 @@
 //! Small platform helpers (memory readout, clipboard text, the beat of the screen, a window with
-//! a title bar of its own).
+//! a title bar of its own, the dialog for a file).
 
 mod beat;
 pub mod caption;
+mod pick;
 pub use beat::Beat;
 mod painter;
 pub use painter::WindowPainter;
+pub use pick::pick_file;
 
 /// The beat of the screen: one per picture the system puts together. `None` where that is not known.
 #[cfg(windows)]

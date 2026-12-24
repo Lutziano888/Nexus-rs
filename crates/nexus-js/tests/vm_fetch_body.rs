@@ -8,7 +8,7 @@ fn run(script: &str, lines: usize) -> Vec<String> {
     // Finished exchanges wait in one queue for all realms: one test at a time.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    nexus_js::set_http_fetch(Box::new(|_method, url, _headers, _body| {
+    nexus_js::set_http_fetch(Box::new(|_page, _method, url, _headers, _body| {
         let (kind, body): (&str, Vec<u8>) = match url.rsplit('/').next().unwrap_or("") {
             "video" => ("video/mp4", vec![0, 255, 128, 10, 65, 200, 200]),
             "plain" => ("application/octet-stream", b"AB".to_vec()),

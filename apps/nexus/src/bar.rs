@@ -12,6 +12,7 @@ use nexus_text::Fonts;
 
 use crate::field::TextField;
 use crate::look::{self, around, colors, faded, fill, grown, holds, icon, round, Line, Shape, BLUE};
+use crate::shelf;
 
 /// Height of the bar in CSS px: the strip with the tabs, then the row with the buttons and the field.
 pub const BAR_HEIGHT: f32 = STRIP_HEIGHT + 44.0;
@@ -45,6 +46,8 @@ const CLOSE_RED: Rgba = look::rgb(0xc42b1c);
 const TEXT_LEFT: f32 = 18.0;
 const TEXT_RIGHT: f32 = 16.0;
 const FONT_SIZE: f32 = 14.0;
+/// A field wider than this has room for the star.
+const STAR_ROOM: f32 = 3.0 * ORB;
 const TAB_FONT: f32 = 13.0;
 const CARET: f32 = 2.0;
 
@@ -66,6 +69,10 @@ pub enum BarPart {
     CloseTab(usize),
     NewTab,
     Add,
+    /// The star in the field: remembers the page.
+    Star,
+    /// Something on the bookmarks bar.
+    Shelf(shelf::Part),
     /// The buttons of the window itself; the middle one also gives a maximized window its size back.
     Minimize,
     Maximize,
@@ -107,6 +114,12 @@ fn field_rect(width: f32) -> Option<Rect> {
     let wide = (right - left).min(FIELD_MAX);
     let x = ((width - wide) / 2.0).min(right - wide).max(left);
     (wide > ORB).then_some(Rect { x, y: ORB_TOP, width: wide, height: ORB })
+}
+
+/// The star at the right end of the field.
+pub fn star(width: f32) -> Option<Rect> {
+    let field = field_rect(sane(width)).filter(|f| f.width > STAR_ROOM)?;
+    Some(Rect { x: field.x + field.width - ORB - 4.0, width: ORB, ..field })
 }
 
 /// Where the tabs are.
@@ -202,7 +215,8 @@ pub fn place(part: BarPart, width: f32, n: usize, active: usize) -> Option<Rect>
         BarPart::Quit => window_button(1.0, width),
         BarPart::Maximize => window_button(2.0, width),
         BarPart::Minimize => window_button(3.0, width),
-        BarPart::CloseTab(_) | BarPart::None => return None,
+        BarPart::Star => star(width)?,
+        BarPart::Shelf(_) | BarPart::CloseTab(_) | BarPart::None => return None,
     })
 }
 
@@ -242,6 +256,7 @@ pub fn tip(part: BarPart, dark: bool, loading: bool) -> Option<(&'static str, &'
         BarPart::Reload if loading => ("Stopp", "Laden abbrechen"),
         BarPart::Reload => ("Neu laden", "Strg+R"),
         BarPart::Menu => ("Menü", "Updates"),
+        BarPart::Star => ("Lesezeichen", "Strg+D"),
         BarPart::Mode => (if dark { "Hell" } else { "Dunkel" }, "Strg+Umschalt+D"),
         BarPart::Add | BarPart::NewTab => ("Neuer Tab", "Strg+T"),
         _ => return None,
@@ -281,6 +296,8 @@ pub struct BarView<'a> {
     pub maximized: bool,
     /// Seconds since the load began: the ball of the tab jumps by them.
     pub time: f64,
+    /// The star in the field, and whether it is filled: the page is remembered.
+    pub star: Option<bool>,
 }
 
 impl BarView<'_> {
@@ -299,7 +316,7 @@ impl BarView<'_> {
     /// The size the button `part` goes to: larger under the mouse, smaller while it is pressed.
     fn target(&self, part: BarPart) -> f32 {
         let round = matches!(part, BarPart::Back | BarPart::Forward | BarPart::Reload | BarPart::Add);
-        let quiet = matches!(part, BarPart::Mode | BarPart::Menu | BarPart::NewTab);
+        let quiet = matches!(part, BarPart::Mode | BarPart::Menu | BarPart::NewTab | BarPart::Star);
         match () {
             _ if part != self.hover || !self.enabled(part) || !(round || quiet) => 1.0,
             _ if self.down => if round { 0.88 } else { 0.86 },
@@ -409,6 +426,9 @@ impl Bar {
                         radii: round(ORB / 2.0 + 2.0),
                     });
                 }
+                if let Some((kept, at)) = view.star.zip(star(width)) {
+                    self.quiet(&mut list, view, BarPart::Star, look::around(at.x + ORB / 2.0, at.y + ORB / 2.0, 26.0, 26.0), if kept { "starred" } else { "star" });
+                }
                 self.build_text(&mut list, view, fonts, well);
             }
             None => self.scroll_x = 0.0,
@@ -424,7 +444,7 @@ impl Bar {
             let face = grown(rect, k);
             fill(list, face, face.width / 2.0, c.hover);
         }
-        icon(list, name, rect.x + rect.width / 2.0, rect.y + rect.height / 2.0, k, if over { c.ink } else { c.ink3 });
+        icon(list, name, rect.x + rect.width / 2.0, rect.y + rect.height / 2.0, k, if name == "starred" { c.blue_text } else if over { c.ink } else { c.ink3 });
     }
 
     /// The tabs: pills with a sign, the title and a close box; the active one is raised and its sign is the blue ball.
@@ -473,7 +493,8 @@ impl Bar {
     fn build_text(&mut self, list: &mut DisplayList, view: &BarView, fonts: &mut Fonts, well: Rect) {
         let c = colors(view.dark);
         let area_left = well.x + TEXT_LEFT;
-        let area_right = (well.x + well.width - TEXT_RIGHT).max(area_left);
+        let end = if view.star.is_some() && well.width > STAR_ROOM { ORB + 4.0 } else { TEXT_RIGHT };
+        let area_right = (well.x + well.width - end).max(area_left);
         let area_w = area_right - area_left;
         let middle = well.y + ORB / 2.0;
         let text = view.field.text();
@@ -570,7 +591,7 @@ mod tests {
     }
 
     fn view(field: &TextField) -> BarView<'_> {
-        BarView { dark: false, field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[], hover: BarPart::None, down: false, maximized: false, time: 0.0 }
+        BarView { dark: false, field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[], hover: BarPart::None, down: false, maximized: false, time: 0.0, star: None }
     }
 
     fn labels(titles: &[&str], active: usize) -> Vec<TabLabel> {

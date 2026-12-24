@@ -1,5 +1,7 @@
 # Zuerst lesen (Stand 21.12.2026): häufige Fehler
 
+**Aktueller Stand, Zweige und Todo-Liste (23.12.): [docs/TODO.md](docs/TODO.md).** Was in diesem Abschnitt steht, ist älter.
+
 ## Für dich am Morgen (PowerShell, im Ordner `D:\ZMC\Nexus-rs`)
 Nexus vorher schließen, sonst kann die `nexus.exe` nicht überschrieben werden. Die Arbeit aus der Cloud ist erst nach dem Holen und Bauen in deiner `nexus.exe`.
 
@@ -1376,3 +1378,96 @@ Der Browser heißt **Lazuli**, die Engine bleibt **Nexus**. Vorlage ist die egui
 - Der Browser (`apps/nexus`) liegt mit seinem Verlauf auch in https://github.com/Lutziano888/Lazuli und holt die Engine von hier (`main`, per git). Neuere Engine dort: `cargo update -p nexus-engine`.
 - `apps/nexus` bleibt vorerst auch hier, weil Tests, Probeseiten und Installer es brauchen. Änderungen am Browser müssen bis dahin in beide Repos.
 - Offen: Lazuli heißt als Programm noch `nexus.exe`, sucht Updates bei Nexus-rs und hat noch keine Läufe auf GitHub.
+
+## Nachtrag 90 – Erstes Bild vor den wartenden Skripten (23.12.)
+
+### Ursache
+- Bis zum ersten Bild liefen alle Skripte der Seite, auch `defer`, Module und `async`. Edge malt vorher: im Versuch 27 ms bis zum ersten Bild, die wartenden Skripte liefen ab 303 ms.
+- Dazu doppelte Arbeit: Stile bis zu dreimal vor dem ersten Skript, danach nach jedem Skript ganz neu mit Layout.
+
+### Jetzt
+- `Page::start_scripts` führt nur aus, was dem Parser im Weg steht. Das Fenster malt, dann folgt `Page::finish_scripts` (am Ende von `redraw`, spätestens nach 100 ms aus `new_events`). `Page::scripts_left` sagt, ob noch etwas wartet. `run_scripts_live` macht wie bisher alles auf einmal.
+- Beim Laden wird die Seite nur noch gestylt und gelegt, wenn ein Skript misst oder sie gezeigt wird. Rahmen (iframes) machen es wie vorher.
+- `Page::load` behält seine Regeln, der erste Restyle ist also ein Teil-Restyle. Nach dem Messen von `ch`/`ex` werden nur die Elemente neu berechnet, die sie benutzen.
+- Übergänge: Was Skripte ändern, bevor jemand hingesehen hat, startet keinen (`unseen`). Hingesehen heißt: Bild gezeigt, oder ein Skript fragt nach Stil oder Ort.
+- Sprungmarke und gemerkte Stelle gelten nach den wartenden Skripten noch einmal, wenn seitdem niemand gescrollt hat. `<meta refresh>` zählt erst nach ihnen.
+- `location` hat das `#teil` jetzt schon beim ersten Skript, auch nach „Zurück“ (`Page::fragment`). Vorher kam es erst nach allen Skripten, mit einem `hashchange`, das Edge beim Laden nicht feuert.
+- Eine Leinwand misst Text immer mit den Schriften ihrer Seite, auch wenn inzwischen ein Rahmen gelegt wurde.
+
+- Die ersten Stile und das erste Layout zählen nicht mehr gegen die Zeit, die ein Skript zum Ändern und Messen hat (40 ms und 1 s). Sonst bekam ein Skript auf großen Seiten nach der ersten Frage nur noch alte Werte.
+- Ohne Fenster (nexus-shot) zählen die 8 s für Timer ab dem Ende des Ladens, wie es der Kommentar immer sagte.
+
+### Gemessen
+Vom Eintreffen des Dokuments bis zum ersten Bild, warmer Cache, alt und neu abwechselnd, 5 Runden, Mitte; zeitweise baute eine andere Sitzung:
+
+| Seite | alt | neu |
+|---|---|---|
+| Wikipedia (Berlin) | 1786 ms | 1088 ms |
+| GitHub (Repo) | 1700 ms | 492 ms |
+| heise | 1294 ms | 744 ms |
+| MDN | 760 ms | 316 ms |
+| YouTube (Start) | 674 ms | 543 ms |
+
+- YouTube-Suche, bis 5 Treffer stehen, 9 Paare ohne fremde Last: 2342 alt, 2351 ms neu, also gleich. Die Server antworteten langsamer als am Nachmittag, die Zahlen sind nicht mit denen aus Nachtrag 89 vergleichbar.
+- `NEXUS_PERF=1` zeigt jetzt auch die Schritte des Ladens („load: …“, „scripts: …“).
+
+### Tests
+- Neu: `crates/nexus-engine/tests/scripts.rs` (10 Fälle zu Reihenfolge, Übergängen, Schriften, `location`), `learning_ch_gives_the_styles_of_a_whole_computation`, `crates/nexus-js/tests/first_look.rs`.
+- Kompletter Lauf auf dem Endstand: Arbeitsbereich 1594 bestanden, 0 rot; mit `NEXUS_ENGINE=v8` 451 bestanden und die 8 bekannten alten Fehler.
+
+### Offen
+- Das Holen von `defer`-, `async`- und Modul-Dateien hält das Laden weiter auf; das zählt vor allem beim ersten Besuch.
+- `<noscript>` bekommt bei uns `hidden`, in Edge nicht (alte Abweichung).
+
+## Nachtrag 91 – Schnellere Stile, Werbung weglassen, Lesezeichen, Einstellungen (23.12.)
+
+### `claude/faster-styles` ist zusammengeführt
+- Konflikte wie angekündigt: `cascade.rs` (`self.fonts.used(el, …)`; wer `ch`/`ex` benutzt, teilt keinen Stil), `uses_counters` ist auch aus `learn_font_units` weg.
+- Voller Durchlauf alt → neu (in Klammern ohne den Filter `own_hashes`): GitHub 110 → 47 (49) ms, Wikipedia 30 → 13 (14), MDN 34 → 7,4 (8,2), News 33 → 7,4 (9,1). Der Filter bringt 5 bis 19 % und bleibt.
+- `NEXUS_RESTYLE_CHECK=1` im Fenster auf YouTube, heise, MDN und Wikipedia: kein Unterschied. `restyle_fuzz` mit 1000 Startwerten grün.
+
+### Werbung
+- Regeln stehen nur in Listen, im Code gibt es keine Sonderfälle für Seiten. Neu: `crates/nexus-block` um die Crate `adblock` (von Brave, MPL-2.0). Listen: EasyList, EasyList Germany, drei von uBlock Origin. Der Browser holt sie selbst nach `<Daten>/lists` und erneuert sie nach 4 Tagen. **Lizenz:** Weil sie nicht mitgeliefert werden, verteilt das Projekt sie nicht. Beim allerersten Start ist die erste Seite also noch ungefiltert.
+- `nexus_net::Gate` (`gate.rs`): Vor jeder Anfrage einer Seite wird gefragt, auch bei jeder Weiterleitung: Skripte, Bilder, Stylesheets, Rahmen, Medien, `fetch`, Vorausleser. Nur Clients aus `Client::for_page` fragen; die Seite selbst, Updates und die Listen nie. Rahmen fragen mit ihrer eigenen Adresse, dafür bekommt der Hook von `set_http_fetch` jetzt die Adresse des Dokuments.
+- `nexus-engine/src/left_out.rs`: Ausblenden über ein eigenes Stylesheet; nach Klassen und ids wird erst gefragt, wenn sie vorkommen. Ein gesperrter Rahmen nimmt keinen Platz ein.
+- `scriptlets.js`: selbst geschrieben, läuft vor den Skripten der Seite: `set`, `json-prune` (auch für `fetch` und XHR), `aopr`, `aopw`, `acs`, `rmnt`, `nostif`, `nosiif`. **Absichtlich nicht dabei:** `trusted-…` und `rpnt`; damit kommen Listen an Prüfungen von YouTube vorbei. Ebenfalls nicht dabei: `aeld`, `nowoif`, `no-fetch-if` und andere, dazu Regeln wie `:has-text()`.
+- spiegel.de schob nach dem Sperren eigene Werbung nach (Skript in der Seite, Bilder von der eigenen Adresse). Die Listen halten es mit `nostif` auf.
+- Gemessen: Regeln lesen 15 ms einmal je Start, eine Adresse prüfen 9 µs, Stylesheet und Skript einer Seite unter 0,6 ms. The Verge: 82 → 53 Anfragen, 6 → 3 Rahmen. Auf CNN, Guardian, wetter.com gleich viele Anfragen, weil sie vor der Cookie-Zustimmung kaum Werbung laden; dort verschwinden die leeren Werbeflächen. Die Rechenzeit sank dort nicht. Bei The Verge stieg sie von 22 auf 26 s, weil statt der Werbefläche das bewegte Titelbild zu sehen ist (mehr gemalte Bilder, Stile nicht teurer).
+- YouTube-Video spielte mit Sperre ab, ohne Meldung von YouTube. Ob vor Videos sonst Werbung käme, ließ sich hier nicht zeigen: Die Fassung ohne Sperre bekam von Google nur die Seite „ungewöhnlicher Datenverkehr“.
+
+### Lesezeichen und Einstellungen
+- `lazuli://bookmarks` und `lazuli://settings` (`apps/nexus/src/pages.rs`, `pages.css`): gewöhnliches HTML ohne Skripte, darum in beiden Designs gleich. Ein Klick dort steht in der Adresse des Links (`Act::of`). Er gilt nur, wenn die gezeigte Seite selbst eine `lazuli:`-Seite ist; Links und Formulare aus dem Web kommen nicht hin.
+- Menü: Seite merken oder entfernen (auch Strg+D), Werbung auf dieser Seite zeigen oder weglassen, Lesezeichen, Einstellungen. Was eine Zeile tut, sagt jetzt `Item`, nicht mehr ihre Nummer.
+- `bookmarks.rs`: Liste in `<Daten>/bookmarks.json`. Vor jeder Änderung neu gelesen (zwei Fenster), in eine neue Datei geschrieben und umbenannt; eine unlesbare Datei bleibt als `bookmarks.broken` liegen. Anpinnen, Umbenennen, Entfernen mit Rückgängig.
+- Übernehmen auf Klick: Brave, Chrome, Edge, Vivaldi, Opera, Chromium (alle Profile) und HTML-Datei. Vorher wird nur geschaut, ob die Datei `Bookmarks` da ist. Nur `http(s)`, Vorhandenes bleibt.
+- Einstellungen: Aussehen (System, hell, dunkel; `look.txt`), Suchmaschine (`Search` in `nav.rs`, `search.txt`; gilt auch für neue Tabs), Werbung (`ads.txt`). Die Wahl hell/dunkel und Strg+Umschalt+D gelten jetzt auch im alten Design.
+
+### Tests
+- Neu: `nexus-engine/tests/left_out.rs`, Tests in `nexus-block`, `bookmarks.rs`, `pages.rs`, zwei in `nav.rs`.
+- Kompletter Lauf: Arbeitsbereich 1628 bestanden, rot nur `existing_relative_path_on_the_command_line_opens_the_file` (bekannt, nur unter Linux). Mit `NEXUS_ENGINE=v8` 463 bestanden, die 8 bekannten alten Fehler und einmal `the_latest_requests_come_first_and_a_server_is_not_flooded`: Der Test wackelt, einzeln wiederholt fällt er im Stand davor genauso oft aus (je 1 von 80).
+- YouTube-Suche, bis 5 Treffer stehen, 3 Paare: alt 2348, 2153, 3060 ms, neu 2263, 2254, 2756 ms, also gleich.
+- `cargo check --target x86_64-pc-windows-gnu -p nexus -p nexus-shot` (ohne V8) läuft durch.
+
+### Offen
+- Nur unter Windows prüfbar: Dialog für die HTML-Datei (`nexus-sys/src/pick.rs`), Übernehmen aus echten Profilen, Hell/Dunkel mit der Titelleiste.
+- Nach Lazuli übertragen (Todo A3).
+
+## Nachtrag 92 – Lesezeichenleiste wie in Brave (24.12.)
+
+Vorgabe des Nutzers: „Die gemerkten Sachen sollen so wie in Brave angezeigt werden.“
+
+### Jetzt
+- `apps/nexus/src/shelf.rs`: Leiste unter der bisherigen Bar, in beiden Designs, 32 px hoch. Seiten mit Symbol und Titel, Ordner als Aufklappmenü (auch verschachtelt, lange scrollen), „»“ für das, was nicht passt, rechts „Alle Lesezeichen“. Sie erscheint, sobald es ein Lesezeichen gibt; aus- und einblenden in den Einstellungen oder mit Strg+Umschalt+B (`shelf.txt`).
+- Klick öffnet hier, Mittelklick oder Strg+Klick in einem Tab dahinter; der lädt erst, wenn man hinsieht (`Session::waiting`). Rechtsklick: neuer Tab, anpinnen, umbenennen, entfernen. Angepinnt heißt: steht vorn in der Leiste.
+- Stern am Ende des Adressfelds (`Design::star`): leer oder gefüllt. Ein Klick merkt die Seite und zeigt ein Menü dazu. Beim Tippen im Feld und auf eigenen Seiten ist er weg.
+- `sites.rs`: Symbole der Seiten. Geholt werden sie nur beim Besuch einer Seite, die ein Lesezeichen hat, höchstens einmal je Woche, und liegen in `<Daten>/sites`; nach dem Übernehmen steht dort bis zum ersten Besuch eine Weltkugel. Symbole vergessener Seiten verschwinden beim nächsten Start. `nexus-image` liest dafür jetzt auch `.ico`.
+- Was im anderen Browser auf der Leiste lag, liegt auch hier direkt darauf (früher ein Ordner „Lesezeichenleiste“). Ältere `bookmarks.json` werden beim Lesen einmal umgestellt (`version` 2).
+- Die Höhe der Bar ist nicht mehr fest: `App::bar_css`. `bar_px`, `page_device` und `new_viewport` bekommen die Höhe statt des Designs.
+
+### Geprüft
+- Kompletter Lauf: 1647 bestanden, rot nur der bekannte Linux-Test; mit `NEXUS_ENGINE=v8` 465 und die 8 bekannten. `cargo check` für Windows (ohne V8) läuft durch.
+- Im echten Fenster (Xvfb) in beiden Designs, hell und dunkel. Die ganze Bar kostet 0,1 bis 0,2 ms je Bild.
+- Nicht geprüft: Mittelklick, Strg+Klick und Strg+Umschalt+B mit echter Tastatur und Maus (`NEXUS_DRIVE` kann nur Links- und Rechtsklick, neu: `right <x> <y>`), Windows.
+
+### Offen, in Brave anders
+- Lesezeichen verschieben (Ziehen, anderer Ordner), „Nur im neuen Tab zeigen“, Symbole gleich beim Übernehmen (Brave hält sie in einer SQLite-Datei).

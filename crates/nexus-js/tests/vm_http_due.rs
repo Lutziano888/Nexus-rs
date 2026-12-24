@@ -8,7 +8,7 @@ use nexus_js::VmScripting;
 
 #[test]
 fn an_arrived_answer_is_due_now() {
-    nexus_js::set_http_fetch(Box::new(|_method, _url, _headers, _body| Some((200, Vec::new(), b"ok".to_vec()))));
+    nexus_js::set_http_fetch(Box::new(|_page, _method, _url, _headers, _body| Some((200, Vec::new(), b"ok".to_vec()))));
     let mut doc = parse_html("<p></p>");
     let mut js = VmScripting::new();
     js.set_location("https://example.com/");

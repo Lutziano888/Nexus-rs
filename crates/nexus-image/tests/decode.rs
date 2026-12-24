@@ -182,3 +182,29 @@ fn an_svg_keeps_its_shape_in_a_box_of_another_shape() {
     assert_eq!(px(20, 10), 255);
     assert_eq!(px(37, 10), 0);
 }
+
+/// An icon file (`favicon.ico`) with a PNG picture for each side in `sides`, all of one color each.
+fn ico(sides: &[(u32, [u8; 4])]) -> Vec<u8> {
+    let pictures: Vec<Vec<u8>> = sides.iter().map(|&(n, c)| png_rgba(n, n, &c.repeat((n * n) as usize))).collect();
+    let mut out = vec![0, 0, 1, 0, sides.len() as u8, 0];
+    let mut at = 6 + 16 * sides.len();
+    for (&(n, _), p) in sides.iter().zip(&pictures) {
+        out.extend([n as u8, n as u8, 0, 0, 1, 0, 32, 0]);
+        out.extend((p.len() as u32).to_le_bytes());
+        out.extend((at as u32).to_le_bytes());
+        at += p.len();
+    }
+    out.extend(pictures.concat());
+    out
+}
+
+#[test]
+fn an_icon_file_is_its_largest_picture() {
+    let file = ico(&[(16, [255, 0, 0, 255]), (32, [0, 0, 255, 255])]);
+    assert_eq!(sniff(&file), Some(Format::Ico));
+    assert_eq!(probe(&file), Some((Format::Ico, 32, 32)));
+    let b = decode(&file, 16, 16).unwrap();
+    assert_eq!((b.width(), b.height(), &b.data()[..4]), (16, 16, &[0, 0, 255, 255][..]));
+    assert_eq!(decode(&file[..40], 16, 16), None);
+    assert_eq!(sniff(&[0, 0, 1, 0]), None, "no picture in it");
+}

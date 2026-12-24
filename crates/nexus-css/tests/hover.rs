@@ -116,3 +116,38 @@ fn every_kind_of_state_rule_is_still_found() {
     assert_eq!(listed("@media (min-width: 1px) { .big:hover{color:red} }"), "o", "inside a media rule");
     assert_eq!(listed(".card:hover .t, .zzz:hover p{color:red}"), "", "rules for other elements");
 }
+
+/// What is under the mouse stays there when a script puts it somewhere else: what is around it now is `:hover`, what was
+/// around it no longer is.
+#[test]
+fn the_element_under_the_mouse_moves_in_the_document() {
+    let html = "<div id=a class=card><p id=p><b id=s>x</b></p><i id=i></i></div><div id=b class=card><u id=u></u></div>";
+    let sh = sheet(".card:hover{color:red} .card:hover u{margin:1px} p:hover + i{padding:2px} :focus-within{border:1px solid}");
+    let (device, scopes, index) = (Device::DESKTOP, nexus_css::Scopes::default(), RuleIndex::new(&[&sh], &Device::DESKTOP));
+    type Change = fn(&mut Document);
+    let into_b: Change = |d| {
+        let (s, b) = (node(d, "s"), node(d, "b"));
+        d.detach(s);
+        d.append(b, s);
+    };
+    let out: Change = |d| {
+        let p = node(d, "p");
+        d.detach(p);
+    };
+    for change in [into_b, out] {
+        let mut d = parse_html(html);
+        let s = Some(node(&d, "s"));
+        let ix = Interaction { hover: s, focus: s, ..Interaction::default() };
+        let old = full(&d, &sh, ix);
+        d.track_changes();
+        change(&mut d);
+        let changes = d.take_changes().unwrap();
+        let mut dirty = dirty_for_changes(&d, &changes, index.reach());
+        dirty.extend(state_changed_since(&d, &[&sh], &scopes, &device, &old, ix));
+        let (partial, want) = (recompute_styles(&d, &index, &scopes, &device, ix, &old, &dirty), full(&d, &sh, ix));
+        for n in d.descendants(d.root()) {
+            assert_eq!(partial.get(n), want.get(n), "<{}> id={:?}", d.local_name(n).unwrap_or("-"), d.attr(n, "id"));
+        }
+        assert!(state_changed_since(&d, &[&sh], &scopes, &device, &partial, ix).is_empty());
+    }
+}
