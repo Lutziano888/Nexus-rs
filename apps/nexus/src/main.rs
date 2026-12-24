@@ -4242,8 +4242,16 @@ impl ApplicationHandler<UserEvent> for App {
             .with_title(self.title())
             .with_window_icon(winit::window::Icon::from_rgba(include_bytes!("../assets/icon_128.rgba").to_vec(), 128, 128).ok())
             .with_inner_size(LogicalSize::new(1280.0, 800.0));
-        // Diagnostics: a driven window can be measured at the size someone really uses.
-        let attrs = if self.drive.on && std::env::var_os("NEXUS_MAXIMIZED").is_some() { attrs.with_maximized(true) } else { attrs };
+        // Diagnostics: a driven window can be measured at the size someone really uses, and
+        // `NEXUS_WINDOW_AT=-1920,0,1920,1032` opens it on another screen, out of the way. (That one is not maximized:
+        // Windows would bring it to the front.)
+        let at = std::env::var("NEXUS_WINDOW_AT").ok().filter(|_| self.drive.on);
+        let at: Vec<i32> = at.iter().flat_map(|at| at.split(',')).filter_map(|n| n.trim().parse().ok()).collect();
+        let attrs = match at[..] {
+            [x, y, w, h] => attrs.with_position(winit::dpi::PhysicalPosition::new(x, y)).with_inner_size(winit::dpi::PhysicalSize::new(w.max(1), h.max(1))),
+            _ if self.drive.on && std::env::var_os("NEXUS_MAXIMIZED").is_some() => attrs.with_maximized(true),
+            _ => attrs,
+        };
         // Nobody is to see the title bar go.
         let own_caption = self.bar.design.own_caption();
         let window = match event_loop.create_window(attrs.with_visible(!own_caption)) {

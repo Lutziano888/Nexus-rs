@@ -116,19 +116,41 @@ impl Wrappers {
     }
 }
 
+/// What wrappers of one kind are made from: their prototype and, once there was one, a template whose objects have that
+/// prototype from the start. (To give it to every object afterwards takes longer than all the rest.)
+struct Shape {
+    proto: v8::Global<v8::Object>,
+    template: Option<v8::Global<v8::ObjectTemplate>>,
+}
+
+impl Shape {
+    fn new(proto: v8::Global<v8::Object>) -> Shape {
+        Shape { proto, template: None }
+    }
+}
+
+/// See [`Shape::template`]; for the context `scope` is in.
+fn shape_template(scope: &mut v8::PinScope, proto: v8::Local<v8::Object>) -> Option<v8::Global<v8::ObjectTemplate>> {
+    let maker = v8::FunctionTemplate::builder(|_: &mut v8::PinScope, _: Args, _: Ret| {}).build(scope);
+    let template = maker.instance_template(scope);
+    template.set_internal_field_count(NODE_FIELDS);
+    let key = v8::String::new(scope, "prototype")?;
+    maker.get_function(scope)?.set(scope, key.into(), proto.into())?;
+    Some(v8::Global::new(scope, template))
+}
+
 #[derive(Default)]
 struct V8St {
     wrappers: Wrappers,
     lists: live::Lists,
-    template: Option<v8::Global<v8::ObjectTemplate>>,
-    proto: Option<v8::Global<v8::Object>>,
-    cdata: Option<v8::Global<v8::Object>>,
+    proto: Option<Shape>,
+    cdata: Option<Shape>,
     list_proto: Option<v8::Global<v8::Object>>,
     named: Named,
     /// Promises rejected with nobody to hear of it yet; looked at when the jobs are done.
     rejected: Vec<(v8::Global<v8::Promise>, v8::Global<v8::Value>)>,
     /// Prototypes of the element types with properties of their own (`__tagProto`), by local name.
-    tags: HashMap<String, v8::Global<v8::Object>>,
+    tags: HashMap<String, Shape>,
     output: Vec<String>,
     modules: modules::Modules,
     owner: u32,
@@ -266,15 +288,39 @@ fn wrap<'s>(scope: &mut v8::PinScope<'s, '_>, n: NodeId) -> v8::Local<'s, v8::Va
     if let Some(l) = V.with(|v| v.borrow().wrappers.get(&idx).map(|g| v8::Local::new(scope, g))) {
         return l.into();
     }
-    let (char_data, tag) = doc(|d| (matches!(kind_of(d, n), 3 | 8), d.local_name(n).map(str::to_string))).unwrap_or_default();
-    let (tmpl, proto) = V.with(|v| {
-        let v = v.borrow();
-        let typed = tag.as_ref().and_then(|t| v.tags.get(t));
-        let p = if char_data { v.cdata.as_ref() } else { typed.or(v.proto.as_ref()) };
-        (v8::Local::new(scope, v.template.as_ref().expect("template")), v8::Local::new(scope, p.expect("proto")))
+    fn shape<'v>(v: &'v mut V8St, d: Option<&Document>, n: NodeId) -> Option<&'v mut Shape> {
+        if d.is_some_and(|d| matches!(kind_of(d, n), 3 | 8)) {
+            return v.cdata.as_mut();
+        }
+        match d.and_then(|d| v.tags.get_mut(d.local_name(n)?)) {
+            Some(typed) => Some(typed),
+            None => v.proto.as_mut(),
+        }
+    }
+    let with_shape = |f: &mut dyn FnMut(&mut Shape)| {
+        V.with(|v| {
+            let v = &mut *v.borrow_mut();
+            let known = doc(|d| shape(v, Some(d), n).map(&mut *f).is_some());
+            if known.is_none() {
+                shape(v, None, n).map(f);
+            }
+        });
+    };
+    let mut found = None;
+    with_shape(&mut |s| found = Some((v8::Local::new(scope, &s.proto), s.template.as_ref().map(|t| v8::Local::new(scope, t)))));
+    let (proto, template) = found.expect("proto");
+    let template = template.unwrap_or_else(|| {
+        let made = shape_template(scope, proto).expect("template");
+        let local = v8::Local::new(scope, &made);
+        let mut made = Some(made);
+        with_shape(&mut |s| s.template = made.take());
+        local
     });
-    let obj = tmpl.new_instance(scope).expect("node wrapper");
-    obj.set_prototype(scope, proto.into());
+    let obj = template.new_instance(scope).expect("node wrapper");
+    // The template knows it, except in another context than the one it was first used in.
+    if obj.get_prototype(scope).is_none_or(|p| !p.strict_equals(proto.into())) {
+        obj.set_prototype(scope, proto.into());
+    }
     mark(obj, n, frames::active());
     let g = v8::Global::new(scope, obj);
     V.with(|v| v.borrow_mut().wrappers.insert(idx, g));
@@ -1076,7 +1122,7 @@ fn tag_proto(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let name = arg_str(scope, &a, 0);
     if let Ok(proto) = v8::Local::<v8::Object>::try_from(a.get(1)) {
         let proto = v8::Global::new(scope, proto);
-        V.with(|v| v.borrow_mut().tags.insert(name, proto));
+        V.with(|v| v.borrow_mut().tags.insert(name, Shape::new(proto)));
     }
 }
 
@@ -1742,8 +1788,6 @@ impl V8Realm {
         let (id, frame) = (self.id, self.frame);
         let errors = self.scoped(|scope| {
             frames::register(id, frame, scope);
-            let tmpl = v8::ObjectTemplate::new(scope);
-            tmpl.set_internal_field_count(NODE_FIELDS);
             let proto = v8::Object::new(scope);
             let cdata = v8::Object::new(scope);
             cdata.set_prototype(scope, proto.into());
@@ -1752,12 +1796,11 @@ impl V8Realm {
                 let k = v8::String::new(scope, name).unwrap();
                 g.set(scope, k.into(), o.into());
             }
-            let st = (v8::Global::new(scope, tmpl), v8::Global::new(scope, proto), v8::Global::new(scope, cdata));
+            let st = (v8::Global::new(scope, proto), v8::Global::new(scope, cdata));
             V.with(|v| {
                 let mut v = v.borrow_mut();
-                v.template = Some(st.0);
-                v.proto = Some(st.1);
-                v.cdata = Some(st.2);
+                v.proto = Some(Shape::new(st.0));
+                v.cdata = Some(Shape::new(st.1));
             });
 
             let n = v8::Object::new(scope);
