@@ -1539,7 +1539,7 @@ Radschritte alle 50 ms, 6 s je Lauf. Alt ist `417722d`.
 
 ### Geprüft
 - Arbeitsbereich 1680 bestanden, 0 rot, 4 ausgelassen; mit `NEXUS_ENGINE=v8` 469 bestanden und genau die 8 bekannten. `restyle_fuzz` mit 600 Seeds grün.
-- Im Fenster, alt und neu verglichen, Seite pixelgleich: ausgerollt, zurück, kleineres Fenster, minimiert, Rechtsklick beim Gleiten, Tabwechsel, Ende- und Pos1-Taste. Video läuft beim Scrollen und nach dem Zurückscrollen weiter. **Nicht geprüft:** das neue Design (Beta) im Fenster beim Scrollen, ein echtes Mausrad von Hand (die Radschritte kamen als Nachrichten ans Fenster).
+- Im Fenster, alt und neu verglichen, Seite pixelgleich: ausgerollt, zurück, kleineres Fenster, minimiert, Rechtsklick beim Gleiten, Tabwechsel, Ende- und Pos1-Taste, dazu Ausrollen im neuen Design (Beta). Video läuft beim Scrollen und nach dem Zurückscrollen weiter. **Nicht geprüft:** ein echtes Mausrad von Hand (die Radschritte kamen als Nachrichten ans Fenster).
 
 ### Offen
 - **Hänger am Ende der Liste:** In der YouTube-Suche steht das Scrollen ein- bis dreimal in 6 s für 0,1 bis 0,45 s, wenn man schnell bis ans Ende des Geladenen scrollt. Vier dieser Hänger genau angesehen: Die Seite stand jedes Mal am Ende, und YouTubes Skript baute 200 bis 440 ms lang die nächsten Einträge. Kürzer wird das nur mit schnelleren Skripten und DOM-Zugriffen.
