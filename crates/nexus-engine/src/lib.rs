@@ -47,7 +47,7 @@ mod srcset;
 pub use image_service::{data_url, ImageEvent, ImageService, ImageSource};
 pub use media::{release_media_host, MediaHub, MediaTick};
 pub use nexus_media::{Frame as VideoFrame, Next as NextPicture, Viewer};
-pub use images::{ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
+pub use images::{near, ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
 pub use load::{error_page, escape, load_own, load_target, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
     fragment_only, interpret_input, link_allowed, split_fragment, OWN, START, Action, Entry, History, Navigator, Search, Session,
@@ -1640,7 +1640,7 @@ impl Page {
 
     /// Images due now and not asked for yet, visible ones first, then document order; at most 512 keys per page.
     /// Due are `<img>`s without `loading=lazy` that have a box, and lazy ones and background layers whose box
-    /// meets the range from `scroll_y` to two viewport heights below it. Nothing before [`Page::layout`].
+    /// is [`near`] what is shown at `scroll_y`. Nothing before [`Page::layout`].
     pub fn image_requests(&mut self, scroll_y: f32) -> Vec<ImageRequest> {
         self.images.requests(&self.doc, self.boxes.as_ref(), scroll_y, self.viewport.1)
     }
@@ -1683,8 +1683,8 @@ impl Page {
     }
 
     /// [`Page::wanted_sizes`] counting only the images whose painted area meets the document rows from `top` to
-    /// `bottom` (CSS px, `bottom` excluded); a side that is not finite is unbounded. The window passes the lazy
-    /// range (scroll position to two viewport heights below it), so the bitmaps it keeps stay within its budget.
+    /// `bottom` (CSS px, `bottom` excluded); a side that is not finite is unbounded. The window passes what is [`near`],
+    /// so the bitmaps it keeps stay within its budget.
     pub fn wanted_sizes_in(&self, scale: f32, top: f32, bottom: f32) -> Vec<(Arc<str>, u32, u32)> {
         self.images.wanted(self.display.as_deref(), scale, top, bottom)
     }

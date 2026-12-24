@@ -734,6 +734,20 @@ fn decodes_wanted(
     out
 }
 
+/// The decodes to ask for (see [`decodes_wanted`]), those of the `visible` images first: what else is `near` must not take
+/// their room.
+fn decodes_near(
+    visible: Vec<(Arc<str>, u32, u32)>,
+    near: Vec<(Arc<str>, u32, u32)>,
+    bitmaps: &DecodedCache,
+    decoding: &mut HashMap<Arc<str>, (u32, u32)>,
+    budget: usize,
+) -> Vec<(Arc<str>, u32, u32)> {
+    let mut out = decodes_wanted(visible, bitmaps, decoding, budget);
+    out.extend(decodes_wanted(near, bitmaps, decoding, budget));
+    out
+}
+
 impl App {
     fn new(start: Instant, proxy: EventLoopProxy<UserEvent>) -> App {
         // Runs on a worker thread under the service lock: only hands the event to the event loop (never blocks,
@@ -1234,10 +1248,12 @@ impl App {
         }
         let Some(s) = &self.shown else { return };
         // Only the images near the view (the lazy range): all of a long page might not fit the cache.
-        let (top, view) = (s.scroll.y(), self.device.height);
-        let mut wanted = s.page.wanted_sizes_in(self.device.scale, top, top + 2.0 * view);
-        wanted.extend(frames::wanted_sizes(self.device.scale));
-        for (key, width, height) in decodes_wanted(wanted, &self.bitmaps, &mut self.decoding, DECODED_BUDGET) {
+        let (top, view, scale) = (s.scroll.y(), self.device.height, self.device.scale);
+        let visible = s.page.wanted_sizes_in(scale, top, top + view);
+        let (from, to) = nexus_engine::near(top, view);
+        let mut wanted = s.page.wanted_sizes_in(scale, from, to);
+        wanted.extend(frames::wanted_sizes(scale));
+        for (key, width, height) in decodes_near(visible, wanted, &self.bitmaps, &mut self.decoding, DECODED_BUDGET) {
             self.images.decode(s.generation, key, width, height);
         }
         if relayout {
@@ -4932,6 +4948,23 @@ mod tests {
         assert!(decodes_wanted(wanted(20), &bitmaps, &mut decoding, DECODED_BUDGET).is_empty());
         assert!(decodes_wanted(wanted(30), &bitmaps, &mut decoding, DECODED_BUDGET).is_empty());
         assert_eq!(decodes_wanted(wanted(40), &bitmaps, &mut decoding, DECODED_BUDGET), vec![(Arc::from(A), 40, 20)]);
+    }
+
+    #[test]
+    fn what_is_on_screen_is_decoded_though_what_is_near_fills_the_budget() {
+        let budget = 1000;
+        let mut bitmaps = DecodedCache::new(budget);
+        let mut decoding = HashMap::new();
+        for key in [A, B] {
+            let ImageEvent::Decoded { key, bitmap, .. } = decoded(2, key, 10, 10) else { unreachable!() };
+            bitmaps.insert(key, bitmap);
+        }
+        let of = |keys: &[&str]| keys.iter().map(|&k| (Arc::<str>::from(k), 10, 10)).collect::<Vec<_>>();
+        assert_eq!(decodes_near(of(&[C]), of(&[A, B, C]), &bitmaps, &mut decoding, budget), of(&[C]));
+        // With room for all, the visible ones are asked for first, and none twice.
+        decoding.clear();
+        let bitmaps = DecodedCache::new(DECODED_BUDGET);
+        assert_eq!(decodes_near(of(&[C]), of(&[A, B, C]), &bitmaps, &mut decoding, DECODED_BUDGET), of(&[C, A, B]));
     }
 
     #[test]

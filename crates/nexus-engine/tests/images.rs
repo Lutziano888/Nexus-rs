@@ -75,6 +75,20 @@ fn lazy_images_wait_for_the_viewport() {
     assert!(p.image_requests(900.0).is_empty());
 }
 
+/// Lazy pictures load 1250 px before they come into sight, above and below, as in Chrome; the visible ones come first.
+#[test]
+fn lazy_images_load_well_before_they_show() {
+    let device = Device { width: 800.0, height: 600.0, scale: 1.0, dark: false };
+    let lazy = |name: &str, top: u32| format!("<img loading=lazy src={name}.png style=\"position:absolute;top:{top}px;width:10px;height:10px\">");
+    let html = ["a", "b", "c", "d", "e"].iter().zip([2700, 2800, 4300, 5840, 5900]).map(|(n, y)| lazy(n, y)).collect::<String>();
+    let mut p = page_on(&html, &device);
+    // From 2750 to 5850.
+    assert_eq!(keys(&p.image_requests(4000.0)), ["https://h/c.png", "https://h/b.png", "https://h/d.png"]);
+    // A tall view looks at least one of its heights ahead.
+    assert_eq!(near(100.0, 600.0), (-1150.0, 1950.0));
+    assert_eq!(near(0.0, 2000.0), (-2000.0, 4000.0));
+}
+
 #[test]
 fn visible_images_come_first() {
     let device = Device { width: 800.0, height: 600.0, scale: 1.0, dark: false };

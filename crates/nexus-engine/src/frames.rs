@@ -944,7 +944,10 @@ pub fn tell_loaded_images(page: &mut Page, fonts: &mut Fonts) {
 
 /// The sizes the pictures in frames are painted at, see [`Page::wanted_sizes_in`].
 pub fn wanted_sizes(scale: f32) -> Vec<(Arc<str>, u32, u32)> {
-    frames().iter().flat_map(|f| f.page().wanted_sizes_in(scale, f.scroll.get(), f.scroll.get() + 2.0 * f.size.get().1)).collect()
+    frames().iter().flat_map(|f| {
+        let (from, to) = crate::near(f.scroll.get(), f.size.get().1);
+        f.page().wanted_sizes_in(scale, from, to)
+    }).collect()
 }
 
 /// See [`Page::image_awaited`].

@@ -15,6 +15,16 @@ use crate::select_image;
 /// At most this many distinct image keys are requested per page.
 pub const MAX_IMAGES: usize = 20_000;
 
+/// Pictures that wait to be needed (`loading=lazy`, backgrounds) load this far (CSS px) before they come into sight, as
+/// in Chrome with a fast connection; in a taller view one of its heights.
+const AHEAD: f32 = 1250.0;
+
+/// From where to where (CSS px) the pictures of a page are made ready that shows the `h` px from `y` on.
+pub fn near(y: f32, h: f32) -> (f32, f32) {
+    let ahead = AHEAD.max(h);
+    (y - ahead, y + h + ahead)
+}
+
 /// An image to fetch: `url` without fragment, `key` the same as a string.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageRequest {
@@ -366,12 +376,13 @@ impl PageImages {
         };
         let y = if scroll_y.is_finite() { scroll_y } else { 0.0 };
         let h = if viewport_h.is_finite() { viewport_h.max(0.0) } else { 0.0 };
+        let (from, to) = near(y, h);
         // A box 0 x 0 counts at its place: the ends of the ranges are inclusive.
         let meets = |u: &Use, from: f32, to: f32| u.top <= to && u.bottom >= from;
         let mut due: Vec<(bool, u32, usize)> = uses
             .iter()
             .enumerate()
-            .filter(|(_, u)| !u.lazy || meets(u, y, y + 2.0 * h))
+            .filter(|(_, u)| !u.lazy || meets(u, from, to))
             .map(|(i, u)| (!meets(u, y, y + h), u.order, i))
             .collect();
         due.sort_by_key(|&(hidden, order, i)| (hidden, order, i));
