@@ -11,6 +11,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use nexus_css::{Display, Position, SizeC, LP};
 
 use crate::block::size;
+use crate::build::MAX_DEPTH;
 use crate::carry::{carry, Kept, Kin, Known, NONE};
 use crate::float::Exclusions;
 use crate::layer::Anchor;
@@ -107,10 +108,47 @@ impl Job {
     }
 }
 
+/// How much of its stack the current thread has left; 0 if that is not known.
+#[cfg(windows)]
+fn stack_left() -> usize {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+    }
+    let (mut low, mut high) = (0, 0);
+    // SAFETY: the function writes two addresses to where it is told.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    let here = std::ptr::from_ref(&low) as usize;
+    here.saturating_sub(low)
+}
+
+#[cfg(not(windows))]
+fn stack_left() -> usize {
+    0
+}
+
 fn run(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, reuse: bool, old: Option<BoxTree>) {
     let viewport = (clamp_len(viewport_w).max(0.0), clamp_len(viewport_h).max(0.0));
+    // As much per level as the layout thread has for the deepest tree there is, and some for the boxes without elements.
+    let deepest = tree.spans.iter().map(|s| s.depth).max().unwrap_or(0) as usize;
+    let here = stack_left() > (deepest + 16) * (LAYOUT_STACK / MAX_DEPTH as usize);
     let job = Job { tree: std::mem::take(tree), old, viewport, reuse };
-    let (laid_out, panic) = WORKER.with_borrow_mut(|worker| {
+    let (laid_out, panic) = if here {
+        job.run()
+    } else {
+        elsewhere(job)
+    };
+    *tree = laid_out;
+    if let Some(panic) = panic
+        && !SURVIVE.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        resume_unwind(panic);
+    }
+}
+
+/// Lays out on the thread with the large stack.
+fn elsewhere(job: Job) -> Done {
+    WORKER.with_borrow_mut(|worker| {
         if worker.is_none() {
             *worker = Worker::start();
         }
@@ -122,13 +160,7 @@ fn run(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, reuse: bool, old: O
             // No thread to be had: with the stack there is.
             None => job.run(),
         }
-    });
-    *tree = laid_out;
-    if let Some(panic) = panic
-        && !SURVIVE.load(std::sync::atomic::Ordering::Relaxed)
-    {
-        resume_unwind(panic);
-    }
+    })
 }
 
 /// Layout state; the parts of layout live in `block.rs`, `inline.rs` and `atomic.rs`.
@@ -267,9 +299,11 @@ impl Layouter<'_> {
             }
             self.forget_unasked(&kin);
         }
-        let flow: Vec<Geometry> = if self.reuse { self.tree.boxes.iter().map(|b| b.geo).collect() } else { Vec::new() };
-        self.absolutize(root);
-        self.set_anchors(root);
+        let mut flow = vec![Geometry::default(); if self.reuse { self.tree.boxes.len() } else { 0 }];
+        let held = self.absolutize(root, &mut flow);
+        if held {
+            self.set_anchors(root);
+        }
         if self.reuse {
             let kept = Kept { kin, known: std::mem::take(&mut self.known), sizes: std::mem::take(&mut self.memo), flow, frags: std::mem::take(&mut self.frags) };
             self.tree.kept = Some(Box::new(kept));
@@ -309,13 +343,19 @@ impl Layouter<'_> {
 
     /// Adds each parent's content box origin and relative offsets, parents first, and places out-of-flow
     /// boxes against their containing block `cb` (absolute padding box; `fixed_cb` for `fixed` boxes: the viewport
-    /// or a transformed ancestor's padding box), which the stack carries along.
-    fn absolutize(&mut self, root: BoxId) {
+    /// or a transformed ancestor's padding box), which the stack carries along. `flow` gets the geometry of before,
+    /// if there is room. Whether there is a `fixed` or `sticky` box.
+    fn absolutize(&mut self, root: BoxId, flow: &mut [Geometry]) -> bool {
+        let mut held = false;
         let initial = Rect { x: 0.0, y: 0.0, width: self.vw, height: self.vh };
         let mut stack = vec![(root, 0.0f32, 0.0f32, self.vw, Some(self.vh), initial, initial)];
         let any_relative_inline = self.tree.inline_boxes.iter().any(|b| b.style.reset.position == Position::Relative);
         while let Some((id, ox, oy, cb_w, cb_h, cb, fixed_cb)) = stack.pop() {
             let b = self.tree.get_mut(id);
+            if let Some(before) = flow.get_mut(id.0 as usize) {
+                *before = b.geo;
+            }
+            held |= matches!(b.style.reset.position, Position::Fixed | Position::Sticky);
             let (dx, dy) = relative_offset(b, cb_w, cb_h);
             b.geo.x = clamp_len(b.geo.x + ox + dx);
             b.geo.y = clamp_len(b.geo.y + oy + dy);
@@ -341,10 +381,10 @@ impl Layouter<'_> {
             let content = b.geo.content_box();
             let definite = definite.then_some(content.height);
             // `position: relative` on inline boxes moves their fragments (and the atomic inlines in them).
-            let mut shifted = HashMap::new();
-            if any_relative_inline && let Children::Inline(i) = &b.children {
-                shifted = self.shift_inline(*i, content.width, definite);
-            }
+            let shifted = match b.children {
+                Children::Inline(i) if any_relative_inline => Some(self.shift_inline(i, content.width, definite)),
+                _ => None,
+            };
             let b = self.tree.get(id);
             let transformed = b.style.reset.transformed;
             let (cb, fixed_cb) = if b.style.reset.position == Position::Static && !transformed {
@@ -367,7 +407,7 @@ impl Layouter<'_> {
                 Children::Inline(i) => {
                     stack.extend(self.tree.inlines[*i as usize].items.iter().filter_map(|item| match item.kind {
                         ItemKind::Atomic(k) => {
-                            let (sx, sy) = shifted.get(&k).copied().unwrap_or((0.0, 0.0));
+                            let (sx, sy) = shifted.as_ref().and_then(|s| s.get(&k).copied()).unwrap_or((0.0, 0.0));
                             Some((k, content.x + sx, content.y + sy, content.width, definite, cb, fixed_cb))
                         }
                         ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(child(k)),
@@ -379,6 +419,7 @@ impl Layouter<'_> {
                 stack.push(child(m));
             }
         }
+        held
     }
 }
 

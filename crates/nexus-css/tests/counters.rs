@@ -237,7 +237,7 @@ fn a_partial_restyle_counts_like_a_full_one() {
             let dirty = dirty_for_changes(&d, &changes, index.reach());
             let gone = gone_nodes(&d, &changes, loose).expect("no slots");
             m = recompute_changed(&d, &index, &scopes, &device, ix, &m, &dirty, &gone);
-            let full = compute_styles_indexed(&d, &index, &scopes, &device, ix);
+            let full = compute_styles_indexed(&d, &index, &Scopes::default(), &device, ix);
             for n in (0..d.len()).map(NodeId::from_index) {
                 let same = m.get(n) == full.get(n) && m.before(n) == full.before(n) && m.after(n) == full.after(n);
                 assert!(same, "seed {seed} step {step}{log}: node {} <{}>\nnow  {}\nfull {}", n.index(), d.local_name(n).unwrap_or("-"), text(&d, &m), text(&d, &full));

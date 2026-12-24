@@ -451,6 +451,7 @@ impl Page {
         users.extend(self.anim.nodes());
         self.styles = recompute_changed(&self.doc, index, scopes, &self.device, ix, &self.styles, &users, &[]);
         if restyle_check() {
+            scopes.memory.forget();
             let full = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix);
             report_differences(&self.doc, &self.styles, &full, users.len());
         }
@@ -1132,6 +1133,7 @@ impl Page {
                 };
                 old = Some(std::mem::replace(&mut self.styles, new)).filter(|_| quiet);
                 if restyle_check() {
+                    scopes.memory.forget();
                     let full = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix);
                     report_differences(&self.doc, &self.styles, &full, dirty.len());
                 }

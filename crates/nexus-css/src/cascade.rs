@@ -105,6 +105,28 @@ pub struct Scopes {
     reach: Reach,
     /// The fonts that `ch` and `ex` refer to.
     pub units: Arc<FontUnits>,
+    /// What one computation of the page's styles leaves for the next.
+    pub memory: Arc<StyleMemory>,
+}
+
+/// Holds the styles computed for a page, by the rules they come from: the next elements with the same rules in the same
+/// surroundings get them again. For one page; it only saves time.
+#[derive(Default)]
+pub struct StyleMemory(std::sync::Mutex<Option<Box<Memory>>>);
+
+impl StyleMemory {
+    /// The next computation starts with nothing (to compare against).
+    pub fn forget(&self) {
+        self.take();
+    }
+
+    fn take(&self) -> Option<Box<Memory>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    fn put(&self, memory: Box<Memory>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(memory);
+    }
 }
 
 impl Scopes {
@@ -117,7 +139,7 @@ impl Scopes {
                 reach.merge(&t.reach);
             }
         }
-        Scopes { browser: Some(browser), trees, reach, units: Arc::default() }
+        Scopes { browser: Some(browser), trees, reach, units: Arc::default(), memory: Arc::default() }
     }
 
     pub fn reach(&self) -> &Reach {
@@ -850,7 +872,7 @@ impl<'a> Pass<'a> {
             scopes,
             shadows: doc.has_shadows(),
             flat: doc.flat(),
-            styler: Styler::new(doc, device, &scopes.units),
+            styler: Styler::new(doc, device, scopes),
             cx: ix.context(),
             map: StyleMap {
                 styles,
@@ -950,7 +972,11 @@ impl<'a> Pass<'a> {
     }
 
     /// What concerns the document as a whole, at the end.
-    fn finish(self, old: Option<&StyleMap>) -> StyleMap {
+    fn finish(mut self, old: Option<&StyleMap>) -> StyleMap {
+        self.styler.memory.rest();
+        if self.styler.memory.is_worth_keeping() {
+            self.scopes.memory.put(self.styler.memory);
+        }
         let mut map = self.map;
         map.has = self.cx.has;
         map.counted = self.styler.counted;
@@ -1069,6 +1095,8 @@ fn makes_items(style: &ComputedStyle, outer: bool) -> bool {
 // ---------- rule index ----------
 
 struct IndexedRule {
+    /// Names the rule: no other rule of any index ever has the same.
+    key: u64,
     /// The rule's selectors; this entry is the one at `at`.
     selectors: Arc<SelectorList>,
     at: u32,
@@ -1112,6 +1140,8 @@ pub struct RuleIndex {
     hosts: Vec<Slot>,
     slotted: Vec<Slot>,
     parts: Vec<Slot>,
+    /// The upper half of the keys of the rules.
+    number: u64,
     reach: Reach,
     /// Whether a rule asks for the focus, the mouse or a press.
     stateful: bool,
@@ -1163,7 +1193,9 @@ impl RuleIndex {
     }
 
     pub fn new(sheets: &[&Stylesheet], device: &Device) -> Self {
-        let mut index = RuleIndex::default();
+        static INDEXES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let number = u64::from(INDEXES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) << 32;
+        let mut index = RuleIndex { number, ..RuleIndex::default() };
         let mut order = 0;
         for sheet in sheets {
             index.add(&sheet.rules, sheet.origin, device, &mut order);
@@ -1183,6 +1215,7 @@ impl RuleIndex {
                         self.stateful |= selector.is_stateful();
                         let at_rules = self.rules.len() as u32;
                         self.rules.push(IndexedRule {
+                            key: self.number | u64::from(at_rules),
                             selectors: r.selectors.clone(),
                             at: at as u32,
                             block: r.block.clone(),
@@ -1787,6 +1820,16 @@ struct Styler<'d> {
     /// The user prefers the dark color scheme.
     prefers_dark: bool,
     viewport_h: f32,
+    root_font_size: Option<f32>,
+    memory: Box<Memory>,
+    key: Vec<u64>,
+    counted: counters::Asked,
+}
+
+/// What a [`Styler`] knows that holds for the next one as well.
+struct Memory {
+    /// The device it holds for.
+    device: (u32, u32, bool),
     inherited: Interner<InheritedStyle>,
     resets: Interner<ResetStyle>,
     initial_inh: Arc<InheritedStyle>,
@@ -1795,12 +1838,58 @@ struct Styler<'d> {
     initial_reset_block: Arc<ResetStyle>,
     /// Computed initial values: the style of elements no declaration applies to.
     unstyled_reset: Arc<ResetStyle>,
-    root_font_size: Option<f32>,
     vars: Vars,
     /// The styles that rules alone gave under a parent, to be given again (see [`Styler::compute`]).
-    shared: FastMap<Vec<usize>, Shared>,
-    key: Vec<usize>,
-    counted: counters::Asked,
+    shared: FastMap<Vec<u64>, Shared>,
+    /// Whether one of them is for the computation under way only.
+    passing: bool,
+    /// How much of the budget for `var()` went into it.
+    spent: usize,
+}
+
+impl Memory {
+    fn new(device: (u32, u32, bool)) -> Memory {
+        let mut inherited = Interner::new();
+        let mut resets = Interner::new();
+        let initial_inh = inherited.intern(InheritedStyle::initial());
+        let initial_reset = resets.intern(ResetStyle::initial());
+        // What elements without declarations get: the initial values after the
+        // computed-value fixups (border style none, so no border width).
+        let unstyled = ResetStyle { border_width: [F32(0.0); 4], ..ResetStyle::initial() };
+        let initial_reset_block = resets.intern(ResetStyle { display: Display::Block, ..unstyled.clone() });
+        let unstyled_reset = resets.intern(unstyled);
+        Memory {
+            device,
+            inherited,
+            resets,
+            initial_inh,
+            initial_reset,
+            initial_reset_block,
+            unstyled_reset,
+            vars: Vars::new(),
+            shared: FastMap::default(),
+            passing: false,
+            spent: 0,
+        }
+    }
+
+    /// A computation is over: every one has the whole budget.
+    fn rest(&mut self) {
+        self.spent += PAGE_SUBSTITUTION_BUDGET - self.vars.limits.budget;
+        self.vars.limits = Limits::new();
+        if std::mem::take(&mut self.passing) {
+            self.shared.retain(|_, s| s.lasts);
+        }
+    }
+
+    /// Whether it is not too large. What a used up budget left out is not to be remembered either.
+    fn is_worth_keeping(&self) -> bool {
+        self.spent < PAGE_SUBSTITUTION_BUDGET / 4
+            && self.shared.len() < 4096
+            && self.resets.len() < 4096
+            && self.inherited.len() < 4096
+            && self.vars.values.len() + self.vars.customs.len() < 16384
+    }
 }
 
 /// A computed style that the next element with the same rules and the same inherited values gets as well.
@@ -1809,6 +1898,8 @@ struct Shared {
     /// What the key names by address, kept so that no other can take the place.
     _inherited: Arc<InheritedStyle>,
     _custom: Option<Arc<CustomProps>>,
+    /// It asks for no counter: those are noted by every computation anew.
+    lasts: bool,
 }
 
 fn is_flex_or_grid(d: Display) -> bool {
@@ -1836,16 +1927,10 @@ fn blockify(d: Display, is_root: bool) -> Display {
 }
 
 impl<'d> Styler<'d> {
-    fn new(doc: &'d Document, device: &Device, units: &'d FontUnits) -> Self {
-        let mut inherited = Interner::new();
-        let mut resets = Interner::new();
-        let initial_inh = inherited.intern(InheritedStyle::initial());
-        let initial_reset = resets.intern(ResetStyle::initial());
-        // What elements without declarations get: the initial values after the
-        // computed-value fixups (border style none, so no border width).
-        let unstyled = ResetStyle { border_width: [F32(0.0); 4], ..ResetStyle::initial() };
-        let initial_reset_block = resets.intern(ResetStyle { display: Display::Block, ..unstyled.clone() });
-        let unstyled_reset = resets.intern(unstyled);
+    fn new(doc: &'d Document, device: &Device, scopes: &'d Scopes) -> Self {
+        let units = &*scopes.units;
+        let now = (device.width.to_bits(), device.height.to_bits(), device.dark);
+        let memory = scopes.memory.take().filter(|m| m.device == now).unwrap_or_else(|| Box::new(Memory::new(now)));
         Styler {
             doc,
             units,
@@ -1853,15 +1938,8 @@ impl<'d> Styler<'d> {
             viewport_w: device.width,
             prefers_dark: device.dark,
             viewport_h: device.height,
-            inherited,
-            resets,
-            initial_inh,
-            initial_reset,
-            initial_reset_block,
-            unstyled_reset,
             root_font_size: None,
-            vars: Vars::new(),
-            shared: FastMap::default(),
+            memory,
             key: Vec::new(),
             counted: counters::Asked::default(),
         }
@@ -1881,11 +1959,11 @@ impl<'d> Styler<'d> {
     ) -> ComputedStyle {
         let blockify_ctx = is_root || item;
         let parent_custom = parent.and_then(|p| p.custom.clone());
-        let pi = parent.map_or_else(|| self.initial_inh.clone(), |p| p.inherited.clone());
+        let pi = parent.map_or_else(|| self.memory.initial_inh.clone(), |p| p.inherited.clone());
 
         // Fast path: nothing applies, so everything inherits or is initial.
         if rules.is_empty() && hints.is_empty() && inline.is_none_or(|b| b.decls.is_empty()) {
-            let reset = if blockify_ctx { self.initial_reset_block.clone() } else { self.unstyled_reset.clone() };
+            let reset = if blockify_ctx { self.memory.initial_reset_block.clone() } else { self.memory.unstyled_reset.clone() };
             if is_root {
                 self.root_font_size = Some(pi.font_size.0);
             }
@@ -1899,10 +1977,12 @@ impl<'d> Styler<'d> {
         let mut shareable = !is_root && hints.is_empty() && inline.is_none_or(|b| b.decls.is_empty());
         if shareable {
             self.key.clear();
-            let custom = parent_custom.as_ref().map_or(0, |c| Arc::as_ptr(c) as usize);
-            self.key.extend([Arc::as_ptr(&pi) as usize, custom, usize::from(item) | usize::from(button) << 1]);
-            self.key.extend(rules.iter().map(|&r| std::ptr::from_ref(r) as usize));
-            if let Some(hit) = self.shared.get(&self.key) {
+            let custom = parent_custom.as_ref().map_or(0, |c| Arc::as_ptr(c) as u64);
+            // `rem` is the root's font size.
+            let rem = u64::from(self.root_font_size.unwrap_or(16.0).to_bits());
+            self.key.extend([Arc::as_ptr(&pi) as u64, custom, rem << 2 | u64::from(item) | u64::from(button) << 1]);
+            self.key.extend(rules.iter().map(|r| r.key));
+            if let Some(hit) = self.memory.shared.get(&self.key) {
                 return hit.style.clone();
             }
         }
@@ -1910,6 +1990,7 @@ impl<'d> Styler<'d> {
 
         // Cascade, lowest priority first.
         let mut raw_content: Option<Content> = None;
+        let mut lasts = true;
         let mut decls: [Option<&PropertyDeclaration>; N] = [None; N];
         let mut customs = Vec::new();
         for r in rules.iter().filter(|r| r.origin == Origin::UserAgent) {
@@ -1941,11 +2022,11 @@ impl<'d> Styler<'d> {
             apply_block(&mut decls, &mut customs, &r.block, true);
         }
 
-        let custom = if customs.is_empty() { parent_custom } else { self.vars.customs(&customs, parent_custom) };
+        let custom = if customs.is_empty() { parent_custom } else { self.memory.vars.customs(&customs, parent_custom) };
         let custom_ref = custom.as_ref();
-        let pr = parent.map_or_else(|| self.initial_reset.clone(), |p| p.reset.clone());
+        let pr = parent.map_or_else(|| self.memory.initial_reset.clone(), |p| p.reset.clone());
         let mut inh = (*pi).clone();
-        let mut reset = (*self.initial_reset).clone();
+        let mut reset = (*self.memory.initial_reset).clone();
         let (viewport_w, viewport_h) = (self.viewport_w, self.viewport_h);
         let ctx_for = |font_size: f32, root_font_size: f32, font: FontMeasure| {
             Context { font_size, root_font_size, viewport_w, viewport_h, ch: font.ch, ex: font.ex }
@@ -1953,9 +2034,9 @@ impl<'d> Styler<'d> {
         take_font_units_used();
 
         // 1. font-family (the font-size keyword rule depends on it).
-        let family = resolve_value(decls[LonghandId::FontFamily as usize], ua_decls[LonghandId::FontFamily as usize], LonghandId::FontFamily, custom_ref, &mut self.vars);
+        let family = resolve_value(decls[LonghandId::FontFamily as usize], ua_decls[LonghandId::FontFamily as usize], LonghandId::FontFamily, custom_ref, &mut self.memory.vars);
         match family {
-            Val::Initial => inh.font_family = self.initial_inh.font_family.clone(),
+            Val::Initial => inh.font_family = self.memory.initial_inh.font_family.clone(),
             ref v => {
                 if let Some(PropertyDeclaration::FontFamily(f)) = v.decl() {
                     inh.font_family = f.clone();
@@ -1964,7 +2045,7 @@ impl<'d> Styler<'d> {
         }
 
         // 2. font-size, relative to the parent.
-        let fs = resolve_value(decls[LonghandId::FontSize as usize], ua_decls[LonghandId::FontSize as usize], LonghandId::FontSize, custom_ref, &mut self.vars);
+        let fs = resolve_value(decls[LonghandId::FontSize as usize], ua_decls[LonghandId::FontSize as usize], LonghandId::FontSize, custom_ref, &mut self.memory.vars);
         let scale = if inh.is_monospace_only() { 13.0 / 16.0 } else { 1.0 };
         let parent_size = pi.font_size.0;
         let keyword = |k: u8| (FONT_SIZE_TABLE[usize::from(k.min(7))] * scale, Some(k));
@@ -2001,8 +2082,8 @@ impl<'d> Styler<'d> {
         } else {
             let mut own = inh.clone();
             for id in [LonghandId::FontWeight, LonghandId::FontStyle] {
-                match resolve_value(decls[id as usize], ua_decls[id as usize], id, custom_ref, &mut self.vars) {
-                    Val::Initial => copy_field(id, &self.initial_inh, &self.initial_reset, &mut own, &mut reset),
+                match resolve_value(decls[id as usize], ua_decls[id as usize], id, custom_ref, &mut self.memory.vars) {
+                    Val::Initial => copy_field(id, &self.memory.initial_inh, &self.memory.initial_reset, &mut own, &mut reset),
                     v => match v.decl() {
                         Some(PropertyDeclaration::FontWeight(w)) => own.font_weight = weight(w, &pi),
                         Some(PropertyDeclaration::FontStyle(s)) => own.font_style = *s,
@@ -2015,8 +2096,8 @@ impl<'d> Styler<'d> {
         let ctx = ctx_for(own_size, root_size, font);
 
         // 3. The color scheme (system colors and `light-dark()` depend on it).
-        match resolve_value(decls[LonghandId::ColorScheme as usize], ua_decls[LonghandId::ColorScheme as usize], LonghandId::ColorScheme, custom_ref, &mut self.vars) {
-            Val::Initial => inh.color_scheme = self.initial_inh.color_scheme,
+        match resolve_value(decls[LonghandId::ColorScheme as usize], ua_decls[LonghandId::ColorScheme as usize], LonghandId::ColorScheme, custom_ref, &mut self.memory.vars) {
+            Val::Initial => inh.color_scheme = self.memory.initial_inh.color_scheme,
             v => {
                 if let Some(PropertyDeclaration::ColorScheme(c)) = v.decl() {
                     inh.color_scheme = c.used(self.prefers_dark);
@@ -2025,13 +2106,13 @@ impl<'d> Styler<'d> {
         }
         let dark = inh.color_scheme.is_dark();
         // The initial color is `canvastext`.
-        let initial_color = if dark { crate::DARK_CANVAS_TEXT } else { self.initial_inh.color };
+        let initial_color = if dark { crate::DARK_CANVAS_TEXT } else { self.memory.initial_inh.color };
         if is_root {
             inh.color = initial_color;
         }
 
         // 4. color (`currentcolor` elsewhere refers to it).
-        match resolve_value(decls[LonghandId::Color as usize], ua_decls[LonghandId::Color as usize], LonghandId::Color, custom_ref, &mut self.vars) {
+        match resolve_value(decls[LonghandId::Color as usize], ua_decls[LonghandId::Color as usize], LonghandId::Color, custom_ref, &mut self.memory.vars) {
             Val::Initial => inh.color = initial_color,
             v => {
                 if let Some(PropertyDeclaration::Color(c)) = v.decl() {
@@ -2047,13 +2128,13 @@ impl<'d> Styler<'d> {
             {
                 continue;
             }
-            match resolve_value(decls[id as usize], ua_decls[id as usize], id, custom_ref, &mut self.vars) {
+            match resolve_value(decls[id as usize], ua_decls[id as usize], id, custom_ref, &mut self.memory.vars) {
                 Val::Unspecified => {}
                 Val::Inherit => {
                     shareable &= id.inherited();
                     copy_field(id, &pi, &pr, &mut inh, &mut reset);
                 }
-                Val::Initial => copy_field(id, &self.initial_inh, &self.initial_reset, &mut inh, &mut reset),
+                Val::Initial => copy_field(id, &self.memory.initial_inh, &self.memory.initial_reset, &mut inh, &mut reset),
                 Val::Decl(d) => set_value(d, &ctx, &pi, &mut inh, &mut reset, &mut raw_content),
                 Val::Owned(d) => set_value(&d, &ctx, &pi, &mut inh, &mut reset, &mut raw_content),
             }
@@ -2107,17 +2188,19 @@ impl<'d> Styler<'d> {
         }
         if let Some(c) = raw_content {
             shareable &= !matches!(&c, Content::Items(l) if l.iter().any(|i| matches!(i, ContentItem::Attr(_))));
+            lasts = !matches!(&c, Content::Items(l) if l.iter().any(|i| matches!(i, ContentItem::Counter(..) | ContentItem::Counters(..))));
             reset.content = compute_content(&c, self.doc, el, &pi.quotes, &mut self.counted);
         }
-        let inherited = if inh == *pi { pi.clone() } else { self.inherited.intern(inh) };
+        let inherited = if inh == *pi { pi.clone() } else { self.memory.inherited.intern(inh) };
         if take_font_units_used() {
             self.fonts.used(el, &inherited, self.units);
             shareable = false;
         }
-        let reset = self.resets.intern(reset);
+        let reset = self.memory.resets.intern(reset);
         let style = ComputedStyle { inherited, reset, custom };
         if shareable {
-            self.shared.insert(self.key.clone(), Shared { style: style.clone(), _inherited: pi, _custom: inherited_custom });
+            self.memory.passing |= !lasts;
+            self.memory.shared.insert(self.key.clone(), Shared { style: style.clone(), _inherited: pi, _custom: inherited_custom, lasts });
         }
         style
     }

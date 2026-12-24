@@ -80,6 +80,7 @@ impl Page {
     }
 
     fn check(&self, ix: Interaction) {
+        self.scopes.memory.forget();
         let full = compute_styles_indexed(&self.doc, &self.index, &self.scopes, &self.device, ix);
         for n in (0..self.doc.len()).map(NodeId::from_index) {
             assert!(self.styles.get(n) == full.get(n), "{:?} {:?}", self.doc.local_name(n), self.doc.attr(n, "id"));

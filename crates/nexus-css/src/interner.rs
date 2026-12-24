@@ -15,6 +15,10 @@ impl<T: Eq + Hash> Interner<T> {
         Interner { set: HashSet::default() }
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.set.len()
+    }
+
     /// Returns the shared `Arc` for `v`, storing `v` if it is new.
     pub(crate) fn intern(&mut self, v: T) -> Arc<T> {
         if let Some(a) = self.set.get(&v) {

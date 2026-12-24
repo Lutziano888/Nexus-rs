@@ -109,7 +109,7 @@ fn any_changes_give_what_styling_everything_gives() {
             let dirty = dirty_for_changes(&d, &changes, index.reach());
             let gone = gone_nodes(&d, &changes, loose).expect("no slots");
             styles = recompute_changed(&d, &index, &scopes, &device, ix, &styles, &dirty, &gone);
-            same(&d, &styles, &compute_styles_indexed(&d, &index, &scopes, &device, ix), &format!("seed {seed} step {step}"));
+            same(&d, &styles, &compute_styles_indexed(&d, &index, &nexus_css::Scopes::default(), &device, ix), &format!("seed {seed} step {step}"));
         }
     }
 }
@@ -569,5 +569,36 @@ fn random_rules_and_changes_give_the_styles_of_a_full_pass() {
             })
         });
         assert!(done.is_ok(), "seed {seed}:\n{css}");
+    }
+}
+
+/// What one computation remembers for the next holds for the same window, the same root and the same rules only.
+#[test]
+fn what_is_remembered_fits_its_surroundings() {
+    let html = "<div class=a><p class=b>x</p><p class=b>y</p></div><div class='a w'><p class=b>z</p></div>";
+    let mut d = parse_html(html);
+    let root = d.find_first("html").unwrap();
+    let css = |size: u32, color: &str| {
+        format!(
+            "html{{font-size:{size}px}} .a{{--c:{color};--n:2}} .w{{--n:3}} .b{{width:10vw;height:2rem;color:var(--c);margin:calc(var(--n) * 1px);
+            background:light-dark(red, blue)}} .b::before{{content:counter(k);counter-increment:k}}"
+        )
+    };
+    let scopes = nexus_css::Scopes::default();
+    let wide = Device::DESKTOP;
+    let narrow = Device { width: 300.0, ..wide };
+    let dark = Device { dark: true, ..wide };
+    for round in 0..3 {
+        for (size, color, device) in [(16, "red", wide), (16, "red", narrow), (20, "red", narrow), (20, "blue", dark), (16, "blue", wide), (16, "red", wide)] {
+            let sheet = parse_stylesheet(&css(size, color), Origin::Author);
+            let index = RuleIndex::new(&[&sheet], &device);
+            let ix = Interaction::default();
+            for style in ["", "font-size:30px"] {
+                d.set_attr(root, "style", style);
+                let got = compute_styles_indexed(&d, &index, &scopes, &device, ix);
+                let want = compute_styles_indexed(&d, &index, &nexus_css::Scopes::default(), &device, ix);
+                same(&d, &got, &want, &format!("round {round} {size} {color} {} {style}", device.width));
+            }
+        }
     }
 }

@@ -337,14 +337,27 @@ pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: Be
             && m.old.get(a).is_some_and(|a| m.same_box(m.new.get(id), a));
     }
     let inline_boxes = m.inline_boxes;
-    // What moved is all there already, but for where it was on the page.
-    for (_, to, n) in old.moved.iter().map(moved) {
-        new.boxes[to..to + n].iter_mut().for_each(|b| b.geo = Geometry::default());
-    }
     let kept = &mut old.kept;
     let n = new.boxes.len();
     let mut out = Carried { known: Vec::new(), sizes: vec![None; n] };
     out.known.resize_with(n, Known::default);
+    // The place of a box in a new surrounding is not known yet.
+    let settled = |i: usize, same: &[bool]| kin.parent[i] != NONE && same[kin.parent[i] as usize];
+    // What moved is all there already, but it holds its place on the page.
+    for (from, to, n) in old.moved.iter().map(moved) {
+        for (b, geo) in new.boxes[to..to + n].iter_mut().zip(&kept.flow[from..from + n]) {
+            (b.geo, b.anchor) = (*geo, None);
+        }
+        if !settled(to, &same) {
+            new.boxes[to].geo = Geometry::default();
+        }
+        out.sizes[to..to + n].copy_from_slice(&kept.sizes[from..from + n]);
+        for i in (0..n).filter(|i| reusable[to + i]) {
+            out.known[to + i] = std::mem::take(&mut kept.known[from + i]);
+        }
+        // Done with.
+        same[to..to + n].fill(false);
+    }
     for &id in &kin.order {
         let i = id.0 as usize;
         if !same[i] {
@@ -355,8 +368,7 @@ pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: Be
         if reusable[i] {
             out.known[i] = std::mem::take(&mut kept.known[a]);
         }
-        // The place of a box in a new surrounding is not known yet.
-        if kin.parent[i] != NONE && same[kin.parent[i] as usize] {
+        if settled(i, &same) {
             new.boxes[i].geo = kept.flow[a];
         }
         if let (&Children::Inline(x), Some(&Children::Inline(y))) = (&new.boxes[i].children, old.boxes[a].as_ref().map(|b| &b.children))
