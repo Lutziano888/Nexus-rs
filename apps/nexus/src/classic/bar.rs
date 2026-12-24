@@ -8,6 +8,7 @@ use nexus_text::{Family, Fonts, Glyph, GroupId, ShapeStyle, ShapedRun};
 
 use crate::bar::BarPart;
 use crate::field::TextField;
+use crate::look;
 
 /// Height of the bar in CSS px: the row with the buttons and the field, then the strip with the tabs.
 pub const BAR_HEIGHT: f32 = ROW_HEIGHT + STRIP_HEIGHT;
@@ -36,6 +37,7 @@ const FIELD_LEFT: f32 = 144.0;
 const MARGIN: f32 = 8.0;
 /// Distance of the text from the field's edges.
 const PAD: f32 = 10.0;
+const STAR: f32 = 30.0;
 pub(crate) const FONT_SIZE: f32 = 14.0;
 
 /// The colors of the bar.
@@ -132,6 +134,12 @@ pub fn bar_hit(x: f32, y: f32, width: f32) -> BarPart {
     }
 }
 
+/// The star at the right end of the field.
+pub fn star(width: f32) -> Option<Rect> {
+    let x = width - MARGIN - STAR;
+    (x > FIELD_LEFT + PAD).then_some(Rect { x, y: TOP, width: STAR, height: BOTTOM - TOP })
+}
+
 /// What the bar shows.
 pub struct BarView<'a> {
     /// The user prefers dark windows.
@@ -143,6 +151,8 @@ pub struct BarView<'a> {
     pub loading: bool,
     /// Title and whether it is the active tab, for each tab.
     pub tabs: &'a [(String, bool)],
+    /// The star in the field, and whether it is filled: the page is remembered.
+    pub star: Option<bool>,
 }
 
 /// The bar's state that outlives a frame: how far the text is scrolled to keep the caret in view.
@@ -262,7 +272,13 @@ impl Bar {
                 colors: [color; 4],
                 radii: Radii::default(),
             });
-            self.build_text(&mut list, view, fonts, group, (right - PAD, line_top, line_h, baseline));
+            let star = view.star.zip(star(width));
+            if let Some((kept, at)) = star {
+                let (name, color) = if kept { ("starred", colors.accent) } else { ("star", colors.arrow) };
+                look::icon(&mut list, name, at.x + at.width / 2.0, at.y + at.height / 2.0, 1.0, color);
+            }
+            let end = star.map_or(right - PAD, |(_, at)| at.x);
+            self.build_text(&mut list, view, fonts, group, (end, line_top, line_h, baseline));
         } else {
             self.scroll_x = 0.0;
         }
@@ -386,7 +402,7 @@ mod tests {
     }
 
     fn view(field: &TextField) -> BarView<'_> {
-        BarView { dark: false, field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[] }
+        BarView { dark: false, field, focused: false, can_back: true, can_forward: true, loading: false, tabs: &[], star: None }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Stand und Todo für die nächste Sitzung (23.12.2026)
 
-Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 91). Mit dem Nutzer Deutsch reden, kurz und einfach.
+Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 92). Mit dem Nutzer Deutsch reden, kurz und einfach.
 
 ## Worum es geht
 - **Lazuli** ist der Browser, **Nexus** die Engine (Rust, eigenes Layout, Malen auf der CPU, V8 für Skripte). Ziel des Nutzers: schneller und besser als Brave.
@@ -9,7 +9,7 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 91). Mit de
 ## Zweige
 | Zweig | Inhalt |
 |---|---|
-| `claude/youtube-overlay-scroll-74dc6b` | **Hier weitermachen.** Alles aus `main`, dazu Nachtrag 90 (erstes Bild vor den wartenden Skripten) und 91 (schnellere Stile, Werbung, Lesezeichen, Einstellungen) |
+| `claude/youtube-overlay-scroll-74dc6b` | **Hier weitermachen.** Alles aus `main`, dazu Nachtrag 90 (erstes Bild vor den wartenden Skripten) und 91, 92 (schnellere Stile, Werbung, Lesezeichenleiste, Einstellungen) |
 | `claude/smooth-video` | Videos flüssiger, unfertig, siehe unten |
 | `claude/faster-styles` | erledigt, im Arbeitszweig |
 | `main` | Stand vor Nachtrag 90; erst nachziehen, wenn alles zusammen grün ist und der Nutzer es will |
@@ -21,10 +21,10 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 91). Mit de
 2. `claude/faster-styles` ist erledigt (Nachtrag 91). Offen: `claude/smooth-video` prüfen, fertig machen und in den Arbeitszweig führen. Stand: Abschnitt „Unfertiger Zweig“.
 3. Danach `apps/nexus/src` nach Lazuli übertragen.
 
-### B. Gewünscht am 23.12., eingebaut in Nachtrag 91
+### B. Gewünscht am 23.12., eingebaut in Nachtrag 91 und 92
 4. **Werbung weglassen:** fertig, Schalter je Seite im Menü und für alles in den Einstellungen. Offen: weitere Regelarten (`aeld`, `nowoif`, `no-fetch-if`, `:has-text()`), Schild in der Leiste (Phase 3 des Designs). Meldet YouTube etwas wegen der Sperre, dem Nutzer sagen, nicht umgehen.
-5. **Lesezeichen:** Merken (Strg+D, Menü), Anpinnen, Verwalten und Übernehmen gehen. **Den Nutzer fragen:** Stern im Adressfeld? Angepinnte Seiten als Leiste oder auf der Startseite?
-6. **Einstellungen:** Aussehen, Suchmaschine, Werbung. Später kommt die eigene Suchmaschine des Nutzers dazu (`Search` in `crates/nexus-engine/src/nav.rs`).
+5. **Lesezeichen:** fertig, Leiste und Stern wie in Brave (so wollte es der Nutzer). Offen: Lesezeichen in andere Ordner verschieben, Symbole gleich beim Übernehmen.
+6. **Einstellungen:** Aussehen, Suchmaschine, Lesezeichenleiste, Werbung. Später kommt die eigene Suchmaschine des Nutzers dazu (`Search` in `crates/nexus-engine/src/nav.rs`).
 
 ### C. Seiten noch schneller zeigen
 7. `defer`-, `async`- und Modul-Dateien im Hintergrund holen, statt das Laden aufzuhalten. Plan am Ende dieser Datei.

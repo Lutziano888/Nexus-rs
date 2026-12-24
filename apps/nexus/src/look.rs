@@ -204,6 +204,12 @@ const ICONS: &[(&str, f32, &str)] = &[
     ("close", 14.0, "M7 7l10 10M17 7L7 17"),
     ("sun", 16.0, "M16 12A4 4 0 0 1 8 12A4 4 0 0 1 16 12M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"),
     ("moon", 16.0, "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"),
+    ("star", 16.0, "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"),
+    ("starred", 16.0, "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"),
+    ("folder", 16.0, "M3.5 7a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"),
+    ("globe", 16.0, "M20.5 12A8.5 8.5 0 0 1 3.5 12A8.5 8.5 0 0 1 20.5 12M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"),
+    ("chevrons", 16.0, "M6 6l6 6-6 6M13 6l6 6-6 6"),
+    ("right", 14.0, "M9 6l6 6-6 6"),
     ("more", 16.0, "M6 12h.01M12 12h.01M18 12h.01"),
     // Their lines lie in the middle of a pixel, not between two, which would blur them.
     ("minimize", 16.0, "M5.25 12.75h13.5"),
@@ -232,10 +238,12 @@ impl Icons {
                 "more" => 3.0,
                 // As thin as those of the system.
                 "minimize" | "maximize" | "restore" | "quit" => 1.5,
+                "star" | "starred" | "folder" | "globe" => 1.7,
                 _ => 2.1,
             };
+            let filling = if name == "starred" { "#000" } else { "none" };
             let svg = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="#000" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 24 24"><path d="{path}" fill="{filling}" stroke="#000" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
             );
             nexus_image::decode(svg.as_bytes(), side, side)
         };
@@ -343,6 +351,12 @@ pub fn baseline(fonts: &mut Fonts, group: GroupId, size: f32, y: f32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 pub fn text(list: &mut DisplayList, fonts: &mut Fonts, weight: u16, size: f32, text: &str, x: f32, y: f32, room: f32, color: Rgba) -> f32 {
     let group = group(fonts, weight);
+    text_in(list, fonts, group, size, text, x, y, room, color)
+}
+
+/// Like [`text`] in the font `group`.
+#[allow(clippy::too_many_arguments)]
+pub fn text_in(list: &mut DisplayList, fonts: &mut Fonts, group: GroupId, size: f32, text: &str, x: f32, y: f32, room: f32, color: Rgba) -> f32 {
     let base = baseline(fonts, group, size, y);
     let line = Line::shape(fonts, group, size, text);
     if line.width <= room {
@@ -369,6 +383,12 @@ mod tests {
             assert_eq!(b.width(), (size * 1.5).round() as u32, "{name}");
             assert!(b.data().chunks_exact(4).any(|p| p[3] > 200), "{name} is empty");
         }
+        for name in ["star", "starred", "folder", "globe", "chevrons", "right"] {
+            assert!(icons.bitmap(name).is_some(), "{name}");
+        }
+        // The star of a page that is remembered is filled.
+        let ink = |name: &str| icons.bitmap(name).unwrap().data().chunks_exact(4).filter(|p| p[3] > 200).count();
+        assert!(ink("starred") > ink("star"));
         assert!(icons.bitmap("nothing").is_none());
     }
 

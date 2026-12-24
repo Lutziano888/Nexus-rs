@@ -344,6 +344,13 @@ impl Session {
         Session::default()
     }
 
+    /// The session of a tab opened in the background: its page is loaded when [`Session::resume`] is called.
+    pub fn waiting(target: Target, fragment: Option<String>) -> Session {
+        let mut session = Session::new();
+        session.history.push(target, fragment);
+        session
+    }
+
     /// Navigates to a new `target`. `scroll_y` is the scroll position of the page being left.
     pub fn open(&mut self, target: Target, fragment: Option<String>, scroll_y: f32) -> Vec<Action> {
         self.history.set_scroll(scroll_y);

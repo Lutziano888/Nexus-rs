@@ -46,12 +46,16 @@ mod input;
 mod look;
 mod menu;
 mod pages;
+mod shelf;
+mod sites;
 mod update;
 
 use bar::{BarPart, BarView, TabLabel};
-use bookmarks::Bookmarks;
+use bookmarks::{Bookmarks, Entry};
 use pages::Act;
 use design::{Bar, Design};
+use shelf::{Does, Popup, Shelf};
+use sites::Sites;
 use field::{classify_key, FieldKey, TextField};
 use input::{bar_cursor, button_step, history_key, ignores_repeat, page_cursor, page_point, reload_key, Step};
 
@@ -171,6 +175,8 @@ enum UserEvent {
     Update(update::Done),
     /// The user picked this file with bookmarks.
     Picked(std::path::PathBuf),
+    /// The picture of a site, by its [`sites::key`].
+    Site(String, Vec<u8>),
 }
 
 /// The page on screen and everything that belongs to showing it.
@@ -230,6 +236,15 @@ enum Held {
     Frame(frames::Hit),
 }
 
+/// What the bar and its menus are painted with.
+struct Pictures<'a>(&'a look::Icons, &'a Sites);
+
+impl nexus_paint::Bitmaps for Pictures<'_> {
+    fn bitmap(&self, name: &str) -> Option<&nexus_image::Bitmap> {
+        self.0.bitmap(name).or_else(|| self.1.bitmap(name))
+    }
+}
+
 struct Gfx {
     window: Rc<Window>,
     /// Lets the bar of the new design be the title bar.
@@ -250,6 +265,14 @@ struct App {
     page_client: Arc<Mutex<Client>>,
     search: Search,
     bookmarks: Bookmarks,
+    /// The pictures of the sites that have a bookmark.
+    sites: Sites,
+    /// The user wants to see the bookmarks bar; it shows as soon as there is a bookmark.
+    shelf_on: bool,
+    /// That bar as last laid out, and for which bookmarks ([`Bookmarks::version`]), width and design.
+    shelf: Option<((u64, f32, Design), Shelf)>,
+    /// An open menu of that bar or of the star, and the part it hangs on.
+    popup: Option<(Popup, BarPart)>,
     /// What the page with the bookmarks says about the last click there, and the address of the one whose title is being
     /// changed.
     notice: String,
@@ -397,9 +420,9 @@ fn sane_scale(scale: f64) -> f32 {
     if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
 }
 
-/// Height of the bar in device px.
-fn bar_px(design: Design, scale: f32) -> u32 {
-    (design.bar_height() * scale).round() as u32
+/// Height in device px of a bar `bar` CSS px high.
+fn bar_px(bar: f32, scale: f32) -> u32 {
+    (bar * scale).round() as u32
 }
 
 /// Device px to CSS px.
@@ -407,14 +430,21 @@ fn css_px(v: f64, scale: f32) -> f32 {
     v as f32 / scale
 }
 
+/// Where a page scrolled to `y` in a view `height` px high goes to show a line at `top`; `None` if one sees it.
+fn reveal(top: f32, y: f32, height: f32) -> Option<f32> {
+    // The line itself takes some room too.
+    let seen = top >= y && top + 60.0 <= y + height;
+    (!seen).then(|| (top - height / 3.0).max(0.0))
+}
+
 /// Whether the device row `y` lies in the bar.
-fn in_bar(design: Design, y: f64, scale: f32) -> bool {
-    y < bar_px(design, scale) as f64
+fn in_bar(bar: f32, y: f64, scale: f32) -> bool {
+    y < bar_px(bar, scale) as f64
 }
 
 /// The page viewport in CSS px for a window of `width` × `height` device px: everything below the bar.
-fn page_device(design: Design, width: u32, height: u32, scale: f32) -> Device {
-    Device { width: width as f32 / scale, height: height.saturating_sub(bar_px(design, scale)) as f32 / scale, scale, dark: false }
+fn page_device(bar: f32, width: u32, height: u32, scale: f32) -> Device {
+    Device { width: width as f32 / scale, height: height.saturating_sub(bar_px(bar, scale)) as f32 / scale, scale, dark: false }
 }
 
 /// Whether pages and the bar are dark: as the user set it in the system (`theme`), or as `NEXUS_THEME` says (`dark` or
@@ -443,6 +473,11 @@ fn search_file() -> Option<std::path::PathBuf> {
     data_dir().map(|d| d.join("search.txt"))
 }
 
+/// The file that remembers that the bookmarks bar is not to show.
+fn shelf_file() -> Option<std::path::PathBuf> {
+    data_dir().map(|d| d.join("shelf.txt"))
+}
+
 /// The file that remembers where advertising is not left out.
 fn ads_file() -> Option<std::path::PathBuf> {
     data_dir().map(|d| d.join("ads.txt"))
@@ -469,11 +504,11 @@ fn chosen_look(text: &str) -> Option<bool> {
 
 /// The page viewport for a window of `width` × `height` device px at `scale` if it differs from `current`; `None`
 /// for a 0×0 (minimised) window, which keeps viewport, layout and scroll as they are.
-fn new_viewport(design: Design, current: Device, width: u32, height: u32, scale: f32) -> Option<Device> {
+fn new_viewport(bar: f32, current: Device, width: u32, height: u32, scale: f32) -> Option<Device> {
     if width == 0 || height == 0 {
         return None;
     }
-    let device = Device { dark: current.dark, ..page_device(design, width, height, scale) };
+    let device = Device { dark: current.dark, ..page_device(bar, width, height, scale) };
     (device != current).then_some(device)
 }
 
@@ -661,6 +696,7 @@ impl App {
         let design = design_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Design::Classic, |t| Design::named(&t));
         let text = |file: Option<std::path::PathBuf>| file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let ads = Arc::new(Blocker::new(nexus_block::Choice::read(&text(ads_file()))));
+        let bookmarks = Bookmarks::open(data_dir().map(|d| d.join("bookmarks.json")));
         let client = Client::new();
         let page_client = Arc::new(Mutex::new(client.for_browser()));
         set_up_client(&client, &page_client, &ads);
@@ -672,7 +708,11 @@ impl App {
             ads,
             page_client,
             search: Search::named(&text(search_file())).unwrap_or_default(),
-            bookmarks: Bookmarks::open(data_dir().map(|d| d.join("bookmarks.json"))),
+            sites: Sites::open(data_dir().map(|d| d.join("sites")), bookmarks.list().iter().map(|b| b.url.as_str())),
+            bookmarks,
+            shelf_on: text(shelf_file()).trim() != "hide",
+            shelf: None,
+            popup: None,
             notice: String::new(),
             editing: None,
             proxy,
@@ -776,6 +816,7 @@ impl App {
         let scroll = self.scroll_y();
         self.session.suspend(scroll);
         self.shown = None;
+        self.popup = None;
         frames::begin(None);
         // The players of the parked page stop with it (the thread keeps no host of a page that is gone).
         nexus_engine::release_media_host();
@@ -884,7 +925,8 @@ impl App {
         self.request_redraw();
     }
 
-    /// Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9, for the look Ctrl+Shift+D and for a bookmark Ctrl+D;
+    /// Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9, for the look Ctrl+Shift+D, for a bookmark Ctrl+D and for the
+    /// bar with them Ctrl+Shift+B;
     /// true if the key was one of them.
     fn tab_key(&mut self, key: &Key) -> bool {
         if !self.modifiers.control_key() || self.modifiers.alt_key() {
@@ -901,6 +943,7 @@ impl App {
                 "t" | "T" => self.new_tab(),
                 "d" | "D" if self.modifiers.shift_key() => self.toggle_dark(),
                 "d" | "D" => self.toggle_bookmark(),
+                "b" | "B" if self.modifiers.shift_key() => self.show_shelf(!self.shelf_on),
                 "w" | "W" => self.close_tab(self.active),
                 d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => {
                     // Ctrl+9 is the last tab, as in Chrome.
@@ -1054,6 +1097,8 @@ impl App {
         show_address(&mut self.field, self.focused, &self.session.bar_text());
         self.refresh_title();
         self.update_cursor();
+        self.want_picture();
+        self.show_edited();
         self.script_navigation();
     }
 
@@ -1264,8 +1309,8 @@ impl App {
         let scale = sane_scale(gfx.window.scale_factor());
         let wanted = Device { dark: self.dark.unwrap_or_else(|| prefers_dark(gfx.window.theme())), ..self.device };
         // Without the bar its height belongs to the page too.
-        let height = if self.fullscreen { size.height.saturating_add(bar_px(self.bar.design, scale)) } else { size.height };
-        let device = new_viewport(self.bar.design, wanted, size.width, height, scale).unwrap_or(wanted);
+        let height = if self.fullscreen { size.height.saturating_add(bar_px(self.bar_css(), scale)) } else { size.height };
+        let device = new_viewport(self.bar_css(), wanted, size.width, height, scale).unwrap_or(wanted);
         if device == self.device {
             return;
         }
@@ -1306,7 +1351,7 @@ impl App {
         self.bar = Bar::new(self.bar.design.other());
         let design = self.bar.design;
         remember(design_file(), (design != Design::default()).then_some(design.name()));
-        (self.bar_list, self.bar_frame, self.copied, self.menu) = (None, None, None, None);
+        (self.bar_list, self.bar_frame, self.copied, self.menu, self.popup) = (None, None, None, None, None);
         self.show_caption(self.fullscreen, true);
         self.show_theme();
         self.sync_size();
@@ -1328,12 +1373,40 @@ impl App {
         if !self.in_bar(scale) || y < 0.0 {
             return BarPart::None;
         }
-        self.bar.design.hit(x, y, width, self.tabs.len(), self.active)
+        let design = self.bar.design;
+        if y >= design.bar_height() {
+            let part = self.shelf.as_ref().and_then(|(_, s)| s.hit(x, y - design.bar_height()));
+            return part.map_or(BarPart::None, BarPart::Shelf);
+        }
+        if self.star().is_some() && design.star(width).is_some_and(|r| look::holds(&r, x, y)) {
+            return BarPart::Star;
+        }
+        design.hit(x, y, width, self.tabs.len(), self.active)
+    }
+
+    /// The star in the field, and whether the page is remembered; none while someone types there, and beside a page that
+    /// is not of the web.
+    fn star(&self) -> Option<bool> {
+        let (_, url) = self.page_here().filter(|_| !self.focused)?;
+        Some(self.bookmarks.holds(url.as_str()))
+    }
+
+    /// Lays out the bookmarks bar for a window of `width` CSS px, unless it is.
+    fn fit_shelf(&mut self, width: f32) {
+        let wanted = (self.bookmarks.version(), width, self.bar.design);
+        if self.shelf.as_ref().is_none_or(|(have, _)| *have != wanted) {
+            let entries = bookmarks::inside(self.bookmarks.list(), "");
+            self.shelf = Some((wanted, Shelf::new(entries, width, self.bar.design, &mut self.fonts)));
+        }
     }
 
     /// Notes which part of the bar is under the mouse: it shows that, and after a moment its tip.
     fn track_bar(&mut self) {
-        let part = if self.menu.is_some() { BarPart::None } else { self.bar_part() };
+        let part = match &self.popup {
+            Some((_, from)) => *from,
+            None if self.menu.is_some() => BarPart::None,
+            None => self.bar_part(),
+        };
         if part == self.bar_hover.0 {
             return;
         }
@@ -1352,7 +1425,8 @@ impl App {
     /// When the tip of the part under the mouse is to appear, if it has one and does not show yet.
     fn tip_due(&self) -> Option<Instant> {
         let (part, since) = self.bar_hover;
-        let wanted = !self.tip && !self.bar_pressed && self.menu.is_none() && self.bar.design.has_tip(part);
+        let has = self.bar.design.has_tip(part) || matches!(part, BarPart::Shelf(shelf::Part::Entry(_)));
+        let wanted = !self.tip && !self.bar_pressed && self.menu.is_none() && self.popup.is_none() && has;
         wanted.then(|| since + TIP_AFTER)
     }
 
@@ -1376,14 +1450,30 @@ impl App {
             down: self.bar_down,
             maximized: self.gfx.as_ref().is_some_and(|g| g.window.is_maximized()),
             time: now.duration_since(self.start).as_secs_f64(),
+            star: self.star(),
         };
         if self.bar.step(&view, now.duration_since(self.bar_moved).as_secs_f32()) {
             self.bar_due = Some(now + BAR_EVERY);
         }
         self.bar_moved = now;
         self.tell_caption(w, bar_h, scale);
-        let list = self.bar.build(&view, css_px(w as f64, scale), &mut self.fonts);
+        let width = css_px(w as f64, scale);
+        let mut list = self.bar.build(&view, width, &mut self.fonts);
+        if self.bar_css() > self.bar.design.bar_height() {
+            self.fit_shelf(width);
+            let lit = match self.bar_hover.0 {
+                BarPart::Shelf(part) => Some(part),
+                _ => None,
+            };
+            let top = list.extent.height;
+            list.extent.height += shelf::HEIGHT;
+            if let Some((_, shelf)) = &self.shelf {
+                let picture = |url: &str| self.sites.name(url);
+                shelf.paint(&mut list, top, lit, shelf::Paint { design: self.bar.design, dark: self.device.dark, picture: &picture }, &mut self.fonts);
+            }
+        }
         self.icons.fit(scale);
+        self.sites.fit(&list, scale);
         if !fit(&mut self.bar_frame, w, bar_h, scale) {
             return None;
         }
@@ -1397,7 +1487,7 @@ impl App {
                 self.bar_list = Some(list);
             }
         }
-        Some(self.bar_frame.as_mut()?.render_with(self.bar_list.as_ref()?, 0.0, &self.fonts, &mut self.glyphs, &self.icons))
+        Some(self.bar_frame.as_mut()?.render_with(self.bar_list.as_ref()?, 0.0, &self.fonts, &mut self.glyphs, &Pictures(&self.icons, &self.sites)))
     }
 
     /// Tells the system which places of the bar are a title bar: those with nothing to click. While the menu is open there
@@ -1410,10 +1500,11 @@ impl App {
         {
             let px = |v: f32| (v * scale).round() as i32;
             let part = |r: nexus_layout::Rect| [px(r.x), px(r.y), px(r.x + r.width), px(r.y + r.height)];
-            let bar = match self.menu {
-                Some(_) => nexus_sys::caption::Bar::default(),
-                None => nexus_sys::caption::Bar {
-                    height: bar_h as i32,
+            let bar = match self.menu.is_some() || self.popup.is_some() {
+                true => nexus_sys::caption::Bar::default(),
+                false => nexus_sys::caption::Bar {
+                    // The bookmarks bar below is none.
+                    height: (bar_h as i32).min(px(self.bar.design.bar_height())),
                     parts: bar::parts(css_px(w as f64, scale), self.tabs.len(), self.active).into_iter().map(part).collect(),
                 },
             };
@@ -1521,6 +1612,7 @@ impl App {
             self.request_images();
         }
         let menu = self.menu.map(|hover| (self.menu_rows(), hover));
+        let bar_css = self.bar_css();
         self.tip |= self.tip_due().is_some_and(|t| t <= Instant::now());
         let Some(gfx) = &self.gfx else { return };
         let (size, scale) = (gfx.window.inner_size(), sane_scale(gfx.window.scale_factor()));
@@ -1595,6 +1687,10 @@ impl App {
             page_buf.fill(empty);
         }
         let width = css_px(w as f64, scale);
+        let shelf_tip = match (self.bar_hover.0, &self.shelf) {
+            (BarPart::Shelf(part @ shelf::Part::Entry(i)), Some((_, s))) if self.tip => s.place(part).zip(s.entry(i)),
+            _ => None,
+        };
         let floating = match menu {
             Some((rows, hover)) if self.bar.design == Design::Classic => {
                 let list = classic::menu::build(&rows, hover, self.device.dark, &mut self.fonts);
@@ -1610,17 +1706,31 @@ impl App {
                 None
             }
             Some((rows, hover)) => Some(menu::build(&rows, hover, self.device.dark, width, &mut self.fonts)),
+            None if let Some((popup, _)) = &self.popup => {
+                let picture = |url: &str| self.sites.name(url);
+                let built = popup.build(shelf::Paint { design: self.bar.design, dark: self.device.dark, picture: &picture }, &mut self.fonts);
+                self.sites.fit(&built.0, scale);
+                Some(built)
+            }
+            None if let Some((at, entry)) = shelf_tip => {
+                let (title, site) = match entry {
+                    Entry::Page(b) => (b.title.as_str(), Url::parse(&b.url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default()),
+                    Entry::Folder { name, .. } => (name.as_str(), String::new()),
+                };
+                let at = nexus_layout::Rect { y: at.y + self.bar.design.bar_height(), ..at };
+                Some(menu::tip(title, &site, at, width, &mut self.fonts))
+            }
             None if self.tip && !self.fullscreen => {
                 design::tip(self.bar_hover.0, self.device.dark, self.session.loading(), width, self.tabs.len(), self.active, &mut self.fonts)
             }
             None if let Some((word, _)) = self.word => {
-                let at = nexus_layout::Rect { x: width / 2.0, y: self.bar.design.bar_height(), width: 0.0, height: 0.0 };
+                let at = nexus_layout::Rect { x: width / 2.0, y: bar_css, width: 0.0, height: 0.0 };
                 Some(menu::tip(word, "", at, width, &mut self.fonts))
             }
             None => None,
         };
         if let Some((list, region)) = floating {
-            nexus_paint::paint_over(&mut buf, w, region, &list, scale, &self.fonts, &mut self.glyphs, &self.icons);
+            nexus_paint::paint_over(&mut buf, w, region, &list, scale, &self.fonts, &mut self.glyphs, &Pictures(&self.icons, &self.sites));
             // The page below it is not in the buffer: the next frame fills it in again.
             self.copied = None;
             damage = None;
@@ -1748,14 +1858,20 @@ impl App {
         }
     }
 
+    /// The height of the bar in CSS px, with the bookmarks bar while that shows.
+    fn bar_css(&self) -> f32 {
+        let shelf = self.shelf_on && !self.bookmarks.list().is_empty();
+        self.bar.design.bar_height() + if shelf { shelf::HEIGHT } else { 0.0 }
+    }
+
     /// The height of the bar in device px; a page that has the whole screen has no bar above it.
     fn bar_height(&self, scale: f32) -> u32 {
-        if self.fullscreen { 0 } else { bar_px(self.bar.design, scale) }
+        if self.fullscreen { 0 } else { bar_px(self.bar_css(), scale) }
     }
 
     /// Whether the mouse is over the bar.
     fn in_bar(&self, scale: f32) -> bool {
-        if self.fullscreen { self.cursor.1 < 0.0 } else { in_bar(self.bar.design, self.cursor.1, scale) }
+        if self.fullscreen { self.cursor.1 < 0.0 } else { in_bar(self.bar_css(), self.cursor.1, scale) }
     }
 
     /// Gives the page the whole screen (`requestFullscreen`), or shows it below the bar again. The page hears of it with
@@ -1770,7 +1886,7 @@ impl App {
         }
         self.fullscreen = on;
         self.fullscreen_news = true;
-        self.menu = None;
+        (self.menu, self.popup) = (None, None);
         self.copied = None;
         self.request_redraw();
     }
@@ -2538,10 +2654,198 @@ impl App {
             "Lesezeichen entfernt"
         } else {
             self.bookmarks.add(&title, url.as_str());
+            self.want_picture();
             "Lesezeichen gemerkt"
         };
         self.word = Some((word, Instant::now() + WORD_FOR));
         self.request_redraw();
+    }
+
+    /// Shows the bookmarks bar, or not, now and the next time.
+    fn show_shelf(&mut self, on: bool) {
+        self.shelf_on = on;
+        self.popup = None;
+        remember(shelf_file(), (!on).then_some("hide"));
+        self.sync_size();
+        self.update_cursor();
+        self.request_redraw();
+    }
+
+    /// A click on the star: the page is remembered, and a menu says what else can be done with the bookmark.
+    fn star_click(&mut self) {
+        let Some((title, url)) = self.page_here() else { return };
+        let new = !self.bookmarks.holds(url.as_str());
+        if new {
+            self.bookmarks.add(&title, url.as_str());
+            self.want_picture();
+        }
+        let Some(b) = self.bookmarks.list().iter().find(|b| b.url == url.as_str()) else { return };
+        let said = if new { "Lesezeichen gemerkt" } else { "Lesezeichen" };
+        let mut rows = vec![shelf::Row { text: said.to_owned(), does: Does::Nothing }];
+        rows.extend(shelf::actions(b).into_iter().filter(|r| !matches!(r.does, Does::OpenBehind(_))));
+        let Some((_, _, width)) = self.mouse_in_window() else { return };
+        if let Some(at) = self.bar.design.star(width) {
+            self.open_popup(at, rows, BarPart::Star);
+        }
+    }
+
+    /// A click on the bookmarks bar; `behind`: what it opens is a tab in the background.
+    fn shelf_click(&mut self, part: shelf::Part, behind: bool) {
+        let Some((_, shelf)) = &self.shelf else { return };
+        let Some(at) = shelf.place(part) else { return };
+        let rows = match part {
+            shelf::Part::Entry(i) => match shelf.entry(i) {
+                Some(Entry::Page(b)) => {
+                    let url = b.url.clone();
+                    return self.open_bookmark(&url, behind);
+                }
+                Some(Entry::Folder { path, .. }) => shelf::rows(&bookmarks::inside(self.bookmarks.list(), path)),
+                None => return,
+            },
+            shelf::Part::More => shelf::rows(shelf.hidden()),
+            shelf::Part::All => {
+                let manage = shelf::Row { text: "Lesezeichen verwalten".to_owned(), does: Does::Manage };
+                std::iter::once(manage).chain(shelf::rows(&bookmarks::inside(self.bookmarks.list(), ""))).collect()
+            }
+        };
+        let at = nexus_layout::Rect { y: at.y + self.bar.design.bar_height(), ..at };
+        self.open_popup(at, rows, BarPart::Shelf(part));
+    }
+
+    /// The right button on a bookmark: what can be done with it.
+    fn shelf_menu(&mut self) {
+        let Some((x, y, _)) = self.mouse_in_window() else { return };
+        let under = match (&self.popup, self.bar_part()) {
+            (Some((popup, _)), _) if popup.covers(x, y) => match popup.hit(x, y) {
+                Some(Does::Open(url)) => Some(url.clone()),
+                _ => return,
+            },
+            (_, BarPart::Shelf(shelf::Part::Entry(i))) => match self.shelf.as_ref().and_then(|(_, s)| s.entry(i)) {
+                Some(Entry::Page(b)) => Some(b.url.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let from = self.popup.take().map_or_else(|| self.bar_part(), |p| p.1);
+        if let Some(b) = under.and_then(|url| self.bookmarks.list().iter().find(|b| b.url == url)) {
+            let rows = shelf::actions(b);
+            self.menu = None;
+            self.open_popup(nexus_layout::Rect { x, y, width: 0.0, height: 0.0 }, rows, from);
+        }
+        self.track_bar();
+        self.request_redraw();
+    }
+
+    fn open_popup(&mut self, at: nexus_layout::Rect, rows: Vec<shelf::Row>, from: BarPart) {
+        let Some(gfx) = &self.gfx else { return };
+        let (size, scale) = (gfx.window.inner_size(), sane_scale(gfx.window.scale_factor()));
+        let window = (css_px(size.width as f64, scale), css_px(size.height as f64, scale));
+        self.popup = Some((Popup::new(at, rows, window, self.bar.design, &mut self.fonts), from));
+        self.hide_tip();
+        self.track_bar();
+        self.request_redraw();
+    }
+
+    /// A click while a menu of the bookmarks is open belongs to it: on a row it acts, beside it the menu closes. False
+    /// without such a menu, and on another part of the bookmarks bar, which takes the click.
+    fn popup_click(&mut self, behind: bool) -> bool {
+        let (Some((popup, from)), Some((x, y, _))) = (&self.popup, self.mouse_in_window()) else { return false };
+        let covers = popup.covers(x, y);
+        let (does, from) = (popup.hit(x, y).cloned(), *from);
+        if matches!(does, Some(Does::Folder(_))) || covers && does.is_none() {
+            return true;
+        }
+        self.popup = None;
+        self.request_redraw();
+        match does {
+            Some(Does::Open(url)) => self.open_bookmark(&url, behind),
+            Some(Does::OpenBehind(url)) => self.open_bookmark(&url, true),
+            Some(Does::Pin(url, on)) => self.bookmarks.pin(&url, on),
+            Some(Does::Remove(url)) => self.bookmarks.remove(&url),
+            Some(Does::Rename(url)) => {
+                self.editing = Some(url);
+                self.open_own(pages::BOOKMARKS);
+            }
+            Some(Does::Manage) => self.open_own(pages::BOOKMARKS),
+            Some(Does::Folder(_) | Does::Nothing) => {}
+            None => {
+                let part = self.bar_part();
+                self.track_bar();
+                return !(matches!(part, BarPart::Shelf(_)) && part != from);
+            }
+        }
+        self.track_bar();
+        true
+    }
+
+    /// The mouse moved while a menu of the bookmarks is open: it opens the folder under it, also that of the bar beside
+    /// it. True if the mouse is over the menu, not the page.
+    fn popup_hover(&mut self) -> bool {
+        let Some((x, y, _)) = self.mouse_in_window() else { return false };
+        let part = self.bar_part();
+        let list = self.bookmarks.list();
+        let Some((popup, from)) = &mut self.popup else { return false };
+        if popup.hover(x, y, &|folder| shelf::rows(&bookmarks::inside(list, folder)), &mut self.fonts) {
+            self.request_redraw();
+        } else if let (BarPart::Shelf(before), BarPart::Shelf(now)) = (*from, part)
+            && before != now
+            && !popup.covers(x, y)
+            && self.shelf.as_ref().is_some_and(|(_, s)| !matches!(now, shelf::Part::Entry(i) if matches!(s.entry(i), Some(Entry::Page(_)))))
+        {
+            self.shelf_click(now, false);
+        }
+        let Some((popup, _)) = self.popup.as_ref().filter(|(p, _)| p.covers(x, y)) else { return false };
+        let icon = if popup.hit(x, y).is_some() { CursorIcon::Pointer } else { CursorIcon::Default };
+        if icon != self.icon && let Some(gfx) = &self.gfx {
+            gfx.window.set_cursor(icon);
+            self.icon = icon;
+        }
+        true
+    }
+
+    /// The wheel over an open menu of the bookmarks moves that; false if the mouse is elsewhere.
+    fn popup_scroll(&mut self, dy: f32) -> bool {
+        let Some((x, y, _)) = self.mouse_in_window() else { return false };
+        let Some((popup, _)) = self.popup.as_mut().filter(|(p, _)| p.covers(x, y)) else { return false };
+        if popup.scroll(x, y, dy) {
+            self.request_redraw();
+        }
+        true
+    }
+
+    /// Opens a bookmark here, or in a tab in the background, which loads it when it is looked at.
+    fn open_bookmark(&mut self, url: &str, behind: bool) {
+        if !behind {
+            self.open(url);
+            return;
+        }
+        let Some((target, fragment)) = interpret_input(url, self.search) else { return };
+        let title = self.bookmarks.list().iter().find(|b| b.url == url).map(|b| b.title.clone()).unwrap_or_default();
+        let tab = self.fresh_tab();
+        self.tabs.insert(self.active + 1, Tab { session: Session::waiting(target, fragment), title, ..tab });
+        self.request_redraw();
+    }
+
+    /// Fetches the little picture of the site shown if it has a bookmark and the picture is missing or old.
+    fn want_picture(&mut self) {
+        let Some((_, url)) = self.page_here() else { return };
+        let Some(key) = sites::key(url.as_str()) else { return };
+        let has = self.bookmarks.list().iter().any(|b| sites::key(&b.url).as_ref() == Some(&key));
+        let Some(s) = self.shown.as_ref().filter(|s| has && s.error.is_none()) else { return };
+        let Some(at) = sites::link(&s.page.doc, &url) else { return };
+        if !self.sites.wanted(url.as_str()) {
+            return;
+        }
+        let (client, proxy) = (s.client.clone(), self.proxy.clone());
+        let _ = std::thread::Builder::new().name("site".into()).spawn(move || {
+            let bytes = match at.scheme() {
+                "data" => nexus_engine::data_url(at.as_str()),
+                _ => client.fetch(&at, nexus_net::Kind::Image).ok().filter(|r| r.status == 200).map(|r| r.body),
+            };
+            if let Some(bytes) = bytes {
+                let _ = proxy.send_event(UserEvent::Site(key, bytes));
+            }
+        });
     }
 
     /// Leaves advertising out on the site shown, or not, and loads the page again.
@@ -2566,7 +2870,7 @@ impl App {
         let mut address = url.clone();
         address.set_query(None);
         match address.as_str() {
-            pages::SETTINGS => Some(pages::settings(self.dark, self.search, &self.ads.choice())),
+            pages::SETTINGS => Some(pages::settings(self.dark, self.search, &self.ads.choice(), self.shelf_on)),
             pages::BOOKMARKS => {
                 self.bookmarks.read();
                 let (notice, editing) = (std::mem::take(&mut self.notice), self.editing.take());
@@ -2611,6 +2915,7 @@ impl App {
                 self.search = search;
                 remember(search_file(), (search != Search::default()).then_some(search.name()));
             }
+            Act::Shelf(on) => self.show_shelf(on),
             Act::LeaveOut(on) => self.choose_ads(nexus_block::Choice { on, ..self.ads.choice() }),
             Act::NoException(site) => {
                 let mut choice = self.ads.choice();
@@ -2656,6 +2961,15 @@ impl App {
             Some(all) => pages::imported(self.bookmarks.import(all)),
             None => "In dieser Datei sind keine Lesezeichen zu finden.".to_owned(),
         };
+    }
+
+    /// Scrolls to the bookmark whose title is being changed, if it is out of sight.
+    fn show_edited(&mut self) {
+        let Some(s) = self.shown.as_ref().filter(|_| self.session.shown_url().is_some_and(|u| u.scheme() == OWN)) else { return };
+        let to = s.page.anchor_top(pages::EDIT).and_then(|top| reveal(top, s.scroll.y(), self.device.height));
+        if let Some(y) = to {
+            self.scroll_with(|s| s.to(y));
+        }
     }
 
     /// The user picked a file with bookmarks.
@@ -2792,8 +3106,9 @@ impl App {
         if event.repeat && ignores_repeat(&event.logical_key, alt, ctrl) {
             return;
         }
-        if self.menu.is_some() && event.logical_key == Key::Named(NamedKey::Escape) {
-            self.menu = None;
+        if (self.menu.is_some() || self.popup.is_some()) && event.logical_key == Key::Named(NamedKey::Escape) {
+            (self.menu, self.popup) = (None, None);
+            self.track_bar();
             self.request_redraw();
             return;
         }
@@ -3308,6 +3623,11 @@ impl App {
                 self.press();
                 self.let_go(event_loop);
             }
+            drive::Command::Right(x, y) => {
+                eprintln!("drive: right {x} {y}");
+                self.place_mouse(x, y);
+                self.shelf_menu();
+            }
             drive::Command::Down(x, y) => {
                 eprintln!("drive: down {x} {y}");
                 self.place_mouse(x, y);
@@ -3322,11 +3642,16 @@ impl App {
                 eprintln!("drive: move {x} {y}");
                 self.place_mouse(x, y);
                 let t = Instant::now();
-                self.mouse_to();
+                if !self.popup_hover() {
+                    self.mouse_to();
+                }
                 nexus_engine::perf(t, format_args!("hover after move"));
             }
             drive::Command::Scroll(dy) => {
                 eprintln!("drive: scroll {dy}");
+                if self.popup_scroll(dy) {
+                    return;
+                }
                 if frames::any()
                     && let Some(at) = self.frame_under_mouse()
                     && let Some(s) = &mut self.shown
@@ -3394,7 +3719,7 @@ impl App {
     /// The left button goes down at the mouse position: into the field focuses it and places the caret; on an active
     /// button steps through the history; into the page moves the focus. What is a click there follows in [`App::release`].
     fn press(&mut self) {
-        if self.menu_click() {
+        if self.menu_click() || self.popup_click(self.modifiers.control_key()) {
             return;
         }
         // The page hears where the mouse is before it hears of the button.
@@ -3529,6 +3854,10 @@ impl App {
                 self.close_tab(i);
             } else if matches!(part, BarPart::NewTab | BarPart::Add) {
                 self.new_tab();
+            } else if part == BarPart::Star {
+                self.star_click();
+            } else if let BarPart::Shelf(part) = part {
+                self.shelf_click(part, self.modifiers.control_key());
             } else if part == BarPart::Mode {
                 self.toggle_dark();
             } else if part == BarPart::Reload && self.session.loading() && self.bar.design == Design::Lazuli {
@@ -3536,6 +3865,7 @@ impl App {
             } else if part == BarPart::Reload {
                 self.reload();
             } else if part == BarPart::Menu {
+                self.popup = None;
                 self.menu = Some(None);
                 self.track_bar();
             } else if part == BarPart::Field {
@@ -3627,7 +3957,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Net { .. } => "an answer from the network",
             UserEvent::Frame { .. } => "a frame",
             UserEvent::Update(_) => "an update",
-            UserEvent::Picked(_) => "bookmarks",
+            UserEvent::Picked(_) | UserEvent::Site(..) => "bookmarks",
         }));
         match event {
             UserEvent::Loaded { generation, result } => {
@@ -3641,6 +3971,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Frame { generation, done } => self.frame_loaded(generation, done),
             UserEvent::Update(done) => self.updated(event_loop, done),
             UserEvent::Picked(file) => self.picked(&file),
+            UserEvent::Site(key, bytes) => {
+                if self.sites.arrived(&key, &bytes) {
+                    self.request_redraw();
+                }
+            }
         }
     }
 
@@ -3742,6 +4077,7 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit()
             }
             WindowEvent::Resized(_) => {
+                self.popup = None;
                 self.sync_size();
                 self.track_bar();
                 self.request_redraw();
@@ -3757,7 +4093,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
-                if !self.menu_hover() {
+                if !self.menu_hover() && !self.popup_hover() {
                     self.mouse_to();
                 }
             }
@@ -3773,9 +4109,17 @@ impl ApplicationHandler<UserEvent> for App {
                     self.request_redraw();
                 }
             }
-            // The middle button closes the tab under it; the right one does nothing.
+            // The middle button closes the tab under it and opens a bookmark behind the page; the right one says what can
+            // be done with a bookmark.
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => self.shelf_menu(),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Middle, .. } => {
-                if let BarPart::Tab(i) | BarPart::CloseTab(i) = self.bar_part() {
+                if self.popup_click(true) {
+                    return;
+                }
+                if let BarPart::Shelf(part) = self.bar_part() {
+                    self.shelf_click(part, true);
+                    self.request_redraw();
+                } else if let BarPart::Tab(i) | BarPart::CloseTab(i) = self.bar_part() {
                     self.close_tab(i);
                 }
             }
@@ -3797,6 +4141,9 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::LineDelta(_, y) => -y * Scroll::WHEEL,
                     MouseScrollDelta::PixelDelta(p) => css_px(-p.y, scale),
                 };
+                if self.popup_scroll(dy) {
+                    return;
+                }
                 if let Some(s) = &mut self.shown
                     && s.scroll.glide_by(dy)
                 {
@@ -3969,8 +4316,8 @@ mod tests {
     use nexus_image::Bitmap;
     use nexus_text::testfont;
 
-    const OLD: Design = Design::Classic;
-    const NEW: Design = Design::Lazuli;
+    const OLD: f32 = classic::bar::BAR_HEIGHT;
+    const NEW: f32 = bar::BAR_HEIGHT;
 
     #[test]
     fn bar_height_in_device_px() {
@@ -4065,7 +4412,7 @@ mod tests {
         assert!(in_bar(NEW, 0.0, 1.0) && in_bar(NEW, 79.9, 1.0) && !in_bar(NEW, 80.0, 1.0));
         assert!(in_bar(NEW, 99.9, 1.25) && !in_bar(NEW, 100.0, 1.25));
         // The bottom device row of the bar maps into the bar's CSS px.
-        assert!(css_px(87.0, 1.25) < OLD.bar_height() && css_px(99.0, 1.25) < NEW.bar_height());
+        assert!(css_px(87.0, 1.25) < OLD && css_px(99.0, 1.25) < NEW);
         assert_eq!(sane_scale(0.0), 1.0);
         assert_eq!(sane_scale(f64::NAN), 1.0);
         assert_eq!(sane_scale(1.5), 1.5);
@@ -4106,6 +4453,14 @@ mod tests {
     }
 
     #[test]
+    fn a_line_out_of_sight_is_brought_into_view() {
+        assert_eq!((reveal(100.0, 0.0, 600.0), reveal(700.0, 300.0, 600.0)), (None, None));
+        assert_eq!(reveal(2000.0, 0.0, 600.0), Some(1800.0));
+        assert_eq!(reveal(590.0, 0.0, 600.0), Some(390.0), "only its upper edge shows");
+        assert_eq!(reveal(50.0, 300.0, 600.0), Some(0.0));
+    }
+
+    #[test]
     fn page_names() {
         let file = requested_url(&Target::File("Cargo.toml".into()));
         assert_eq!(page_name(&file), "Cargo.toml");
@@ -4117,9 +4472,9 @@ mod tests {
         let mut fonts = Fonts::from_static(&[testfont::test()], "Test");
         let mut field = TextField::new();
         field.set("https://example.com/");
-        for design in [OLD, NEW] {
+        for design in [Design::Classic, Design::Lazuli] {
             let mut bar = Bar::new(design);
-            let mut view = BarView { dark: false, field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[], hover: BarPart::None, down: false, maximized: false, time: 0.0 };
+            let mut view = BarView { dark: false, field: &field, focused: false, can_back: false, can_forward: false, loading: false, tabs: &[], hover: BarPart::None, down: false, maximized: false, time: 0.0, star: None };
             let a = bar.build(&view, 800.0, &mut fonts);
             let b = bar.build(&view, 800.0, &mut fonts);
             assert_ne!(a.generation(), b.generation());

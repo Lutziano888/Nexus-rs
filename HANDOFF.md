@@ -1449,6 +1449,25 @@ Vom Eintreffen des Dokuments bis zum ersten Bild, warmer Cache, alt und neu abwe
 - `cargo check --target x86_64-pc-windows-gnu -p nexus -p nexus-shot` (ohne V8) läuft durch.
 
 ### Offen
-- **Den Nutzer fragen:** Stern im Adressfeld? Angepinnte Seiten als Leiste oder auf der Startseite? Bis dahin stehen sie oben auf der Lesezeichen-Seite.
 - Nur unter Windows prüfbar: Dialog für die HTML-Datei (`nexus-sys/src/pick.rs`), Übernehmen aus echten Profilen, Hell/Dunkel mit der Titelleiste.
 - Nach Lazuli übertragen (Todo A3).
+
+## Nachtrag 92 – Lesezeichenleiste wie in Brave (24.12.)
+
+Vorgabe des Nutzers: „Die gemerkten Sachen sollen so wie in Brave angezeigt werden.“
+
+### Jetzt
+- `apps/nexus/src/shelf.rs`: Leiste unter der bisherigen Bar, in beiden Designs, 32 px hoch. Seiten mit Symbol und Titel, Ordner als Aufklappmenü (auch verschachtelt, lange scrollen), „»“ für das, was nicht passt, rechts „Alle Lesezeichen“. Sie erscheint, sobald es ein Lesezeichen gibt; aus- und einblenden in den Einstellungen oder mit Strg+Umschalt+B (`shelf.txt`).
+- Klick öffnet hier, Mittelklick oder Strg+Klick in einem Tab dahinter; der lädt erst, wenn man hinsieht (`Session::waiting`). Rechtsklick: neuer Tab, anpinnen, umbenennen, entfernen. Angepinnt heißt: steht vorn in der Leiste.
+- Stern am Ende des Adressfelds (`Design::star`): leer oder gefüllt. Ein Klick merkt die Seite und zeigt ein Menü dazu. Beim Tippen im Feld und auf eigenen Seiten ist er weg.
+- `sites.rs`: Symbole der Seiten. Geholt werden sie nur beim Besuch einer Seite, die ein Lesezeichen hat, höchstens einmal je Woche, und liegen in `<Daten>/sites`; nach dem Übernehmen steht dort bis zum ersten Besuch eine Weltkugel. Symbole vergessener Seiten verschwinden beim nächsten Start. `nexus-image` liest dafür jetzt auch `.ico`.
+- Was im anderen Browser auf der Leiste lag, liegt auch hier direkt darauf (früher ein Ordner „Lesezeichenleiste“). Ältere `bookmarks.json` werden beim Lesen einmal umgestellt (`version` 2).
+- Die Höhe der Bar ist nicht mehr fest: `App::bar_css`. `bar_px`, `page_device` und `new_viewport` bekommen die Höhe statt des Designs.
+
+### Geprüft
+- Kompletter Lauf: 1647 bestanden, rot nur der bekannte Linux-Test; mit `NEXUS_ENGINE=v8` 465 und die 8 bekannten. `cargo check` für Windows (ohne V8) läuft durch.
+- Im echten Fenster (Xvfb) in beiden Designs, hell und dunkel. Die ganze Bar kostet 0,1 bis 0,2 ms je Bild.
+- Nicht geprüft: Mittelklick, Strg+Klick und Strg+Umschalt+B mit echter Tastatur und Maus (`NEXUS_DRIVE` kann nur Links- und Rechtsklick, neu: `right <x> <y>`), Windows.
+
+### Offen, in Brave anders
+- Lesezeichen verschieben (Ziehen, anderer Ordner), „Nur im neuen Tab zeigen“, Symbole gleich beim Übernehmen (Brave hält sie in einer SQLite-Datei).

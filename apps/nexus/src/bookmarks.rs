@@ -16,6 +16,36 @@ pub struct Bookmark {
     pub pinned: bool,
 }
 
+/// What stands in a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Page(Bookmark),
+    /// Its name, and its [`Bookmark::folder`].
+    Folder { name: String, path: String },
+}
+
+/// What stands in `folder` itself, in its order; `""` is the bar, where what is pinned comes first.
+pub fn inside(list: &[Bookmark], folder: &str) -> Vec<Entry> {
+    let bar = folder.is_empty();
+    let mut out: Vec<Entry> = list.iter().filter(|b| bar && b.pinned).cloned().map(Entry::Page).collect();
+    let mut seen = std::collections::HashSet::new();
+    for b in list {
+        if b.folder == folder {
+            if !(bar && b.pinned) {
+                out.push(Entry::Page(b.clone()));
+            }
+            continue;
+        }
+        let deeper = if bar { Some(b.folder.as_str()) } else { b.folder.strip_prefix(folder).and_then(|rest| rest.strip_prefix(BETWEEN)) };
+        let Some(name) = deeper.and_then(|d| d.split(BETWEEN).next()) else { continue };
+        if seen.insert(name) {
+            let path = if bar { name.to_owned() } else { format!("{folder}{BETWEEN}{name}") };
+            out.push(Entry::Folder { name: name.to_owned(), path });
+        }
+    }
+    out
+}
+
 /// What an import did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -30,18 +60,24 @@ pub struct Bookmarks {
     list: Vec<Bookmark>,
     /// What was removed last, with its places.
     removed: Vec<(usize, Bookmark)>,
+    version: u64,
 }
 
 impl Bookmarks {
     /// The list in `file`; without one it is gone when the window closes.
     pub fn open(file: Option<PathBuf>) -> Bookmarks {
-        let mut all = Bookmarks { file, list: Vec::new(), removed: Vec::new() };
+        let mut all = Bookmarks { file, list: Vec::new(), removed: Vec::new(), version: 0 };
         all.read();
         all
     }
 
     pub fn list(&self) -> &[Bookmark] {
         &self.list
+    }
+
+    /// Another number after each change.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn holds(&self, url: &str) -> bool {
@@ -58,7 +94,11 @@ impl Bookmarks {
         let Some(file) = &self.file else { return };
         match std::fs::read(file) {
             Ok(bytes) => match parse(&bytes) {
-                Some(list) => self.list = list,
+                Some(list) if list != self.list => {
+                    self.list = list;
+                    self.version += 1;
+                }
+                Some(_) => {}
                 // The next change would write over it: whatever is in there stays beside it.
                 None => _ = std::fs::rename(file, file.with_extension("broken")),
             },
@@ -70,6 +110,7 @@ impl Bookmarks {
     fn change<R>(&mut self, f: impl FnOnce(&mut Vec<Bookmark>) -> R) -> R {
         self.read();
         let r = f(&mut self.list);
+        self.version += 1;
         if let Some(file) = &self.file {
             let new = file.with_extension("new");
             let _ = file.parent().map(std::fs::create_dir_all);
@@ -150,6 +191,10 @@ impl Bookmarks {
 /// What stands between the names of folders.
 const BETWEEN: &str = " / ";
 
+/// Of the file. Before 2 the bar of another browser was taken over as a folder of its own with one of the names [`BARS`].
+const VERSION: u64 = 2;
+const BARS: [&str; 7] = ["Lesezeichenleiste", "Favoritenleiste", "Lesezeichen", "Bookmarks bar", "Bookmarks Bar", "Favorites bar", "Bookmarks"];
+
 fn title_for(title: &str, url: &str) -> String {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() { url.to_owned() } else { title }
@@ -159,12 +204,21 @@ fn parse(bytes: &[u8]) -> Option<Vec<Bookmark>> {
     let all: Value = serde_json::from_slice(bytes).ok()?;
     let text = |b: &Value, key: &str| b[key].as_str().unwrap_or_default().to_owned();
     let one = |b: &Value| Bookmark { title: text(b, "title"), url: text(b, "url"), folder: text(b, "folder"), pinned: b["pinned"] == true };
-    Some(all["bookmarks"].as_array()?.iter().map(one).filter(|b| of_the_web(&b.url)).collect())
+    let mut list: Vec<Bookmark> = all["bookmarks"].as_array()?.iter().map(one).filter(|b| of_the_web(&b.url)).collect();
+    if all["version"].as_u64().is_none_or(|v| v < VERSION) {
+        for b in &mut list {
+            let (first, rest) = b.folder.split_once(BETWEEN).unwrap_or((&b.folder, ""));
+            if BARS.contains(&first) {
+                b.folder = rest.to_owned();
+            }
+        }
+    }
+    Some(list)
 }
 
 fn text(list: &[Bookmark]) -> String {
     let one = |b: &Bookmark| json!({ "title": b.title, "url": b.url, "folder": b.folder, "pinned": b.pinned });
-    format!("{:#}\n", json!({ "bookmarks": list.iter().map(one).collect::<Vec<_>>() }))
+    format!("{:#}\n", json!({ "version": VERSION, "bookmarks": list.iter().map(one).collect::<Vec<_>>() }))
 }
 
 /// Pages of the web only: other browsers also keep scripts (`javascript:`) and pages of their own there.
@@ -236,8 +290,11 @@ pub fn read_foreign(bytes: &[u8]) -> Option<Vec<Bookmark>> {
 fn chromium(all: &Value) -> Option<Vec<Bookmark>> {
     let roots = all["roots"].as_object()?;
     let mut out = Vec::new();
-    // The bar comes first, then what is not on it, then that of the phone.
-    for root in ["bookmark_bar", "other", "synced"].iter().filter_map(|name| roots.get(*name)) {
+    // The bar comes first, and what is on it is on ours; then what is not on it, then that of the phone.
+    for child in roots.get("bookmark_bar").and_then(|bar| bar["children"].as_array()).into_iter().flatten() {
+        chromium_node(child, &mut Vec::new(), &mut out);
+    }
+    for root in ["other", "synced"].iter().filter_map(|name| roots.get(*name)) {
         chromium_node(root, &mut Vec::new(), &mut out);
     }
     Some(out)
@@ -271,6 +328,8 @@ fn exported(bytes: &[u8]) -> Option<Vec<Bookmark>> {
 fn exported_node(doc: &Document, node: NodeId, path: &mut Vec<String>, name: &mut Option<String>, out: &mut Vec<Bookmark>) {
     for child in doc.children(node) {
         match doc.local_name(child) {
+            // What is on the bar there is on ours.
+            Some("h3") if doc.attr(child, "personal_toolbar_folder").is_some() => *name = None,
             Some("h3") => *name = Some(title_for(&doc.text_content(child), "Ordner")),
             Some("a") => out.extend(found(&doc.text_content(child), doc.attr(child, "href").unwrap_or_default(), path)),
             Some("dl") => {
@@ -371,7 +430,7 @@ mod tests {
 
     #[test]
     fn chromiums_file_is_read() {
-        let want = [entry("A", "https://a.de/x?y=1#z", "Leiste"), entry("https://b.de/", "https://b.de/", "Leiste / F"), entry("O", "http://o.de/", "Weitere")];
+        let want = [entry("A", "https://a.de/x?y=1#z", ""), entry("https://b.de/", "https://b.de/", "F"), entry("O", "http://o.de/", "Weitere")];
         assert_eq!(read_foreign(CHROMIUM.as_bytes()).unwrap(), want);
         assert_eq!(read_foreign(b"{\"a\": 1}"), None);
         assert_eq!(read_foreign(b"[]"), None);
@@ -383,9 +442,55 @@ mod tests {
             <DT><H3 ADD_DATE=\"1\" PERSONAL_TOOLBAR_FOLDER=\"true\">Leiste</H3>\n<DL><p>\n<DT><A HREF=\"https://a.de/?a=1&amp;b=2\" ICON=\"data:x\">Ä &amp; B</A>\n\
             <DT><H3>F</H3>\n<DL><p>\n<DT><A HREF=\"https://b.de/\">b</A>\n</DL><p>\n<DT><H3>Leer</H3>\n<DL><p>\n</DL><p>\n<DT><A HREF=\"https://c.de/\">c</A>\n</DL><p>\n\
             <DT><A HREF=\"javascript:x()\">s</A>\n<DT><A HREF=\"https://d.de/\">d</A>\n</DL><p>\n";
-        let want = [entry("Ä & B", "https://a.de/?a=1&b=2", "Leiste"), entry("b", "https://b.de/", "Leiste / F"), entry("c", "https://c.de/", "Leiste"), entry("d", "https://d.de/", "")];
+        let want = [entry("Ä & B", "https://a.de/?a=1&b=2", ""), entry("b", "https://b.de/", "F"), entry("c", "https://c.de/", ""), entry("d", "https://d.de/", "")];
         assert_eq!(read_foreign(html.as_bytes()).unwrap(), want);
         assert_eq!(read_foreign(b"<p>something else"), None);
+    }
+
+    #[test]
+    fn what_an_older_version_took_over_moves_to_the_bar_once() {
+        let file = dir("older").join("bookmarks.json");
+        let one = |n: &str, folder: &str| format!(r#"{{"title": "{n}", "url": "https://{n}.de/", "folder": "{folder}", "pinned": false}}"#);
+        let old = [one("a", "Lesezeichenleiste"), one("b", "Lesezeichen / F"), one("c", "Weitere Lesezeichen"), one("d", "Lesezeichenliste / G")].join(",");
+        std::fs::write(&file, format!(r#"{{"bookmarks": [{old}]}}"#)).unwrap();
+        let mut all = Bookmarks::open(Some(file.clone()));
+        let folders = |all: &Bookmarks| all.list().iter().map(|b| b.folder.clone()).collect::<Vec<_>>();
+        assert_eq!(folders(&all), ["", "F", "Weitere Lesezeichen", "Lesezeichenliste / G"]);
+        // From now on the user may have a folder of that name.
+        all.import(vec![entry("e", "https://e.de/", "Lesezeichen / F")]);
+        assert_eq!(folders(&Bookmarks::open(Some(file)))[4], "Lesezeichen / F");
+    }
+
+    #[test]
+    fn a_folder_holds_its_pages_and_folders_in_their_order() {
+        let list = [
+            entry("a", "https://a.de/", ""),
+            entry("b", "https://b.de/", "F / G"),
+            entry("c", "https://c.de/", ""),
+            entry("d", "https://d.de/", "F"),
+            entry("e", "https://e.de/", "FF"),
+            Bookmark { pinned: true, ..entry("p", "https://p.de/", "F") },
+        ];
+        let names = |folder: &str| {
+            let of = |e: Entry| match e {
+                Entry::Page(b) => b.title,
+                Entry::Folder { name, path } => format!("{name}={path}"),
+            };
+            inside(&list, folder).into_iter().map(of).collect::<Vec<_>>()
+        };
+        // What is pinned comes first on the bar, and stays in its folder.
+        assert_eq!(names(""), ["p", "a", "F=F", "c", "FF=FF"]);
+        assert_eq!(names("F"), ["G=F / G", "d", "p"]);
+        assert_eq!(names("F / G"), ["b"]);
+        assert!(names("G").is_empty());
+    }
+
+    #[test]
+    fn a_change_is_noticed() {
+        let mut all = Bookmarks::open(None);
+        let before = all.version();
+        all.add("a", "https://a.de/");
+        assert_ne!(all.version(), before);
     }
 
     #[test]

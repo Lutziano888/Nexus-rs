@@ -10,6 +10,9 @@ use crate::bookmarks::{Bookmark, Report, Source};
 pub const SETTINGS: &str = "lazuli://settings";
 pub const BOOKMARKS: &str = "lazuli://bookmarks";
 
+/// The id of the line whose title is being changed.
+pub const EDIT: &str = "edit";
+
 const CSS: &str = include_str!("pages.css");
 
 /// Something a click on one of these pages asks for.
@@ -18,6 +21,8 @@ pub enum Act {
     /// Dark or light; `None`: as the system.
     Look(Option<bool>),
     Search(Search),
+    /// Whether the bookmarks bar shows.
+    Shelf(bool),
     /// Whether advertising is left out.
     LeaveOut(bool),
     /// Advertising is left out on this site again.
@@ -51,6 +56,7 @@ impl Act {
                 _ => None,
             }),
             ("settings", "search") => Act::Search(Search::named(&value)?),
+            ("settings", "shelf") => Act::Shelf(value != "hide"),
             ("settings", "ads") => Act::LeaveOut(value != "show"),
             ("settings", "noexception") => Act::NoException(value),
             ("bookmarks", "pin") => Act::Pin(value, true),
@@ -83,7 +89,7 @@ fn page(title: &str, notice: &str, body: &str) -> String {
 }
 
 /// The page with the settings.
-pub fn settings(dark: Option<bool>, search: Search, ads: &Choice) -> String {
+pub fn settings(dark: Option<bool>, search: Search, ads: &Choice, shelf: bool) -> String {
     let one = |on: bool, name: &str, value: &str, text: &str| {
         format!("<a{} href=\"{}\">{text}</a>", if on { " class=on" } else { "" }, link(SETTINGS, name, value))
     };
@@ -91,6 +97,7 @@ pub fn settings(dark: Option<bool>, search: Search, ads: &Choice) -> String {
     let looks: String = looks.iter().map(|(d, value, text)| one(*d == dark, "look", value, text)).collect();
     let engines: String = Search::ALL.iter().map(|&s| one(s == search, "search", s.name(), s.name())).collect();
     let leave_out = one(ads.on, "ads", "leaveout", "Weglassen") + &one(!ads.on, "ads", "show", "Zeigen");
+    let shelf = one(shelf, "shelf", "show", "Immer") + &one(!shelf, "shelf", "hide", "Nie");
     let except: String = ads
         .except
         .iter()
@@ -103,6 +110,7 @@ pub fn settings(dark: Option<bool>, search: Search, ads: &Choice) -> String {
         &format!(
             "<section><h2>Aussehen</h2><p class=faint>Gilt für das Fenster und für Seiten, die beides können.</p><div class=choice>{looks}</div></section>\
              <section><h2>Suchmaschine</h2><p class=faint>Für alles, was du in das Adressfeld tippst und keine Adresse ist, und für neue Tabs.</p><div class=choice>{engines}</div></section>\
+             <section><h2>Lesezeichenleiste</h2><p class=faint>Zeigt deine Lesezeichen unter dem Adressfeld, sobald es welche gibt. Auch mit Strg + Umschalt + B.</p><div class=choice>{shelf}</div></section>\
              <section><h2>Werbung</h2><p class=faint>Was als Werbung erkannt wird, wird nicht geladen. Fehlt auf einer Seite etwas oder will sie ohne Werbung nicht, \
              kannst du sie dort im Menü mit den drei Punkten wieder zeigen.</p><div class=choice>{leave_out}</div>{except}</section>"
         ),
@@ -115,7 +123,7 @@ pub fn bookmarks(list: &[Bookmark], sources: &[Source], edit: Option<&str>, noti
         let url = escape(&b.url);
         if edit == Some(b.url.as_str()) {
             return format!(
-                "<form class=row action={BOOKMARKS}><input type=hidden name=rename value=\"{url}\"><span class=page>\
+                "<form class=row id={EDIT} action={BOOKMARKS}><input type=hidden name=rename value=\"{url}\"><span class=page>\
                  <input name=title value=\"{}\"></span><button>Speichern</button><a class=do href={BOOKMARKS}>Abbrechen</a></form>",
                 escape(&b.title)
             );
@@ -149,7 +157,7 @@ pub fn bookmarks(list: &[Bookmark], sources: &[Source], edit: Option<&str>, noti
     for folder in folders {
         let Some(rows) = by_folder.get(folder) else { continue };
         let head = match folder {
-            "" => String::from("<h2>Lesezeichen</h2>"),
+            "" => String::from("<h2>Lesezeichenleiste</h2>"),
             _ => format!("<div class=head><h2>{}</h2><a class=do href=\"{}\">Ordner entfernen</a></div>", escape(folder), link(BOOKMARKS, "removefolder", folder)),
         };
         body += &format!("<section>{head}{rows}</section>");
@@ -200,7 +208,7 @@ mod tests {
     fn a_click_on_a_setting_asks_for_it_and_the_chosen_ones_are_marked() {
         let mut ads = Choice::default();
         ads.except.insert("a.de".into());
-        let html = settings(Some(true), Search::Google, &ads);
+        let html = settings(Some(true), Search::Google, &ads, false);
         for (text, want) in [
             ("Wie das System", Act::Look(None)),
             ("Hell", Act::Look(Some(false))),
@@ -209,12 +217,14 @@ mod tests {
             ("Weglassen", Act::LeaveOut(true)),
             ("Zeigen", Act::LeaveOut(false)),
             ("Wieder weglassen", Act::NoException("a.de".into())),
+            ("Immer", Act::Shelf(true)),
+            ("Nie", Act::Shelf(false)),
         ] {
             assert_eq!(act(&html, text), want);
         }
         let doc = parse_html(&html);
         let on: Vec<_> = doc.descendants(doc.root()).filter(|&n| doc.attr(n, "class") == Some("on")).map(|n| doc.text_content(n)).collect();
-        assert_eq!(on, ["Dunkel", "Google", "Weglassen"]);
+        assert_eq!(on, ["Dunkel", "Google", "Nie", "Weglassen"]);
     }
 
     #[test]
@@ -246,7 +256,7 @@ mod tests {
         let doc = parse_html(&html);
         assert!(find(&doc, "script").is_empty() && find(&doc, "i").is_empty() && find(&doc, "form").is_empty());
         let heads: Vec<_> = find(&doc, "h2").into_iter().map(|n| doc.text_content(n)).collect();
-        assert_eq!(heads, ["Angepinnt", "Lesezeichen", "F & G", "Aus einem anderen Browser übernehmen"]);
+        assert_eq!(heads, ["Angepinnt", "Lesezeichenleiste", "F & G", "Aus einem anderen Browser übernehmen"]);
         let names: Vec<_> = acts(&html).into_iter().filter(|a| a.1.is_none()).map(|a| a.0).collect();
         assert_eq!(names, ["Einstellungen", "Lesezeichen", "up", "<script>x</script>", "last", "in"]);
         assert_eq!(act(&html, "Lösen"), Act::Pin("https://c.de/".into(), false));

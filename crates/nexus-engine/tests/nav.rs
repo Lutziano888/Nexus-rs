@@ -464,3 +464,12 @@ fn a_stopped_load_leaves_the_page_shown() {
     assert_eq!(s.bar_text(), "https://x/a");
     assert_eq!(s.loaded(g, url("https://x/b"), url("https://x/b")), None);
 }
+
+#[test]
+fn a_tab_in_the_background_waits_with_its_page_until_it_is_looked_at() {
+    let (target, fragment) = interpret_input("https://a.de/x#y", Search::default()).unwrap();
+    let mut tab = Session::waiting(target, fragment);
+    assert!(!tab.loading() && !tab.can_back());
+    assert_eq!(tab.bar_text(), "https://a.de/x#y");
+    assert!(matches!(&tab.resume()[..], [Action::Load { target: Target::Url(u), .. }] if u.as_str() == "https://a.de/x"));
+}
