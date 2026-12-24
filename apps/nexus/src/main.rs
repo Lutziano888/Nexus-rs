@@ -100,6 +100,15 @@ const CANVAS_LOOK: Duration = Duration::from_millis(3);
 /// Between two display lists of an animated page that another thread paints.
 const ANIMATED_GAP: Duration = Duration::from_millis(4);
 
+/// The time to wake up instead of the one in `flow`, if something is due before it.
+fn sooner(flow: ControlFlow, due: Option<Instant>) -> Option<Instant> {
+    match flow {
+        ControlFlow::Poll => None,
+        ControlFlow::Wait => due,
+        ControlFlow::WaitUntil(wake) => due.filter(|t| *t < wake),
+    }
+}
+
 /// How many times in a row the button went down with a press at `at` now; `last`: the press before, and its number.
 fn clicks_in_a_row(last: Option<(Instant, (f32, f32), u32)>, now: Instant, at: (f32, f32)) -> u32 {
     match last {
@@ -1874,9 +1883,9 @@ impl App {
             && (s.page.animating() || frames::animating())
         {
             // The thread that paints shows one picture per picture of the monitor; there is no use for more lists.
-            match (&s.ride, self.last_redraw) {
-                (Some(_), Some((end, _))) => self.redraw_due = Some(end + ANIMATED_GAP),
-                _ => gfx.window.request_redraw(),
+            match &s.ride {
+                Some(_) => self.redraw_due = Some(Instant::now() + ANIMATED_GAP),
+                None => gfx.window.request_redraw(),
             }
         }
         if !covered && video.is_none() && self.still == 0 {
@@ -1946,6 +1955,14 @@ impl App {
             self.media_due = Some(Instant::now());
         }
         place
+    }
+
+    /// When the next of the things is due that [`ApplicationHandler::new_events`] looks after.
+    fn next_due(&self) -> Option<Instant> {
+        let lands = self.shown.as_ref().and_then(|s| s.ride.as_ref()?.until());
+        let lands = lands.map(|t| t.max(Instant::now() + Duration::from_millis(1)));
+        let mouse = self.mouse_due.filter(|_| !self.gliding());
+        [self.next_timer(), self.redraw_due, self.canvas_due, self.rest_due, self.media_due, self.bar_due, mouse, lands].into_iter().flatten().min()
     }
 
     /// Has the window drawn when there is something new on a canvas, and comes back while another thread draws on one.
@@ -4270,8 +4287,12 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         busy(None);
+        // What was drawn or clicked since the time to wake up was set can have made something due before it.
+        if let Some(t) = sooner(event_loop.control_flow(), self.next_due()) {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(t));
+        }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -4335,23 +4356,8 @@ impl ApplicationHandler<UserEvent> for App {
         busy(Some("events"));
         self.refresh_page();
         let mut wake = Instant::now() + TITLE_REFRESH;
-        if let Some(t) = self.canvas_due {
-            wake = wake.min(t);
-        }
-        if let Some(t) = lands {
-            wake = wake.min(t.max(Instant::now() + Duration::from_millis(1)));
-        }
         if let Some((t, _)) = self.shown.as_ref().and_then(|s| s.refresh.as_ref()) {
             wake = wake.min(*t);
-        }
-        if let Some(t) = self.next_timer() {
-            wake = wake.min(t);
-        }
-        if let Some(t) = self.redraw_due {
-            wake = wake.min(t);
-        }
-        if let Some(t) = self.rest_due {
-            wake = wake.min(t);
         }
         while let Some(command) = self.drive.due(Instant::now()) {
             self.run_drive(event_loop, command);
@@ -4368,15 +4374,9 @@ impl ApplicationHandler<UserEvent> for App {
         if due && self.media_work() {
             self.request_redraw();
         }
-        if let Some(t) = self.media_due {
-            wake = wake.min(t);
-        }
         if self.mouse_due.is_some_and(|t| t <= Instant::now()) {
             busy(Some("the mouse"));
             self.tell_mouse();
-        }
-        if let Some(t) = self.mouse_due.filter(|_| !self.gliding()) {
-            wake = wake.min(t);
         }
         if self.bar_due.is_some_and(|t| t <= Instant::now()) {
             busy(Some("the bar"));
@@ -4395,10 +4395,7 @@ impl ApplicationHandler<UserEvent> for App {
             Some(t) => wake = wake.min(t),
             None => {}
         }
-        if let Some(t) = self.bar_due {
-            wake = wake.min(t);
-        }
-        if let Some(t) = self.redraw_due {
+        if let Some(t) = self.next_due() {
             wake = wake.min(t);
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
@@ -4674,6 +4671,18 @@ mod tests {
 
     const OLD: f32 = classic::bar::BAR_HEIGHT;
     const NEW: f32 = bar::BAR_HEIGHT;
+
+    /// A page that moves by itself asks for its next picture while it is drawn, after the time to wake up was set.
+    #[test]
+    fn what_becomes_due_before_the_sleep_ends_it() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        assert_eq!(sooner(ControlFlow::WaitUntil(at(300)), Some(at(4))), Some(at(4)));
+        assert_eq!(sooner(ControlFlow::WaitUntil(at(3)), Some(at(4))), None);
+        assert_eq!(sooner(ControlFlow::WaitUntil(at(3)), None), None);
+        assert_eq!(sooner(ControlFlow::Wait, Some(at(4))), Some(at(4)));
+        assert_eq!(sooner(ControlFlow::Poll, Some(at(4))), None);
+    }
 
     #[test]
     fn bookmarks_opened_behind_stand_in_the_order_of_the_clicks() {
