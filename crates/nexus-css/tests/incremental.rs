@@ -70,7 +70,7 @@ fn any_changes_give_what_styling_everything_gives() {
         for step in 0..30 {
             for _ in 0..1 + next(5) {
                 let (n, at) = (all[next(all.len())], if next(8) == 0 { body } else { all[next(all.len())] });
-                match next(9) {
+                match next(11) {
                     0 | 1 => {
                         let class = ["a", "b", "c", "a b", "hide", "thru", "flex", "big", "thru c", ""][next(10)];
                         d.set_attr(n, "class", class);
@@ -85,6 +85,21 @@ fn any_changes_give_what_styling_everything_gives() {
                     }
                     7 => {
                         d.set_attr(n, "title", "t");
+                    }
+                    // In and out again, alone or with something from elsewhere in it, and what is beside it goes too.
+                    8 | 9 => {
+                        let new = d.create_element(["p", "li", "span", "div"][next(4)]);
+                        if at != body && d.node(at).parent.is_some() { d.insert_before(at, new) } else { d.append(at, new) }
+                        if next(3) == 0 {
+                            d.detach(at);
+                        }
+                        if next(3) == 0 && !d.is_inclusive_descendant(new, n) {
+                            d.append(new, n);
+                        }
+                        if next(4) != 0 {
+                            d.detach(new);
+                        }
+                        all.push(new);
                     }
                     _ => d.remove_attr(n, "title"),
                 }

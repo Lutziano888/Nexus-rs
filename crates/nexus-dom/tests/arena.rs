@@ -220,3 +220,46 @@ fn a_name_is_known_however_an_element_got_it() {
     d.set_attr(p, "id", "f");
     assert!(d.ever_named("f"));
 }
+
+/// What comes in and goes again before anybody asks is no change; what was there before is, whatever it did since.
+#[test]
+fn what_comes_and_goes_leaves_no_change() {
+    let mut d = parse_html("<ul><li>1</li><li>2</li></ul>");
+    let ul = d.find_first("ul").unwrap();
+    let (one, two) = (d.node(ul).first_child.unwrap(), d.node(ul).last_child.unwrap());
+    d.track_changes();
+    for _ in 0..5000 {
+        let new = d.create_element("li");
+        d.append(ul, new);
+        d.detach(new);
+    }
+    assert_eq!(d.take_changes().map(|c| c.len()), Some(0));
+
+    // One stays, whichever went first.
+    let (a, b, c) = (d.create_element("li"), d.create_element("li"), d.create_element("li"));
+    d.append(ul, a);
+    d.append(ul, b);
+    d.append(ul, c);
+    d.detach(a);
+    d.detach(c);
+    assert!(matches!(d.take_changes().unwrap()[..], [Change::Added(n)] if n == b));
+
+    // It was there: going, coming back and going again is having gone.
+    d.detach(one);
+    d.append(ul, one);
+    d.detach(one);
+    assert!(matches!(d.take_changes().unwrap()[..], [Change::Removed { node, next, .. }] if node == one && next == Some(two)));
+
+    // The gap is told by what came after it, so that stays listed.
+    let new = d.create_element("li");
+    d.insert_before(two, new);
+    d.append(ul, one);
+    d.insert_before(new, one);
+    d.take_changes();
+    let new = d.create_element("li");
+    d.insert_before(two, new);
+    let x = d.node(new).prev_sibling.unwrap();
+    d.detach(x);
+    d.detach(new);
+    assert_eq!(d.take_changes().unwrap().len(), 3);
+}

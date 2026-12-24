@@ -108,6 +108,10 @@ pub struct Document {
     changes: Vec<Change>,
     /// Elements taken out of a tree that is itself not in the document (see [`Document::take_loose`]).
     loose: Vec<NodeId>,
+    /// The nodes that came into the document since the changes are listed, with the place of that in `changes`.
+    fresh: NodeMap<u32>,
+    /// The nodes that a listed [`Change::Removed`] names as the sibling after.
+    after_gap: NodeSet,
     /// Goes up with every change of a link between nodes.
     tree_version: u64,
     /// Goes up with every change of an `id` or `name` attribute.
@@ -155,7 +159,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), loose: Vec::new(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), loose: Vec::new(), fresh: Default::default(), after_gap: Default::default(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
         doc.create(NodeData::Document);
         doc
     }
@@ -311,7 +315,7 @@ impl Document {
     pub fn track_changes(&mut self) {
         self.tracking = true;
         self.overflowed = false;
-        self.changes.clear();
+        self.forget_changes();
         self.loose.clear();
     }
 
@@ -320,8 +324,37 @@ impl Document {
     pub fn take_changes(&mut self) -> Option<Vec<Change>> {
         let known = self.tracking && !self.overflowed;
         self.overflowed = false;
-        let list = std::mem::take(&mut self.changes);
+        let list = self.forget_changes();
         known.then_some(list)
+    }
+
+    fn forget_changes(&mut self) -> Vec<Change> {
+        self.fresh.clear();
+        self.after_gap.clear();
+        std::mem::take(&mut self.changes)
+    }
+
+    /// `node` came into the document.
+    fn note_added(&mut self, node: NodeId) {
+        self.fresh.insert(node, self.changes.len() as u32);
+        self.note(Change::Added(node));
+    }
+
+    /// `node` leaves `parent` in the document. What only came in since the changes are listed and goes again leaves
+    /// nothing to list: scripts write the same list a hundred times before anybody looks.
+    fn note_removed(&mut self, node: NodeId, parent: NodeId, next: Option<NodeId>) {
+        if let Some(at) = self.fresh.remove(&node).map(|at| at as usize)
+            && !self.after_gap.contains(&node)
+            && matches!(self.changes.get(at), Some(Change::Added(n)) if *n == node)
+        {
+            self.changes.swap_remove(at);
+            if let Some(Change::Added(n)) = self.changes.get(at) {
+                self.fresh.insert(*n, at as u32);
+            }
+            return;
+        }
+        self.after_gap.extend(next);
+        self.note(Change::Removed { parent, next, node });
     }
 
     /// Elements that were taken out of a tree which is not in the document, while [`Document::take_changes`] listed the
@@ -343,7 +376,7 @@ impl Document {
     pub fn append(&mut self, parent: NodeId, child: NodeId) {
         self.detach(child);
         if self.tracking && self.is_connected(parent) {
-            self.note(Change::Added(child));
+            self.note_added(child);
         }
         let last = self.node(parent).last_child;
         {
@@ -363,7 +396,7 @@ impl Document {
     pub fn insert_before(&mut self, sibling: NodeId, new: NodeId) {
         self.detach(new);
         if self.tracking && self.is_connected(sibling) {
-            self.note(Change::Added(new));
+            self.note_added(new);
         }
         let parent = self.node(sibling).parent;
         let prev = self.node(sibling).prev_sibling;
@@ -500,7 +533,7 @@ impl Document {
             if let Some(p) = self.nodes[id.index()].parent {
                 if self.is_connected(p) {
                     let next = self.nodes[id.index()].next_sibling;
-                    self.note(Change::Removed { parent: p, next, node: id });
+                    self.note_removed(id, p, next);
                 } else if self.element(id).is_some() {
                     if self.loose.len() < MAX_CHANGES {
                         self.loose.push(id);

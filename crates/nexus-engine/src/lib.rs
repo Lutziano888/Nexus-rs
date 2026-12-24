@@ -1058,6 +1058,12 @@ impl Page {
         let scopes = &self.shadow_sheets.scopes;
         let mut partial = None;
         let mut touched = None;
+        let why = match () {
+            () if changes.is_none() => "changes not known",
+            () if !same_rules => "other rules",
+            () if !same_state => "other state",
+            () => "first time",
+        };
         let mut quiet = false;
         let mut texts = Vec::new();
         let mut pictures = Vec::new();
@@ -1134,7 +1140,7 @@ impl Page {
         }
         match &partial {
             Some((changes, dirty, _)) => perf(t, format_args!("restyle (partial: {changes} changes, {} elements, {update:?})", dirty.len())),
-            None => perf(t, format_args!("restyle")),
+            None => perf(t, format_args!("restyle (all: {why})")),
         }
         update
     }
