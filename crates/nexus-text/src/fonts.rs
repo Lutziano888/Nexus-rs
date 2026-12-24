@@ -101,7 +101,12 @@ pub(crate) struct Face {
     x_height: f32,
     /// How the em box lies around the baseline: the typographic ascent and descent, together one em.
     em: (f32, f32),
+    /// Which of the first characters it has a glyph for, by bits: nearly all text is made of them.
+    low: [u64; LOW / 64],
 }
+
+/// See [`Face::low`].
+const LOW: usize = 0x300;
 
 impl Face {
     fn new(face: rustybuzz::Face<'static>, data: &'static [u8], index: u32, name: String) -> Face {
@@ -111,7 +116,11 @@ impl Face {
         let typo = face.tables().os2.map(|o| (f32::from(o.typographic_ascender()), -f32::from(o.typographic_descender())));
         let (up, down) = typo.filter(|&(up, down)| up > 0.0 && down >= 0.0).unwrap_or((ascent, descent));
         let em = if up + down > 0.0 { (up / (up + down), down / (up + down)) } else { (1.0, 0.0) };
-        Face { face, data, index, name, upem, ascent, descent, line_gap, x_height, em }
+        let mut low = [0; LOW / 64];
+        for c in (0..LOW).filter(|&c| char::from_u32(c as u32).is_some_and(|c| face.glyph_index(c).is_some())) {
+            low[c / 64] |= 1 << (c % 64);
+        }
+        Face { face, data, index, name, upem, ascent, descent, line_gap, x_height, em, low }
     }
 }
 
@@ -561,7 +570,11 @@ impl Fonts {
                 return false;
             }
         }
-        self.faces[face.0 as usize].face.glyph_index(ch).is_some()
+        let face = &self.faces[face.0 as usize];
+        match face.low.get(ch as usize / 64) {
+            Some(bits) => bits >> (ch as usize % 64) & 1 == 1,
+            None => face.face.glyph_index(ch).is_some(),
+        }
     }
 
     /// The face that draws `ch` for `group`: the first face of the group that covers it,

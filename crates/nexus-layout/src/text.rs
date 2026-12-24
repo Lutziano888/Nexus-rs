@@ -366,28 +366,18 @@ impl IfcBuilder {
     /// Ends the formatting context: drops trailing collapsible space and shapes the text
     /// items. `None` if nothing is left but empty text (inline boxes that only continue
     /// through it, between two blocks, have no items in it).
-    pub(crate) fn finish(mut self, fonts: &mut Fonts, cache: &mut StyleFonts, strut: LineMetrics) -> Option<InlineContent> {
+    pub(crate) fn finish(mut self, strut: LineMetrics) -> Option<InlineContent> {
         self.trim_space();
         let empty = self.items.iter().all(|item| matches!(item.kind, ItemKind::Text { .. }) && item.start == item.end);
         if empty {
             return None;
         }
-        let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
-        for item in &mut self.items {
-            if let ItemKind::Text { style, runs: range, .. } = &mut item.kind {
-                let (group, _) = cache.get(fonts, &style.inherited);
-                let shape = shape_style(&style.inherited, group);
-                let first = runs.len() as u32;
-                fonts.shape(&self.text[item.start as usize..item.end as usize], item.start, &shape, &mut runs, &mut glyphs);
-                *range = first..runs.len() as u32;
-            }
-        }
         Some(InlineContent {
             carried: self.carried,
             text: self.text,
             items: self.items,
-            runs,
-            glyphs,
+            runs: Vec::new(),
+            glyphs: Vec::new(),
             strut,
             lines: Vec::new(),
             frags: Vec::new(),
@@ -395,5 +385,30 @@ impl IfcBuilder {
             ellipsis: None,
             hyphen: None,
         })
+    }
+}
+
+impl InlineContent {
+    /// Its texts with what they are shaped with.
+    pub(crate) fn texts<'c>(&'c self, fonts: &mut Fonts, cache: &mut StyleFonts, out: &mut Vec<(&'c str, ShapeStyle)>) {
+        for item in &self.items {
+            if let ItemKind::Text { style, .. } = &item.kind {
+                let (group, _) = cache.get(fonts, &style.inherited);
+                out.push((&self.text[item.start as usize..item.end as usize], shape_style(&style.inherited, group)));
+            }
+        }
+    }
+
+    /// Gives a new content its glyphs.
+    pub(crate) fn shape(&mut self, fonts: &mut Fonts, cache: &mut StyleFonts) {
+        for item in &mut self.items {
+            if let ItemKind::Text { style, runs, .. } = &mut item.kind {
+                let (group, _) = cache.get(fonts, &style.inherited);
+                let shape = shape_style(&style.inherited, group);
+                let first = self.runs.len() as u32;
+                fonts.shape(&self.text[item.start as usize..item.end as usize], item.start, &shape, &mut self.runs, &mut self.glyphs);
+                *runs = first..self.runs.len() as u32;
+            }
+        }
     }
 }

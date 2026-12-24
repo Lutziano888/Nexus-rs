@@ -188,6 +188,8 @@ struct Builder<'a, 'f> {
     pre: HashMap<*const InheritedStyle, (Arc<InheritedStyle>, Arc<InheritedStyle>)>,
     /// The tree before with the nodes that something changed in or below: the others have the boxes they had.
     before: Option<(Box<Before>, NodeSet)>,
+    /// Inline contents that get their glyphs at the end, all at once.
+    unshaped: Vec<u32>,
 }
 
 /// Builds the box tree of `doc` from its computed styles.
@@ -244,6 +246,7 @@ fn build<'a>(doc: &'a Document, flat: Flat<'a>, styles: &'a StyleMap, fonts: &mu
         owners: Vec::new(),
         pre: HashMap::new(),
         before,
+        unshaped: Vec::new(),
     };
     if let Some((before, _)) = &b.before {
         b.tree.boxes.reserve(before.boxes.len() + 16);
@@ -254,6 +257,7 @@ fn build<'a>(doc: &'a Document, flat: Flat<'a>, styles: &'a StyleMap, fonts: &mu
     if let Some(root) = doc.element_children(doc.root()).next() {
         b.root(root);
         b.run();
+        b.shape_rest();
     }
     b.tree.before = b.before.map(|(before, _)| before);
     b.tree
@@ -612,7 +616,8 @@ impl<'a> Builder<'a, '_> {
         let mut marker_ifc = IfcBuilder::new();
         marker_ifc.marker(&text, &marker_style, metrics);
         let marker = self.new_box(Source::Marker(n), BoxKind::Flow, Level::Marker, marker_style);
-        if let Some(content) = marker_ifc.finish(self.fonts, &mut self.cache, metrics) {
+        if let Some(mut content) = marker_ifc.finish(metrics) {
+            content.shape(self.fonts, &mut self.cache);
             self.tree.inlines.push(content);
             self.tree.get_mut(marker).children = Children::Inline(self.tree.inlines.len() as u32 - 1);
         }
@@ -738,7 +743,31 @@ impl<'a> Builder<'a, '_> {
         id
     }
 
-    /// Shapes the formatting context of box `owner`; its index in `tree.inlines`.
+    /// Shapes what [`Builder::finish_ifc`] left.
+    fn shape_rest(&mut self) {
+        let unshaped = std::mem::take(&mut self.unshaped);
+        let mut rest = &unshaped[..];
+        while !rest.is_empty() {
+            let (mut texts, mut ends, mut bytes) = (Vec::new(), Vec::new(), 0);
+            for &i in rest {
+                if bytes > 500_000 {
+                    break;
+                }
+                bytes += self.tree.inlines[i as usize].text.len();
+                self.tree.inlines[i as usize].texts(self.fonts, &mut self.cache, &mut texts);
+                ends.push(texts.len());
+            }
+            let ready = self.fonts.prepare(&texts);
+            // One at least, or a very long one would never have its turn.
+            let (now, later) = rest.split_at(ends.iter().take_while(|&&end| end <= ready).count().max(1));
+            for &i in now {
+                self.tree.inlines[i as usize].shape(self.fonts, &mut self.cache);
+            }
+            rest = later;
+        }
+    }
+
+    /// Makes the formatting context of box `owner`; its index in `tree.inlines`.
     fn finish_ifc(&mut self, ifc: IfcBuilder, owner: BoxId) -> Option<u32> {
         let inherited = self.tree.get(owner).style.inherited.clone();
         let node = match self.tree.get(owner).source {
@@ -746,8 +775,20 @@ impl<'a> Builder<'a, '_> {
             _ => None,
         };
         let (_, strut) = self.cache.get(self.fonts, &inherited);
-        let mut content = ifc.finish(self.fonts, &mut self.cache, strut)?;
+        let mut content = ifc.finish(strut)?;
         let owner_style = &self.tree.get(owner).style;
+        let r = &owner_style.reset;
+        let cut = r.line_clamp > 0 || (r.text_overflow == nexus_css::TextOverflow::Ellipsis
+            && r.overflow_x != nexus_css::Overflow::Visible
+            && !matches!(r.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+            && inherited.white_space == WhiteSpace::Nowrap);
+        // A hyphen and an ellipsis come after the glyphs of the text; other texts can wait for each other.
+        if !cut && !content.text.contains('\u{AD}') {
+            self.unshaped.push(self.tree.inlines.len() as u32);
+            self.tree.inlines.push(content);
+            return Some(self.tree.inlines.len() as u32 - 1);
+        }
+        content.shape(self.fonts, &mut self.cache);
         // A soft hyphen is invisible; a line that breaks there gets a shaped hyphen at its end.
         if content.text.contains('\u{AD}') {
             let (group, _) = self.cache.get(self.fonts, &inherited);
@@ -773,12 +814,7 @@ impl<'a> Builder<'a, '_> {
                 content.hyphen = Some(crate::tree::Hyphen { item, glyphs: first..content.glyphs.len() as u32, metrics: strut, width, counts });
             }
         }
-        let r = &owner_style.reset;
-        if r.line_clamp > 0 || (r.text_overflow == nexus_css::TextOverflow::Ellipsis
-            && r.overflow_x != nexus_css::Overflow::Visible
-            && !matches!(r.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
-            && inherited.white_space == WhiteSpace::Nowrap)
-        {
+        if cut {
             let (group, _) = self.cache.get(self.fonts, &inherited);
             let shape = crate::text::shape_style(&inherited, group);
             let (mut runs, mut glyphs) = (Vec::new(), Vec::new());

@@ -189,3 +189,34 @@ fn a_built_in_font_is_there_for_every_page() {
     let face = f.primary(g);
     assert_ne!(f.face_name(face), "Own 400");
 }
+
+/// Many texts shaped at once, by several threads, get the glyphs they get one by one, however many there are.
+#[test]
+fn texts_prepared_together_are_shaped_as_alone() {
+    let (mut together, mut alone) = (statics(), statics());
+    let styles = |f: &mut Fonts| {
+        [(10.0, 0.0, 0.0), (17.5, 1.0, 0.0), (10.0, 0.0, 3.0)].map(|(size, letter, word)| style(f, &[Family::Name("Test")], size, letter, word))
+    };
+    let (a, b) = (styles(&mut together), styles(&mut alone));
+    let words = ["ab c", "aЖ Жb", "\u{4E00}x", "e\u{301}a", "\u{AD}b", "–“a”", "אב a", "\u{1F600}"];
+    // The last round is more than is ever kept, with some texts too long to be.
+    for (round, count) in [3, 60, 60, 900].into_iter().enumerate() {
+        let texts: Vec<String> = (0..count)
+            .map(|i| {
+                let long = if i % 400 == 399 { 9_000 } else { 60 + i % 50 };
+                format!("{round} {} ", i / 2) + &(0..long).map(|k| words[(i * 7 + k * k) % words.len()]).collect::<Vec<_>>().join(" ")
+            })
+            .chain([String::new()])
+            .collect();
+        let jobs: Vec<(&str, ShapeStyle)> = texts.iter().enumerate().map(|(i, t)| (&**t, a[i % 3])).collect();
+        let mut from = 0;
+        while from < jobs.len() {
+            let ready = together.prepare(&jobs[from..]);
+            assert!(ready > 0);
+            for i in from..from + ready {
+                assert_eq!(shape(&mut together, &texts[i], 7, &a[i % 3]), shape(&mut alone, &texts[i], 7, &b[i % 3]), "round {round} text {i}");
+            }
+            from += ready;
+        }
+    }
+}

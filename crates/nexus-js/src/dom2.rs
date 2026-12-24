@@ -1,7 +1,7 @@
 //! More DOM methods: innerHTML/outerHTML, insertAdjacentHTML, cloneNode, replaceChild, matches, closest, contains.
 
 use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue};
-use nexus_dom::{parse_fragment, Document, NodeData, NodeId};
+use nexus_dom::{parse_fragment, quick_fragment, Document, NodeData, NodeId};
 
 use crate::bridge::{arg_str, dirty, node_of, selectors, with_doc, wrap};
 
@@ -19,6 +19,9 @@ pub(crate) fn fragment_nodes(doc: &mut Document, ctx: NodeId, html: &str) -> Vec
     // Nothing to parse: text alone, where text alone is just that.
     if !html.contains(['<', '&', '\r', '\0']) && matches!(&*context, "div" | "span" | "p" | "li" | "a" | "b" | "i" | "em" | "strong" | "label" | "button" | "td" | "th" | "h1" | "h2" | "h3") {
         return if html.is_empty() { Vec::new() } else { vec![doc.create(NodeData::Text(html.to_owned()))] };
+    }
+    if let Some(nodes) = quick_fragment(doc, html, &context) {
+        return nodes;
     }
     let frag = parse_fragment(html, &context);
     let holder = doc.create_element("template");
