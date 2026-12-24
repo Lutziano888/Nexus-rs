@@ -9,6 +9,7 @@ use nexus_dom::{Document, NodeId, NodeMap};
 use crate::computed::{ComputedStyle, ContentC, ContentPart, ResetStyle};
 use crate::hash::FastMap;
 use crate::properties::{format_counter, Display};
+use crate::table::StyleTable;
 
 /// The counter of list items, which counts without being told to.
 const LIST_ITEM: &str = "list-item";
@@ -65,25 +66,30 @@ struct Walk<'d> {
 /// Writes the texts of all counters into the `content` of `styles` and of the pseudo-elements.
 pub(crate) fn number(
     doc: &Document,
-    styles: &mut [Option<ComputedStyle>],
-    before: &mut NodeMap<ComputedStyle>,
-    after: &mut NodeMap<ComputedStyle>,
+    styles: &mut StyleTable,
+    before: &mut Arc<NodeMap<ComputedStyle>>,
+    after: &mut Arc<NodeMap<ComputedStyle>>,
     asked: Asked,
 ) {
     if !asked.any {
         return;
     }
+    let (before, after) = (Arc::make_mut(before), Arc::make_mut(after));
     let mut walk = Walk { doc, scopes: FastMap::default(), open: vec![Open::new(None)], list_items: asked.list_items, list_item: LIST_ITEM.into() };
     let flat = doc.flat();
     for el in flat.descendants(doc.root()) {
         // What generates no box counts nothing, nor does anything in it (which has no style).
-        let Some(style) = styles[el.index()].as_mut().filter(|s| s.reset.display != Display::None) else { continue };
+        let Some(style) = styles.get(el).filter(|s| s.reset.display != Display::None) else { continue };
         let parent = flat.parent_element(el);
         while walk.open.len() > 1 && walk.open.last().and_then(|o| o.el) != parent {
             walk.close(after);
         }
         walk.enter(Some(el), &style.reset);
-        walk.write(style);
+        if let Some(content) = walk.written(style)
+            && let Some(style) = styles.get_mut(el)
+        {
+            Arc::make_mut(&mut style.reset).content = content;
+        }
         if let Some(style) = before.get_mut(&el) {
             walk.pseudo(style);
         }
@@ -193,7 +199,14 @@ impl Walk<'_> {
 
     /// Puts the values into the `content` of `style`, if it has counters and they say something else than before.
     fn write(&self, style: &mut ComputedStyle) {
-        let ContentC::Items(parts) = &style.reset.content else { return };
+        if let Some(content) = self.written(style) {
+            Arc::make_mut(&mut style.reset).content = content;
+        }
+    }
+
+    /// The `content` of `style` with the counters as they are here; `None` if it says that already.
+    fn written(&self, style: &ComputedStyle) -> Option<ContentC> {
+        let ContentC::Items(parts) = &style.reset.content else { return None };
         let text = |part: &ContentPart| match part {
             ContentPart::Counter { name, between, style, text } => {
                 let stack = self.scopes.get(name).map_or(&[][..], Vec::as_slice);
@@ -208,7 +221,7 @@ impl Walk<'_> {
         };
         let new: Vec<Option<String>> = parts.iter().map(text).collect();
         if new.iter().all(Option::is_none) {
-            return;
+            return None;
         }
         let written = parts.iter().zip(new).map(|(part, new)| {
             let mut part = part.clone();
@@ -217,8 +230,7 @@ impl Walk<'_> {
             }
             part
         });
-        let written = ContentC::Items(written.collect());
-        Arc::make_mut(&mut style.reset).content = written;
+        Some(ContentC::Items(written.collect()))
     }
 }
 

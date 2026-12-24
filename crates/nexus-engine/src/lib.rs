@@ -1198,8 +1198,7 @@ impl Page {
         let tree = self.boxes.as_ref()?;
         let (mut changed, mut moved) = (Vec::new(), Vec::new());
         let mut recolored = std::collections::HashMap::new();
-        for i in 0..self.doc.len() {
-            let node = NodeId::from_index(i);
+        for node in self.styles.table().unlike(old.table()) {
             let (was, now) = (old.get(node), self.styles.get(node));
             if was == now {
                 continue;

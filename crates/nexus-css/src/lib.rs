@@ -15,10 +15,12 @@ mod media;
 mod properties;
 mod selectors;
 mod stylesheet;
+mod table;
 mod ua;
 mod values;
 
 pub use gradient::{parse_gradient_text, Gradient, GradientKind, LinearDir, RadialSize, Stop};
+pub use table::StyleTable;
 pub use cascade::{apply_declarations, compute_styles_in, compute_styles_indexed, has_changed_nodes, RuleIndex, Scopes, dirty_for_changes, recompute_styles, state_changed_nodes, state_changed_since, Interaction, compute_styles, compute_styles_with, StyleMap};
 pub use computed::{transform_matrix, ClipShapeC, FilterOpC, AnimationC, Timing, TransformOpC, ShadowC, TrackBoundC, TrackEntryC, TrackSizeC, 
     bg_layer, font_features, BgSizeC, ComputedStyle, ContentC, ContentPart, CustomProps, DecoThicknessC, InheritedStyle, LineHeightC, MaxSizeC,

@@ -54,6 +54,53 @@ fn a_class_reaches_following_siblings() {
     });
 }
 
+/// What is gone has no style any more, also where something else came in, and what is hidden has none below it.
+#[test]
+fn what_leaves_the_tree_or_is_hidden_loses_its_style() {
+    let css = "li::before{content:'x'} .off{display:none} p::after{content:'y'}";
+    let same = |mutate: &dyn Fn(&mut Document)| check(LIST, css, |d| mutate(d));
+    same(&|d| d.detach(node(d, "a")));
+    same(&|d| d.detach(node(d, "list")));
+    same(&|d| {
+        // As many come as go; and one is taken out of what is out already.
+        let (list, b) = (node(d, "list"), node(d, "b"));
+        d.detach(list);
+        d.detach(b);
+        let empty = node(d, "empty");
+        d.append(empty, b);
+    });
+    same(&|d| {
+        let list = node(d, "list");
+        d.set_attr(list, "class", "off");
+        let p = node(d, "p");
+        d.append(list, p);
+    });
+    // And comes back.
+    check(&LIST.replace("id=list", "id=list class=off"), css, |d| {
+        let list = node(d, "list");
+        d.set_attr(list, "class", "");
+    });
+}
+
+/// A small change on a large page: the styles before and after share all but a little, whatever scripts threw away.
+#[test]
+fn a_small_change_shares_the_rest_of_the_styles() {
+    let mut d = parse_html(&format!("<ul id=list>{}</ul>", "<li>x</li>".repeat(3000)));
+    let sheet = parse_stylesheet("li{color:red} .on{color:blue} li::before{content:'x'}", Origin::Author);
+    let (device, ix, scopes) = (Device::DESKTOP, Interaction::default(), nexus_css::Scopes::default());
+    let index = RuleIndex::new(&[&sheet], &device);
+    let old = compute_styles_indexed(&d, &index, &scopes, &device, ix);
+    let li = d.children(node(&d, "list")).nth(1500).unwrap();
+    d.track_changes();
+    d.set_attr(li, "class", "on");
+    let changes = d.take_changes().unwrap();
+    let dirty = dirty_for_changes(&d, &changes, index.reach());
+    let new = recompute_styles(&d, &index, &scopes, &device, ix, &old, &dirty);
+    let other: Vec<_> = new.table().unlike(old.table()).collect();
+    assert!(other.contains(&li) && other.len() < 100, "{} of {}", other.len(), d.len());
+    assert_ne!(new.get(li), old.get(li));
+}
+
 #[test]
 fn removing_an_attribute_restyles_like_a_full_pass() {
     let css = "[data-x] li{color:red} li[title]{color:blue}";

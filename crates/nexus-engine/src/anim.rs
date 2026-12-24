@@ -2,11 +2,12 @@
 //! it, the value moves from the old to the new one over time. The cascade always yields the final values; this
 //! module overwrites the animated ones in the [`StyleMap`] while a transition runs.
 
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
 
-use nexus_css::{apply_declarations, AnimationC, ComputedStyle, Device, Display, LonghandId, MaxSizeC, PropertyDeclaration, Rgba, SizeC, StyleMap, Stylesheet, Timing, TransformOpC, F32, LP};
+use nexus_css::{apply_declarations, AnimationC, ComputedStyle, Device, Display, LonghandId, MaxSizeC, PropertyDeclaration, Rgba, SizeC, StyleMap, StyleTable, Stylesheet, Timing, TransformOpC, F32, LP};
 use nexus_dom::{Document, NodeId};
 use nexus_js::Js;
 
@@ -355,7 +356,9 @@ impl Anim {
 pub(crate) struct Animator {
     epoch: Instant,
     /// What the cascade gave each element the last time.
-    prev: Vec<Option<ComputedStyle>>,
+    prev: StyleTable,
+    /// The elements whose styles name an animation.
+    named: BTreeSet<usize>,
     active: Vec<Run>,
     anims: Vec<Anim>,
     /// What the page has not heard of yet.
@@ -364,7 +367,7 @@ pub(crate) struct Animator {
 
 impl Animator {
     pub(crate) fn new() -> Animator {
-        Animator { epoch: Instant::now(), prev: Vec::new(), active: Vec::new(), anims: Vec::new(), events: Vec::new() }
+        Animator { epoch: Instant::now(), prev: StyleTable::default(), named: BTreeSet::new(), active: Vec::new(), anims: Vec::new(), events: Vec::new() }
     }
 
     fn secs(&self, now: Instant) -> f64 {
@@ -388,34 +391,34 @@ impl Animator {
     /// `styles` either way.
     pub(crate) fn update(&mut self, styles: &mut StyleMap, now: Instant, start: bool, doc: &Document, sheets: &[&[Stylesheet]], device: &Device) {
         let t = self.secs(now);
-        let n = styles.len();
-        self.prev.resize(n, None);
-        let mut changed = Vec::new();
-        for i in 0..n {
-            let node = NodeId::from_index(i);
-            let Some(st) = styles.get(node) else {
-                self.prev[i] = None;
+        let now = styles.table().clone();
+        // Most styles are the very ones of the last time.
+        let changed: Vec<NodeId> = now.unlike(&self.prev).collect();
+        for node in changed {
+            let Some(st) = now.get(node) else {
+                self.named.remove(&node.index());
                 continue;
             };
-            // Most styles are the very ones of the last time.
-            if self.prev[i].as_ref().is_some_and(|old| Arc::ptr_eq(&old.inherited, &st.inherited) && Arc::ptr_eq(&old.reset, &st.reset)) {
+            if self.prev.get(node).is_some_and(|old| Arc::ptr_eq(&old.inherited, &st.inherited) && Arc::ptr_eq(&old.reset, &st.reset)) {
                 continue;
             }
-            changed.push(node);
+            if !st.reset.animations().is_empty() {
+                self.named.insert(node.index());
+            } else {
+                self.named.remove(&node.index());
+            }
             if start {
                 self.begin(node, st, styles, doc, t);
             }
         }
-        for node in changed {
-            self.prev[node.index()] = styles.get(node).cloned();
-        }
+        self.prev = now;
         // One whose element is gone or not displayed, whose property is no longer to transition, or whose target is
         // another now, ends.
         let (prev, events) = (&self.prev, &mut self.events);
         self.active.retain(|r| {
             // Below what is not displayed there are no styles at all.
             let keep = styles.get(r.node).is_some_and(|st| {
-                let same = get(st, r.prop) == r.to || prev.get(r.node.index()).and_then(Option::as_ref).is_some_and(|s| get(s, r.prop) == r.to);
+                let same = get(st, r.prop) == r.to || prev.get(r.node).is_some_and(|s| get(s, r.prop) == r.to);
                 same && st.reset.names_transition(r.prop.name()) && displayed(doc, r.node, |n| styles.get(n))
             });
             if !keep && doc.is_connected(r.node) {
@@ -429,7 +432,7 @@ impl Animator {
 
     /// Starts the transitions of `node`, whose style is `st` now. Its running ones to other targets end.
     fn begin(&mut self, node: NodeId, st: &ComputedStyle, styles: &StyleMap, doc: &Document, t: f64) {
-        let Some(old) = self.prev[node.index()].as_ref().filter(|_| st.reset.transitions()) else { return };
+        let Some(old) = self.prev.get(node).filter(|_| st.reset.transitions()) else { return };
         let mut new = Vec::new();
         for p in Prop::every() {
             let Some((dur, delay, timing)) = st.reset.transition_for(p.name()) else { continue };
@@ -458,7 +461,7 @@ impl Animator {
             new.push(Run { node, prop: p, from, to, start: t, dur, delay, timing, back, share, heard: false });
         }
         // What is not displayed, or was not until now, has nothing to move from.
-        if new.is_empty() || !displayed(doc, node, |n| styles.get(n)) || !displayed(doc, node, |n| self.prev.get(n.index())?.as_ref()) {
+        if new.is_empty() || !displayed(doc, node, |n| styles.get(n)) || !displayed(doc, node, |n| self.prev.get(n)) {
             return;
         }
         new.sort_by_key(|r| r.prop.name());
@@ -470,7 +473,7 @@ impl Animator {
     /// begin anew when it is again.
     fn sync_animations(&mut self, styles: &StyleMap, doc: &Document, sheets: &[&[Stylesheet]], device: &Device, start: Option<f64>, now: f64) {
         let mut kept = vec![false; self.anims.len()];
-        for i in 0..styles.len() {
+        for &i in &self.named {
             let node = NodeId::from_index(i);
             let Some(st) = styles.get(node) else { continue };
             let mut defs = st.reset.animations().into_iter().peekable();
@@ -585,7 +588,7 @@ impl Animator {
                 continue;
             }
             if let Some(st) = styles.get_mut(a.node) {
-                let base = prev.get(a.node.index()).and_then(Option::as_ref);
+                let base = prev.get(a.node);
                 for tr in &a.tracks {
                     if let Some(b) = base {
                         let value = get(b, tr.prop);

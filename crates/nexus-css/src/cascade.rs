@@ -33,6 +33,7 @@ use crate::properties::{
     TextUnderlineOffset, UnparsedValue, VerticalAlign,
 };
 use crate::selectors::{flat_chain, matches_in, Bucket, HasMemo, MatchContext, PseudoElement, RuleKey, Selector};
+use crate::table::StyleTable;
 use crate::stylesheet::{CssRule, Origin, Stylesheet};
 use crate::values::{err, Color, Context, Ink, Length, LengthPercentage, PErr, F32, LP};
 
@@ -53,15 +54,18 @@ const ENTRY_BYTES: usize = std::mem::size_of::<(Arc<str>, Option<Arc<str>>)>() +
 /// derive from it, so deriving never copies more than this many entries.
 const MAX_OWN: usize = 64;
 
+/// The styles of one kind of pseudo-element, by element; shared as long as they stay the same.
+type Pseudos = Arc<NodeMap<ComputedStyle>>;
+
 /// Computed styles of one document, indexed by node.
 #[derive(Clone)]
 pub struct StyleMap {
-    styles: Vec<Option<ComputedStyle>>,
-    before: NodeMap<ComputedStyle>,
-    after: NodeMap<ComputedStyle>,
-    placeholder: NodeMap<ComputedStyle>,
+    styles: StyleTable,
+    before: Pseudos,
+    after: Pseudos,
+    placeholder: Pseudos,
     /// `::selection` styles, only present when a rule sets one.
-    selection: NodeMap<ComputedStyle>,
+    selection: Pseudos,
     /// What each `:has()` said when these styles were computed (see [`has_changed_nodes`]).
     has: HasMemo,
     /// The counters that texts in these styles (or earlier ones) ask for.
@@ -124,12 +128,26 @@ impl Scopes {
 impl StyleMap {
     /// Style of an element; `None` for non-elements and elements inside `display: none`.
     pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
-        self.styles.get(id.index()).and_then(Option::as_ref)
+        self.styles.get(id)
     }
 
     /// The style of an element for changing it (animations).
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut ComputedStyle> {
-        self.styles.get_mut(id.index()).and_then(Option::as_mut)
+        self.styles.get_mut(id)
+    }
+
+    fn pseudos(&mut self) -> [&mut Pseudos; 4] {
+        [&mut self.before, &mut self.after, &mut self.placeholder, &mut self.selection]
+    }
+
+    /// The element is not shown any more.
+    fn forget(&mut self, id: NodeId) {
+        self.styles.set(id, None);
+        for pseudo in self.pseudos() {
+            if pseudo.contains_key(&id) {
+                Arc::make_mut(pseudo).remove(&id);
+            }
+        }
     }
 
     /// Number of node slots (the arena size when the styles were computed).
@@ -141,11 +159,18 @@ impl StyleMap {
         self.styles.is_empty()
     }
 
-    /// `::before` style, only present when it generates content.
+    /// The styles of the elements by themselves.
+    pub fn table(&self) -> &StyleTable {
+        &self.styles
+    }
+
     /// Whether the styles of all pseudo-elements (`::before`, `::after`, `::placeholder`, `::selection`) are the same.
     pub fn same_pseudos(&self, other: &StyleMap) -> bool {
-        self.before == other.before && self.after == other.after && self.placeholder == other.placeholder && self.selection == other.selection
+        let pairs = [(&self.before, &other.before), (&self.after, &other.after), (&self.placeholder, &other.placeholder), (&self.selection, &other.selection)];
+        pairs.iter().all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
     }
+
+    /// `::before` style, only present when it generates content.
 
     pub fn before(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.before.get(&id)
@@ -170,7 +195,7 @@ impl StyleMap {
     pub fn distinct(&self) -> (usize, usize) {
         let mut inherited = HashSet::new();
         let mut reset = HashSet::new();
-        for s in self.styles.iter().flatten() {
+        for s in self.styles.iter() {
             inherited.insert(Arc::as_ptr(&s.inherited));
             reset.insert(Arc::as_ptr(&s.reset));
         }
@@ -181,7 +206,7 @@ impl StyleMap {
     pub fn custom_entries(&self) -> usize {
         let mut seen = HashSet::new();
         let mut n = 0;
-        for s in self.styles.iter().flatten() {
+        for s in self.styles.iter() {
             let mut map = s.custom.as_ref();
             while let Some(c) = map {
                 if !seen.insert(Arc::as_ptr(c)) {
@@ -636,11 +661,11 @@ fn compute_impl(
     let mut styler = Styler::new(doc, device, &scopes.units);
     let mut cx = ix.context();
     let mut map = StyleMap {
-        styles: vec![None; doc.len()],
-        before: NodeMap::default(),
-        after: NodeMap::default(),
-        placeholder: NodeMap::default(),
-        selection: NodeMap::default(),
+        styles: StyleTable::default(),
+        before: Pseudos::default(),
+        after: Pseudos::default(),
+        placeholder: Pseudos::default(),
+        selection: Pseudos::default(),
         has: HasMemo::default(),
         counted: counters::Asked::default(),
         state: State::new(doc, ix),
@@ -656,20 +681,24 @@ fn compute_impl(
     };
     if let Some((old, _)) = partial {
         cx.has = old.has.clone();
-        // Those of what is computed anew or no longer shown are taken out again.
+        // What is computed anew or no longer shown is replaced or taken out.
+        map.styles = old.styles.clone();
         (map.before, map.after) = (old.before.clone(), old.after.clone());
         (map.placeholder, map.selection) = (old.placeholder.clone(), old.selection.clone());
     }
+    map.styles.grow(doc.len());
     // Whether the children of each element are items of a flex or grid container (`display: contents` passes it on).
     let mut items = vec![false; doc.len()];
     // Partial: the same as it was before.
     let mut were_items = vec![false; if partial.is_some() { doc.len() } else { 0 }];
+    // Partial: how many of the elements that had a style are still in the tree.
+    let mut still_there = 0;
     let (mut matched, mut main, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut placeholder = Vec::new();
     let mut selection = Vec::new();
     let mut hints = Vec::new();
     // The names on each element and its ancestors, to reject selectors for its children early.
-    let mut filters = Filters { made: vec![AncestorFilter::default()], at: vec![0; doc.len()] };
+    let mut filters = Filters { made: Vec::new(), at: NodeMap::default() };
     // Partial: which elements got another style than before (their children inherit it).
     let mut changed = vec![false; doc.len()];
     // Custom property sets already compared (a page has a thousand of them on most elements, shared by many).
@@ -685,14 +714,33 @@ fn compute_impl(
             continue;
         }
         let parent_node = flat.parent_element(el);
-        let parent = match parent_node {
-            Some(p) => match &map.styles[p.index()] {
-                Some(s) if s.reset.display != Display::None => Some(s.clone()),
-                _ => continue,
-            },
-            None => None,
-        };
-        let is_root = parent.is_none();
+        let was = partial.and_then(|(old, _)| old.get(el));
+        still_there += usize::from(was.is_some());
+        if parent_node.is_some_and(|p| map.styles.get(p).is_none_or(|s| s.reset.display == Display::None)) {
+            // In something that is not shown.
+            if was.is_some() {
+                map.forget(el);
+            }
+            continue;
+        }
+        let is_root = parent_node.is_none();
+        if let Some((_, dirty)) = partial {
+            were_items[el.index()] = was.is_some_and(|s| makes_items(s, parent_node.is_some_and(|p| were_items[p.index()])));
+            let parent_changed = parent_node.is_some_and(|p| changed[p.index()]);
+            // Not shown before (in no slot, say): it has no style to keep.
+            let new = shadows && was.is_none();
+            if !(dirty.contains(&el) || parent_changed || new) {
+                // Not touched: as it was.
+                items[el.index()] = was.is_some_and(|s| makes_items(s, parent_node.is_some_and(|p| items[p.index()])));
+                continue;
+            }
+            for pseudo in map.pseudos() {
+                if pseudo.contains_key(&el) {
+                    Arc::make_mut(pseudo).remove(&el);
+                }
+            }
+        }
+        let parent = parent_node.and_then(|p| map.styles.get(p)).cloned();
 
         matched.clear();
         main.clear();
@@ -701,21 +749,6 @@ fn compute_impl(
         placeholder.clear();
         selection.clear();
         cx.clear_memo();
-        if let Some((old, dirty)) = partial {
-            were_items[el.index()] = old.get(el).is_some_and(|s| makes_items(s, parent_node.is_some_and(|p| were_items[p.index()])));
-            let parent_changed = parent_node.is_some_and(|p| changed[p.index()]);
-            // Not shown before (in no slot, say): it has no style to keep.
-            let new = shadows && old.get(el).is_none();
-            if !(dirty.contains(&el) || parent_changed || new) {
-                // Not touched: as it was.
-                map.styles[el.index()] = old.styles.get(el.index()).cloned().flatten();
-                items[el.index()] = map.styles[el.index()].as_ref().is_some_and(|s| makes_items(s, parent_node.is_some_and(|p| items[p.index()])));
-                continue;
-            }
-            for pseudo in [&mut map.before, &mut map.after, &mut map.placeholder, &mut map.selection] {
-                pseudo.remove(&el);
-            }
-        }
         let filter = parent_node.map(|p| filters.below(doc, &flat, p)).unwrap_or_default();
         if shadows {
             // The rules of the element's own tree are stronger than those of the shadow trees it is a host or a slotted
@@ -752,29 +785,30 @@ fn compute_impl(
                 }
                 let pseudo = styler.compute(Some(&style), items[el.index()], rules, &[], None, el, false);
                 if matches!(pseudo.reset.content, ContentC::Items(_)) && pseudo.reset.display != Display::None {
-                    target.insert(el, pseudo);
+                    Arc::make_mut(target).insert(el, pseudo);
                 }
             }
             if !placeholder.is_empty() {
                 let pseudo = styler.compute(Some(&style), false, &placeholder, &[], None, el, false);
-                map.placeholder.insert(el, pseudo);
+                Arc::make_mut(&mut map.placeholder).insert(el, pseudo);
             }
             if !selection.is_empty() {
                 let pseudo = styler.compute(Some(&style), false, &selection, &[], None, el, false);
-                map.selection.insert(el, pseudo);
+                Arc::make_mut(&mut map.selection).insert(el, pseudo);
             }
         }
-        if let Some((old, _)) = partial {
+        if partial.is_some() {
             // With `display: contents` the children can become items of another container, or no longer be any, while
             // the style between stays the same.
-            changed[el.index()] = items[el.index()] != were_items[el.index()] || !old.get(el).is_some_and(|o| same_style(o, &style, &mut equal));
+            changed[el.index()] = items[el.index()] != were_items[el.index()] || !was.is_some_and(|o| same_style(o, &style, &mut equal));
         }
-        map.styles[el.index()] = Some(style);
+        map.styles.set(el, Some(style));
     }
-    if partial.is_some() {
-        let styles = &map.styles;
-        for pseudo in [&mut map.before, &mut map.after, &mut map.placeholder, &mut map.selection] {
-            pseudo.retain(|el, _| styles[el.index()].is_some());
+    if let Some((old, _)) = partial.filter(|(old, _)| old.styles.styled() != still_there) {
+        // Some are no longer in the tree.
+        let there: NodeSet = flat.descendants(doc.root()).collect();
+        for gone in old.styles.nodes().filter(|n| !there.contains(n)) {
+            map.forget(gone);
         }
     }
     map.has = cx.has;
@@ -789,8 +823,8 @@ fn compute_impl(
 /// The names above each element, made when they are first asked for: few are when little changed.
 struct Filters {
     made: Vec<AncestorFilter>,
-    /// Per node, its place in `made`; 0: not made yet.
-    at: Vec<u32>,
+    /// The place of each node in `made`, if they are made.
+    at: NodeMap<u32>,
 }
 
 impl Filters {
@@ -798,14 +832,14 @@ impl Filters {
     fn below(&mut self, doc: &Document, flat: &nexus_dom::Flat, el: NodeId) -> AncestorFilter {
         let mut missing = Vec::new();
         let mut cur = Some(el);
-        while let Some(n) = cur.filter(|n| self.at[n.index()] == 0) {
+        while let Some(n) = cur.filter(|n| !self.at.contains_key(n)) {
             missing.push(n);
             cur = flat.parent_element(n);
         }
-        let mut filter = cur.map(|n| self.made[self.at[n.index()] as usize]).unwrap_or_default();
+        let mut filter = cur.map(|n| self.made[self.at[&n] as usize]).unwrap_or_default();
         for n in missing.into_iter().rev() {
             filter.add(doc, n);
-            self.at[n.index()] = self.made.len() as u32;
+            self.at.insert(n, self.made.len() as u32);
             self.made.push(filter);
         }
         filter
