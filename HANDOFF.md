@@ -1613,9 +1613,10 @@ Ein Kasten, der nur umgefärbt wurde und beim nächsten Layout wieder die alte F
 - Arbeitsbereich 1715 bestanden, 0 rot, 4 ausgelassen. Mit `NEXUS_ENGINE=v8` und 600 Seeds 483 bestanden, 9 rot: die 8 bekannten und `an_interval_alone_still_wakes_the_window` (unter Last, einzeln danach 30 von 30 grün).
 - YouTube, Wikipedia, GitHub und eine Speedometer-Aufgabe mit `NEXUS_LAYOUT_CHECK` und `NEXUS_RESTYLE_CHECK`: keine Abweichung.
 - Fenster alt gegen neu: Seite in 7 Lagen pixelgleich. CSS-Animation wie vorher (159 Bilder/s).
+- Video 1080p: 60 Bilder/s, nichts ausgelassen, auch wenn Skripte blockieren.
 - YouTube-Suche: erstes Bild im Median 1,58 statt 1,67 s, Speicher 443 statt 454 MB (je 4 Läufe), Scrollen gleich (rund 68 Bilder/s auf dem zweiten Bildschirm).
 
 ### Offen
-- **Video und CPU-Last sind für diesen Stand nicht nachgemessen** (der PC musste aus).
+- **Die CPU-Last (Leerlauf, Animation) ist für diesen Stand nicht nachgemessen** (der PC musste aus).
 - Größte Rückstände gegen Brave (ms): jQuery 247/172, Perf-Dashboard 148/80, ES5 101/55, ES6-Webpack 89/49, Lit 57/26, Svelte 38/16, Preact 39/18.
 - Nächste Posten: Malliste nur teilweise bauen (sie entsteht jedes Mal ganz), Lit übernimmt teils keine Boxen (Ursache offen), `dispatch`/`fire` und der `innerHTML`-Setter in den eigenen Skripten.

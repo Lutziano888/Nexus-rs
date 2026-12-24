@@ -30,7 +30,7 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 95). Mit de
 8. `defer`-, `async`- und Modul-Dateien im Hintergrund holen, statt das Laden aufzuhalten. Plan am Ende dieser Datei.
 
 9. **Scrollen** (Nachtrag 94): fertig bis auf Hänger am Ende der geladenen Liste, solange YouTubes Skripte die nächsten Einträge bauen. Außerdem offen: `documentElement.scrollHeight` (erst in Chrome vergleichen), `backdrop-filter` mitten in der Seite, feste Ebenen zwischenspeichern.
-10. **Speedometer 3.1** (Nachtrag 95 und 96): **12,6 ± 0,43**, vor Schritt 3 9,54, Brave 18,5. Alle drei Schritte sind fertig. Noch nachmessen: Video und CPU-Last. Als Nächstes, wenn der Nutzer weiter will: Malliste teilweise bauen, jQuery, Lit. Kleiner offen: `:popover-open`, feineres `performance.now()`, Skriptänderungen öfter als alle 120 ms zeigen.
+10. **Speedometer 3.1** (Nachtrag 95 und 96): **12,6 ± 0,43**, vor Schritt 3 9,54, Brave 18,5. Alle drei Schritte sind fertig. Noch nachmessen: CPU-Last. Als Nächstes, wenn der Nutzer weiter will: Malliste teilweise bauen, jQuery, Lit. Kleiner offen: `:popover-open`, feineres `performance.now()`, Skriptänderungen öfter als alle 120 ms zeigen.
 
 ### D. Später
 11. Phase 2 des Designs: Fokus-Taste, Tab-Übersicht mit Vorschaubildern, Verlauf beim Gedrückthalten von „Zurück“.
