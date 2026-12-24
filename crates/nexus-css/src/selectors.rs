@@ -141,6 +141,20 @@ pub struct Selector {
     pseudo: Option<PseudoElement>,
 }
 
+impl Selector {
+    /// What an element it matches must have, for [`Document::may_have`].
+    pub fn marks(&self) -> u64 {
+        self.compounds[0].iter().fold(0, |m, s| {
+            m | match s {
+                Simple::Class(c) => nexus_dom::mark_of_class(c),
+                Simple::Id(_) => nexus_dom::mark_of_attr(&local_name!("id")),
+                Simple::Attr { name, .. } => nexus_dom::mark_of_attr(name),
+                _ => 0,
+            }
+        })
+    }
+}
+
 /// How far a change in the document reaches the elements that selectors match (see [`Selector::note_reach`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reach {

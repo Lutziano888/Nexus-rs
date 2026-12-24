@@ -9,7 +9,7 @@ use crate::arena::{Attr, Document, ElementData, NodeData, NodeId};
 
 /// Elements inside which markup is read as in the body. (The parser does not look at them otherwise.)
 const CONTEXTS: &[&str] = &[
-    "a", "article", "aside", "b", "button", "center", "details", "dialog", "div", "em", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2",
+    "a", "article", "aside", "b", "body", "button", "center", "details", "dialog", "div", "em", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2",
     "h3", "h4", "h5", "h6", "header", "i", "label", "li", "main", "nav", "ol", "p", "section", "small", "span", "strong", "summary", "template", "ul",
 ];
 

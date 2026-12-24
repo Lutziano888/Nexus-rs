@@ -334,10 +334,11 @@ fn query(doc: &Document, root: NodeId, list: &SelectorList, first_only: bool) ->
     let id = list.single_id();
     // One context for the whole query: what `:nth-child` and `:is()` find out is kept from element to element.
     let mut cx = if doc.element(root).is_some() { MatchContext::scoped(root) } else { MatchContext::new() };
+    let marks: Vec<u64> = list.0.iter().map(|s| s.marks()).collect();
     for n in doc.descendants(root) {
         let fits = match id {
-            Some(id) => doc.id_of(n) == Some(id),
-            None => doc.element(n).is_some() && list.0.iter().any(|s| matches_in(s, doc, n, &mut cx)),
+            Some(id) => doc.may_have(n, marks[0]) && doc.id_of(n) == Some(id),
+            None => list.0.iter().zip(&marks).any(|(s, &m)| doc.may_have(n, m) && doc.element(n).is_some() && matches_in(s, doc, n, &mut cx)),
         };
         if fits && n != root {
             out.push(n);

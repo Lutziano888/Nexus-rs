@@ -99,10 +99,36 @@ pub struct Node {
     pub next_sibling: Option<NodeId>,
 }
 
+/// The mark of an element with the attribute `name` (see [`Document::may_have`]).
+pub fn mark_of_attr(name: &LocalName) -> u64 {
+    mark(name.as_bytes(), 1)
+}
+
+/// The mark of an element with the class `class`.
+pub fn mark_of_class(class: &str) -> u64 {
+    mark(class.as_bytes(), 2)
+}
+
+fn mark(word: &[u8], kind: u64) -> u64 {
+    let hash = word.iter().fold(kind, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23));
+    1 << (hash.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58)
+}
+
+fn marks_of(data: &NodeData) -> u64 {
+    let NodeData::Element(e) = data else { return 0 };
+    e.attrs.iter().fold(0, |m, a| m | mark_of_attr(&a.name.local) | if a.name.local == local_name!("class") { marks_of_classes(&a.value) } else { 0 })
+}
+
+fn marks_of_classes(value: &str) -> u64 {
+    value.split_ascii_whitespace().fold(0, |m, c| m | mark_of_class(c))
+}
+
 #[derive(Debug)]
 pub struct Document {
     pub quirks_mode: QuirksMode,
     nodes: Vec<Node>,
+    /// For every node, see [`Document::may_have`].
+    marks: Vec<u64>,
     tracking: bool,
     overflowed: bool,
     changes: Vec<Change>,
@@ -159,7 +185,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), loose: Vec::new(), fresh: Default::default(), after_gap: Default::default(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), marks: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), loose: Vec::new(), fresh: Default::default(), after_gap: Default::default(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
         doc.create(NodeData::Document);
         doc
     }
@@ -178,6 +204,7 @@ impl Document {
         self.untracked(id);
         self.tree_version += 1;
         self.sheets_unknown(id);
+        self.marks[id.index()] = u64::MAX;
         &mut self.nodes[id.index()]
     }
 
@@ -201,6 +228,8 @@ impl Document {
         self.class_version += 1;
         self.sheets_unknown(id);
         self.untracked(id);
+        // Whatever it gets now.
+        self.marks[id.index()] = u64::MAX;
         &mut self.nodes[id.index()].data
     }
 
@@ -272,6 +301,7 @@ impl Document {
             }
         }
         self.sheets.holds.push(matches!(&data, NodeData::Element(e) if matches!(&*e.name.local, "style" | "link")));
+        self.marks.push(marks_of(&data));
         self.nodes.push(Node {
             data,
             parent: None,
@@ -281,6 +311,13 @@ impl Document {
             next_sibling: None,
         });
         id
+    }
+
+    /// Whether node `id` may have all the attributes and classes that `marks` stands for: when not, it lacks one of
+    /// them. This is much quicker to say than to look at them.
+    #[inline]
+    pub fn may_have(&self, id: NodeId, marks: u64) -> bool {
+        self.marks[id.index()] & marks == marks
     }
 
     /// Whether `id` is in the document or in a shadow tree of an element there: not part of a detached tree, a
@@ -442,10 +479,18 @@ impl Document {
         if matches!(name, "src" | "srcdoc") && self.local_name(id) == Some("iframe") {
             self.frames_version += 1;
         }
-        let NodeData::Element(e) = &mut self.nodes[id.index()].data else { return false };
+        let (node, marks) = (&mut self.nodes[id.index()], &mut self.marks[id.index()]);
+        let NodeData::Element(e) = &mut node.data else { return false };
         match e.attrs.iter_mut().find(|a| &*a.name.local == name) {
             Some(a) => a.value = value.into(),
-            None => e.attrs.push(Attr { name: QualName::new(None, ns!(), LocalName::from(name)), value: value.into() }),
+            None => {
+                let name = LocalName::from(name);
+                *marks |= mark_of_attr(&name);
+                e.attrs.push(Attr { name: QualName::new(None, ns!(), name), value: value.into() });
+            }
+        }
+        if name == "class" {
+            *marks = marks_of(&node.data);
         }
         self.sheet_changed(id);
         true

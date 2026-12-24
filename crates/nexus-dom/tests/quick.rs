@@ -78,7 +78,7 @@ fn random_markup_comes_out_as_the_parser_reads_it() {
         " a=b=c", " a='1'b", " ä=ö", " =x",
     ];
     const TEXTS: &[&str] = &["", "x", " ", "\n  ", "a &amp; b", "&nbsp;", "&#39;", "&lt;p&gt;", "&copy;", "& ", "a > b", "<!---->", "<!-- x -->", "<!-- a - b -->", "<!--?lit$-->", "<!-->", "<!--a--!>", "<!--<!-->", "ü€", "<", "</"];
-    const CONTEXTS: &[&str] = &["div", "ul", "li", "p", "span", "template", "button", "a", "h1", "form", "section", "b", "label"];
+    const CONTEXTS: &[&str] = &["body", "div", "ul", "li", "p", "span", "template", "button", "a", "h1", "form", "section", "b", "label"];
     let seeds: u64 = std::env::var("NEXUS_FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
     let mut taken = 0;
     for seed in 1..=seeds {

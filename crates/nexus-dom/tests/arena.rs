@@ -263,3 +263,29 @@ fn what_comes_and_goes_leaves_no_change() {
     d.detach(new);
     assert_eq!(d.take_changes().unwrap().len(), 3);
 }
+
+/// `may_have` never says no about something an element has, however it came to it.
+#[test]
+fn an_element_may_have_what_it_has() {
+    use nexus_dom::{mark_of_attr, mark_of_class, LocalName};
+    let mut d = parse_html("<html lang=x><body><p class='a b' data-x=1>t</p><p>u</p><template><i class=in></i></template></body></html><html class=late>");
+    let class = |c: &str| mark_of_class(c);
+    let attr = |a: &str| mark_of_attr(&LocalName::from(a));
+    let ps: Vec<_> = d.descendants(d.root()).filter(|&n| d.local_name(n) == Some("p")).collect();
+    assert!(d.may_have(ps[0], class("a") | class("b") | attr("class") | attr("data-x")));
+    assert!(!d.may_have(ps[1], class("a")) && !d.may_have(ps[1], attr("data-x")));
+    let html = d.find_first("html").unwrap();
+    assert!(d.may_have(html, class("late") | attr("lang")), "attributes that came after the element");
+    d.set_attr(ps[1], "class", "one\ttwo\nthree");
+    assert!(d.may_have(ps[1], class("one") | class("two") | class("three") | attr("class")));
+    d.set_attr(ps[1], "class", "four");
+    assert!(d.may_have(ps[1], class("four")) && !d.may_have(ps[1], class("one") | class("two") | class("three")));
+    d.set_attr(ps[1], "hidden", "");
+    d.remove_attr(ps[1], "class");
+    assert!(d.may_have(ps[1], attr("hidden")));
+    let copy = d.clone_node(ps[0], true);
+    assert!(d.may_have(copy, class("a") | class("b") | attr("data-x")));
+    // Text has nothing, and everything has nothing asked for.
+    let text = d.children(ps[0]).next().unwrap();
+    assert!(!d.may_have(text, attr("class")) && d.may_have(text, 0));
+}
