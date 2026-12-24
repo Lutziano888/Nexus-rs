@@ -160,8 +160,7 @@ impl Shelf {
             while places.last().is_some_and(|p| p.x + p.width + BETWEEN + ARROW > end) {
                 places.pop();
             }
-            let x = places.last().map_or(edge, |p| p.x + p.width + BETWEEN);
-            more = (x + ARROW <= end).then(|| place(x, ARROW));
+            more = (end - ARROW >= edge).then(|| place(end - ARROW, ARROW));
         }
         Shelf { entries, places, more, all }
     }
@@ -500,6 +499,8 @@ mod tests {
             let n = shelf.places.len();
             assert!((1..40).contains(&n));
             assert!(shelf.places[n - 1].x + shelf.places[n - 1].width <= more.x && more.x + more.width <= shelf.place(Part::All).unwrap().x);
+            // As in Brave it stands at the right, whatever the width of the last title leaves free.
+            assert_eq!(more.x + more.width, shelf.place(Part::All).unwrap().x - 2.0 * GAP);
             assert_eq!(shelf.hidden(), &entries[n..]);
             assert_eq!(shelf.hit(middle(more).0, 16.0), Some(Part::More));
         }
