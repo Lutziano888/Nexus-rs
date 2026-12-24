@@ -1582,3 +1582,40 @@ i5-10400F, 1920×1080, 165 Hz, je ein kompletter Lauf. „Testbau“ ist der sch
 - Ändern und gleich messen kostet noch 0,2 ms je Mal (Brave 0,004), Anhängen und messen 1 ms (Brave 0,09): Der Boxenbaum wird dabei zu oft neu gebaut.
 - Skriptänderungen der Hauptseite erscheinen höchstens alle 120 ms (oder drei Bildkosten, `after_script`). Mit dem Mal-Thread ginge das öfter.
 - `:popover-open` kennt die Engine nicht. `performance.now()` liefert nur ganze Millisekunden.
+
+## Nachtrag 96 – Speedometer 3.1: Schritt 3, Stile und Layout (25.12.)
+
+Der Nutzer hat Schritt 3 freigegeben. Er ist eingebaut und getestet. **Brave ist weiter vorn.**
+
+### Gemessen
+i5-10400F, voll optimiert, je ein kompletter Lauf, beide im selben Fenster (1904×1000, zweiter Bildschirm):
+
+| Stand | Ergebnis |
+|---|---|
+| Schritt 2 (`04af7d1`, dazu nur `NEXUS_WINDOW_AT`) | 9,54 ± 0,23 |
+| Schritt 3 (`658f7f0`) | **12,6 ± 0,43** |
+| Brave (früher gemessen, Hauptbildschirm) | 18,5 ± 1,9, beim Nutzer 17,1 |
+
+Am meisten gewonnen (ms): TipTap 274 → 110, Nuxt 340 → 157, Next 323 → 154, ES6-Webpack 186 → 89, jQuery 423 → 247. Messen nur ohne Spiel im Hintergrund: Mit einem lief derselbe Bau auf 5,8 statt 9,5.
+
+### So geht es jetzt
+- **Stile** (`cascade.rs`): Nur Geändertes wird neu berechnet, und `StyleMemory` merkt sich Ergebnisse bis zur nächsten Berechnung.
+- **Boxen** (`nexus-layout/src/renew.rs`): Was sich nicht geändert hat, kommt aus dem Baum davor. `Stale` sammelt, was sich änderte. **Wer Boxen an Ort und Stelle ändert, muss `Stale::patched` rufen**, sonst wird Altes übernommen.
+- **`innerHTML`** (`nexus-dom/src/quick.rs`): Einfaches HTML geht ohne den großen Parser. Lange Texte formen mehrere Threads.
+- **Abfragen:** `Document::may_have` überspringt Elemente anhand einer Kennung ihrer Klassen und Attribute.
+- **Canvas** (`easel.rs`, `Wipes`): Was ungesehen wieder gelöscht wird, wird nicht gemalt.
+- `NEXUS_WINDOW_AT=x,y,w,h` öffnet ein gesteuertes Fenster auf einem anderen Bildschirm, ohne Fokus.
+
+### Fehler gefunden und behoben
+Ein Kasten, der nur umgefärbt wurde und beim nächsten Layout wieder die alte Farbe bekam, behielt die falsche. Gefunden von `restyle_fuzz`, jetzt mit eigenem Test.
+
+### Geprüft
+- Arbeitsbereich 1715 bestanden, 0 rot, 4 ausgelassen. Mit `NEXUS_ENGINE=v8` und 600 Seeds 483 bestanden, 9 rot: die 8 bekannten und `an_interval_alone_still_wakes_the_window` (unter Last, einzeln danach 30 von 30 grün).
+- YouTube, Wikipedia, GitHub und eine Speedometer-Aufgabe mit `NEXUS_LAYOUT_CHECK` und `NEXUS_RESTYLE_CHECK`: keine Abweichung.
+- Fenster alt gegen neu: Seite in 7 Lagen pixelgleich. CSS-Animation wie vorher (159 Bilder/s).
+- YouTube-Suche: erstes Bild im Median 1,58 statt 1,67 s, Speicher 443 statt 454 MB (je 4 Läufe), Scrollen gleich (rund 68 Bilder/s auf dem zweiten Bildschirm).
+
+### Offen
+- **Video und CPU-Last sind für diesen Stand nicht nachgemessen** (der PC musste aus).
+- Größte Rückstände gegen Brave (ms): jQuery 247/172, Perf-Dashboard 148/80, ES5 101/55, ES6-Webpack 89/49, Lit 57/26, Svelte 38/16, Preact 39/18.
+- Nächste Posten: Malliste nur teilweise bauen (sie entsteht jedes Mal ganz), Lit übernimmt teils keine Boxen (Ursache offen), `dispatch`/`fire` und der `innerHTML`-Setter in den eigenen Skripten.
