@@ -223,6 +223,124 @@ fn the_short_ways_count_like_a_fresh_page() {
     compare(&format!("<!doctype html><style>{CSS}{COUNTERS}</style>{BODY}{LISTS}"), COUNTING_IDS, mutate_counting);
 }
 
+/// Answers what the page asks for until it asks for nothing more, and paints it.
+fn fetch_pictures(p: &mut Page, fonts: &mut nexus_text::Fonts) {
+    loop {
+        let asked = p.image_requests(0.0);
+        if asked.is_empty() {
+            break;
+        }
+        for r in asked {
+            // The size follows from the address; one is broken.
+            let side = r.key.bytes().map(u32::from).sum::<u32>() % 37 + 4;
+            let probe = if r.key.contains("broken") { Probe::Broken } else { Probe::Ready { width: side, height: side + 3 } };
+            if p.image_probed(&r.key, probe) == Update::Relayout {
+                p.layout(fonts);
+            }
+        }
+    }
+    p.paint(fonts);
+}
+
+/// Scripts that change inline `<svg>`s and the sources of `<picture>`s and measure in between: the page shows the
+/// pictures it shows when loaded anew.
+#[test]
+fn changed_svgs_and_picture_sources_show_what_a_fresh_page_shows() {
+    const HTML: &str = "<style>body { margin: 0; font: 10px Test } .red { color: #c00 } .fill path { fill: #0a0 } .gone path { display: none }
+        .fix { width: 20px; height: 20px } i ~ svg path { stroke: #00f } .pale { opacity: .5 }</style>
+        <div id=a><b id=b>x</b><svg id=s width=20 height=20><g id=g><path id=p d='M0 0h9v9z' fill=currentColor></path></g></svg></div>
+        <div id=c><picture id=q><source id=o srcset=o.png><source id=u srcset='u.png 2x'><img id=m src=m.png alt=m></picture></div>
+        <picture id=r><source id=v srcset=v.png media='(min-width: 9999px)'><img id=n class=fix src=n.png></picture><img id=f class=fix src=f.png><p id=w>end</p>";
+    let seeds: u64 = std::env::var("NEXUS_FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let (mut frames, mut compared) = (0, 0);
+    for seed in 1..=seeds {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut fonts = test_fonts();
+        let mut p = load(HTML);
+        p.restyle();
+        p.layout(&mut fonts);
+        fetch_pictures(&mut p, &mut fonts);
+        let mut log = Vec::new();
+        for _ in 0..20 {
+            for _ in 0..1 + rng.next(4) {
+                let mut one = |list: &[&'static str]| list[rng.next(list.len())];
+                let kind = one(&["path", "class", "class", "srcset", "srcset", "media", "type", "src", "move", "add", "remove", "text"]);
+                let (id, name, value) = match kind {
+                    "path" => (one(&["p", "p", "s"]), one(&["d", "fill", "stroke"]), one(&["M0 0h5v5z", "M1 1h7v3z", "red", "currentColor"])),
+                    "class" => (one(&["a", "b", "s", "g", "p", "m", "n", "f", "c"]), "class", one(&["red", "fill", "gone", "fix", "pale", ""])),
+                    "srcset" => (one(&["o", "u", "v", "m"]), "srcset", one(&["1.png", "2.png 2x", "broken.png", "", "3.png 1x, 4.png 2x"])),
+                    "media" => (one(&["o", "u", "v"]), "media", one(&["(min-width: 1px)", "(min-width: 9999px)", "print"])),
+                    "type" => (one(&["o", "u", "v"]), "type", one(&["image/png", "image/none"])),
+                    "src" => (one(&["m", "n", "f"]), "src", one(&["5.png", "6.png", "broken.png", "m.png"])),
+                    _ => (one(&["o", "u", "v", "p", "b", "m"]), "", ""),
+                };
+                let Some(n) = by_id(&p, id) else { continue };
+                match kind {
+                    "move" => {
+                        // Sources go to another picture, or behind its `<img>`, where they do not count.
+                        let to = by_id(&p, if matches!(id, "p") { "s" } else if id == "b" { "a" } else { ["q", "r"][rng.next(2)] }).unwrap();
+                        p.doc.detach(n);
+                        match p.doc.node(to).first_child.filter(|_| rng.next(2) == 0) {
+                            Some(first) => { p.doc.insert_before(first, n); }
+                            None => { p.doc.append(to, n); }
+                        }
+                    }
+                    "add" => {
+                        let (what, to) = [("i", "a"), ("circle", "g"), ("source", "q"), ("source", "r")][rng.next(4)];
+                        let new = p.doc.create_element(what);
+                        if what == "source" {
+                            p.doc.set_attr(new, "srcset", "new.png");
+                        }
+                        let to = by_id(&p, to).unwrap();
+                        match p.doc.node(to).first_child {
+                            Some(first) => { p.doc.insert_before(first, new); }
+                            None => { p.doc.append(to, new); }
+                        }
+                    }
+                    "remove" if id != "m" => {
+                        p.doc.detach(n);
+                    }
+                    "remove" | "text" => {
+                        let w = by_id(&p, "w").unwrap();
+                        p.doc.set_text_content(w, WORDS[rng.next(WORDS.len())]);
+                    }
+                    _ => {
+                        p.doc.set_attr(n, name, value);
+                    }
+                }
+                log.push(format!("{kind} {id} {name}={value}"));
+                // A script measures: laid out, not painted.
+                if rng.next(3) == 0 {
+                    log.push("measure".into());
+                    if p.restyle_changes(&mut fonts) == Update::Relayout {
+                        p.layout(&mut fonts);
+                    }
+                }
+            }
+            if p.restyle_changes(&mut fonts) == Update::Relayout {
+                p.layout(&mut fonts);
+            }
+            log.push("frame".into());
+            fetch_pictures(&mut p, &mut fonts);
+            frames += 1;
+            let written = p.doc.outer_html(p.doc.find_first("html").unwrap());
+            let mut anew = load(&format!("<!doctype html>{written}"));
+            if anew.doc.outer_html(anew.doc.find_first("html").unwrap()) != written {
+                continue;
+            }
+            compared += 1;
+            let mut anew_fonts = test_fonts();
+            anew.restyle();
+            anew.layout(&mut anew_fonts);
+            fetch_pictures(&mut anew, &mut anew_fonts);
+            let (ours, theirs) = (pictures(p.display.as_ref().unwrap()), pictures(anew.display.as_ref().unwrap()));
+            assert!(ours == theirs, "seed {seed}\n{}\n{}\n{written}", difference(&ours, &theirs), log.join("\n"));
+        }
+    }
+    println!("{compared} of {frames} frames compared");
+    assert!(compared * 2 > frames, "only {compared} of {frames} frames could be compared");
+}
+
 /// A box that only took other paint and goes back to the old one when the next layout comes is not taken over as it is.
 #[test]
 fn paint_that_goes_back_with_a_layout_is_seen() {
