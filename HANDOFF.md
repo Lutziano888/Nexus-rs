@@ -1,6 +1,6 @@
 # Zuerst lesen (Stand 21.12.2026): häufige Fehler
 
-**Aktueller Stand, Zweige und Todo-Liste (23.12.): [docs/TODO.md](docs/TODO.md).** Was in diesem Abschnitt steht, ist älter.
+**Aktueller Stand, Zweige und Todo-Liste (24.12.): [docs/TODO.md](docs/TODO.md).** Was in diesem Abschnitt steht, ist älter.
 
 ## Für dich am Morgen (PowerShell, im Ordner `D:\ZMC\Nexus-rs`)
 Nexus vorher schließen, sonst kann die `nexus.exe` nicht überschrieben werden. Die Arbeit aus der Cloud ist erst nach dem Holen und Bauen in deiner `nexus.exe`.
@@ -1471,3 +1471,46 @@ Vorgabe des Nutzers: „Die gemerkten Sachen sollen so wie in Brave angezeigt we
 
 ### Offen, in Brave anders
 - Lesezeichen verschieben (Ziehen, anderer Ordner), „Nur im neuen Tab zeigen“, Symbole gleich beim Übernehmen (Brave hält sie in einer SQLite-Datei).
+
+## Nachtrag 93 – Unter Windows geprüft, Videos flüssiger (24.12.)
+
+Alles hier lief am PC des Nutzers mit V8, im echten Fenster, mit Wegwerf-Profil und erfundenen Lesezeichen.
+
+### Behoben
+- **Dateiauswahl** (`pick.rs`): Der Dialog hatte keinen Besitzer, ein zweiter Klick öffnete einen zweiten Dialog in der Ecke des Bildschirms. Er gehört jetzt dem Fenster.
+- **Meldung nach dem Übernehmen** stand oben auf der Seite, der Klick aber weiter unten: Sie bleibt jetzt oben im Blick (`position: sticky`).
+- **Mehrere Lesezeichen dahinter geöffnet** (Mittelklick, Strg+Klick) standen in umgekehrter Reihenfolge. Sie kommen ans Ende, wie in Chromium.
+- **„»“** saß hinter dem letzten Lesezeichen statt rechts wie in Brave.
+- **`pause()`** tat nichts bei einem Video, das die Seite selbst startet (`autoplay`): Das Skript kannte die Quelle noch nicht (`__msrc`).
+- **Nach dem Minimieren** blieb die Seite neben einem laufenden Video schwarz: Windows wirft das Bild weg, gezeichnet wurden nur die Zeilen des Videos. `Resized` setzt darum `copied` zurück. Dafür gibt es keinen Test (braucht ein echtes Fenster), geprüft mit Aufnahmen vorher und nachher.
+
+### `claude/smooth-video` ist zusammengeführt
+- Unter Windows zeigt ein eigener Thread die Bilder des Videos (`cinema.rs`, `painter.rs`, `nexus-paint/src/video.rs`), sonst bleibt der alte Weg. Neu beim Zusammenführen: Das Video bleibt auch unter den Menüs der Lesezeichen und unter kurzen Meldungen (`covered` in `redraw_frame`).
+- Gemessen, 7 s je Lauf, ein Lauf je Zeile, eigene Testvideos mit 60 Bildern je Sekunde; „Last“ heißt, ein Skript blockiert alle 300 ms für 120 ms:
+
+| Video | Bilder/s alt → neu | größte Abstände (p99) | ausgelassen |
+|---|---|---|---|
+| 720p | 59 → 60 | 24 → 18 ms | 3 → 0 |
+| 720p, Last | 37 → 60 | 139 → 18 ms | 174 → 0 |
+| 1080p | 46 → 60 | 47 → 19 ms | 55 → 0 |
+| 1080p, Last | 29 → 60 | 143 → 19 ms | 209 → 0 |
+
+- YouTube beim Laden (Video mit 30 Bildern, 3 Paare): 10 → 30 Bilder/s, ausgelassen 39–53 → 5–8. Danach kommt der Cookie-Dialog, länger ließ sich nicht messen.
+- Erstes Bild von YouTube, 9 Paare: ab der Antwort des Servers 1,01 s alt, 0,93 s neu, also nicht langsamer.
+- Der befürchtete Rückschritt ist nicht da: Der Fenster-Thread malt bei 1080p60 in 7 s nur noch 28 statt 330 Bilder, jedes in 8 statt 19 ms.
+- Im Fenster geprüft: Pause, Spulen, neue Quelle, Ende, Scrollen, halb Durchsichtiges und runde Ecken über dem Video, Drei-Punkte- und Ordner-Menü, Vollbild, Größe ändern, Minimieren, Tabwechsel. **Nicht geprüft:** ob Ton und Bild für das Ohr zusammenpassen.
+
+### Unter Windows geprüft und in Ordnung
+- Lesezeichen aus Brave (nachgebautes Profil) und HTML-Datei, Leiste mit Ordnern, „»“, „Alle Lesezeichen“, Rechtsklick, Mittelklick, Strg+Klick, Strg+Umschalt+B; beide Designs, hell und dunkel, Titelleiste, maximiert, offenes Menü.
+- spiegel.de, heise.de und theverge.com ohne sichtbare Werbung (alle noch mit Cookie-Dialog), YouTube ohne Meldung wegen der Sperre.
+
+### Tests
+- Neu: Tests zu Reihenfolge der Tabs, „»“, Meldung, `pause()`; dazu die des Video-Zweigs (`nexus-paint/tests/video.rs`, `nexus-media/tests/play.rs`, `nexus-engine/tests/media.rs`).
+- Endstand unter Windows: Arbeitsbereich 1664 bestanden, 0 rot, 4 ausgelassen; mit `NEXUS_ENGINE=v8` 467 bestanden und genau die 8 bekannten.
+- **Wackelt:** `import_fetches_a_graph_without_stopping_the_page` (erlaubt sind 50 ms). In drei kompletten V8-Läufen rot (85, 97, 510 ms), im vierten und einzeln über 25-mal grün. Rot war er auch schon vor dem Zusammenführen des Video-Zweigs. Ursache nicht gefunden.
+
+### Offen
+- **Andere Bildschirm-Skalierungen** (125 %, 150 %): beide Monitore des Nutzers stehen auf 100 %, umstellen nur mit seiner Zustimmung.
+- Übernehmen aus den echten Profilen des Nutzers: Den Klick macht der Nutzer selbst.
+- Rechtsklick auf einen Ordner der Leiste macht nichts (Brave hat dort ein Menü). Bei heise bleibt eine leere Werbefläche.
+- Beim Tabwechsel wird die Seite neu geladen (alt, so gebaut): Ein Video beginnt von vorn.

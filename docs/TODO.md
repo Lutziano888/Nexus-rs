@@ -1,6 +1,6 @@
-# Stand und Todo für die nächste Sitzung (23.12.2026)
+# Stand und Todo für die nächste Sitzung (24.12.2026)
 
-Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 92). Mit dem Nutzer Deutsch reden, kurz und einfach.
+Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 93). Mit dem Nutzer Deutsch reden, kurz und einfach.
 
 ## Worum es geht
 - **Lazuli** ist der Browser, **Nexus** die Engine (Rust, eigenes Layout, Malen auf der CPU, V8 für Skripte). Ziel des Nutzers: schneller und besser als Brave.
@@ -9,30 +9,30 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 92). Mit de
 ## Zweige
 | Zweig | Inhalt |
 |---|---|
-| `claude/youtube-overlay-scroll-74dc6b` | **Hier weitermachen.** Alles aus `main`, dazu Nachtrag 90 (erstes Bild vor den wartenden Skripten) und 91, 92 (schnellere Stile, Werbung, Lesezeichenleiste, Einstellungen) |
-| `claude/smooth-video` | Videos flüssiger, unfertig, siehe unten |
-| `claude/faster-styles` | erledigt, im Arbeitszweig |
+| `claude/youtube-overlay-scroll-74dc6b` | **Hier weitermachen.** Alles aus `main`, dazu Nachtrag 90 (erstes Bild vor den wartenden Skripten), 91, 92 (schnellere Stile, Werbung, Lesezeichenleiste, Einstellungen) und 93 (unter Windows geprüft, flüssigere Videos) |
+| `claude/smooth-video`, `claude/faster-styles` | erledigt, im Arbeitszweig |
 | `main` | Stand vor Nachtrag 90; erst nachziehen, wenn alles zusammen grün ist und der Nutzer es will |
 
 ## Todo
 
 ### A. Angefangenes fertig machen
 1. Erledigt: Nachtrag 90 ist komplett getestet (1594 grün, dazu nur die 8 alten Fehler mit V8).
-2. `claude/faster-styles` ist erledigt (Nachtrag 91). Offen: `claude/smooth-video` prüfen, fertig machen und in den Arbeitszweig führen. Stand: Abschnitt „Unfertiger Zweig“.
-3. Danach `apps/nexus/src` nach Lazuli übertragen.
+2. Erledigt: `claude/faster-styles` (Nachtrag 91) und `claude/smooth-video` (Nachtrag 93).
+3. **Als Nächstes:** `apps/nexus/src` nach Lazuli übertragen.
+4. Unter Windows noch offen: andere Bildschirm-Skalierungen (125 %, 150 %; nur mit Zustimmung des Nutzers umstellen).
 
 ### B. Gewünscht am 23.12., eingebaut in Nachtrag 91 und 92
-4. **Werbung weglassen:** fertig, Schalter je Seite im Menü und für alles in den Einstellungen. Offen: weitere Regelarten (`aeld`, `nowoif`, `no-fetch-if`, `:has-text()`), Schild in der Leiste (Phase 3 des Designs). Meldet YouTube etwas wegen der Sperre, dem Nutzer sagen, nicht umgehen.
-5. **Lesezeichen:** fertig, Leiste und Stern wie in Brave (so wollte es der Nutzer). Offen: Lesezeichen in andere Ordner verschieben, Symbole gleich beim Übernehmen.
-6. **Einstellungen:** Aussehen, Suchmaschine, Lesezeichenleiste, Werbung. Später kommt die eigene Suchmaschine des Nutzers dazu (`Search` in `crates/nexus-engine/src/nav.rs`).
+5. **Werbung weglassen:** fertig, Schalter je Seite im Menü und für alles in den Einstellungen. Offen: weitere Regelarten (`aeld`, `nowoif`, `no-fetch-if`, `:has-text()`), Schild in der Leiste (Phase 3 des Designs), leere Werbefläche bei heise. Meldet YouTube etwas wegen der Sperre, dem Nutzer sagen, nicht umgehen.
+6. **Lesezeichen:** fertig, Leiste und Stern wie in Brave (so wollte es der Nutzer). Offen: Lesezeichen in andere Ordner verschieben, Symbole gleich beim Übernehmen, Menü beim Rechtsklick auf einen Ordner.
+7. **Einstellungen:** Aussehen, Suchmaschine, Lesezeichenleiste, Werbung. Später kommt die eigene Suchmaschine des Nutzers dazu (`Search` in `crates/nexus-engine/src/nav.rs`).
 
 ### C. Seiten noch schneller zeigen
-7. `defer`-, `async`- und Modul-Dateien im Hintergrund holen, statt das Laden aufzuhalten. Plan am Ende dieser Datei.
+8. `defer`-, `async`- und Modul-Dateien im Hintergrund holen, statt das Laden aufzuhalten. Plan am Ende dieser Datei.
 
 ### D. Später
-8. Phase 2 des Designs: Fokus-Taste, Tab-Übersicht mit Vorschaubildern, Verlauf beim Gedrückthalten von „Zurück“.
-9. Darstellungsfehler: fette Schrift fehlt auf MDN und GitHub, „Erscheinungsbild“ bei Wikipedia ist leer, Textkürzung bei DuckDuckGo.
-10. Lazuli: Programm heißt noch `nexus.exe`, sucht Updates bei Nexus-rs, keine Läufe auf GitHub.
+9. Phase 2 des Designs: Fokus-Taste, Tab-Übersicht mit Vorschaubildern, Verlauf beim Gedrückthalten von „Zurück“.
+10. Darstellungsfehler: fette Schrift fehlt auf MDN und GitHub, „Erscheinungsbild“ bei Wikipedia ist leer, Textkürzung bei DuckDuckGo.
+11. Lazuli: Programm heißt noch `nexus.exe`, sucht Updates bei Nexus-rs, keine Läufe auf GitHub.
 
 ## Regeln des Nutzers
 - Bei jedem Fehler: erst die Ursache belegen, dann ein Test, dann die Behebung. Tests nie abschwächen. Erwartete Werte aus Edge oder Chrome.
@@ -48,17 +48,6 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 92). Mit de
 - `NEXUS_ENGINE=v8 cargo test --release -p nexus-js -p nexus-engine --features nexus-js/v8 --no-fail-fast`: genau 8 alte Fehler (`a_click_handler_changes_the_style_after_restyle`, `constructable_stylesheets_apply`, `template_content_is_a_fragment`, `a_missing_module_is_reported_and_other_modules_still_run`, `a_module_error_names_the_position`, `an_external_module_imports_relative_modules`, `an_inline_module_uses_an_import_map`, `modules_run_after_classic_scripts_and_dynamic_import_works`).
 - Ein kompletter Lauf dauert lange. Unterwegs nur Betroffenes testen, alles einmal am Ende.
 - Nur unter Windows prüfbar: Titelleiste (`caption.rs`), Bildtakt, Ton, echtes Fenster, Dateiauswahl (`pick.rs`). Dem Nutzer sagen, was er dort ansehen soll.
-
-## Unfertiger Zweig
-Zweigt von `7134557` ab, also vor Nachtrag 90.
-
-### `claude/smooth-video` (51f435c): **letzter Stand nicht kompiliert**
-- Ursache fürs Ruckeln: Der Fenster-Thread zeigte die Bilder und führte auch Skripte, Layout und Malen aus. Neu zeigt ein eigener Thread die Bilder (`apps/nexus/src/cinema.rs`, `crates/nexus-sys/src/painter.rs`, `crates/nexus-paint/src/video.rs`), nur unter Windows; sonst bleibt der alte Weg.
-- Gemessen mit einem Zwischenstand: 60-fps-Video mit Skriptlast 48 → 60 fps, größte Abstände (p99) 135–138 → 19–20 ms. YouTube beim Laden 10–12 → 57–59 fps, aber nur über 1–3,5 s, dann kam der Cookie-Dialog.
-- 1080p60 ist nicht gelöst (34–45 fps alt, 36–45 neu): Dekodieren 13–14,5 ms und Farben 3,4–4,1 ms bei 16,7 ms je Bild. Die Farben laufen jetzt auf einem eigenen Thread, Wirkung ungemessen.
-- Möglicher Rückschritt: Der Fenster-Thread braucht auf manchen Seiten länger je Bild (1080p60: 11–13 → 19–24 ms). Ursache nicht untersucht.
-- Tests: `nexus-paint --test video` 5 grün, `nexus-media` 35 grün, beide vor den letzten Änderungen. Der neue Test in `nexus-engine/tests/media.rs` und die kompletten Läufe liefen nie.
-- Nächste Schritte: bauen (zuletzt war `MediaHub::view` doppelt, eine davon heißt jetzt `view_pictures`), Tests. **Nur am PC des Nutzers:** 1080p60, Scrollen beim Abspielen, YouTube-Ladezeit, Quellenwechsel, Pause, Spulen, Ende, Menü, Vollbild, Größe ändern, Minimieren, Tabwechsel. Erst danach zusammenführen.
 
 ## Plan: Seite übergeben, während `defer`-, Modul- und `async`-Dateien noch unterwegs sind
 
