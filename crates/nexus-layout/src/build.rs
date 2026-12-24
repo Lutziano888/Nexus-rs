@@ -8,12 +8,13 @@ use nexus_css::{
     ComputedStyle, ContentC, ContentPart, Display, Float, InheritedStyle, ListStylePosition, Position, ResetStyle, SizeC, StyleMap,
     VerticalAlignC, WhiteSpace, F32, LP,
 };
-use nexus_dom::{Document, Flat, NodeData, NodeId};
+use nexus_dom::{Document, Flat, NodeData, NodeId, NodeSet};
 use nexus_text::Fonts;
 
 use crate::atomic::natural_size;
 use crate::inline::{baseline_shift, half_leading};
 use crate::marker::{marker_text, Counters};
+use crate::renew::{stale_paths, Before, Made, Span, Stale};
 use crate::text::{clamp_len, IfcBuilder, StyleFonts};
 use crate::tree::{
     Control,
@@ -109,7 +110,7 @@ fn role(style: &ComputedStyle) -> Role {
 }
 
 /// The boxes that only a table or a part of one can have as children.
-fn is_table_part(d: Display) -> bool {
+pub(crate) fn is_table_part(d: Display) -> bool {
     matches!(
         d,
         Display::TableCell | Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup | Display::TableCaption
@@ -185,6 +186,8 @@ struct Builder<'a, 'f> {
     /// Inherited styles with `white-space: pre` for outside markers, by the pointer of the
     /// style they derive from (kept alive, so the pointer is never reused).
     pre: HashMap<*const InheritedStyle, (Arc<InheritedStyle>, Arc<InheritedStyle>)>,
+    /// The tree before with the nodes that something changed in or below: the others have the boxes they had.
+    before: Option<(Box<Before>, NodeSet)>,
 }
 
 /// Builds the box tree of `doc` from its computed styles.
@@ -195,16 +198,44 @@ pub fn build_box_tree(doc: &Document, styles: &StyleMap, fonts: &mut Fonts) -> B
 /// Like [`build_box_tree`], with the states of the page's images: natural sizes of ready
 /// `img` elements, `alt` text for broken ones.
 pub fn build_box_tree_with(doc: &Document, styles: &StyleMap, fonts: &mut Fonts, images: &ImageStates) -> BoxTree {
+    build(doc, doc.flat(), styles, fonts, images, None)
+}
+
+/// Like [`build_box_tree_with`], from `old`, the tree of the same document that a layout went through, and `stale`, what
+/// changed in the document since it was made. The tree is the same as without; what did not change is taken over, and
+/// the next [`crate::layout`] knows it.
+pub fn rebuild_box_tree(doc: &Document, styles: &StyleMap, fonts: &mut Fonts, images: &ImageStates, old: Option<BoxTree>, stale: &Stale) -> BoxTree {
+    let flat = doc.flat();
+    let mut rest = None;
+    let mut known = None;
+    if let Some(mut old) = old {
+        let path = old.made.take().filter(|made| made.fonts == fonts.version()).and_then(|made| {
+            stale_paths(doc, &flat, stale, styles.unlike(&made.styles), &made.images, images)
+        });
+        match (Before::of(old).map(Box::new), path) {
+            (Some(before), Some(path)) => known = Some((before, path)),
+            (before, _) => rest = before,
+        }
+    }
+    let mut tree = build(doc, flat, styles, fonts, images, known);
+    if rest.is_some() {
+        tree.before = rest;
+    }
+    tree.made = Some(Box::new(Made { styles: styles.shot(), images: images.clone(), fonts: fonts.version() }));
+    tree
+}
+
+fn build<'a>(doc: &'a Document, flat: Flat<'a>, styles: &'a StyleMap, fonts: &mut Fonts, images: &'a ImageStates, before: Option<(Box<Before>, NodeSet)>) -> BoxTree {
     // Initial values as computed: no border style, so no border width.
     let anon = ResetStyle { display: Display::Block, border_width: [F32(0.0); 4], ..ResetStyle::initial() };
     let mut b = Builder {
         doc,
-        flat: doc.flat(),
+        flat,
         styles,
         images,
         fonts,
         cache: StyleFonts::default(),
-        tree: BoxTree { boxes: Vec::new(), inlines: Vec::new(), inline_boxes: Vec::new(), root: None, by_node: Default::default(), shifts: 0, work: 0, kept: None },
+        tree: BoxTree::default(),
         frames: Vec::new(),
         containers: Vec::new(),
         anon: Arc::new(anon),
@@ -212,11 +243,19 @@ pub fn build_box_tree_with(doc: &Document, styles: &StyleMap, fonts: &mut Fonts,
         counters: Counters::default(),
         owners: Vec::new(),
         pre: HashMap::new(),
+        before,
     };
+    if let Some((before, _)) = &b.before {
+        b.tree.boxes.reserve(before.boxes.len() + 16);
+        b.tree.spans.reserve(before.boxes.len() + 16);
+        b.tree.inlines.reserve(before.inlines.len() + 16);
+        b.tree.by_node.reserve(before.by_node.len() + 16);
+    }
     if let Some(root) = doc.element_children(doc.root()).next() {
         b.root(root);
         b.run();
     }
+    b.tree.before = b.before.map(|(before, _)| before);
     b.tree
 }
 
@@ -228,8 +267,11 @@ impl<'a> Builder<'a, '_> {
             return;
         }
         let id = self.new_box(Source::Element(n), BoxKind::Flow, Level::Block, style.clone());
+        if style.reset.display == Display::ListItem {
+            self.tree.spans[id.0 as usize].number = Some(self.number(n));
+        }
         self.tree.root = Some(id);
-        self.push_container(id, n, Source::Element(n), style, 0, Next::Before);
+        self.push_container(id, n, style, 0, Next::Before);
     }
 
     fn run(&mut self) {
@@ -296,11 +338,12 @@ impl<'a> Builder<'a, '_> {
             role if replaced => {
                 let text = control_text(doc, n);
                 let next = text.as_ref().map_or(Next::Done, |(t, _)| Next::Text(t.clone()));
+                let open = self.frames.len();
                 self.generate(Source::Element(n), style, role, true, next);
                 // A placeholder is painted in its own `::placeholder` style.
                 if let Some((_, true)) = text {
                     let ph = self.styles.placeholder(n);
-                    if let (Some(frame), Some(ph)) = (self.frames.last_mut(), ph) {
+                    if let (Some(frame), Some(ph)) = (self.frames.get_mut(open), ph) {
                         frame.style = ph;
                     }
                 }
@@ -386,6 +429,39 @@ impl<'a> Builder<'a, '_> {
             }
             return;
         }
+        let level = match role {
+            Role::Inline => Level::Atomic,
+            Role::Block => Level::Block,
+            Role::Atomic => Level::Atomic,
+            Role::Float => Level::Float,
+            Role::OutOfFlow => Level::OutOfFlow,
+            Role::Skip | Role::Contents => return,
+        };
+        if role == Role::Inline {
+            let kind = match self.inline_box(style, source) {
+                Some(b) => {
+                    if let Some(c) = self.containers.last_mut() {
+                        c.ifc.open(b);
+                        c.open.push(b);
+                    }
+                    FrameKind::Inline
+                }
+                None => FrameKind::Contents,
+            };
+            self.push_frame(n, style, kind, next);
+            return;
+        }
+        if level == Level::Block {
+            self.split_for_block();
+        }
+        // A replaced element with text of its own (a form control) gets an inline context for it.
+        let container = !replaced || matches!(next, Next::Text(_));
+        let main = matches!(source, Source::Element(_));
+        let number = (container && main && style.reset.display == Display::ListItem).then(|| self.number(n));
+        if main && let Some(id) = self.take_over(n, style, level, item, depth, number) {
+            self.place(id, level);
+            return;
+        }
         let kind = if replaced {
             let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
             let state = self.images.get(&n).filter(|_| matches!(self.doc.local_name(n), Some("img" | "svg" | "video" | "canvas")));
@@ -398,31 +474,9 @@ impl<'a> Builder<'a, '_> {
         } else {
             BoxKind::Flow
         };
-        let level = match role {
-            Role::Inline => {
-                let kind = match self.inline_box(style, source) {
-                    Some(b) => {
-                        if let Some(c) = self.containers.last_mut() {
-                            c.ifc.open(b);
-                            c.open.push(b);
-                        }
-                        FrameKind::Inline
-                    }
-                    None => FrameKind::Contents,
-                };
-                self.push_frame(n, style, kind, next);
-                return;
-            }
-            Role::Block => Level::Block,
-            Role::Atomic => Level::Atomic,
-            Role::Float => Level::Float,
-            Role::OutOfFlow => Level::OutOfFlow,
-            Role::Skip | Role::Contents => return,
-        };
-        if level == Level::Block {
-            self.split_for_block();
-        }
         let id = self.new_box(source, kind, level, style.clone());
+        let span = &mut self.tree.spans[id.0 as usize];
+        (span.depth, span.number) = (depth, number);
         let made = &mut self.tree.boxes[id.0 as usize];
         made.item = item;
         if matches!(source, Source::Element(_)) {
@@ -436,6 +490,14 @@ impl<'a> Builder<'a, '_> {
                 _ => Control::None,
             };
         }
+        self.place(id, level);
+        if container {
+            self.push_container(id, n, style, depth, next);
+        }
+    }
+
+    /// Box `id` comes next in the innermost container.
+    fn place(&mut self, id: BoxId, level: Level) {
         if let Some(c) = self.containers.last_mut() {
             match level {
                 Level::Block => c.blocks.push(id),
@@ -444,10 +506,22 @@ impl<'a> Builder<'a, '_> {
                 _ => c.ifc.atomic(id, level == Level::Float),
             }
         }
-        // A replaced element with text of its own (a form control) gets an inline context for it.
-        if !replaced || matches!(next, Next::Text(_)) {
-            self.push_container(id, n, source, style, depth, next);
+    }
+
+    /// The box that element `n` had in the tree before with all that is in it, if it would be made the same again.
+    fn take_over(&mut self, n: NodeId, style: &ComputedStyle, level: Level, item: bool, depth: u32, number: Option<i64>) -> Option<BoxId> {
+        let (before, path) = self.before.as_mut()?;
+        if path.contains(&n) {
+            return None;
         }
+        // The layout gives the parts of a table with collapsed borders other styles.
+        if is_table_part(style.reset.display) {
+            let mut around = self.containers.iter().rev().map(|c| &self.tree.get(c.id).style);
+            if around.find(|s| !is_table_part(s.reset.display)).is_none_or(|s| s.inherited.border_collapse == nexus_css::BorderCollapse::Collapse) {
+                return None;
+            }
+        }
+        before.take_over(&mut self.tree, n, level, item, depth, number)
     }
 
     /// Ends the inline content before a block-level box; the open inline boxes continue in
@@ -497,24 +571,36 @@ impl<'a> Builder<'a, '_> {
         self.frames.push(Frame { node: n, style, kind, next, list_owner });
     }
 
-    fn push_container(&mut self, id: BoxId, n: NodeId, source: Source, style: &'a ComputedStyle, depth: u32, next: Next) {
+    fn push_container(&mut self, id: BoxId, n: NodeId, style: &'a ComputedStyle, depth: u32, next: Next) {
         let mut ifc = IfcBuilder::new();
-        if source == Source::Element(n) && style.reset.display == Display::ListItem {
-            self.list_marker(id, n, style, &mut ifc);
+        if let Some(number) = self.tree.spans[id.0 as usize].number {
+            self.list_marker(id, n, style, number, &mut ifc);
         }
         self.containers.push(Container { id, depth, blocks: Vec::new(), ifc, open: Vec::new() });
         self.push_frame(n, style, FrameKind::Container, next);
     }
 
-    /// Numbers list item `n` and creates its marker: text at the start of `ifc` when
-    /// inside, a marker box of box `id` when outside.
-    fn list_marker(&mut self, id: BoxId, n: NodeId, style: &ComputedStyle, ifc: &mut IfcBuilder) {
+    /// The number of list item `n`, the next one in the innermost container.
+    fn number(&mut self, n: NodeId) -> i64 {
         let doc = self.doc;
         let owner = match self.owners.last() {
             Some(&o) if doc.local_name(n) == Some("li") => Some(o),
             _ => doc.parent_element(n),
         };
-        let value = owner.map_or(1, |o| self.counters.value(doc, o, n));
+        let Some(owner) = owner else { return 1 };
+        // What is between the list and the item is not the same if the items before it are not.
+        for c in self.containers.iter().rev() {
+            if matches!(self.tree.get(c.id).source, Source::Element(m) if doc.is_inclusive_descendant(owner, m)) {
+                break;
+            }
+            self.tree.spans[c.id.0 as usize].numbered = true;
+        }
+        self.counters.value(doc, owner, n)
+    }
+
+    /// Creates the marker of list item `n` with number `value`: text at the start of `ifc` when
+    /// inside, a marker box of box `id` when outside.
+    fn list_marker(&mut self, id: BoxId, n: NodeId, style: &ComputedStyle, value: i64, ifc: &mut IfcBuilder) {
         let Some(text) = marker_text(style.inherited.list_style_type, value) else { return };
         let (_, metrics) = self.cache.get(self.fonts, &style.inherited);
         if style.inherited.list_style_position == ListStylePosition::Inside {
@@ -580,6 +666,7 @@ impl<'a> Builder<'a, '_> {
         };
         let children = self.complete_table(c.id, children);
         self.tree.get_mut(c.id).children = children;
+        self.tree.spans[c.id.0 as usize].end = self.tree.counts();
     }
 
     /// The part of a table that box `id` is, or `Block`: what floats, is positioned or is a flex item is no part.
@@ -729,8 +816,10 @@ impl<'a> Builder<'a, '_> {
     }
 
     fn new_box(&mut self, source: Source, kind: BoxKind, level: Level, style: ComputedStyle) -> BoxId {
-        let id = BoxId(self.tree.boxes.len() as u32);
+        let start = self.tree.counts();
+        let id = BoxId(start[0]);
         let children = Children::Empty;
+        self.tree.spans.push(Span { start, end: [start[0] + 1, start[1], start[2]], ..Span::default() });
         self.tree.boxes.push(LayoutBox { source, kind, level, style, children, marker: None, geo: Geometry::default(), anchor: None, span: (1, 1), item: false, control: Control::None });
         if let Source::Element(n) = source {
             if self.tree.boxes[id.0 as usize].style.reset.display == nexus_css::Display::TableCell {

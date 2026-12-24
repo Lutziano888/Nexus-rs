@@ -1,6 +1,6 @@
 //! What a layout found out is kept with the box tree, for the next layout of the same page: scripts change a little
-//! and measure, again and again. The next box tree is built anew and compared with this one, box by box; the parts
-//! that are the same in every respect the layout looks at keep what was found for them, and only the rest (and the
+//! and measure, again and again. What the next box tree did not take over from this one (see `renew`) is compared with
+//! it, box by box; the parts that are the same in every respect the layout looks at keep what was found for them, and only the rest (and the
 //! boxes around it) is laid out. The result is exactly that of a layout from nothing.
 
 use std::collections::HashMap;
@@ -10,6 +10,7 @@ use nexus_css::{BorderCollapse, ComputedStyle, Display};
 
 use crate::block::Flow;
 use crate::layout::BoxKey;
+use crate::renew::Before;
 use crate::tree::{BoxId, BoxTree, Children, Ellipsis, FragKind, Fragment, Geometry, Hyphen, InlineContent, ItemKind, LayoutBox, Source};
 
 pub(crate) const NONE: u32 = u32::MAX;
@@ -27,7 +28,7 @@ pub(crate) struct Kin {
     /// Where the children of each box are in `order`: its marker, then its blocks or the boxes in its inline content.
     kids: Vec<Range<u32>>,
     /// Where each box is in `order`.
-    place: Vec<u32>,
+    pub(crate) place: Vec<u32>,
 }
 
 impl Kin {
@@ -145,7 +146,7 @@ fn same_style(a: &ComputedStyle, b: &ComputedStyle) -> bool {
 /// Compares the boxes of `new` with those of `old`.
 struct Match<'a> {
     new: &'a BoxTree,
-    old: &'a BoxTree,
+    old: &'a Before,
     /// The inline box of the new tree each one of the old tree is.
     inline_boxes: Vec<u32>,
 }
@@ -173,7 +174,8 @@ impl Match<'_> {
 
     /// The same for inline contents `x` (new) and `y` (old), which has been laid out.
     fn same_content(&mut self, x: u32, y: u32) -> bool {
-        let (b, a) = (&self.new.inlines[x as usize], &self.old.inlines[y as usize]);
+        let b = &self.new.inlines[x as usize];
+        let Some(a) = &self.old.inlines[y as usize] else { return false };
         let (items, runs, glyphs) = a.own_counts();
         if b.items.len() != items
             || b.runs.len() != runs
@@ -219,7 +221,8 @@ impl Match<'_> {
                 known if known == x => break,
                 _ => return false,
             }
-            let (b, a) = (&self.new.inline_boxes[x as usize], &self.old.inline_boxes[y as usize]);
+            let b = &self.new.inline_boxes[x as usize];
+            let Some(a) = &self.old.inline_boxes[y as usize] else { return false };
             if b.source != a.source || b.metrics != a.metrics || b.base != a.base || b.culled != a.culled || !same_style(&b.style, &a.style) {
                 return false;
             }
@@ -271,18 +274,40 @@ impl InlineContent {
 
 /// Gives the boxes of `new` that are as in `old` what was found out about them. `reusable`: the boxes whose layout
 /// depends on nothing but the input.
-pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: BoxTree) -> Option<Carried> {
-    let mut kept = old.kept.take()?;
-    let (root, old_root) = (new.root?, old.root?);
+pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: Before) -> Option<Carried> {
+    let (root, old_root) = (new.root?, old.root);
     // The old box each box may be: an element finds its own, anything else has the place of its neighbor's.
     let mut was = vec![NONE; new.boxes.len()];
     let mut is = vec![NONE; old.boxes.len()];
-    (was[root.0 as usize], is[old_root.0 as usize]) = (old_root.0, root.0);
+    // Which of them are, with all that is in them.
+    let mut same = vec![false; new.boxes.len()];
+    let moved = |&(from, to, n): &(u32, u32, u32)| (from as usize, to as usize, n as usize);
+    for (from, to, n) in old.moved.iter().map(moved) {
+        for i in 0..n {
+            (was[to + i], is[from + i]) = ((from + i) as u32, (to + i) as u32);
+        }
+        same[to..to + n].fill(true);
+    }
+    if was[root.0 as usize] == NONE && is[old_root.0 as usize] == NONE {
+        (was[root.0 as usize], is[old_root.0 as usize]) = (old_root.0, root.0);
+    }
+    let kept = &old.kept;
     for &id in &kin.order {
+        // What is in it moved with it.
+        if same[id.0 as usize] {
+            continue;
+        }
         let a = was[id.0 as usize];
         let old_kids = if a == NONE { &[] } else { kept.kin.kids(BoxId(a)) };
         let mut next = 0;
         for &k in kin.kids(id) {
+            if same[k.0 as usize] {
+                let o = was[k.0 as usize] as usize;
+                if kept.kin.parent[o] == a {
+                    next = (kept.kin.place[o] - kept.kin.kids[a as usize].start) as usize + 1;
+                }
+                continue;
+            }
             let source = new.get(k).source;
             let main = match source {
                 Source::Element(n) if new.by_node.get(&n) == Some(&k) => Some(old.by_node.get(&n).copied()),
@@ -290,7 +315,7 @@ pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: Bo
             };
             let found = match main {
                 Some(own) => own.filter(|o| kept.kin.place[o.0 as usize] != NONE),
-                None => old_kids.get(next).copied().filter(|&o| old.get(o).source == source),
+                None => old_kids.get(next).copied().filter(|&o| old.get(o.0).is_some_and(|b| b.source == source)),
             };
             let Some(o) = found.filter(|o| is[o.0 as usize] == NONE) else { continue };
             is[o.0 as usize] = k.0;
@@ -300,20 +325,23 @@ pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: Bo
             }
         }
     }
-    // Which of them are, with all that is in them.
-    let mut same = vec![false; new.boxes.len()];
     let mut m = Match { new, old: &old, inline_boxes: vec![NONE; old.inline_boxes.len()] };
     for &id in kin.order.iter().rev() {
         let a = was[id.0 as usize];
-        if a == NONE || (id == root) != (a == old_root.0) {
+        if a == NONE || same[id.0 as usize] || (id == root) != (a == old_root.0) {
             continue;
         }
         let (kids, old_kids) = (kin.kids(id), kept.kin.kids(BoxId(a)));
         same[id.0 as usize] = kids.len() == old_kids.len()
             && kids.iter().zip(old_kids).all(|(k, o)| same[k.0 as usize] && was[k.0 as usize] == o.0)
-            && m.same_box(m.new.get(id), m.old.get(BoxId(a)));
+            && m.old.get(a).is_some_and(|a| m.same_box(m.new.get(id), a));
     }
     let inline_boxes = m.inline_boxes;
+    // What moved is all there already, but for where it was on the page.
+    for (_, to, n) in old.moved.iter().map(moved) {
+        new.boxes[to..to + n].iter_mut().for_each(|b| b.geo = Geometry::default());
+    }
+    let kept = &mut old.kept;
     let n = new.boxes.len();
     let mut out = Carried { known: Vec::new(), sizes: vec![None; n] };
     out.known.resize_with(n, Known::default);
@@ -331,8 +359,9 @@ pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: Bo
         if kin.parent[i] != NONE && same[kin.parent[i] as usize] {
             new.boxes[i].geo = kept.flow[a];
         }
-        if let (&Children::Inline(x), &Children::Inline(y)) = (&new.boxes[i].children, &old.boxes[a].children) {
-            let (to, from) = (&mut new.inlines[x as usize], &mut old.inlines[y as usize]);
+        if let (&Children::Inline(x), Some(&Children::Inline(y))) = (&new.boxes[i].children, old.boxes[a].as_ref().map(|b| &b.children))
+            && let (to, Some(from)) = (&mut new.inlines[x as usize], &mut old.inlines[y as usize])
+        {
             let counts = from.own_counts();
             // The ellipsis has no boxes in it.
             to.items.extend(from.items.drain(counts.0..));

@@ -30,12 +30,23 @@ pub struct BoxTree {
     pub(crate) work: usize,
     /// What the next layout of the page can use of this one.
     pub(crate) kept: Option<Box<crate::carry::Kept>>,
+    /// Beside `boxes`: what [`crate::rebuild_box_tree`] asks about them.
+    pub(crate) spans: Vec<crate::renew::Span>,
+    /// What the tree was made from.
+    pub(crate) made: Option<Box<crate::renew::Made>>,
+    /// What is left of the tree this one was made of, until the layout.
+    pub(crate) before: Option<Box<crate::renew::Before>>,
 }
 
 impl BoxTree {
     /// How many boxes the layout went through; one that was laid out several times counts each time.
     pub fn layout_work(&self) -> usize {
         self.work
+    }
+
+    /// How many boxes [`crate::rebuild_box_tree`] took over from the tree before; for a tree that is not laid out yet.
+    pub fn taken_over(&self) -> usize {
+        self.before.as_ref().map_or(0, |b| b.moved.iter().map(|m| m.2 as usize).sum())
     }
 
     /// Whether every line `node`'s inline boxes are on has a fragment of them, so a background painted from now on
@@ -118,6 +129,11 @@ impl BoxTree {
 
     pub fn get(&self, id: BoxId) -> &LayoutBox {
         &self.boxes[id.0 as usize]
+    }
+
+    /// The lengths of the three arenas.
+    pub(crate) fn counts(&self) -> [u32; 3] {
+        [self.boxes.len() as u32, self.inlines.len() as u32, self.inline_boxes.len() as u32]
     }
 
     pub(crate) fn get_mut(&mut self, id: BoxId) -> &mut LayoutBox {
@@ -227,7 +243,7 @@ pub enum ImageState {
 /// Image states by `<img>` element, and those of the pictures in `content` by address.
 #[derive(Clone, Debug, Default)]
 pub struct ImageStates {
-    nodes: HashMap<NodeId, ImageState>,
+    nodes: NodeMap<ImageState>,
     pub contents: HashMap<Arc<str>, ImageState>,
 }
 
@@ -238,7 +254,7 @@ impl ImageStates {
 }
 
 impl std::ops::Deref for ImageStates {
-    type Target = HashMap<NodeId, ImageState>;
+    type Target = NodeMap<ImageState>;
     fn deref(&self) -> &Self::Target {
         &self.nodes
     }

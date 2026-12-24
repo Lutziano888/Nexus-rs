@@ -185,6 +185,8 @@ pub struct Fonts {
     group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
     /// The page whose faces are in `css_faces`; see [`Fonts::begin_page`].
     page: Option<u64>,
+    /// See [`Fonts::version`].
+    faces_version: u64,
     /// Faces the page brought with `@font-face`: lowercase CSS family → its faces, in load order.
     css_faces: HashMap<String, Vec<PageFace>>,
     /// The faces of the program itself: lowercase family → its faces.
@@ -206,6 +208,7 @@ pub struct Fonts {
 /// What [`Fonts`] knows for one page only.
 #[derive(Default)]
 struct PageFonts {
+    faces_version: u64,
     css_faces: HashMap<String, Vec<PageFace>>,
     page_ranges: HashMap<FaceId, Vec<(u32, u32)>>,
     group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
@@ -225,6 +228,7 @@ impl Fonts {
             groups: Vec::new(),
             group_cache: HashMap::new(),
             page: None,
+            faces_version: 0,
             css_faces: HashMap::new(),
             built_in: HashMap::new(),
             web_faces: HashMap::new(),
@@ -400,6 +404,7 @@ impl Fonts {
         self.beside.clear();
         self.page = Some(page);
         if !self.css_faces.is_empty() {
+            self.faces_version = FONTS_ID.fetch_add(1, Ordering::Relaxed) + 1;
             self.css_faces.clear();
             self.page_ranges.clear();
             self.group_cache.clear();
@@ -419,6 +424,7 @@ impl Fonts {
         let new = known.is_none();
         let next = known.unwrap_or_default();
         let before = PageFonts {
+            faces_version: std::mem::replace(&mut self.faces_version, next.faces_version),
             css_faces: std::mem::replace(&mut self.css_faces, next.css_faces),
             page_ranges: std::mem::replace(&mut self.page_ranges, next.page_ranges),
             group_cache: std::mem::replace(&mut self.group_cache, next.group_cache),
@@ -462,6 +468,7 @@ impl Fonts {
             }
         }
         if !faces.is_empty() {
+            self.faces_version = FONTS_ID.fetch_add(1, Ordering::Relaxed) + 1;
             self.group_cache.clear();
             self.char_cache.clear();
             self.shaper.forget();
@@ -616,6 +623,12 @@ impl Fonts {
     /// Identifies this instance: different for every `Fonts` of the process, never 0.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Says which faces text is shaped with now: the same as before means that the same text in the same style gets the
+    /// same glyphs.
+    pub fn version(&self) -> (u64, u64) {
+        (self.id, self.faces_version)
     }
 
     /// PostScript name of `face`; empty for a face this instance has not loaded.

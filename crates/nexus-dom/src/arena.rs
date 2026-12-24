@@ -328,6 +328,11 @@ impl Document {
         known.then_some(list)
     }
 
+    /// Whether [`Document::take_changes`] has something to tell, or does not know.
+    pub fn has_changes(&self) -> bool {
+        !self.tracking || self.overflowed || !self.changes.is_empty()
+    }
+
     fn forget_changes(&mut self) -> Vec<Change> {
         self.fresh.clear();
         self.after_gap.clear();

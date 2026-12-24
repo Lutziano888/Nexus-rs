@@ -6,7 +6,7 @@ mod common;
 use common::{find, fonts, BASE};
 use nexus_css::{compute_styles, parse_stylesheet, ua_stylesheet, Device, Origin};
 use nexus_dom::{parse_html, Document, NodeId};
-use nexus_layout::{build_box_tree, layout_from, layout_with, BoxTree};
+use nexus_layout::{build_box_tree, build_box_tree_with, layout, layout_from, layout_with, rebuild_box_tree, BoxTree, ImageState, ImageStates, Stale};
 use nexus_text::Fonts;
 
 struct Page {
@@ -57,6 +57,155 @@ fn difference(a: &BoxTree, b: &BoxTree) -> Option<String> {
         }
     }
     None
+}
+
+/// A page whose boxes are made from those before, as the engine does it.
+struct Renewed {
+    doc: Document,
+    fonts: Fonts,
+    images: ImageStates,
+    shown: Option<BoxTree>,
+    /// How many boxes the last step took over, and how many there were.
+    taken: (usize, usize),
+}
+
+impl Renewed {
+    fn new(html: &str) -> Renewed {
+        let mut doc = parse_html(&format!("{BASE}{html}"));
+        doc.track_changes();
+        Renewed { doc, fonts: fonts(), images: ImageStates::new(), shown: None, taken: (0, 0) }
+    }
+
+    /// Builds and lays out the page after a change, and compares both with building and laying out from nothing. The
+    /// number of boxes laid out.
+    fn step(&mut self, w: f32) -> Result<usize, String> {
+        let doc = &mut self.doc;
+        let mut stale = Stale::default();
+        match doc.take_changes() {
+            Some(changes) => stale.note(&changes),
+            None => stale.everything(),
+        }
+        let css: String = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("style")).map(|n| doc.text_content(n)).collect();
+        let author = parse_stylesheet(&css, Origin::Author);
+        let styles = compute_styles(doc, &[ua_stylesheet(), &author], &Device::DESKTOP);
+        let mut tree = rebuild_box_tree(doc, &styles, &mut self.fonts, &self.images, self.shown.take(), &stale);
+        let mut plain = build_box_tree_with(doc, &styles, &mut self.fonts, &self.images);
+        self.taken = (tree.taken_over(), tree.boxes.len());
+        layout(&mut tree, w, 600.0);
+        layout_with(&mut plain, w, 600.0, false);
+        let wrong = unlike(&tree, &plain).or_else(|| difference(&tree, &plain));
+        let work = tree.layout_work();
+        self.shown = Some(tree);
+        wrong.map_or(Ok(work), Err)
+    }
+}
+
+/// How the boxes of two trees differ, their places aside.
+fn unlike(a: &BoxTree, b: &BoxTree) -> Option<String> {
+    let boxes = |t: &BoxTree| -> Vec<String> {
+        t.boxes.iter().map(|b| format!("{:?}", (b.source, &b.kind, b.level, &b.children, b.marker, b.span, b.item, b.control))).collect()
+    };
+    let texts = |t: &BoxTree| -> Vec<String> { t.inlines.iter().map(|c| format!("{:?}", (c.carried, &c.text, &c.items, &c.runs, &c.glyphs, c.strut))).collect() };
+    let inline = |t: &BoxTree| -> Vec<String> { t.inline_boxes.iter().map(|b| format!("{:?}", (b.source, b.metrics, b.parent, b.is_culled(), &b.style))).collect() };
+    for (what, x, y) in [("box", boxes(a), boxes(b)), ("text", texts(a), texts(b)), ("inline box", inline(a), inline(b))] {
+        if let Some(i) = (0..x.len().max(y.len())).find(|&i| x.get(i) != y.get(i)) {
+            return Some(format!("{what} {i} of {} / {}\n  kept: {:?}\n  anew: {:?}", x.len(), y.len(), x.get(i), y.get(i)));
+        }
+    }
+    let i = a.boxes.iter().zip(&b.boxes).position(|(a, b)| a.style != b.style)?;
+    Some(format!("the style of box {i} {:?}", a.boxes[i].source))
+}
+
+#[test]
+fn a_change_builds_its_surroundings_only() {
+    let row = "<div class=row><div class=pic></div><ul><li>one<li>two</ul><p>some <b>words</b></p><table><tr><td>a<td>b</table></div>";
+    let mut p = Renewed::new(&format!("<style>.on{{padding:3px}}.row{{display:flex}}</style><div>{}<div><p id=x>text</p></div>{}</div>", row.repeat(20), row.repeat(20)));
+    p.step(800.0).unwrap();
+    assert_eq!(p.taken.0, 0);
+    let x = find(&p.doc, "x");
+    let few = |p: &mut Renewed, what: &str| {
+        let work = p.step(800.0).unwrap();
+        let (taken, all) = p.taken;
+        assert!(all > 400 && all - taken < 10 && work < 20, "{what}: {taken} of {all} boxes taken over, {work} laid out");
+    };
+    p.doc.set_text_content(x, "another text");
+    few(&mut p, "text");
+    p.doc.set_attr(x, "class", "on");
+    few(&mut p, "a style");
+    let new = p.doc.create_element("p");
+    p.doc.insert_before(x, new);
+    few(&mut p, "a new element");
+    p.doc.detach(new);
+    few(&mut p, "one less");
+    p.doc.set_attr(x, "class", "on what");
+    few(&mut p, "a class without rules");
+    few(&mut p, "nothing");
+}
+
+#[test]
+fn list_items_keep_their_numbers() {
+    let mut p = Renewed::new(
+        "<ol id=o><li id=a>a</li><li id=b>b</li><div><li id=c>c<ol><li>x</li><li id=y>y</li></ol></li></div><li id=d>d</li></ol><p id=p>text</p>",
+    );
+    p.step(400.0).unwrap();
+    let [a, b, c, d, y, o] = ["a", "b", "c", "d", "y", "o"].map(|i| find(&p.doc, i));
+    p.doc.detach(a);
+    p.step(400.0).unwrap();
+    p.doc.set_attr(b, "value", "7");
+    p.step(400.0).unwrap();
+    p.doc.set_attr(o, "start", "3");
+    p.doc.remove_attr(b, "value");
+    p.step(400.0).unwrap();
+    p.doc.insert_before(b, d);
+    p.step(400.0).unwrap();
+    p.doc.set_attr(o, "reversed", "");
+    p.step(400.0).unwrap();
+    p.doc.detach(y);
+    p.step(400.0).unwrap();
+    p.doc.append(o, c);
+    p.step(400.0).unwrap();
+}
+
+#[test]
+fn a_change_outside_the_document_is_seen_when_it_comes_back() {
+    let mut p = Renewed::new("<div id=a><p id=x>one</p></div><div id=b></div>");
+    p.step(400.0).unwrap();
+    let (a, b, x) = (find(&p.doc, "a"), find(&p.doc, "b"), find(&p.doc, "x"));
+    p.doc.detach(a);
+    p.doc.set_text_content(x, "two");
+    p.doc.append(b, a);
+    p.step(400.0).unwrap();
+}
+
+#[test]
+fn a_field_shows_its_new_value() {
+    let mut p = Renewed::new("<div><input id=i placeholder=name></div><div><select id=s><option id=o>one</option><option>two</option></select></div><details id=d><summary>s</summary><p>more</p></details>");
+    p.step(400.0).unwrap();
+    let [i, o, d] = ["i", "o", "d"].map(|i| find(&p.doc, i));
+    for value in ["x", "", "yy"] {
+        p.doc.set_attr(i, "value", value);
+        p.step(400.0).unwrap();
+    }
+    p.doc.set_text_content(o, "another");
+    p.step(400.0).unwrap();
+    p.doc.set_attr(d, "open", "");
+    p.step(400.0).unwrap();
+    p.doc.remove_attr(d, "open");
+    p.step(400.0).unwrap();
+}
+
+#[test]
+fn the_borders_of_a_table_are_shared_anew() {
+    let mut p = Renewed::new(
+        "<style>table{border-collapse:collapse}td{border:1px solid}.w{border:5px solid red}.s{border-collapse:separate}</style>\
+         <div id=o><table id=t><tr><td id=a>a</td><td id=b>b</td></tr><tr id=r><td id=c class=s>c</td><td><p id=p>d</p></td></tr></table></div><p id=q>q</p>",
+    );
+    p.step(400.0).unwrap();
+    let ids = ["a", "b", "c", "p", "q", "t", "r", "o"].map(|i| find(&p.doc, i));
+    for (n, class) in [(0, "w"), (3, "w"), (0, ""), (4, "w"), (2, "w"), (5, "s"), (0, "w"), (5, ""), (6, "s"), (7, "w"), (1, "w")] {
+        p.doc.set_attr(ids[n], "class", class);
+        p.step(400.0).unwrap();
+    }
 }
 
 #[test]
@@ -271,6 +420,76 @@ fn random_changes_give_the_layout_of_a_new_page() {
             }
             for _ in 0..1 + rng.below(2) {
                 log.push(format!("{step}: {}", mutate(&mut p.doc, &mut rng)));
+            }
+        }
+        if failures.len() >= 3 {
+            break;
+        }
+    }
+    assert!(failures.is_empty(), "{} failures\n\n{}", failures.len(), failures.join("\n\n"));
+}
+
+/// The boxes of the page before are taken over where nothing changed: whatever a script does, they come out as made anew.
+#[test]
+fn random_changes_give_the_boxes_of_a_new_page() {
+    let seeds: u64 = std::env::var("NEXUS_FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let first: u64 = std::env::var("NEXUS_FUZZ_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let mut failures = Vec::new();
+    for seed in first..first + seeds {
+        let mut rng = Rng(seed.wrapping_mul(0xD134_2543_DE82_EF95) | 1);
+        let mut p = Renewed::new(&format!("<!doctype html><style>{CSS}</style><body></body>"));
+        let body = p.doc.find_first("body").expect("body");
+        for _ in 0..4 {
+            let kid = grow(&mut p.doc, &mut rng, 4);
+            p.doc.append(body, kid);
+            let list = p.doc.create_element("ol");
+            p.doc.append(body, list);
+        }
+        let mut log = Vec::new();
+        for step in 0..12 {
+            if let Err(wrong) = p.step(if rng.below(8) == 0 { 260.0 } else { 400.0 }) {
+                failures.push(format!("seed {seed} step {step}: {wrong}\n{}\n{}", log.join("\n"), p.doc.outer_html(body)));
+                break;
+            }
+            for _ in 0..1 + rng.below(3) {
+                let all: Vec<NodeId> = p.doc.descendants(body).filter(|&n| n != body && p.doc.element(n).is_some()).collect();
+                if rng.below(2) == 0 || all.is_empty() {
+                    log.push(format!("{step}: {}", mutate(&mut p.doc, &mut rng)));
+                    continue;
+                }
+                let (n, at) = (all[rng.below(all.len())], all[rng.below(all.len())]);
+                let doc = &mut p.doc;
+                log.push(format!("{step}: {} {:?} at {} {:?}", doc.local_name(n).unwrap(), doc.attr(n, "class"), doc.local_name(at).unwrap(), doc.attr(at, "class")));
+                match rng.below(8) {
+                    // Elsewhere, changed on the way or not.
+                    0 | 1 if !doc.is_inclusive_descendant(at, n) => {
+                        doc.detach(n);
+                        if rng.below(2) == 0 {
+                            let inside: Vec<NodeId> = doc.descendants(n).filter(|&k| doc.element(k).is_some()).collect();
+                            doc.set_attr(inside[rng.below(inside.len())], "class", CLASSES[rng.below(CLASSES.len())]);
+                        }
+                        if rng.below(2) == 0 { doc.append(at, n) } else { doc.insert_before(at, n) }
+                    }
+                    2 => {
+                        let item = doc.create_element("li");
+                        doc.set_text_content(item, WORDS[rng.below(WORDS.len())]);
+                        let list = all.iter().copied().filter(|&n| doc.local_name(n) == Some("ol")).nth(rng.below(4)).unwrap_or(at);
+                        doc.append(list, item);
+                    }
+                    3 => {
+                        doc.set_attr(n, ["value", "start", "reversed", "colspan", "placeholder", "type"][rng.below(6)], ["3", "2", "9"][rng.below(3)]);
+                    }
+                    4 => {
+                        p.images.insert(n, ImageState::Ready { key: "k".into(), width: 5 + rng.below(3) as u32, height: 7, density: 1.0 });
+                    }
+                    5 => {
+                        p.images.remove(&n);
+                    }
+                    _ => {
+                        let text = doc.create(nexus_dom::NodeData::Text(WORDS[rng.below(WORDS.len())].into()));
+                        doc.insert_before(at, text);
+                    }
+                }
             }
         }
         if failures.len() >= 3 {

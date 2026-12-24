@@ -129,7 +129,36 @@ impl Scopes {
     }
 }
 
+/// The styles that boxes are made from, as they were at some time.
+#[derive(Clone)]
+pub struct StyleShot {
+    styles: StyleTable,
+    pseudos: [Pseudos; 3],
+}
+
 impl StyleMap {
+    /// See [`StyleMap::unlike`].
+    pub fn shot(&self) -> StyleShot {
+        StyleShot { styles: self.styles.clone(), pseudos: [&self.before, &self.after, &self.placeholder].map(Arc::clone) }
+    }
+
+    /// The elements that have another style now than in `old`, or a pseudo-element of theirs has.
+    pub fn unlike(&self, old: &StyleShot) -> Vec<NodeId> {
+        let mut equal = FastMap::default();
+        let mut other = |a: Option<&ComputedStyle>, b: Option<&ComputedStyle>| match (a, b) {
+            (Some(a), Some(b)) => !same_style(a, b, &mut equal),
+            (a, b) => a.is_some() || b.is_some(),
+        };
+        let mut out: Vec<NodeId> = self.styles.unlike(&old.styles).filter(|&n| other(self.styles.get(n), old.styles.get(n))).collect();
+        for (new, old) in [&self.before, &self.after, &self.placeholder].into_iter().zip(&old.pseudos) {
+            if !Arc::ptr_eq(new, old) {
+                out.extend(new.iter().filter(|(n, s)| other(Some(s), old.get(n))).map(|(&n, _)| n));
+                out.extend(old.keys().filter(|n| !new.contains_key(n)));
+            }
+        }
+        out
+    }
+
     /// Style of an element; `None` for non-elements and elements inside `display: none`.
     pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.styles.get(id)

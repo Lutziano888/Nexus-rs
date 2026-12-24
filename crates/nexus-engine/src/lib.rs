@@ -12,7 +12,7 @@ use nexus_css::{
 };
 pub use nexus_dom::Document;
 use nexus_dom::parse_html_bytes;
-use nexus_layout::{build_box_tree_with, layout_from, layout_with, BoxKind, BoxTree, Level, Rect};
+use nexus_layout::{build_box_tree_with, layout_with, rebuild_box_tree, BoxKind, BoxTree, Level, Rect, Stale};
 use nexus_paint::{build_display_list_with, element_top, inline_rects, hit_test, hit_test_scrolled, DisplayList, ImageLookup, Item, Radii};
 use nexus_text::Fonts;
 pub use url::Url;
@@ -213,6 +213,8 @@ pub struct Page {
     rules: Option<(Device, RuleIndex)>,
     /// What the interaction state was when `styles` were computed.
     styled_ix: Option<Interaction>,
+    /// What changed in the document since `boxes` were made.
+    stale: Stale,
     /// Where each of `stylesheets` came from (document order), so `<style>`s the scripts add, change or remove can
     /// be picked up again without loading the linked sheets a second time.
     sheet_sources: Vec<SheetSource>,
@@ -369,6 +371,7 @@ impl Page {
             stylesheets,
             rules,
             styled_ix: Some(Interaction::default()),
+            stale: Stale::default(),
             unseen: false,
             rest: None,
             fragment: None,
@@ -464,19 +467,35 @@ impl Page {
             self.anim.update(&mut self.styles, Instant::now(), false, &self.doc, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
         }
         let t = Instant::now();
-        let mut tree = build_box_tree_with(&self.doc, &self.styles, fonts, &self.layout_states());
+        let states = self.layout_states();
+        if self.doc.has_changes() {
+            // The boxes are asked for before the styles.
+            self.stale.everything();
+        }
+        let mut tree = rebuild_box_tree(&self.doc, &self.styles, fonts, &states, self.boxes.take(), &std::mem::take(&mut self.stale));
         self.timings.box_ms = ms_since(t);
-        perf(t, format_args!("boxes"));
+        perf(t, format_args!("boxes ({} of {} taken over)", tree.taken_over(), tree.boxes.len()));
 
         let t = Instant::now();
-        let old = self.boxes.take();
-        layout_from(&mut tree, self.viewport.0, self.viewport.1, old);
+        nexus_layout::layout(&mut tree, self.viewport.0, self.viewport.1);
         self.timings.layout_ms = ms_since(t);
         perf(t, format_args!("layout ({} of {} boxes)", tree.layout_work(), tree.boxes.len()));
-        // `NEXUS_LAYOUT_CHECK=1`: lay out a second tree without reusing anything, within the layout or from the one before, and report what differs.
+        // `NEXUS_LAYOUT_CHECK=1`: build and lay out a second tree without reusing anything, within the layout or from the one before, and report what differs.
         if std::env::var_os("NEXUS_LAYOUT_CHECK").is_some() {
-            let mut plain = build_box_tree_with(&self.doc, &self.styles, fonts, &self.layout_states());
+            let mut plain = build_box_tree_with(&self.doc, &self.styles, fonts, &states);
             layout_with(&mut plain, self.viewport.0, self.viewport.1, false);
+            let made = |t: &BoxTree| -> Vec<String> {
+                let boxes = t.boxes.iter().map(|b| format!("{:?}", (b.source, &b.kind, b.level, &b.children, b.marker, b.item, b.control)));
+                let texts = t.inlines.iter().map(|c| format!("{:?}", (c.carried, &c.text, c.items.len(), &c.runs)));
+                boxes.chain(texts).chain(t.inline_boxes.iter().map(|b| format!("{:?}", (b.source, b.metrics, b.parent)))).collect()
+            };
+            let (a, b) = (made(&tree), made(&plain));
+            if let Some(i) = (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i)) {
+                eprintln!("boxes check: {i} of {}/{}: {:?} / {:?}", a.len(), b.len(), a.get(i), b.get(i));
+            }
+            if let Some((a, _)) = tree.boxes.iter().zip(&plain.boxes).find(|(a, b)| a.style != b.style) {
+                eprintln!("boxes check: another style for {:?}", a.source);
+            }
             let wrong = (0..tree.boxes.len().min(plain.boxes.len()))
                 .filter(|&i| format!("{:?}", tree.boxes[i].geo) != format!("{:?}", plain.boxes[i].geo))
                 .collect::<Vec<_>>();
@@ -1040,6 +1059,12 @@ impl Page {
         // What the document changed since the styles were computed, if that is known (see `Document::take_changes`).
         let loose = self.doc.take_loose();
         let changes = self.doc.take_changes();
+        let gone = changes.as_ref().and_then(|changes| gone_nodes(&self.doc, changes, loose));
+        // Without `gone` slots may show something else.
+        match &changes {
+            Some(changes) if gone.is_some() => self.stale.note(changes),
+            _ => self.stale.everything(),
+        }
         let sheets_before = self.left_out.sheets.len();
         if self.left_out.look(&self.doc, changes.as_deref()) {
             self.stylesheets.extend(self.left_out.sheets[sheets_before..].iter().cloned());
@@ -1096,7 +1121,7 @@ impl Page {
             // What moves holds its animated value in the old styles; the animator wants the cascade's.
             dirty.extend(self.anim.nodes());
             touched = Some(images::touched_pictures(&self.doc, &changes, dirty.iter()));
-            partial = Some((changes.len(), dirty, gone_nodes(&self.doc, &changes, loose)));
+            partial = Some((changes.len(), dirty, gone));
         }
         let mut old = None;
         match &partial {

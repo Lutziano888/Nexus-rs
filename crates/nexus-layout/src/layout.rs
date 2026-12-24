@@ -14,6 +14,7 @@ use crate::block::size;
 use crate::carry::{carry, Kept, Kin, Known, NONE};
 use crate::float::Exclusions;
 use crate::layer::Anchor;
+use crate::renew::Before;
 use crate::text::clamp_len;
 use crate::tree::{BoxId, BoxTree, Children, FragKind, Fragment, Geometry, ItemKind, LayoutBox, Level, Rect};
 
@@ -34,7 +35,8 @@ pub fn layout(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32) {
     layout_with(tree, viewport_w, viewport_h, reuse_enabled());
 }
 
-/// [`layout`], with what is known from `old`, the tree of the page before it changed.
+/// [`layout`], with what is known from `old`, the tree of the page before it changed (for a tree that
+/// [`crate::rebuild_box_tree`] made of the one before, `layout` knows).
 /// The result is the same as without; what did not change is not laid out again.
 pub fn layout_from(tree: &mut BoxTree, viewport_w: f32, viewport_h: f32, old: Option<BoxTree>) {
     run(tree, viewport_w, viewport_h, reuse_enabled(), old);
@@ -247,7 +249,8 @@ impl Layouter<'_> {
             self.prepare(&kin);
             self.asked = vec![false; n];
             self.worked = vec![false; n];
-            if let Some(found) = old.and_then(|old| carry(self.tree, &kin, &self.reusable, old)) {
+            let before = self.tree.before.take().map(|b| *b).or_else(|| old.and_then(Before::of));
+            if let Some(found) = before.and_then(|old| carry(self.tree, &kin, &self.reusable, old)) {
                 (self.known, self.memo) = (found.known, found.sizes);
             } else {
                 self.known.resize_with(n, Known::default);
