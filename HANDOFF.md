@@ -1548,3 +1548,37 @@ Radschritte alle 50 ms, 6 s je Lauf. Alt ist `417722d`.
 - Elemente mit `backdrop-filter` mitten in der Seite werden beim Scrollen streifenweise leicht anders gemalt. War schon vorher so. Solche Seiten werden nicht vorausgemalt.
 - Fest stehende Ebenen (Kopfleiste, Dialog) werden je Bild neu gemalt. Der Cookie-Dialog von YouTube kostet so etwa 15 ms je Bild.
 - Die Fahrt gibt es nur unter Windows mit bekanntem Bildtakt; sonst gleitet die Seite wie früher.
+
+## Nachtrag 95 – Speedometer 3.1: Schritt 1 und 2 (24.12.)
+
+Wunsch des Nutzers: schneller als Brave werden, gemessen mit Speedometer 3.1 (Brave beim Nutzer 17,1). Drei Schritte: 1. Zugriffe der Skripte auf die Seite, 2. Malen, 3. Stile und Layout. **Schritt 1 und 2 sind fertig, Schritt 3 ist noch nicht freigegeben.**
+
+### Gemessen
+i5-10400F, 1920×1080, 165 Hz, je ein kompletter Lauf. „Testbau“ ist der schnelle Bau ohne LTO.
+
+| Stand | Testbau | voll optimiert |
+|---|---|---|
+| `60bbad1` (Nachtrag 94) | 4,02 | 5,13 |
+| Schritt 1 (`0e5a441`) | 6,13 ± 0,33 | – |
+| Malen im Mal-Thread (`a125949`) | 7,71 ± 0,34 | – |
+| Canvas im eigenen Thread (`1938024`) | 8,50 ± 0,43 | – |
+| Endstand (`04af7d1`) | – | **9,63 ± 0,47** |
+| Brave, gleicher Rechner | | 18,5 ± 1,9 |
+
+### So geht es jetzt
+- **Skripte und DOM:** Skripte an einem Rahmen bleiben in dessen Realm, einfaches Einfügen ist ein einziger Aufruf, reiner Text geht ohne Parser. Orte von Elementen gehen nur noch an die Skripte, wenn sich etwas bewegt hat (`same_places` in `vmhost.rs`).
+- **Seite malen** (`apps/nexus/src/ride.rs`): Der Thread „scroll“ malt auch, was Skripte an einer stehenden Seite ändern. Er gibt sie nach 300 ms Ruhe zurück (`LINGER`).
+- **Canvas** (`nexus-engine/src/easel.rs`): Ein Thread „canvas“ zeichnet in der Reihenfolge der Befehle. Texte richtet vorher der Fenster-Thread aus (`Letters` in `nexus-paint/src/canvas.rs`), denn nur er hat die Schriften der Seite. Wer Bildpunkte liest, wartet (`Sheet::seen`); liegt der Thread mehr als 250 ms zurück, wartet auch das Skript. Eine neue Größe (`c.width = …`) nimmt ein frisches Blatt, statt zu warten. `nexus-shot` und Tests warten immer (`canvas_frames(…, true)`).
+- **Wecken** (`next_due` und `about_to_wait` in `main.rs`): Was erst beim Zeichnen oder nach einem Klick fällig wird, weckt das Fenster jetzt rechtzeitig. Vorher liefen CSS-Animationen nach dem Umbau nur mit 11 Bildern/s.
+
+### Geprüft
+- Arbeitsbereich 1697 bestanden, 0 rot, 4 ausgelassen. Mit `NEXUS_ENGINE=v8` 480 bestanden, 9 rot: die 8 bekannten und `import_fetches_a_graph_without_stopping_the_page` (Zeitgrenze 50 ms, unter Last 79 ms; einzeln danach 20 von 20 grün). `restyle_fuzz` mit 600 Seeds grün.
+- Im Fenster, alt und neu verglichen, Seite pixelgleich: nach vielen Skriptänderungen mit Rahmen und Canvas, beim Scrollen, Hover, mit neuer Größe und minimiert mittendrin.
+- CSS-Animation: rund 155 Bilder/s bei 28 % eines Kerns (vorher 98 %). Im Leerlauf 0 %.
+- Video 1080p 60 Bilder/s, nichts ausgelassen, auch wenn Skripte blockieren. YouTube-Suche: erstes volles Bild im Median etwa 1,7 s wie vorher, Scrollen gleich, Speicher 439 statt 426 MB (je 4 Läufe).
+
+### Offen
+- **Schritt 3, Stile und Layout.** Größte Rückstände gegen Brave (ms, voll optimiert): ES6-Webpack 195/49, TipTap 282/86, Nuxt 344/117, jQuery 429/172, Svelte 40/16, Lit 62/26, Perf-Dashboard 187/80.
+- Ändern und gleich messen kostet noch 0,2 ms je Mal (Brave 0,004), Anhängen und messen 1 ms (Brave 0,09): Der Boxenbaum wird dabei zu oft neu gebaut.
+- Skriptänderungen der Hauptseite erscheinen höchstens alle 120 ms (oder drei Bildkosten, `after_script`). Mit dem Mal-Thread ginge das öfter.
+- `:popover-open` kennt die Engine nicht. `performance.now()` liefert nur ganze Millisekunden.
