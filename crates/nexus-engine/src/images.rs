@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nexus_css::{ComputedStyle, ContentC, ContentPart, Device, Display, Position, SizeC, StyleMap, SvgFill};
-use nexus_dom::{Change, Document, NodeId};
+use nexus_dom::{Change, Document, NodeId, NodeMap, NodeSet};
 use nexus_layout::{BoxTree, Children, FragKind, ImageState, ImageStates, Source};
 use nexus_paint::{DisplayList, ImageLookup, Item};
 use url::Url;
@@ -111,9 +111,9 @@ pub struct PageImages {
     /// The page URL is `file:`: only then are `file:` images allowed (not for a `file:` `<base>` on a remote page).
     file_page: bool,
     /// Every `<img>` with its chosen source; `None`: no usable source.
-    selected: HashMap<NodeId, Option<Selected>>,
+    selected: NodeMap<Option<Selected>>,
     /// The inline `<svg>`s as last written: writing and parsing their URLs again costs far more than comparing.
-    svgs: HashMap<NodeId, Svg>,
+    svgs: NodeMap<Svg>,
     /// Requested keys (at most [`MAX_IMAGES`]) and what is known about them.
     entries: HashMap<Arc<str>, State>,
     /// Keys not requested because the page has [`MAX_IMAGES`] already.
@@ -123,13 +123,13 @@ pub struct PageImages {
     /// The same for the pictures in the `content` of pseudo-elements.
     contents: HashMap<Arc<str>, Option<(Url, Arc<str>)>>,
     /// The source of each `<img>` its scripts were told about, and whether it loaded.
-    told: HashMap<NodeId, (Arc<str>, bool)>,
+    told: NodeMap<(Arc<str>, bool)>,
     /// `<img>`s outside of the document (`new Image()`) whose picture a script waits for.
     loose: Vec<(NodeId, Url, Arc<str>)>,
     /// Whether there may be something to tell.
     news: bool,
     /// Position of each node in document order.
-    order: HashMap<NodeId, u32>,
+    order: NodeMap<u32>,
     /// The uses in the current box tree; `None` after a new layout.
     uses: Option<Vec<Use>>,
 }
@@ -153,8 +153,15 @@ impl PageImages {
 
     /// Chooses the source of every `<img>` for `device` again. `touched`: the inline `<svg>`s that changes of the document
     /// or of the rules for their parts can have reached since the last time (see [`touched_svgs`]), if that is known.
-    pub(crate) fn select(&mut self, doc: &Document, device: &Device, styles: &StyleMap, touched: Option<&HashSet<NodeId>>) {
-        let imgs: Vec<NodeId> = doc.descendants_deep(doc.root()).filter(|&n| doc.local_name(n) == Some("img")).collect();
+    pub(crate) fn select(&mut self, doc: &Document, device: &Device, styles: &StyleMap, touched: Option<&NodeSet>) {
+        let (mut imgs, mut svgs) = (Vec::new(), Vec::new());
+        for n in doc.descendants_deep(doc.root()) {
+            match doc.local_name(n) {
+                Some("img") => imgs.push(n),
+                Some("svg") if is_outer_svg(doc, n) => svgs.push(n),
+                _ => {}
+            }
+        }
         self.selected = imgs
             .into_iter()
             .map(|n| {
@@ -167,7 +174,7 @@ impl PageImages {
             .collect();
         // Inline `<svg>`s are pictures too: their markup travels as a `data:` URL.
         let mut before = std::mem::take(&mut self.svgs);
-        for n in doc.descendants_deep(doc.root()).filter(|&n| is_outer_svg(doc, n)) {
+        for n in svgs {
             let was = before.remove(&n);
             let inherited = styles.get(n).map(|s| s.inherited.clone());
             // Beside its own changes only what it inherits gets in.
@@ -305,7 +312,7 @@ impl PageImages {
     /// Every place in `tree` that shows an image, in box order.
     fn collect(&mut self, doc: &Document, tree: &BoxTree) -> Vec<Use> {
         let mut uses = Vec::new();
-        let order_of = |source: Source, order: &HashMap<NodeId, u32>| match source {
+        let order_of = |source: Source, order: &NodeMap<u32>| match source {
             Source::Element(n) | Source::Before(n) | Source::After(n) | Source::Marker(n) => {
                 order.get(&n).copied().unwrap_or(u32::MAX)
             }
@@ -618,13 +625,13 @@ fn known_side(doc: &Document, styles: &StyleMap, n: NodeId, side: fn(&ComputedSt
 }
 
 /// The outermost `<svg>`s around the changed places and the elements `restyled`, whose rules may match differently.
-pub(crate) fn touched_svgs<'a>(doc: &Document, changes: &[Change], restyled: impl Iterator<Item = &'a NodeId>) -> HashSet<NodeId> {
+pub(crate) fn touched_svgs<'a>(doc: &Document, changes: &[Change], restyled: impl Iterator<Item = &'a NodeId>) -> NodeSet {
     let places = changes.iter().map(|c| match *c {
         Change::Attr(n, _) | Change::Added(n) | Change::Text(n) | Change::Shadow(n) => n,
         Change::Removed { parent, .. } => parent,
     });
-    let mut seen = HashSet::new();
-    let mut out = HashSet::new();
+    let mut seen = NodeSet::default();
+    let mut out = NodeSet::default();
     for n in places.chain(restyled.copied()) {
         let mut outer = None;
         let mut at = Some(n);

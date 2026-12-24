@@ -5,7 +5,7 @@
 //! the [`Document`] that is lent to the engine while it runs (see `vmhost.rs`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use nexus_vm::FxMap as HashMap;
 use std::rc::Rc;
 
 use nexus_css::{matches_in, parse_selector_list, MatchContext, SelectorList};
@@ -78,7 +78,7 @@ impl Named {
         }
         self.walks += 1;
         if self.walks > 3 {
-            let mut all = HashMap::new();
+            let mut all = HashMap::default();
             for n in d.descendants(d.root()) {
                 if let Some(id) = d.attr(n, "id") {
                     all.entry(id.to_owned()).or_insert(n);
@@ -137,7 +137,7 @@ struct V8St {
 thread_local! {
     static V: RefCell<V8St> = RefCell::new(V8St::default());
     static NAMES: RefCell<Names> = RefCell::new(Names::default());
-    static CE_NAMES: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static CE_NAMES: RefCell<nexus_vm::FxSet<String>> = RefCell::new(Default::default());
 }
 
 fn doc<R>(f: impl FnOnce(&mut Document) -> R) -> Option<R> {
@@ -315,7 +315,7 @@ const MAX_SELECTORS: usize = 1024;
 
 thread_local! {
     /// Scripts ask with the same few selectors over and over.
-    static SELECTORS: RefCell<HashMap<String, Rc<SelectorList>>> = RefCell::new(HashMap::new());
+    static SELECTORS: RefCell<HashMap<String, Rc<SelectorList>>> = RefCell::new(HashMap::default());
 }
 
 fn selectors(scope: &mut v8::PinScope, text: &str) -> Option<Rc<SelectorList>> {

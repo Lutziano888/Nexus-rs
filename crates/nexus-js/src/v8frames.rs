@@ -6,7 +6,7 @@
 //! loading) are the engine's, reached through [`FrameHost`]; a frame is named by its number, `0` is the page.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use nexus_vm::{FxMap as HashMap, FxSet as HashSet};
 
 use nexus_dom::{Document, NodeId};
 use nexus_v8::v8;
@@ -37,10 +37,10 @@ thread_local! {
     static ACTIVE: Cell<u32> = const { Cell::new(0) };
     /// The realm of the page itself.
     static MAIN: Cell<u32> = const { Cell::new(0) };
-    static SLOTS: RefCell<HashMap<u32, Slot>> = RefCell::new(HashMap::new());
-    static REALMS: RefCell<HashMap<u32, Info>> = RefCell::new(HashMap::new());
+    static SLOTS: RefCell<HashMap<u32, Slot>> = RefCell::new(HashMap::default());
+    static REALMS: RefCell<HashMap<u32, Info>> = RefCell::new(HashMap::default());
     /// Every realm made on this thread.
-    static MADE: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
+    static MADE: RefCell<HashSet<u32>> = RefCell::new(HashSet::default());
     /// The two realms each channel between windows leads to.
     static WIRES: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
     static HOST: Cell<Option<&'static dyn FrameHost>> = const { Cell::new(None) };
@@ -169,7 +169,7 @@ pub(super) fn begin_page(realm: u32) {
     REALMS.with(|r| r.borrow_mut().clear());
     ST.with(|s| s.replace(St::default()));
     V.with(|v| v.replace(V8St { owner: realm, ..V8St::default() }));
-    CE_NAMES.with(|c| c.replace(HashSet::new()));
+    CE_NAMES.with(|c| c.replace(HashSet::default()));
     WIRES.with(|w| w.borrow_mut().clear());
     MANY.with(|m| m.set(false));
     ACTIVE.with(|a| a.set(realm));
@@ -181,7 +181,7 @@ pub(super) fn begin_page(realm: u32) {
 pub(super) fn begin_frame(realm: u32, doc: *mut Document, site: &str) {
     MANY.with(|m| m.set(true));
     let v = V8St { owner: realm, ..V8St::default() };
-    SLOTS.with(|s| s.borrow_mut().insert(realm, Slot { st: St { site: Some(site.to_owned()), live: true, ..St::default() }, v, doc, names: HashSet::new() }));
+    SLOTS.with(|s| s.borrow_mut().insert(realm, Slot { st: St { site: Some(site.to_owned()), live: true, ..St::default() }, v, doc, names: HashSet::default() }));
 }
 
 /// The state of a frame's realm goes with the realm; a call into it afterwards throws.
