@@ -1514,3 +1514,37 @@ Alles hier lief am PC des Nutzers mit V8, im echten Fenster, mit Wegwerf-Profil 
 - Übernehmen aus den echten Profilen des Nutzers: Den Klick macht der Nutzer selbst.
 - Rechtsklick auf einen Ordner der Leiste macht nichts (Brave hat dort ein Menü). Bei heise bleibt eine leere Werbefläche.
 - Beim Tabwechsel wird die Seite neu geladen (alt, so gebaut): Ein Video beginnt von vorn.
+
+## Nachtrag 94 – Flüssiger scrollen (24.12.)
+
+Wunsch des Nutzers: YouTube soll beim Scrollen so flüssig sein wie in Brave; Unsichtbares soll vorab geladen und gemalt werden.
+
+### So geht es jetzt
+- **Eigener Thread beim Scrollen** (`apps/nexus/src/ride.rs`): Solange die Seite gleitet, bewegt und malt sie der Thread „scroll“ mit einer Kopie der Liste. Skripte und Layout laufen derweil im Fenster-Thread weiter und reichen neue Listen nach. Zurück geht es (`land_ride`) bei Menü, Meldung, sichtbarem Video, neuer Größe, Tasten, Tabwechsel und wenn ein Skript scrollt.
+- **Mausrad während eines Skripts** (`nexus-js/src/pause.rs`, `nexus-sys/src/wheel.rs`): V8 unterbricht das laufende Skript kurz, damit der Fenster-Thread die wartenden Radschritte abholt. Mit `NEXUS_DRIVE` ist das aus, dort zählen echte Eingaben nicht.
+- **Vorausmalen** (`nexus-paint/src/frame.rs`): Der Bildspeicher ist ein Ring mit einer Fensterhöhe Platz. In der freien Zeit je Bild malt der Thread die nächsten Zeilen in Scrollrichtung.
+- **Nur Neues malen** (`nexus-paint/src/changes.rs`): Fügt ein Skript etwas ein oder nimmt es weg, wird nicht mehr alles neu gemalt.
+- **Bilder früher** (`images.rs`): ab 1250 px vor dem Sichtbaren, nach oben und unten; Sichtbares wird zuerst entpackt.
+
+### Gemessen
+Radschritte alle 50 ms, 6 s je Lauf. Alt ist `417722d`.
+
+| | Bilder/s alt → neu | p95 alt → neu | Abstände über 20 ms alt → neu |
+|---|---|---|---|
+| Testseite, Skript blockiert immer wieder | 125 → 158 | 21 → 9 ms | 44 → 6 |
+| YouTube-Suche (Cookie-Dialog offen, 2 alte und 4 neue Läufe) | 71–76 → 72–75 | 27–28 → 15–16 ms | 48–64 → 3–11 |
+
+- **Gegen Brave**, am Bildschirm gezählt (geht nur mit etwa 82 Blicken je Sekunde, mehr Bilder sieht diese Messung nicht; ein Lauf je Wert), Testseite ruhig und mit Last: alt 69 und 68, neu 81 und 82, Brave 82 und 82. Längster Abstand: alt 54 und 98 ms, neu 24 und 25 ms, Brave 19 und 16 ms. YouTube wurde nicht gegen Brave gemessen.
+- Nicht schlechter geworden: Video 1080p mit 60 Bildern/s (alt und neu 60, nichts ausgelassen); erstes Bild der YouTube-Suche ab der Antwort des Servers im Median 1,67 s alt, 1,74 s neu (je 6 Läufe von 1,5 bis 3,6 s, also kein Unterschied zu sehen); Speicher dort 406 und 416 MB.
+
+### Geprüft
+- Arbeitsbereich 1680 bestanden, 0 rot, 4 ausgelassen; mit `NEXUS_ENGINE=v8` 469 bestanden und genau die 8 bekannten. `restyle_fuzz` mit 600 Seeds grün.
+- Im Fenster, alt und neu verglichen, Seite pixelgleich: ausgerollt, zurück, kleineres Fenster, minimiert, Rechtsklick beim Gleiten, Tabwechsel, Ende- und Pos1-Taste. Video läuft beim Scrollen und nach dem Zurückscrollen weiter. **Nicht geprüft:** das neue Design (Beta) im Fenster beim Scrollen, ein echtes Mausrad von Hand (die Radschritte kamen als Nachrichten ans Fenster).
+
+### Offen
+- **Hänger am Ende der Liste:** In der YouTube-Suche steht das Scrollen ein- bis dreimal in 6 s für 0,1 bis 0,45 s, wenn man schnell bis ans Ende des Geladenen scrollt. Vier dieser Hänger genau angesehen: Die Seite stand jedes Mal am Ende, und YouTubes Skript baute 200 bis 440 ms lang die nächsten Einträge. Kürzer wird das nur mit schnelleren Skripten und DOM-Zugriffen.
+- `document.documentElement.scrollHeight` ist nie größer als der eigene Kasten von `html` oder das Fenster (`webstd.js`, `scrollHeight`). Auf YouTube kommt 939 heraus statt der Höhe des Dokuments. Noch nicht mit Chrome verglichen, nicht geändert.
+- Radschritte während langer Arbeit in Rust (Layout, Stile) kommen erst danach an: V8 kann nur Skripte unterbrechen.
+- Elemente mit `backdrop-filter` mitten in der Seite werden beim Scrollen streifenweise leicht anders gemalt. War schon vorher so. Solche Seiten werden nicht vorausgemalt.
+- Fest stehende Ebenen (Kopfleiste, Dialog) werden je Bild neu gemalt. Der Cookie-Dialog von YouTube kostet so etwa 15 ms je Bild.
+- Die Fahrt gibt es nur unter Windows mit bekanntem Bildtakt; sonst gleitet die Seite wie früher.
