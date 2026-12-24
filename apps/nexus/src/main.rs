@@ -4178,6 +4178,9 @@ impl ApplicationHandler<UserEvent> for App {
                     cinema.hold();
                 }
                 self.popup = None;
+                // A window that comes back from being minimized has its old size, but Windows threw its picture away:
+                // all of it goes into the window again, not only the rows that change.
+                self.copied = None;
                 self.sync_size();
                 self.track_bar();
                 self.request_redraw();

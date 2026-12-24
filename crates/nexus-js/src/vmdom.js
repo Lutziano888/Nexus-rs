@@ -844,7 +844,8 @@
     __media(this, 'play', '');
     return Promise.resolve();
   };
-  NP.pause = function () { if (isMediaEl(this) && this.__msrc) __media(this, 'pause', ''); };
+  // (A video with `autoplay` is started by the document, before a script has named its source here.)
+  NP.pause = function () { if (isMediaEl(this) && (this.__msrc || mediaEnsure(this))) __media(this, 'pause', ''); };
   NP.canPlayType = function (t) { return __media(null, 'can', String(t)); };
   NP.addTextTrack = function () { return { mode: 'disabled', cues: [], addCue: function () {}, removeCue: function () {} }; };
   NP.fastSeek = function (t) { this.currentTime = t; };

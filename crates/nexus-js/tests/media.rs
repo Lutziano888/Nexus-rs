@@ -209,3 +209,13 @@ fn append_buffer_hands_on_exactly_the_bytes_of_the_view() {
     let appends: Vec<&str> = calls.iter().filter(|c| c.starts_with("mse_append")).map(String::as_str).collect();
     assert_eq!(appends, ["mse_append(7\t0\tAB\u{c8}\0\u{ff})", "mse_append(7\t0\tB\u{c8}\0)"]);
 }
+
+#[test]
+fn a_video_the_document_started_can_be_paused() {
+    // With `autoplay` it plays before a script has touched it: the script then takes that player over.
+    let (_, calls) = run("<video id=v src=a.mp4 muted autoplay></video>", "document.getElementById('v').pause();", "");
+    assert_eq!(calls.last().map(String::as_str), Some("pause()"), "{calls:?}");
+    // Without a source there is nothing to pause, and nothing is loaded.
+    let (_, calls) = run("<video id=v></video>", "document.getElementById('v').pause();", "");
+    assert!(calls.is_empty(), "{calls:?}");
+}
