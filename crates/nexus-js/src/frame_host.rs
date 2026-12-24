@@ -40,7 +40,7 @@ pub trait FrameHost {
 }
 
 #[cfg(feature = "v8")]
-pub use crate::vmhost::v8host::{fire, set_frame_host, with_lent, with_page};
+pub use crate::vmhost::v8host::{fire, set_frame_host, switches, with_lent, with_page};
 
 /// Without V8 a frame runs no scripts.
 #[cfg(not(feature = "v8"))]
@@ -59,6 +59,10 @@ mod none {
     }
 
     pub fn fire(_: u32, _: NodeId, _: &str) {}
+
+    pub fn switches() -> u64 {
+        0
+    }
 }
 #[cfg(not(feature = "v8"))]
-pub use none::{fire, set_frame_host, with_lent, with_page};
+pub use none::{fire, set_frame_host, switches, with_lent, with_page};

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use nexus_css::Device;
 use nexus_dom::{Document, NodeId};
+pub use nexus_js::switches;
 use nexus_js::{Js, LayoutOut, MouseKind, VmScripting};
 use nexus_net::{Client, ScriptRequest};
 use nexus_paint::DisplayList;

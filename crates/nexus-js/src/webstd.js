@@ -57,11 +57,12 @@
   prop(EP, 'cancelBubble', function () { return !!this._stop; }, function (v) { if (v) this.stopPropagation(); });
   tag(g.Event, 'Event');
   const eventClass = (name, parent, defaults, more) => {
+    const names = Object.keys(defaults);
     const C = { [name]: class extends parent {
       constructor(type, init) {
         if (!arguments.length) throw new TypeError(`Failed to construct '${name}': 1 argument required, but only 0 present.`);
         super(type, init);
-        for (const k in defaults) { const v = init && init[k] !== undefined ? init[k] : defaults[k]; Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); }
+        for (let i = 0; i < names.length; i++) { const k = names[i], v = init && init[k] !== undefined ? init[k] : defaults[k]; if (k in this) Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); else this[k] = v; }
         // What the host tells beyond the standard's list (`which`, `pageX`) stays readable.
         if (init) for (const k in init) if (!(k in this)) this[k] = init[k];
       }
@@ -750,7 +751,7 @@
   Object.defineProperty(NP, Symbol.toStringTag, { configurable: true, get() { return isNode(this) ? interfaceOf(this).name : 'HTMLElement'; }, set(v) { hide(this, Symbol.toStringTag, v); } });
 
   // Namespaces: an element is what its place in the parsed tree says, or what `createElementNS` was told.
-  const placeOf = g.__nodeBasics.namespace, SPACES = [HTMLNS, SVGNS, MATHNS], { rename, attrAt, having } = g.__nodeBasics;
+  const placeOf = g.__nodeBasics.namespace, SPACES = [HTMLNS, SVGNS, MATHNS], { rename, attrAt, having, insertPlain, removePlain } = g.__nodeBasics;
   prop(NP, 'namespaceURI', function () { const n = placeOf.call(this); return typeof n === 'number' ? SPACES[n] : n; });
   prop(NP, 'prefix', function () { return null; });
   prop(NP, 'localName', g.__nodeBasics.localName);
@@ -1124,17 +1125,18 @@
   only('returnValue', 'dialog', function () { return this.__rv || ''; }, function (v) { hide(this, '__rv', String(v)); });
   own('keydown', (e) => { if (e.key === 'Escape' && stack.length && !e.defaultPrevented) stack[stack.length - 1].requestClose(); });
   text('popover', 'popover'); prop(NP, 'popover', function () { const v = this.getAttribute('popover'); return v === null ? null : v === 'manual' ? v : 'auto'; }, function (v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', v); });
+  const shownPopovers = new Set();
   const popover = (el, show) => {
     if (!el.hasAttribute('popover')) throw new DOMException("Failed to execute 'showPopover' on 'HTMLElement': Not supported on elements that do not have a valid value for the 'popover' attribute.", 'NotSupportedError');
     if (!!el.__pop === show) return; const n = { oldState: show ? 'closed' : 'open', newState: show ? 'open' : 'closed' };
     if (!fireAt(el, 'beforetoggle', g.ToggleEvent, { ...n, cancelable: show })) return;
-    hide(el, '__pop', show); if (show) el.setAttribute('data-nexus-popover', ''); else el.removeAttribute('data-nexus-popover'); task(() => fireAt(el, 'toggle', g.ToggleEvent, n));
+    hide(el, '__pop', show); if (show) shownPopovers.add(el); else shownPopovers.delete(el); if (show) el.setAttribute('data-nexus-popover', ''); else el.removeAttribute('data-nexus-popover'); task(() => fireAt(el, 'toggle', g.ToggleEvent, n));
   };
   // `popovertarget`, and a click elsewhere closes what was open.
   own('click', (e) => {
     const t = isNode(e.target) && e.target.nodeType === 1 ? e.target : null, b = t && t.closest('button[popovertarget],input[popovertarget]');
     const goal = b && g.document.getElementById(b.getAttribute('popovertarget'));
-    for (const p of g.document.querySelectorAll('[data-nexus-popover]')) if (p !== goal && p.popover === 'auto' && !(t && p.contains(t))) popover(p, false);
+    if (shownPopovers.size) for (const p of g.document.querySelectorAll('[data-nexus-popover]')) if (p !== goal && p.popover === 'auto' && !(t && p.contains(t))) popover(p, false);
     if (goal && goal.hasAttribute('popover') && !e.defaultPrevented) { const a = (b.getAttribute('popovertargetaction') || 'toggle').toLowerCase(); popover(goal, a === 'show' ? true : a === 'hide' ? false : !goal.__pop); }
   });
   const internals = (el) => { if (el.__int) throw new DOMException("Failed to execute 'attachInternals' on 'HTMLElement': ElementInternals for the specified element was already attached.", 'NotSupportedError'); const o = { get shadowRoot() { return el.__sr || null; }, get form() { return el.closest('form'); }, states: new Set(), setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true, willValidate: true, validity: { valid: true }, validationMessage: '', labels: asList([]) }; hide(el, '__int', o); return o; };
@@ -1193,6 +1195,16 @@
   for (const name of ['appendChild', 'insertBefore', 'removeChild', 'replaceChild']) {
     const orig = NP[name];
     hide(NP, name, function (n, ref) { const r = orig.call(this, n, ref); if (this.__sr) g.__slotsChanged(this); else if (this.nodeType === 11 || this.nodeType === 1) { const root = this.__shadow ? this : anyShadow && this.getRootNode(); if (root && root.__host) g.__slotsChanged(root.__host); } return r; });
+  }
+  // Where nobody watches the tree and nothing special comes in, all of the above is one call.
+  const watches = g.__watches || (() => true), defines = g.__defines || (() => true); delete g.__watches; delete g.__defines;
+  if (insertPlain) {
+    const append = NP.appendChild, insert = NP.insertBefore, remove = NP.removeChild;
+    methods(NP, {
+      appendChild(n) { return !watches() && !defines() && insertPlain.call(this, n, null) ? n : append.call(this, n); },
+      insertBefore(n, ref) { return !watches() && !defines() && insertPlain.call(this, n, ref) ? n : insert.call(this, n, ref); },
+      removeChild(n) { return !watches() && !defines() && removePlain.call(this, n) ? n : remove.call(this, n); },
+    });
   }
   let anyShadow = false;
   const attach0 = NP.attachShadow; hide(NP, 'attachShadow', function attachShadow(init) { anyShadow = true; return attach0.call(this, init); });

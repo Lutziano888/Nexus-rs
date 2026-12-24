@@ -16,7 +16,7 @@ use crate::frame_host::FrameHost;
 use nexus_v8::v8::{ValueDeserializerHelper as _, ValueSerializerHelper as _};
 
 use super::super::{dirty, LayoutOut, St, VmRealm, DOC, ST};
-use super::{arg_str, def, node_of, string, wrap, Args, Ret, V8Realm, V8St, CE_NAMES, MARKER, V};
+use super::{arg_str, def, mark, mark_of, node_of, string, wrap, Args, Ret, V8Realm, V8St, CE_NAMES, V};
 
 /// The state of a realm that is not the active one.
 struct Slot {
@@ -44,6 +44,10 @@ thread_local! {
     /// The two realms each channel between windows leads to.
     static WIRES: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
     static HOST: Cell<Option<&'static dyn FrameHost>> = const { Cell::new(None) };
+    /// Scripts run that Rust started and after which it puts its realm back (see [`Stay`]).
+    static STAYS: Cell<bool> = const { Cell::new(false) };
+    /// How often the state was exchanged.
+    static SWITCHES: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Where the frames are kept (once per thread).
@@ -97,8 +101,15 @@ impl Drop for Active {
     }
 }
 
+/// Diagnostics: how often another realm's state was put in place on this thread. It should follow the scripts from one
+/// window into another, not every call.
+pub fn switches() -> u64 {
+    SWITCHES.with(Cell::get)
+}
+
 fn exchange(realm: u32) {
     let Some(slot) = SLOTS.with(|s| s.borrow_mut().remove(&realm)) else { return };
+    SWITCHES.with(|n| n.set(n.get() + 1));
     let old = Slot {
         st: ST.with(|s| s.replace(slot.st)),
         v: V.with(|v| v.replace(slot.v)),
@@ -117,6 +128,39 @@ pub(crate) fn activate(realm: u32) -> Option<Active> {
     let before = active();
     exchange(realm);
     Some(Active { before })
+}
+
+/// While it lives, the state stays with the realm whose native was called last: a script that works on another window
+/// calls the natives of that one a thousand times in a row, and to exchange the state twice for each of them costs more
+/// than what they do. Rust holds one around every script it starts ([`stay`]); where a script runs without (the
+/// `toString` of an argument), the natives put back what they found.
+pub(super) struct Stay {
+    before: u32,
+    stayed: bool,
+}
+
+pub(super) fn stay() -> Stay {
+    Stay { before: active(), stayed: STAYS.with(|s| s.replace(true)) }
+}
+
+impl Drop for Stay {
+    fn drop(&mut self) {
+        STAYS.with(|s| s.set(self.stayed));
+        if active() != self.before {
+            exchange(self.before);
+        }
+    }
+}
+
+/// [`activate`] for something that runs no scripts: where the state may stay, it does.
+pub(super) fn reach(realm: u32) -> Option<Active> {
+    if STAYS.with(Cell::get) {
+        if realm != active() {
+            exchange(realm);
+        }
+        return None;
+    }
+    activate(realm)
 }
 
 /// A new page: all that was of the page before is dropped, its frames included.
@@ -169,22 +213,13 @@ fn realm_of_context(scope: &mut v8::PinScope) -> u32 {
 }
 
 /// The realm a node wrapper belongs to.
-fn realm_of_node(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<u32> {
-    let o = v8::Local::<v8::Object>::try_from(v).ok()?;
-    if o.internal_field_count() != 3 {
-        return None;
-    }
-    let mark = v8::Local::<v8::Value>::try_from(o.get_internal_field(scope, 1)?).ok()?;
-    if mark.uint32_value(scope)? != MARKER {
-        return None;
-    }
-    let realm = v8::Local::<v8::Value>::try_from(o.get_internal_field(scope, 2)?).ok()?;
-    realm.uint32_value(scope)
+fn realm_of_node(v: v8::Local<v8::Value>) -> Option<u32> {
+    mark_of(v).map(|(_, realm)| realm)
 }
 
 /// Whether a node wrapper is of another realm than the active one: its number means nothing here.
-pub(super) fn foreign(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> bool {
-    many() && realm_of_node(scope, v).is_some_and(|r| r != active())
+pub(super) fn foreign(v: v8::Local<v8::Value>) -> bool {
+    many() && realm_of_node(v).is_some_and(|r| r != active())
 }
 
 /// The realm of the context V8 calls back in becomes the active one.
@@ -201,23 +236,32 @@ where
     const { assert!(size_of::<F>() == 0, "natives are plain functions") };
     // A type without a size has one value.
     let f: F = unsafe { std::mem::MaybeUninit::<F>::uninit().assume_init() };
-    if !many() {
-        return f(scope, a, rv);
+    // What scripts the native itself comes to run (a `toString`) must leave its realm in place.
+    let stays = STAYS.with(|s| s.replace(false));
+    if many() {
+        let realm = realm_of_node(a.this().into()).unwrap_or_else(|| realm_of_context(scope));
+        if alive(realm) {
+            let before = active();
+            if realm != before {
+                exchange(realm);
+            }
+            f(scope, a, rv);
+            if !stays && active() != before {
+                exchange(before);
+            }
+        } else {
+            super::throw(scope, "InvalidStateError", "the frame of this document is gone");
+        }
+    } else {
+        f(scope, a, rv);
     }
-    let realm = realm_of_node(scope, a.this().into()).unwrap_or_else(|| realm_of_context(scope));
-    if !alive(realm) {
-        return super::throw(scope, "InvalidStateError", "the frame of this document is gone");
-    }
-    let _active = activate(realm);
-    f(scope, a, rv)
+    STAYS.with(|s| s.set(stays));
 }
 
 /// A node of another document that comes into the active one: it is copied over, and the wrappers scripts hold show the
 /// copies from now on, as when a browser adopts a node.
 pub(super) fn adopt(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<NodeId> {
-    let from = realm_of_node(scope, v)?;
-    let node = v8::Local::<v8::Object>::try_from(v).ok()?.get_internal_field(scope, 0)?;
-    let node = NodeId::from_index(v8::Local::<v8::Value>::try_from(node).ok()?.uint32_value(scope)? as usize);
+    let (node, from) = mark_of(v)?;
     let here = DOC.with(Cell::get);
     let there = SLOTS.with(|s| s.borrow().get(&from).map(|s| s.doc))?;
     if here.is_null() || there.is_null() || here == there {
@@ -235,10 +279,7 @@ pub(super) fn adopt(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option
         let held = SLOTS.with(|s| s.borrow_mut().get_mut(&from).and_then(|s| s.v.wrappers.remove(&(old.index() as u32))));
         let Some(held) = held else { continue };
         let w = v8::Local::new(scope, &held);
-        let index = v8::Integer::new_from_unsigned(scope, new.index() as u32);
-        w.set_internal_field(0, index.into());
-        let realm = v8::Integer::new_from_unsigned(scope, to);
-        w.set_internal_field(2, realm.into());
+        mark(w, new, to);
         V.with(|v| v.borrow_mut().wrappers.insert(new.index() as u32, held));
     }
     let _there = activate(from);

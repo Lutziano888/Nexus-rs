@@ -139,7 +139,7 @@ fn list_id(scope: &mut v8::PinScope, o: v8::Local<v8::Object>) -> Option<(u32, u
 /// Runs `f` on the nodes of a list, with its realm the active one.
 fn on<R>(scope: &mut v8::PinScope, o: v8::Local<v8::Object>, f: impl FnOnce(&mut v8::PinScope, &[NodeId]) -> R) -> Option<R> {
     let (id, realm) = list_id(scope, o)?;
-    let _active = if realm == frames::active() { None } else if frames::alive(realm) { frames::activate(realm) } else { return None };
+    let _active = if realm == frames::active() { None } else if frames::alive(realm) { frames::reach(realm) } else { return None };
     let nodes = nodes(id)?;
     Some(f(scope, &nodes))
 }

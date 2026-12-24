@@ -197,6 +197,43 @@ fn nodes_move_between_documents() {
     assert_eq!(t.eval("const e=f.contentDocument.createElement('p');e.textContent='back';document.body.append(e);console.log(document.querySelector('p').textContent,e.ownerDocument===document)"), "back true");
 }
 
+/// The natives work on the state of one window. It is put in place when a script comes to work on another one, not again
+/// for every call (Speedometer runs its tests in a frame, from the page around it).
+#[test]
+fn a_script_that_works_on_a_frame_stays_in_it() {
+    let mut t = open!("<iframe id=f></iframe><script></script>", &[]);
+    let js = t.js.as_mut().unwrap();
+    js.run(&mut t.page.doc, "var b=f.contentDocument.body").unwrap();
+    let before = frames::switches();
+    js.run(&mut t.page.doc, "for(let i=0;i<500;i++)b.appendChild(b.ownerDocument.createElement('p')).className='c'+i").unwrap();
+    let n = frames::switches() - before;
+    assert!(n <= 4, "{n} for 2000 calls");
+    assert_eq!(t.eval("console.log(b.childNodes.length,b.lastChild.className,document.querySelector('p'))"), "500 c499 null");
+}
+
+/// Wherever a script goes from inside a native or a job, each native finds the document it belongs to.
+#[test]
+fn natives_find_their_document_whoever_ran_in_between() {
+    let mut t = open!("<iframe id=f srcdoc='<title>in</title><i>kid</i>'></iframe><b>page</b><script></script>", &[]);
+    t.eval("var d=f.contentDocument,seen=[]");
+    // The argument of a native of the page asks the frame, and the other way round.
+    let twisted = "var ask=(doc,sel)=>({toString(){doc.querySelector(sel).textContent;return 'x'}});";
+    assert_eq!(
+        t.eval(&format!("{twisted}document.querySelector('b').setAttribute('k',ask(d,'i'));d.querySelector('i').setAttribute('k',ask(document,'b'));console.log(document.querySelector('b').outerHTML,d.querySelector('i').outerHTML)")),
+        "<b k=\"x\">page</b> <i k=\"x\">kid</i>"
+    );
+    // A script a native starts leaves the realm of that native alone.
+    assert_eq!(
+        t.eval("window.go=()=>d.querySelector('i').textContent;const s=document.createElement('script');s.textContent='go();seen.push(document.querySelector(\\'b\\').textContent)';document.body.append(s);console.log(seen[0],s.isConnected,document.body.lastChild===s)"),
+        "page true true"
+    );
+    // Jobs and listeners of both, mixed.
+    assert_eq!(
+        t.eval("f.contentWindow.eval('Promise.resolve().then(()=>parent.seen.push(document.title))');Promise.resolve().then(()=>seen.push(document.querySelector('b').textContent));d.querySelector('i').addEventListener('click',()=>seen.push(document.querySelector('b').textContent));d.querySelector('i').click();setTimeout(()=>console.log(seen.join(),document.querySelectorAll('b').length,d.querySelectorAll('i').length),5)"),
+        "page,page,in,page 1 1"
+    );
+}
+
 #[test]
 fn timers_channels_and_changes_reach_across() {
     let mut t = open!(

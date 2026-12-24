@@ -24,13 +24,10 @@ mod frames;
 mod live;
 
 pub(crate) use frames::{activate, frame_answer, frame_layout, Active};
-pub use frames::{fire, set_frame_host, with_lent, with_page};
+pub use frames::{fire, set_frame_host, switches, with_lent, with_page};
 
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
 type Ret<'s> = v8::ReturnValue<'s, v8::Value>;
-
-/// Second internal field of every node wrapper: other host objects (array buffers) also have internal fields.
-const MARKER: u32 = 0x4e58_5632;
 
 /// Elements of the document by `id` and `name`, as long as neither the tree nor such an attribute changes.
 #[derive(Default)]
@@ -139,6 +136,7 @@ struct V8St {
 
 thread_local! {
     static V: RefCell<V8St> = RefCell::new(V8St::default());
+    static NAMES: RefCell<Names> = RefCell::new(Names::default());
     static CE_NAMES: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
 }
 
@@ -191,22 +189,58 @@ fn string<'s>(scope: &mut v8::PinScope<'s, '_>, s: &str) -> v8::Local<'s, v8::Va
     }
 }
 
+/// The names of elements in V8, by what they are here.
+type Names = HashMap<Box<str>, v8::Global<v8::String>>;
+
+/// Like [`string`] for the name of an element: there are few, and scripts ask for them all the time.
+fn name_string<'s>(scope: &mut v8::PinScope<'s, '_>, s: &str) -> v8::Local<'s, v8::Value> {
+    // A page can make up as many names as it likes.
+    const MOST: usize = 1000;
+    NAMES.with(|names| {
+        if let Some(known) = names.borrow().get(s) {
+            return v8::Local::new(scope, known).into();
+        }
+        let Some(new) = v8::String::new_from_utf8(scope, s.as_bytes(), v8::NewStringType::Internalized) else { return v8::undefined(scope).into() };
+        let mut names = names.borrow_mut();
+        if names.len() >= MOST {
+            names.clear();
+        }
+        names.insert(s.into(), v8::Global::new(scope, new));
+        new.into()
+    })
+}
+
 fn arg_str(scope: &mut v8::PinScope, a: &Args, i: i32) -> String {
     a.get(i).to_rust_string_lossy(scope)
 }
 
 fn node_of(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<NodeId> {
-    let o = v8::Local::<v8::Object>::try_from(v).ok()?;
+    let (node, realm) = mark_of(v)?;
     // A node of another document has a number that means nothing here (see `frames::adopt`).
-    if o.internal_field_count() != 3 || frames::foreign(scope, v) {
+    (!frames::many() || realm == frames::active()).then_some(node)
+}
+
+/// How many internal fields a node wrapper has; no other object has as many.
+const NODE_FIELDS: usize = 3;
+
+/// Writes into a wrapper which node of which realm it stands for: as one number in the place of a pointer (which nobody
+/// follows), for every native asks for it.
+fn mark(o: v8::Local<v8::Object>, node: NodeId, realm: u32) {
+    const { assert!(size_of::<usize>() == 8) };
+    // V8 wants the lowest bit clear.
+    let both = (u64::from(realm) << 33) | ((node.index() as u64) << 1);
+    o.set_aligned_pointer_in_internal_field(0, both as usize as *const std::ffi::c_void, 0);
+}
+
+/// The node and the realm a wrapper stands for; `None` for anything else.
+fn mark_of(v: v8::Local<v8::Value>) -> Option<(NodeId, u32)> {
+    let o = v8::Local::<v8::Object>::try_from(v).ok()?;
+    if o.internal_field_count() != NODE_FIELDS {
         return None;
     }
-    let m = v8::Local::<v8::Value>::try_from(o.get_internal_field(scope, 1)?).ok()?;
-    if m.uint32_value(scope)? != MARKER {
-        return None;
-    }
-    let i = v8::Local::<v8::Value>::try_from(o.get_internal_field(scope, 0)?).ok()?;
-    Some(NodeId::from_index(i.uint32_value(scope)? as usize))
+    // SAFETY: only `wrap` makes objects with that many fields, and marks them at once.
+    let both = unsafe { o.get_aligned_pointer_from_internal_field(0, 0) } as usize as u64;
+    Some((NodeId::from_index((both as u32 >> 1) as usize), (both >> 33) as u32))
 }
 
 fn this_node(scope: &mut v8::PinScope, a: &Args) -> Option<NodeId> {
@@ -219,7 +253,7 @@ fn this_node(scope: &mut v8::PinScope, a: &Args) -> Option<NodeId> {
 }
 
 fn arg_node(scope: &mut v8::PinScope, a: &Args, i: i32) -> Option<NodeId> {
-    let n = if frames::foreign(scope, a.get(i)) { frames::adopt(scope, a.get(i)) } else { node_of(scope, a.get(i)) };
+    let n = if frames::foreign(a.get(i)) { frames::adopt(scope, a.get(i)) } else { node_of(scope, a.get(i)) };
     if n.is_none() {
         let what = a.get(i).to_rust_string_lossy(scope);
         throw(scope, "TypeError", &format!("parameter {} is not of type 'Node' ({what})", i + 1));
@@ -241,12 +275,7 @@ fn wrap<'s>(scope: &mut v8::PinScope<'s, '_>, n: NodeId) -> v8::Local<'s, v8::Va
     });
     let obj = tmpl.new_instance(scope).expect("node wrapper");
     obj.set_prototype(scope, proto.into());
-    let i = v8::Integer::new_from_unsigned(scope, idx);
-    obj.set_internal_field(0, i.into());
-    let m = v8::Integer::new_from_unsigned(scope, MARKER);
-    obj.set_internal_field(1, m.into());
-    let realm = v8::Integer::new_from_unsigned(scope, frames::active());
-    obj.set_internal_field(2, realm.into());
+    mark(obj, n, frames::active());
     let g = v8::Global::new(scope, obj);
     V.with(|v| v.borrow_mut().wrappers.insert(idx, g));
     obj.into()
@@ -332,7 +361,7 @@ fn tag_name(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         NodeData::Document => if n == d.root() { "#document".into() } else { "#document-fragment".into() },
         NodeData::Doctype { name } => name.clone(),
     });
-    rv.set(string(scope, &name));
+    rv.set(name_string(scope, &name));
 }
 
 fn is_connected(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -427,8 +456,8 @@ fn having(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 
 fn local_name(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    if let Some(name) = dd!(scope, |d| d.local_name(n).map(str::to_owned)) {
-        rv.set(string(scope, &name));
+    if let Some(name) = dd!(scope, |d| d.local_name(n).map(|name| name_string(scope, name))) {
+        rv.set(name);
     }
 }
 
@@ -625,6 +654,83 @@ fn append_child(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     });
     dirty_if(shows);
     rv.set(a.get(0));
+}
+
+/// Whether taking `c` into `p` is no more than that: nothing the scripts around the natives (vmdom.js, webstd.js) have to
+/// do more, or to refuse. No shadow trees, no script comes in, `c` does not hold `p`, no scope of ShadyCSS.
+fn is_plain(d: &Document, p: NodeId, c: NodeId) -> bool {
+    let takes = match &d.node(p).data {
+        NodeData::Element(_) => d.attr(p, "class").is_none_or(|class| !class.contains("style-scope")),
+        NodeData::Document => p != d.root(),
+        _ => false,
+    };
+    let comes = match &d.node(c).data {
+        NodeData::Element(_) | NodeData::Text(_) | NodeData::Comment(_) => true,
+        NodeData::Document => c != d.root(),
+        NodeData::Doctype { .. } => false,
+    };
+    takes
+        && comes
+        && p != c
+        && !d.has_shadows()
+        && d.local_name(c) != Some("script")
+        && (d.node(c).first_child.is_none()
+            || (std::iter::successors(d.node(p).parent, |&n| d.node(n).parent).all(|n| n != c) && d.descendants(c).all(|n| d.local_name(n) != Some("script"))))
+}
+
+/// `insertPlain.call(parent, node, before)`: `appendChild` and `insertBefore` where they are nothing special (see
+/// [`is_plain`]); `false`: nothing happened, it goes the long way.
+fn insert_plain(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    rv.set_bool(false);
+    let (Some(p), Some(c)) = (node_of(scope, a.this().into()), node_of(scope, a.get(0))) else { return };
+    let before = match a.get(1) {
+        b if b.is_null_or_undefined() => None,
+        b => match node_of(scope, b) {
+            Some(b) if b != c => Some(b),
+            _ => return,
+        },
+    };
+    let shows = doc(|d| {
+        if !is_plain(d, p, c) || before.is_some_and(|b| d.node(b).parent != Some(p)) {
+            return None;
+        }
+        let shows = d.is_connected(p) || d.is_connected(c);
+        let mut put = |d: &mut Document, n| match before {
+            Some(b) => d.insert_before(b, n),
+            None => d.append(p, n),
+        };
+        if matches!(d.node(c).data, NodeData::Document) {
+            // A fragment hands over its children.
+            for n in d.children(c).collect::<Vec<_>>() {
+                put(d, n);
+            }
+        } else {
+            put(d, c);
+        }
+        Some(shows)
+    });
+    if let Some(shows) = shows.flatten() {
+        dirty_if(shows);
+        rv.set_bool(true);
+    }
+}
+
+/// `removePlain.call(parent, node)`: the same for `removeChild`.
+fn remove_plain(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    rv.set_bool(false);
+    let (Some(p), Some(c)) = (node_of(scope, a.this().into()), node_of(scope, a.get(0))) else { return };
+    let shows = doc(|d| {
+        if d.node(c).parent != Some(p) || d.has_shadows() {
+            return None;
+        }
+        let shows = d.is_connected(c);
+        d.detach(c);
+        Some(shows)
+    });
+    if let Some(shows) = shows.flatten() {
+        dirty_if(shows);
+        rv.set_bool(true);
+    }
 }
 
 fn insert_before(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -1081,7 +1187,10 @@ macro_rules! run_checked {
         let code = v8::String::new(tc, $src);
         let origin = v8::String::new(tc, $name).map(|n| v8::ScriptOrigin::new(tc, n.into(), 0, 0, false, 0, None, false, false, false, None));
         let script = code.and_then(|c| v8::Script::compile(tc, c, origin.as_ref()));
-        let result = script.and_then(|s| s.run(tc));
+        let result = {
+            let _stay = frames::stay();
+            script.and_then(|s| s.run(tc))
+        };
         match result {
             Some(v) => Ok(v),
             None => {
@@ -1094,6 +1203,7 @@ macro_rules! run_checked {
                     let f = tc.get_current_context().global(tc).get(tc, k.into());
                     if let Some(f) = f.and_then(|f| v8::Local::<v8::Function>::try_from(f).ok()) {
                         let recv: v8::Local<v8::Value> = v8::undefined(tc).into();
+                        let _stay = frames::stay();
                         let _ = f.call(tc, recv, &[e]);
                     }
                 }
@@ -1347,8 +1457,14 @@ fn report(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 }
 
 fn run_jobs(scope: &mut v8::PinScope, _a: Args, _rv: Ret) {
-    scope.perform_microtask_checkpoint();
+    run_queue(scope);
     tell_rejected(scope);
+}
+
+/// The promise jobs, of whatever realm they are.
+fn run_queue(scope: &mut v8::PinScope) {
+    let _stay = frames::stay();
+    scope.perform_microtask_checkpoint();
 }
 
 /// `NEXUS_JS_CONSOLE=1`: a promise nobody handled is reported (pages swallow errors this way).
@@ -1627,7 +1743,7 @@ impl V8Realm {
         let errors = self.scoped(|scope| {
             frames::register(id, frame, scope);
             let tmpl = v8::ObjectTemplate::new(scope);
-            tmpl.set_internal_field_count(3);
+            tmpl.set_internal_field_count(NODE_FIELDS);
             let proto = v8::Object::new(scope);
             let cdata = v8::Object::new(scope);
             cdata.set_prototype(scope, proto.into());
@@ -1685,6 +1801,8 @@ impl V8Realm {
             def(scope, n, "appendChild", append_child);
             def(scope, n, "insertBefore", insert_before);
             def(scope, n, "removeChild", remove_child);
+            def(scope, n, "insertPlain", insert_plain);
+            def(scope, n, "removePlain", remove_plain);
             def(scope, n, "remove", remove_self);
             def(scope, n, "replaceChild", replace_child);
             def(scope, n, "cloneNode", clone_node);
@@ -1781,7 +1899,10 @@ impl V8Realm {
         let k = v8::String::new(tc, name)?;
         let f = v8::Local::<v8::Function>::try_from(g.get(tc, k.into())?).ok()?;
         let recv: v8::Local<v8::Value> = v8::undefined(tc).into();
-        let r = f.call(tc, recv, args);
+        let r = {
+            let _stay = frames::stay();
+            f.call(tc, recv, args)
+        };
         if r.is_none() {
             let ex = tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_default();
             V.with(|v| v.borrow_mut().output.push(format!("uncaught: {ex}")));
@@ -1794,7 +1915,7 @@ impl V8Realm {
         if DEPTH.with(std::cell::Cell::get) > 1 {
             return;
         }
-        scope.perform_microtask_checkpoint();
+        run_queue(scope);
         tell_rejected(scope);
         // New `<link>`s, or others than before in them.
         let due = doc(|d| d.links_due()).unwrap_or_default();

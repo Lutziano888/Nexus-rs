@@ -113,6 +113,7 @@ fn run<'s>(scope: &mut v8::PinScope<'s, '_>, module: v8::Local<'s, v8::Module>) 
         // It imports itself while it runs: there is nothing to wait for.
         return Some(v8::undefined(scope).into());
     }
+    let _stay = super::frames::stay();
     module.evaluate(scope)
 }
 
@@ -146,6 +147,7 @@ fn import_dynamically<'s>(
         let then = v8::Local::<v8::Function>::try_from(then).ok()?;
         let space = module.get_module_namespace();
         let this = v8::undefined(tc).into();
+        let _stay = super::frames::stay();
         then.call(tc, this, &[ran, space])
     })();
     match done {
@@ -216,6 +218,7 @@ unsafe extern "C" fn import_meta(context: v8::Local<v8::Context>, module: v8::Lo
 
 /// `import.meta.resolve(spec)`.
 fn resolve_address(scope: &mut v8::PinScope, a: super::Args, mut rv: super::Ret) {
+    let _active = super::frames::follow(scope);
     let (spec, from) = (super::arg_str(scope, &a, 0), a.data().to_rust_string_lossy(scope));
     match V.with(|v| v.borrow().modules.map.resolve(&spec, Url::parse(&from).ok().as_ref())) {
         Some(url) => rv.set(string(scope, url.as_str())),
@@ -266,7 +269,10 @@ impl V8Realm {
             let Some(ran) = ran else {
                 return Err(tc.exception().map_or_else(|| "module error".into(), |e| e.to_rust_string_lossy(tc)));
             };
-            tc.perform_microtask_checkpoint();
+            {
+                let _stay = super::frames::stay();
+                tc.perform_microtask_checkpoint();
+            }
             let Ok(ran) = v8::Local::<v8::Promise>::try_from(ran) else { return Ok(()) };
             if ran.state() != v8::PromiseState::Rejected {
                 return Ok(());

@@ -45,6 +45,41 @@ fn dom_exception_has_its_codes_and_is_an_error() {
     ]);
 }
 
+/// Taking a node in is one step where nothing special is about it, and a longer way where a script, an observer or an
+/// element of the page's own is.
+#[test]
+fn nodes_go_in_and_out_the_same_on_every_way() {
+    check(&[
+        // Where it goes, what comes back, from where it is taken away.
+        ("(() => { const t = document.createElement('div'), x = document.createElement('i'), y = document.createTextNode('y'), z = document.createElement('b'); return [t.appendChild(x) === x, t.insertBefore(y, x) === y, t.insertBefore(z, null) === z, t.innerHTML, t.insertBefore(z, y) === z, t.innerHTML, t.removeChild(y) === y, y.parentNode, t.innerHTML]; })()",
+         r#"[true,true,true,"y<i></i><b></b>",true,"<b></b>y<i></i>",true,null,"<b></b><i></i>"]"#),
+        ("(() => { const t = document.createElement('div'), f = document.createDocumentFragment(), g = document.createDocumentFragment(); f.append('a', document.createElement('u'), 'c'); t.innerHTML = '<p></p>'; t.insertBefore(f, t.firstChild); g.appendChild(t.lastChild); return [t.innerHTML, f.childNodes.length, g.childNodes.length, g.firstChild.parentNode === g]; })()",
+         r#"["a<u></u>c",0,1,true]"#),
+        // What is refused.
+        ("(() => { const p = a.firstChild, name = (f) => { try { f(); return 'ok'; } catch (e) { return e.name; } }; return [name(() => p.appendChild(a)), name(() => a.appendChild(a)), name(() => a.insertBefore(document.createElement('i'), f)), name(() => a.appendChild(null)), name(() => a.appendChild('x')), name(() => p.firstChild.appendChild(p)), name(() => a.removeChild(f)), name(() => a.removeChild(p.firstChild)), name(() => a.insertBefore(p, p)), a.firstChild === p]; })()",
+         r#"["HierarchyRequestError","HierarchyRequestError","NotFoundError","TypeError","TypeError","HierarchyRequestError","NotFoundError","NotFoundError","ok",true]"#),
+        // Scripts run when they come in, also deeper down and in a fragment, and not again.
+        ("(() => { globalThis.ran = []; const s = (t) => { const e = document.createElement('script'); e.textContent = `ran.push('${t}')`; return e; }, d = document.createElement('div'), g = document.createDocumentFragment(); a.appendChild(s('x')); d.appendChild(s('in')); a.insertBefore(d, a.firstChild); g.append(s('f')); a.appendChild(g); a.appendChild(d); return ran; })()",
+         r#"["x","in","f"]"#),
+        // Watched, and after that no longer.
+        ("(async () => { const got = [], o = new MutationObserver((l) => l.forEach((r) => got.push(r.addedNodes.length + '-' + r.removedNodes.length))); o.observe(a, { childList: true }); const i = document.createElement('i'); a.appendChild(i); a.removeChild(i); await 0; await 0; o.disconnect(); a.appendChild(i); await 0; await 0; return [got, i.parentNode === a]; })()",
+         r#"[["1-0","0-1"],true]"#),
+        ("(() => { const log = []; const i = document.createElement('my-late'); a.appendChild(i); customElements.define('my-late', class extends HTMLElement { connectedCallback() { log.push('in'); } disconnectedCallback() { log.push('out'); } }); a.removeChild(i); a.appendChild(i); return log; })()",
+         r#"["in","out","in"]"#),
+        ("(async () => { const h = document.createElement('div'), r = h.attachShadow({ mode: 'open' }); let n = 0; r.innerHTML = '<slot></slot>'; r.firstChild.addEventListener('slotchange', () => n++); a.appendChild(h); h.appendChild(document.createElement('i')); await new Promise((k) => setTimeout(k, 20)); return n; })()", "1"),
+    ]);
+}
+
+#[test]
+fn events_have_their_own_values_whoever_derives_from_them() {
+    check(&[
+        ("(() => { const e = new MouseEvent('click', { clientX: 3, bubbles: true }); return [e.clientX, e.clientY, e.pageX, e.x, e.button, e.which, e.detail, e.view, e.relatedTarget, e.ctrlKey, e.bubbles]; })()", "[3,0,3,3,0,1,0,null,null,false,true]"),
+        // Chrome: `detail` is found on the prototype chain, but the host's values win here.
+        ("(() => { class E extends CustomEvent { get more() { return this.detail + 1; } } return [new E('x', { detail: 4 }).more, new CustomEvent('x').detail]; })()", "[5,null]"),
+        ("(() => { a.setAttribute('popover', ''); a.showPopover(); const open = a.hasAttribute('data-nexus-popover'); f.click(); return [open, a.hasAttribute('data-nexus-popover')]; })()", "[true,false]"),
+    ]);
+}
+
 #[test]
 fn nodes_have_the_interfaces_and_collections_of_the_standard() {
     check(&[

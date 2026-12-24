@@ -369,13 +369,14 @@
       return;
     }
     for (; go && n && n.nodeType === 1; n = n.parentNode) {
-      kind = (n.getAttribute('type') || '').toLowerCase();
-      if (n.localName === 'button' || n.localName === 'input') {
-        var sends = n.localName === 'button' ? kind !== 'button' && kind !== 'reset' : kind === 'submit' || kind === 'image';
+      tag = n.localName;
+      if (tag === 'button' || tag === 'input') {
+        kind = (n.getAttribute('type') || '').toLowerCase();
+        var sends = tag === 'button' ? kind !== 'button' && kind !== 'reset' : kind === 'submit' || kind === 'image';
         if (sends && n.form && !n.hasAttribute('disabled')) n.form.requestSubmit(n);
         return;
       }
-      if (n.localName === 'a' && n.hasAttribute('href')) {
+      if (tag === 'a' && n.hasAttribute('href')) {
         if (!n.hasAttribute('download') && /^https?:/.test(n.href)) g.__navigate(n.href);
         return;
       }
@@ -1137,6 +1138,7 @@
   };
   function connect(el) { if (el.__ce && !el.__conn && el.isConnected) { flag(el, '__conn', true); ceCall(el, 'connectedCallback'); } }
   function disconnect(el) { if (el.__ce && el.__conn) { flag(el, '__conn', false); ceCall(el, 'disconnectedCallback'); } }
+  g.__defines = function () { return CEN > 0; };
   function ceTree(root, fn) { if (!CEN || !root) return; if (root.nodeType === 1) fn(root); if (root.nodeType === 1 || root.nodeType === 11) { var l = root.__ceFind(); for (var i = 0; i < l.length; i++) fn(l[i]); } }
   function ceUp(el) { upgrade(el); connect(el); }
   g.__upgradeTree = function (root) { ceTree(root, upgrade); };
@@ -1365,6 +1367,7 @@
   // (Page schedulers flush their work by changing a text node that a MutationObserver watches.)
   (function () {
     var observers = [], pending = false;
+    g.__watches = function () { return observers.length > 0; };
     function target(o, node) {
       for (var i = 0; i < o.targets.length; i++) {
         var t = o.targets[i];
