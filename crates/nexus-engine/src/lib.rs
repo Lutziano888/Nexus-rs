@@ -1207,6 +1207,7 @@ impl Page {
         let Some(tree) = self.boxes.as_mut() else { return };
         let Some(id) = tree.box_of(n) else { return };
         let BoxKind::Replaced { natural_w, natural_h, ratio, image } = &mut tree.boxes[id.0 as usize].kind else { return };
+        self.stale.patched(n);
         if self.doc.local_name(n) == Some("svg") {
             *image = self.images.ready_img(n).map(|(key, ..)| key);
             return;
@@ -1417,6 +1418,7 @@ impl Page {
         let patch = copy_paint;
         for &n in nodes {
             let Some(src) = self.styles.get(n) else { continue };
+            self.stale.patched(n);
             if let Some(id) = tree.box_of(n) {
                 let b = &mut tree.boxes[id.0 as usize];
                 patch(&mut b.style, src);

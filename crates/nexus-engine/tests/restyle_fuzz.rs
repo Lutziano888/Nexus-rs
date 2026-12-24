@@ -223,6 +223,35 @@ fn the_short_ways_count_like_a_fresh_page() {
     compare(&format!("<!doctype html><style>{CSS}{COUNTERS}</style>{BODY}{LISTS}"), COUNTING_IDS, mutate_counting);
 }
 
+/// A box that only took other paint and goes back to the old one when the next layout comes is not taken over as it is.
+#[test]
+fn paint_that_goes_back_with_a_layout_is_seen() {
+    let html = format!("<!doctype html><style>{CSS}</style>{BODY}");
+    let mut fonts = test_fonts();
+    let mut p = load(&html);
+    p.restyle();
+    p.layout(&mut fonts);
+    p.paint(&fonts);
+    let before = pictures(p.display.as_ref().unwrap());
+    let mut set = |p: &mut Page, changes: &[(&str, &str, &str)], want: Update| {
+        for &(id, name, value) in changes {
+            let n = by_id(p, id).unwrap();
+            p.doc.set_attr(n, name, value);
+        }
+        assert_eq!(p.restyle_changes(&mut fonts), want, "{changes:?}");
+        if want == Update::Relayout {
+            p.layout(&mut fonts);
+        }
+        p.paint(&fonts);
+        pictures(p.display.as_ref().unwrap())
+    };
+    for class in ["fix c1", "fix c8"] {
+        assert_ne!(set(&mut p, &[("n0", "class", class)], Update::Repaint), before);
+        set(&mut p, &[("n0", "class", "fix"), ("n20", "class", "card c3")], Update::Relayout);
+        assert!(set(&mut p, &[("n20", "class", "card")], Update::Relayout) == before, "{class} stayed");
+    }
+}
+
 /// Changes the page `html` (whose elements are `n0` to `n{ids}`) with `mutate`, for many seeds.
 fn compare(html: &str, ids: usize, mutate: fn(&mut Page, &mut Rng, &mut usize) -> String) {
     let seeds: u64 = std::env::var("NEXUS_FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);

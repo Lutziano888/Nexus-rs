@@ -12,12 +12,15 @@ use crate::tree::{BoxId, BoxTree, Children, FragKind, ImageStates, InlineBox, In
 /// More nodes than this are not worth listing.
 const MAX_STALE: usize = 8192;
 
-/// What changed in a document since its boxes were made, styles aside (see [`crate::rebuild_box_tree`]).
+/// What changed in a document since its boxes were made, styles aside, and in the boxes themselves (see
+/// [`crate::rebuild_box_tree`]).
 #[derive(Default)]
 pub struct Stale {
     nodes: Vec<NodeId>,
     /// Came into the document: what is in them may have changed outside, unseen.
     added: Vec<NodeId>,
+    /// Their boxes are not as they were built: the styles and pictures of that time say nothing about them.
+    patched: NodeSet,
     all: bool,
 }
 
@@ -25,6 +28,13 @@ impl Stale {
     /// Nothing is known: everything may have changed.
     pub fn everything(&mut self) {
         *self = Stale { all: true, ..Stale::default() };
+    }
+
+    /// The boxes of `n` were given another paint or picture where they are.
+    pub fn patched(&mut self, n: NodeId) {
+        if !self.all {
+            self.patched.insert(n);
+        }
     }
 
     /// Adds what the document says of itself (see `Document::take_changes`). Changes to what slots show are not for
@@ -213,7 +223,7 @@ pub(crate) fn stale_paths(doc: &Document, flat: &Flat<'_>, stale: &Stale, styled
             cur = flat.parent(n);
         }
     };
-    stale.nodes.iter().copied().chain(styled).for_each(&mut mark);
+    stale.nodes.iter().chain(&stale.patched).copied().chain(styled).for_each(&mut mark);
     for &n in &stale.added {
         if doc.is_connected(n) {
             flat.descendants(n).for_each(&mut mark);
