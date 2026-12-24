@@ -13,7 +13,8 @@ p { margin: 0 0 12px }
 .choice a { display: inline-block; padding: 8px 18px; margin: 4px 6px 4px 0; border-radius: 12px; background: #efedec; color: inherit }
 .choice a:hover { background: #e2dfdd; text-decoration: none }
 .choice a.on, .choice a.on:hover { background: #1d10ff; color: #fff }
-.notice { background: #e3e1ff; border-radius: 12px; padding: 10px 16px; margin: 0 0 18px }
+/* Stays in sight: the buttons it answers may be far down the page. */
+.notice { position: sticky; top: 12px; z-index: 1; background: #e3e1ff; border-radius: 12px; padding: 10px 16px; margin: 0 0 18px }
 .row { display: flex; align-items: center; gap: 14px; padding: 7px 0; border-top: 1px solid #efedec }
 .row:first-of-type { border-top: 0 }
 .row .page { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }

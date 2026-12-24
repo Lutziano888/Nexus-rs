@@ -398,6 +398,11 @@ impl Tab {
     }
 }
 
+/// Puts the tab of a bookmark opened in the background at the end of the row, as Chromium does with bookmarks.
+fn open_behind(tabs: &mut Vec<Tab>, tab: Tab) {
+    tabs.push(tab);
+}
+
 /// The text of the page's `<title>`, whitespace collapsed.
 fn page_title(page: &Page) -> Option<String> {
     let doc = &page.doc;
@@ -2822,7 +2827,7 @@ impl App {
         let Some((target, fragment)) = interpret_input(url, self.search) else { return };
         let title = self.bookmarks.list().iter().find(|b| b.url == url).map(|b| b.title.clone()).unwrap_or_default();
         let tab = self.fresh_tab();
-        self.tabs.insert(self.active + 1, Tab { session: Session::waiting(target, fragment), title, ..tab });
+        open_behind(&mut self.tabs, Tab { session: Session::waiting(target, fragment), title, ..tab });
         self.request_redraw();
     }
 
@@ -2944,9 +2949,9 @@ impl App {
                     self.notice = "Eine Datei auswählen geht bisher nur unter Windows.".to_owned();
                     return;
                 }
-                let proxy = self.proxy.clone();
+                let (proxy, owner) = (self.proxy.clone(), self.gfx.as_ref().and_then(|g| system_handle(&g.window)));
                 let _ = std::thread::Builder::new().name("pick".into()).spawn(move || {
-                    if let Some(file) = nexus_sys::pick_file("Lesezeichen übernehmen", "Lesezeichen", "*.html;*.htm") {
+                    if let Some(file) = nexus_sys::pick_file(owner, "Lesezeichen übernehmen", "Lesezeichen", "*.html;*.htm") {
                         let _ = proxy.send_event(UserEvent::Picked(file));
                     }
                 });
@@ -3915,14 +3920,7 @@ impl ApplicationHandler<UserEvent> for App {
         match surface {
             Ok(surface) => {
                 #[cfg(windows)]
-                let caption = {
-                    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    let handle = window.window_handle().ok().and_then(|h| match h.as_raw() {
-                        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
-                        _ => None,
-                    });
-                    handle.and_then(nexus_sys::caption::OwnCaption::new)
-                };
+                let caption = system_handle(&window).and_then(nexus_sys::caption::OwnCaption::new);
                 self.gfx = Some(Gfx {
                     window: window.clone(),
                     #[cfg(windows)]
@@ -4213,6 +4211,15 @@ fn set_up_client(client: &Client, page: &Arc<Mutex<Client>>, ads: &Arc<Blocker>)
     }));
 }
 
+/// The handle by which Windows knows the window; `None` elsewhere.
+fn system_handle(window: &Window) -> Option<isize> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
 /// Where the browser keeps its data: `%APPDATA%\\Nexus` on Windows, `$XDG_DATA_HOME/nexus` or `~/.local/share/nexus` elsewhere.
 fn data_dir() -> Option<std::path::PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
@@ -4318,6 +4325,14 @@ mod tests {
 
     const OLD: f32 = classic::bar::BAR_HEIGHT;
     const NEW: f32 = bar::BAR_HEIGHT;
+
+    #[test]
+    fn bookmarks_opened_behind_stand_in_the_order_of_the_clicks() {
+        let mut tabs = vec![Tab::new(0), Tab::new(1)];
+        open_behind(&mut tabs, Tab::new(2));
+        open_behind(&mut tabs, Tab::new(3));
+        assert_eq!(tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    }
 
     #[test]
     fn bar_height_in_device_px() {

@@ -274,6 +274,22 @@ mod tests {
     }
 
     #[test]
+    fn what_a_click_did_is_said_where_the_user_is() {
+        let one = |i: u32| Bookmark { title: format!("{i}"), url: format!("https://a.de/{i}"), folder: String::new(), pinned: false };
+        let list: Vec<_> = (0..60).map(one).collect();
+        let html = bookmarks(&list, &[], None, "said");
+        let device = nexus_css::Device { width: 800.0, height: 400.0, scale: 1.0, dark: false };
+        let mut fonts = crate::tests::test_fonts();
+        let mut page = nexus_engine::Page::load(html.as_bytes(), None, None, &nexus_engine::NoLoader, &device);
+        page.layout(&mut fonts);
+        page.paint(&fonts);
+        // The buttons that take over from another browser are at the very end of the page.
+        let end = page.content_height() - device.height;
+        let mut seen = (0..40).filter_map(|y| page.element_at_scrolled(400.0, end + y as f32, end, device.height));
+        assert!(seen.any(|n| page.doc.attr(n, "class") == Some("notice")));
+    }
+
+    #[test]
     fn a_page_without_bookmarks_says_how_to_make_one() {
         assert!(bookmarks(&[], &[], None, "").contains("Strg + D"));
     }
