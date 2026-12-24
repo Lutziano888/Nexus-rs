@@ -245,3 +245,79 @@ fn the_changed_rows_do_not_overlap() {
     assert_eq!(rows.first().map(|r| r.0), Some(0));
     assert!(rows.iter().map(|r| r.1 - r.0).sum::<u32>() <= 100, "{rows:?}");
 }
+
+/// A frame with room to paint ahead, scrolled up and down, changed and painted ahead in any order, shows what a new
+/// frame shows, and so does the window it is copied to.
+#[test]
+fn painting_ahead_shows_what_a_new_frame_shows() {
+    let page = |red: usize, bar: &str, inside: &str| {
+        let stripes: String = (0..90)
+            .map(|i| format!("<div style=\"height:{}px;background:rgb({},{},{})\">Zeile {i}</div>", 9 + i % 5, if i == red { 255 } else { i * 37 % 256 }, i * 91 % 256, i * 13 % 256))
+            .collect();
+        format!(
+            "{stripes}<div style=\"position:absolute;top:300px;left:20px;width:50px;height:60px;border-radius:9px;background:rgba(0,0,0,.4);{inside}\"></div>\
+             <div style=\"position:fixed;top:0;left:0;width:100%;height:12px;background:rgba(255,0,0,.5);{bar}\"></div>\
+             <div style=\"position:fixed;top:20px;left:0;width:20px;height:60px;background:rgba(0,0,255,.5)\"></div>"
+        )
+    };
+    for (n, inside) in ["", "opacity:.5"].into_iter().enumerate() {
+        let blur = "backdrop-filter:blur(5px)";
+        let lists: Vec<_> = [(3, blur), (40, blur), (41, ""), (88, blur)].iter().map(|&(red, bar)| build(&page(red, bar, inside), 100.0, 100.0)).collect();
+        let mut seed = 11u32 + n as u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as usize % n
+        };
+        let mut glyphs: Vec<_> = lists.iter().map(|_| GlyphCache::new(DEFAULT_GLYPH_BUDGET)).collect();
+        let (mut frame, mut window) = (Frame::with_spare(100, 100, 1.0, 130).unwrap(), vec![0u32; 100 * 100]);
+        let (mut at, mut y, mut ahead) = (0usize, 0.0f32, 0);
+        frame.render(&lists[0].0, 0.0, &lists[0].1, &mut glyphs[0]);
+        frame.copy_xrgb(&mut window);
+        for round in 0..1500 {
+            match next(8) {
+                0 => {
+                    let to = next(lists.len());
+                    if to != at {
+                        frame.list_changed(&lists[to].0, &lists[at].0);
+                        at = to;
+                    }
+                }
+                1..=3 => {
+                    let up = next(2) == 0;
+                    ahead += frame.paint_ahead(&lists[at].0, up, 1 + next(50) as u32, &lists[at].1, &mut glyphs[at], &nexus_paint::NoImages);
+                    continue;
+                }
+                4 => y = (y + next(500) as f32 - 250.0).clamp(0.0, 880.0),
+                5 => y = (y - next(40) as f32).max(0.0),
+                _ => y = (y + next(40) as f32).min(880.0),
+            }
+            let (list, fonts) = &lists[at];
+            let (_, moved) = frame.render_scrolling(list, y, fonts, &mut glyphs[at], &nexus_paint::NoImages, &mut window);
+            if !moved {
+                match frame.changed_rows() {
+                    Some(rows) => rows.to_vec().iter().for_each(|&(first, end)| frame.copy_xrgb_rows(&mut window, first, end)),
+                    None => frame.copy_xrgb(&mut window),
+                }
+            }
+            let mut fresh = Frame::new(100, 100, 1.0).unwrap();
+            fresh.render(list, y, fonts, &mut glyphs[at]);
+            let mut whole = vec![0u32; 100 * 100];
+            fresh.copy_xrgb(&mut whole);
+            assert!(frame.rgba() == fresh.rgba(), "{inside:?} round {round}: the frame at {y}");
+            assert!(window == whole, "{inside:?} round {round}: the window at {y}");
+        }
+        assert!(ahead > 1000, "{ahead} rows painted ahead");
+    }
+}
+
+/// What a `backdrop-filter` in the page reads lies partly outside of a few rows: such a page is not painted ahead.
+#[test]
+fn a_page_with_backdrop_filter_is_not_painted_ahead() {
+    for (inside, rows) in [("backdrop-filter:blur(4px)", 0), ("", 20)] {
+        let (list, fonts) = build(&format!("<div style=\"height:900px\"></div><div style=\"height:40px;background:rgba(0,0,0,.2);{inside}\"></div>"), 100.0, 100.0);
+        let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+        let mut frame = Frame::with_spare(100, 100, 1.0, 100).unwrap();
+        frame.render(&list, 0.0, &fonts, &mut glyphs);
+        assert_eq!(frame.paint_ahead(&list, false, 20, &fonts, &mut glyphs, &nexus_paint::NoImages), rows);
+    }
+}

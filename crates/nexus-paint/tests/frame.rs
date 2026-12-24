@@ -322,6 +322,38 @@ fn a_changed_list_paints_only_its_rows_and_looks_like_a_full_frame() {
     assert!(frame.render(&scene(0.2, ORANGE, 10.0), 0.0, &fonts, &mut glyphs).full);
 }
 
+#[test]
+fn what_was_painted_ahead_is_not_painted_again() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let list = sample_list();
+    let mut frame = Frame::with_spare(200, 100, 1.0, 100).unwrap();
+    assert_eq!(frame.height(), 100);
+    assert_eq!(frame.paint_ahead(&list, false, 30, &fonts, &mut glyphs, &nexus_paint::NoImages), 0, "nothing is shown yet");
+    let mut to = |frame: &mut Frame, y: f32| frame.render(&list, y, &fonts, &mut glyphs).rows;
+    assert_eq!(to(&mut frame, 500.0), 100);
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut ahead = |frame: &mut Frame, up: bool, rows: u32| frame.paint_ahead(&list, up, rows, &fonts, &mut glyphs, &nexus_paint::NoImages);
+    assert_eq!(ahead(&mut frame, false, 30), 30);
+    // Down: 30 rows are there, 10 are not. Back up: they still are.
+    assert_eq!(to(&mut frame, 540.0), 10);
+    assert_eq!(to(&mut frame, 500.0), 0);
+    // There is room for 60 more, so 40 above go too.
+    assert_eq!((ahead(&mut frame, false, 500), ahead(&mut frame, false, 500)), (60, 0));
+    assert_eq!(to(&mut frame, 590.0), 0);
+    assert_eq!((ahead(&mut frame, true, 20), ahead(&mut frame, true, 20)), (10, 0), "above there was room for 10 more");
+    // Not above the page and not below it.
+    assert_eq!(to(&mut frame, 0.0), 100);
+    assert_eq!(ahead(&mut frame, true, 20), 0);
+    let end = (list.extent.y + list.extent.height).round();
+    to(&mut frame, end - 110.0);
+    assert_eq!(ahead(&mut frame, false, 50), 10);
+    // A frame without room has nothing to do.
+    let mut plain = Frame::new(200, 100, 1.0).unwrap();
+    to(&mut plain, 500.0);
+    assert_eq!((ahead(&mut plain, false, 30), ahead(&mut plain, true, 30)), (0, 0));
+}
+
 /// Cards of a page, 50 px apart: each a rounded clip with a picture if it has one, and a text.
 fn cards(pictures: &[bool], extra: &[usize], turned: f32) -> DisplayList {
     let (_, face) = loaded_fonts();
@@ -382,6 +414,36 @@ fn items_that_come_and_go_paint_only_their_rows() {
         fresh.render(to, at, &fonts, &mut glyphs);
         assert!(frame.rgba() == fresh.rgba(), "{n}");
     }
+}
+
+/// A title in a clip gets one line instead of two, and what is under it moves up: only its card is painted.
+#[test]
+fn a_shorter_text_in_a_clip_paints_only_its_card() {
+    let (fonts, face) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let page = |short: usize| {
+        let mut l = DisplayList::new();
+        for i in 0..20 {
+            let y = 100.0 * i as f32;
+            let c = l.push_clip(rect(5.0, y, 100.0, 44.0), Radii::default());
+            l.push_text(5.0, y + 15.0, face, 13.0, BLACK, &[glyph(if i == short { 68 } else { 66 }, 0.0)]);
+            if i != short {
+                l.push_text(5.0, y + 35.0, face, 13.0, BLACK, &[glyph(67, 0.0)]);
+            }
+            l.pop_clip(c);
+            l.push_text(5.0, y + if i == short { 38.0 } else { 58.0 }, face, 13.0, BLUE, &[glyph(66, 0.0)]);
+        }
+        l
+    };
+    let (before, now) = (page(99), page(1));
+    let mut frame = Frame::new(200, 400, 1.0).unwrap();
+    frame.render(&before, 0.0, &fonts, &mut glyphs);
+    frame.list_changed(&now, &before);
+    let stats = frame.render(&now, 0.0, &fonts, &mut glyphs);
+    assert!(!stats.full && stats.rows <= 120, "{} rows, full {}", stats.rows, stats.full);
+    let mut fresh = Frame::new(200, 400, 1.0).unwrap();
+    fresh.render(&now, 0.0, &fonts, &mut glyphs);
+    assert!(frame.rgba() == fresh.rgba());
 }
 
 /// The same for lists of all kinds, from one to the next, scrolled in between.
@@ -447,7 +509,7 @@ fn any_list_after_any_other_looks_like_a_full_frame() {
         fresh.render(&b, at, &fonts, &mut glyphs);
         assert!(frame.rgba() == fresh.rgba(), "round {round}");
     }
-    assert!(partial > 200, "{partial} of 300 painted in part");
+    assert_eq!(partial, 300, "painted in part");
 }
 
 #[test]

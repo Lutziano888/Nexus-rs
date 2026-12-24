@@ -34,7 +34,7 @@ struct Walk<'a> {
 /// The rows (document px, from and to; apart from each other, from top to bottom) in which `now` paints its items
 /// differently than `before` did; `None` when that cannot be told apart from everything.
 pub(crate) fn rows(before: &DisplayList, now: &DisplayList) -> Option<Vec<(f32, f32)>> {
-    if before.bounds.len() != before.items.len() || now.bounds.len() != now.items.len() {
+    if !sound(before) || !sound(now) {
         return None;
     }
     let mut walk = Walk { before, now, groups: Vec::new(), rows: Vec::new() };
@@ -54,32 +54,44 @@ pub(crate) fn rows(before: &DisplayList, now: &DisplayList) -> Option<Vec<(f32, 
 impl Walk<'_> {
     fn all(&mut self) -> Option<()> {
         let (mut i, mut j) = (0, 0);
-        // Where the lists agree to their ends, once that was looked for.
-        let mut tail = None;
         while i < self.before.items.len() || j < self.now.items.len() {
-            if self.same(i, j) {
-                self.pair(i, j, false)?;
+            // Not beyond the group both lists are in: it ends in both at once.
+            let ends = self.ends();
+            if (i, j) != ends && (i == ends.0) == (j == ends.1) && self.same(i, j) {
+                self.pair(i, j, false);
                 (i, j) = (i + 1, j + 1);
                 continue;
             }
-            if let Some((a, b)) = self.agree_again(i, j) {
-                (i, j) = self.skip((i, a), (j, b))?;
+            if (i, j) == ends {
+                // The end of the group.
+                self.groups.pop()?;
+                (i, j) = (i + 1, j + 1);
                 continue;
             }
-            let tail = *tail.get_or_insert_with(|| self.tail(i, j));
-            let (a, b) = (self.before.items.len() - tail, self.now.items.len() - tail);
-            if i <= a && j <= b && whole(self.before, i, a) && whole(self.now, j, b) {
-                (i, j) = self.skip((i, a), (j, b))?;
-                continue;
-            }
-            // Another group of the same kind in this place: its items are looked at one by one.
-            if !self.alike(i, j) || end(self.before.items.get(i)?).is_none() {
+            let next = self.agree_again((i, j), ends).or_else(|| {
+                let tail = self.tail((i, j), ends);
+                Some((ends.0 - tail, ends.1 - tail)).filter(|&(a, b)| whole(self.before, i, a) && whole(self.now, j, b))
+            });
+            if let Some((a, b)) = next {
+                self.skip((i, a), (j, b));
+                (i, j) = (a, b);
+            } else if i < ends.0 && j < ends.1 && self.alike(i, j) && end(&self.before.items[i]).is_some() {
+                // Another group of the same kind in this place: its items are looked at one by one.
+                self.pair(i, j, true);
+                (i, j) = (i + 1, j + 1);
+            } else if whole(self.before, i, ends.0) && whole(self.now, j, ends.1) {
+                self.skip((i, ends.0), (j, ends.1));
+                (i, j) = ends;
+            } else {
                 return None;
             }
-            self.pair(i, j, true)?;
-            (i, j) = (i + 1, j + 1);
         }
         self.groups.is_empty().then_some(())
+    }
+
+    /// Where the innermost group both lists are in ends, or the lists do.
+    fn ends(&self) -> (usize, usize) {
+        self.groups.last().map_or((self.before.items.len(), self.now.items.len()), |g| (g.before.1, g.now.1))
     }
 
     /// Both lists have the same item there (its rows are the same, too).
@@ -119,19 +131,20 @@ impl Walk<'_> {
         matches!((self.before.items.get(i), self.now.items.get(j)), (Some(a), Some(b)) if std::mem::discriminant(a) == std::mem::discriminant(b))
     }
 
-    /// The next place after `i` and `j` where the lists agree for a while (or to their ends), and nothing but whole
-    /// items and groups lies before it.
-    fn agree_again(&self, i: usize, j: usize) -> Option<(usize, usize)> {
-        let (a_len, b_len) = (self.before.items.len(), self.now.items.len());
+    /// The next place after `i` and `j` where the lists agree for a while, or to the `ends`, and nothing but whole items and
+    /// groups lies before it.
+    fn agree_again(&self, (i, j): (usize, usize), ends: (usize, usize)) -> Option<(usize, usize)> {
         for far in 1..=LOOK {
             for a in 0..=far {
                 let (a, b) = (i + a, j + far - a);
-                if a > a_len || b > b_len {
+                if a > ends.0 || b > ends.1 {
                     continue;
                 }
-                let ends = a_len - a < AGREE && a_len - a == b_len - b;
-                let agree = if ends { a_len - a } else { AGREE };
-                if (0..agree).all(|k| self.same(a + k, b + k)) && whole(self.before, i, a) && whole(self.now, j, b) {
+                let (left, other) = (ends.0 - a, ends.1 - b);
+                if left != other && left.min(other) < AGREE {
+                    continue;
+                }
+                if (0..left.min(AGREE)).all(|k| self.same(a + k, b + k)) && whole(self.before, i, a) && whole(self.now, j, b) {
                     return Some((a, b));
                 }
             }
@@ -139,22 +152,13 @@ impl Walk<'_> {
         None
     }
 
-    /// How many items at the ends of both lists are the same, without going back before `i` and `j`.
-    fn tail(&self, i: usize, j: usize) -> usize {
-        let (a, b) = (self.before.items.len(), self.now.items.len());
-        (0..(a - i).min(b - j)).take_while(|k| self.same(a - 1 - k, b - 1 - k)).count()
+    /// How many items before the `ends` are the same, without going back before `i` and `j`.
+    fn tail(&self, (i, j): (usize, usize), ends: (usize, usize)) -> usize {
+        (0..(ends.0 - i).min(ends.1 - j)).take_while(|k| self.same(ends.0 - 1 - k, ends.1 - 1 - k)).count()
     }
 
     /// Goes past an item both lists have; `changed`: they have different groups there.
-    fn pair(&mut self, i: usize, j: usize, changed: bool) -> Option<()> {
-        if let Some(g) = self.groups.last()
-            && (i == g.before.1 || j == g.now.1)
-        {
-            // It must end in both at once, or something is in it in one list only.
-            let ends = (i, j) == (g.before.1, g.now.1);
-            self.groups.pop();
-            return ends.then_some(());
-        }
+    fn pair(&mut self, i: usize, j: usize, changed: bool) {
         if changed {
             self.mark(self.before.bounds[i], self.now.bounds[j]);
         }
@@ -163,16 +167,10 @@ impl Walk<'_> {
             let transform = matches!(self.now.items[j], Item::PushTransform { .. });
             self.groups.push(Group { before: (i, a), now: (j, b), transform });
         }
-        Some(())
     }
 
     /// Goes past the items from `a.0` to before `a.1` of the list before and those of the list now: they are not the same.
-    fn skip(&mut self, a: (usize, usize), b: (usize, usize)) -> Option<(usize, usize)> {
-        if let Some(g) = self.groups.last()
-            && (a.1 > g.before.1 || b.1 > g.now.1)
-        {
-            return None;
-        }
+    fn skip(&mut self, a: (usize, usize), b: (usize, usize)) {
         for (list, (mut at, until)) in [(self.before, a), (self.now, b)] {
             while at < until {
                 self.mark(list.bounds[at], list.bounds[at]);
@@ -180,7 +178,6 @@ impl Walk<'_> {
                 at = end(&list.items[at]).unwrap_or(at) + 1;
             }
         }
-        Some((a.1, b.1))
     }
 
     /// What was at `a` or is at `b` is painted again. In a transformed group it may show anywhere in the group's box.
@@ -206,6 +203,20 @@ fn end(item: &Item) -> Option<usize> {
     }
 }
 
+/// Whether every item has its bounds and every group its end, inside of the one around it.
+fn sound(list: &DisplayList) -> bool {
+    let mut open = Vec::new();
+    list.bounds.len() == list.items.len()
+        && list.items.iter().enumerate().all(|(i, item)| match item {
+            Item::PopOpacity | Item::PopClip | Item::PopTransform => open.pop() == Some(i),
+            _ => {
+                open.extend(end(item));
+                true
+            }
+        })
+        && open.is_empty()
+}
+
 /// Whether the groups that begin from `from` to before `until` end there, and no others do.
 fn whole(list: &DisplayList, from: usize, until: usize) -> bool {
     let mut at = from;
@@ -215,11 +226,32 @@ fn whole(list: &DisplayList, from: usize, until: usize) -> bool {
             return false;
         }
         at = match end(item) {
-            // One that was never closed.
-            Some(end) if end <= at => return false,
             Some(end) => end + 1,
             None => at + 1,
         };
     }
     at == until
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lists nobody should build are not walked, and a frame paints them in full.
+    #[test]
+    fn a_group_without_its_end_is_not_compared() {
+        let rect = Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 };
+        let mut open = DisplayList::new();
+        open.push_clip(rect, Default::default());
+        assert_eq!(rows(&open, &open), None);
+        let mut crossed = DisplayList::new();
+        let (a, b) = (crossed.push_clip(rect, Default::default()), crossed.push_opacity(0.5));
+        crossed.pop_clip(a);
+        crossed.pop_opacity(b);
+        assert_eq!((rows(&crossed, &crossed), rows(&DisplayList::new(), &crossed)), (None, None));
+        let mut closed = DisplayList::new();
+        let a = closed.push_clip(rect, Default::default());
+        closed.pop_clip(a);
+        assert_eq!(rows(&closed, &closed), Some(Vec::new()));
+    }
 }

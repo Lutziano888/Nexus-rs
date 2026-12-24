@@ -107,6 +107,11 @@ impl Scroll {
         self.y != self.target
     }
 
+    /// Whether the glide target lies above the position.
+    pub fn heads_up(&self) -> bool {
+        self.target < self.y
+    }
+
     /// Advances a glide by `dt` seconds; true if the position changed.
     pub fn tick(&mut self, dt: f32) -> bool {
         if !self.gliding() {

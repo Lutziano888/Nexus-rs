@@ -613,7 +613,8 @@ fn fit(frame: &mut Option<Frame>, width: u32, height: u32, scale: f32) -> bool {
         Some(f) if (f.width(), f.height(), f.scale()) == (width, height, scale) => true,
         Some(f) => f.resize(width, height, scale),
         None => {
-            *frame = Frame::new(width, height, scale);
+            // Room to paint ahead (see [`ride`]): one window more.
+            *frame = Frame::with_spare(width, height, scale, height);
             frame.is_some()
         }
     }

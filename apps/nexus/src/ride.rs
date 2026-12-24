@@ -9,7 +9,7 @@
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nexus_engine::Scroll;
 use nexus_image::{Bitmap, DecodedCache};
@@ -19,6 +19,12 @@ use nexus_text::{Fonts, GlyphCache, DEFAULT_GLYPH_BUDGET};
 
 /// The longest step of a glide, in seconds: after a hitch it goes on where it was.
 const LONGEST_STEP: f32 = 0.05;
+
+/// So long after a picture was begun rows are painted ahead: with the last of them it must be ready before the next one,
+/// 6 ms later on the fastest common screens.
+const AHEAD: Duration = Duration::from_millis(4);
+/// So many rows at a time.
+const ROWS_AHEAD: u32 = 16;
 
 /// All it takes to paint the page.
 pub struct Job {
@@ -122,7 +128,9 @@ impl Ride {
         if Arc::ptr_eq(list, &self.sent) {
             return;
         }
+        let t = Instant::now();
         let rows = list.changed_rows(&self.sent);
+        nexus_engine::perf(t, format_args!("ride: new list, {} items, rows {rows:?}", list.items.len()));
         self.sent = list.clone();
         self.say(News::Show { list: list.clone(), rows, fonts: fonts.clone(), extent });
     }
@@ -165,6 +173,15 @@ struct Tour {
     shown: bool,
 }
 
+impl Tour {
+    /// Paints some rows the page is heading for; false if there is nothing to paint.
+    fn paint_ahead(&mut self, glyphs: &mut GlyphCache) -> bool {
+        let job = &mut *self.job;
+        let up = job.scroll.heads_up();
+        job.frame.paint_ahead(&job.list, up, ROWS_AHEAD, &job.fonts, glyphs, &job.bitmaps) > 0
+    }
+}
+
 fn run(news: &Receiver<News>, view: &Mutex<View>, beat: Option<&Beat>, mut put: impl FnMut(&[u32], usize, [u32; 4])) {
     nexus_sys::prefer_this_thread();
     // Kept from ride to ride: the letters of one page are mostly those of the next.
@@ -184,18 +201,20 @@ fn run(news: &Receiver<News>, view: &Mutex<View>, beat: Option<&Beat>, mut put: 
         }
         let Some(tour) = &mut tour else { continue };
         let beats = beat.map(Beat::count);
+        let began = Instant::now();
         let painted = tour.due || tour.job.scroll.gliding();
         if painted {
-            let started = Instant::now();
-            step(tour, started);
+            step(tour, began);
             paint(tour, &mut glyphs, &mut pixels, &mut put);
-            nexus_engine::perf(started, format_args!("ride: frame"));
+            nexus_engine::perf(began, format_args!("ride: frame"));
         }
         *lock(view) = View { scroll: tour.job.scroll, heard: tour.heard };
         if painted {
+            // The time until the next picture is for what comes into sight after it.
+            while tour.job.scroll.gliding() && began.elapsed() < AHEAD && tour.paint_ahead(&mut glyphs) {}
             match (beat, beats) {
                 (Some(beat), Some(beats)) => beat.after(beats),
-                _ => std::thread::sleep(std::time::Duration::from_millis(4)),
+                _ => std::thread::sleep(Duration::from_millis(4)),
             }
         }
     }
@@ -286,7 +305,6 @@ mod tests {
     use crate::tests::test_fonts;
     use nexus_css::Device;
     use nexus_engine::{NoLoader, Page};
-    use std::time::Duration;
 
     const SIZE: (u32, u32) = (200, 150);
     /// The rows of the bar over the page.
@@ -326,7 +344,7 @@ mod tests {
 
     fn job(page: &Page, fonts: &Fonts, glide: f32) -> Job {
         let list = page.display.clone().unwrap();
-        let mut frame = Frame::new(SIZE.0, SIZE.1, 1.0).unwrap();
+        let mut frame = Frame::with_spare(SIZE.0, SIZE.1, 1.0, SIZE.1).unwrap();
         frame.render(&list, 0.0, fonts, &mut GlyphCache::new(DEFAULT_GLYPH_BUDGET));
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), SIZE.1 as f32);
