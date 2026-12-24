@@ -214,7 +214,7 @@ fn arg_str(scope: &mut v8::PinScope, a: &Args, i: i32) -> String {
     a.get(i).to_rust_string_lossy(scope)
 }
 
-fn node_of(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<NodeId> {
+fn node_of(v: v8::Local<v8::Value>) -> Option<NodeId> {
     let (node, realm) = mark_of(v)?;
     // A node of another document has a number that means nothing here (see `frames::adopt`).
     (!frames::many() || realm == frames::active()).then_some(node)
@@ -245,7 +245,7 @@ fn mark_of(v: v8::Local<v8::Value>) -> Option<(NodeId, u32)> {
 
 fn this_node(scope: &mut v8::PinScope, a: &Args) -> Option<NodeId> {
     let t: v8::Local<v8::Value> = a.this().into();
-    let n = node_of(scope, t);
+    let n = node_of(t);
     if n.is_none() {
         throw(scope, "TypeError", "Illegal invocation");
     }
@@ -253,7 +253,7 @@ fn this_node(scope: &mut v8::PinScope, a: &Args) -> Option<NodeId> {
 }
 
 fn arg_node(scope: &mut v8::PinScope, a: &Args, i: i32) -> Option<NodeId> {
-    let n = if frames::foreign(a.get(i)) { frames::adopt(scope, a.get(i)) } else { node_of(scope, a.get(i)) };
+    let n = if frames::foreign(a.get(i)) { frames::adopt(scope, a.get(i)) } else { node_of(a.get(i)) };
     if n.is_none() {
         let what = a.get(i).to_rust_string_lossy(scope);
         throw(scope, "TypeError", &format!("parameter {} is not of type 'Node' ({what})", i + 1));
@@ -682,10 +682,10 @@ fn is_plain(d: &Document, p: NodeId, c: NodeId) -> bool {
 /// [`is_plain`]); `false`: nothing happened, it goes the long way.
 fn insert_plain(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     rv.set_bool(false);
-    let (Some(p), Some(c)) = (node_of(scope, a.this().into()), node_of(scope, a.get(0))) else { return };
+    let (Some(p), Some(c)) = (node_of(a.this().into()), node_of(a.get(0))) else { return };
     let before = match a.get(1) {
         b if b.is_null_or_undefined() => None,
-        b => match node_of(scope, b) {
+        b => match node_of(b) {
             Some(b) if b != c => Some(b),
             _ => return,
         },
@@ -695,7 +695,7 @@ fn insert_plain(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
             return None;
         }
         let shows = d.is_connected(p) || d.is_connected(c);
-        let mut put = |d: &mut Document, n| match before {
+        let put = |d: &mut Document, n| match before {
             Some(b) => d.insert_before(b, n),
             None => d.append(p, n),
         };
@@ -718,7 +718,7 @@ fn insert_plain(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 /// `removePlain.call(parent, node)`: the same for `removeChild`.
 fn remove_plain(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     rv.set_bool(false);
-    let (Some(p), Some(c)) = (node_of(scope, a.this().into()), node_of(scope, a.get(0))) else { return };
+    let (Some(p), Some(c)) = (node_of(a.this().into()), node_of(a.get(0))) else { return };
     let shows = doc(|d| {
         if d.node(c).parent != Some(p) || d.has_shadows() {
             return None;
@@ -736,7 +736,7 @@ fn remove_plain(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 fn insert_before(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(p) = this_node(scope, &a) else { return };
     let Some(c) = arg_node(scope, &a, 0) else { return };
-    let reference = node_of(scope, a.get(1));
+    let reference = node_of(a.get(1));
     let shows = dd!(scope, |d| {
         let shows = d.is_connected(p) || d.is_connected(c);
         if d.node(c).parent.is_some() {
@@ -901,7 +901,7 @@ fn closest(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 
 fn contains(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
-    let Some(other) = node_of(scope, a.get(0)) else { return rv.set_bool(false) };
+    let Some(other) = node_of(a.get(0)) else { return rv.set_bool(false) };
     rv.set_bool(dd!(scope, |d| d.is_inclusive_descendant(other, n)));
 }
 
@@ -998,7 +998,7 @@ fn ce_name(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 
 /// `__attachShadow(host, fragment)`: the fragment is the shadow root of the host from now on.
 fn attach_shadow(scope: &mut v8::PinScope, a: Args, rv: Ret) {
-    let (Some(host), Some(root)) = (node_of(scope, a.get(0)), node_of(scope, a.get(1))) else { return };
+    let (Some(host), Some(root)) = (node_of(a.get(0)), node_of(a.get(1))) else { return };
     dd!(scope, |d| d.attach_shadow(host, root));
     let _ = rv;
     dirty();
@@ -1012,7 +1012,7 @@ fn declared_shadows(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
 
 /// `__defined(el)`: the custom element is one (`:defined`).
 fn defined(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
-    if let Some(n) = node_of(scope, a.get(0)) {
+    if let Some(n) = node_of(a.get(0)) {
         doc(|d| d.set_defined(n));
     }
 }
@@ -1026,7 +1026,7 @@ fn sheet_text(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 
 /// `__adoptSheets(root, [id, …])`: the constructed sheets of the document or shadow root `root`.
 fn adopt_sheets(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
-    let Some(root) = node_of(scope, a.get(0)) else { return };
+    let Some(root) = node_of(a.get(0)) else { return };
     let mut ids = Vec::new();
     if let Ok(list) = v8::Local::<v8::Array>::try_from(a.get(1)) {
         for i in 0..list.length() {
@@ -1039,7 +1039,7 @@ fn adopt_sheets(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 
 /// `__linkState(el)`: how loading the sheet of the `<link>` went when the page was loaded (1 or 2; told once), or 0.
 fn link_state(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
-    let Some(n) = node_of(scope, a.get(0)) else { return };
+    let Some(n) = node_of(a.get(0)) else { return };
     rv.set_uint32(match dd!(scope, |d| d.take_link_state(n)) {
         None => 0,
         Some(nexus_dom::LinkState::Loaded) => 1,
@@ -1049,7 +1049,7 @@ fn link_state(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 
 /// `__linkSheets(el, url, [address, css, …])`: the sheets loaded for the `<link>` from `url`.
 fn link_sheets(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
-    let Some(n) = node_of(scope, a.get(0)) else { return };
+    let Some(n) = node_of(a.get(0)) else { return };
     let url = arg_str(scope, &a, 1);
     let mut texts = Vec::new();
     if let Ok(list) = v8::Local::<v8::Array>::try_from(a.get(2)) {
@@ -1094,7 +1094,7 @@ fn navigate(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
 
 fn submit_form(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let Some(form) = arg_node(scope, &a, 0) else { return };
-    let pressed = node_of(scope, a.get(1));
+    let pressed = node_of(a.get(1));
     let location = site();
     let sent = dd!(scope, |d| crate::modules::encode_form(d, &location, form, pressed));
     ST.with(|s| s.borrow_mut().form = sent);
@@ -1228,13 +1228,13 @@ fn run_script(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 }
 
 fn node_rect(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
-    let Some(n) = node_of(scope, a.get(0)) else { return rv.set_null() };
+    let Some(n) = node_of(a.get(0)) else { return rv.set_null() };
     // What is not in the document has no box: no reason to lay the page out.
     if !dd!(scope, |d| d.is_connected(n)) {
         return rv.set_null();
     }
     relayout_if_stale();
-    let r = ST.with(|s| s.borrow().rects.get(&(n.index() as u32)).copied());
+    let r = ST.with(|s| s.borrow().rects.get(&n).copied());
     match r {
         Some(r) => {
             let items: Vec<v8::Local<v8::Value>> = r.iter().map(|&v| v8::Number::new(scope, f64::from(v)).into()).collect();
@@ -1250,7 +1250,7 @@ fn places_old(_scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
 }
 
 fn computed_all(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
-    let Some(n) = node_of(scope, a.get(0)) else { return rv.set_null() };
+    let Some(n) = node_of(a.get(0)) else { return rv.set_null() };
     let mut items: Vec<v8::Local<v8::Value>> = Vec::new();
     for (k, v) in super::computed_pairs(n) {
         items.push(string(scope, k).into());
@@ -1262,7 +1262,7 @@ fn computed_all(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 /// `__computed(el, name, pseudo)`: a computed value (1 for `::before`, 2 for `::after`); `null` if there is none,
 /// nothing if there is nobody to ask.
 fn computed(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
-    let Some(n) = node_of(scope, a.get(0)) else { return rv.set_null() };
+    let Some(n) = node_of(a.get(0)) else { return rv.set_null() };
     if !dd!(scope, |d| d.is_connected(n)) {
         return rv.set_null();
     }
@@ -1298,7 +1298,7 @@ fn bytes_of(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<Vec<u8>
 fn canvas(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let op = arg_str(scope, &a, 0);
     let id = a.get(1).uint32_value(scope).unwrap_or(0);
-    let node = node_of(scope, a.get(2));
+    let node = node_of(a.get(2));
     let nums: Vec<f64> = bytes_of(scope, a.get(3)).unwrap_or_default().as_chunks().0.iter().map(|b| f64::from_ne_bytes(*b)).collect();
     let mut texts = Vec::new();
     if let Ok(list) = v8::Local::<v8::Array>::try_from(a.get(4)) {
@@ -1348,7 +1348,7 @@ fn viewport(scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
 
 /// `__media(element, op, arg)`: asks the media host (see `media_host.rs`); the answer is a string.
 fn media(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
-    let node = node_of(scope, a.get(0)).map_or(usize::MAX, |n| n.index());
+    let node = node_of(a.get(0)).map_or(usize::MAX, |n| n.index());
     let (op, arg) = (arg_str(scope, &a, 1), arg_str(scope, &a, 2));
     let r = crate::media_host::media_call(node, &op, &arg);
     rv.set(string(scope, &r));

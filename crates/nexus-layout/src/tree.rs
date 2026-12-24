@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use nexus_css::ComputedStyle;
 use crate::layer::Anchor;
-use nexus_dom::NodeId;
+use nexus_dom::{NodeId, NodeMap};
 use nexus_text::{Glyph, ShapedRun};
 
 /// Index of a box in [`BoxTree::boxes`].
@@ -23,7 +23,9 @@ pub struct BoxTree {
     pub inline_boxes: Vec<InlineBox>,
     /// The box of the root element; `None` if it is not rendered.
     pub root: Option<BoxId>,
-    pub(crate) by_node: HashMap<NodeId, BoxId>,
+    pub(crate) by_node: NodeMap<BoxId>,
+    /// How often boxes were moved since the layout ([`BoxTree::shift_subtree`]).
+    pub shifts: u32,
     /// See [`BoxTree::layout_work`].
     pub(crate) work: usize,
     /// What the next layout of the page can use of this one.
@@ -94,6 +96,7 @@ impl BoxTree {
                 })),
             }
         }
+        self.shifts += 1;
         for id in all {
             let geo = &mut self.boxes[id.0 as usize].geo;
             geo.x = (geo.x + dx).clamp(-1e9, 1e9);

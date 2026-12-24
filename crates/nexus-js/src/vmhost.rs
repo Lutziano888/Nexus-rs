@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use nexus_vm::FxMap as HashMap;
 
 use nexus_css::{matches, matches_in, parse_selector_list, MatchContext, SelectorList};
-use nexus_dom::{Document, NodeData, NodeId};
+use nexus_dom::{Document, NodeData, NodeId, NodeMap};
 use nexus_vm::{NativeFn, ObjId, Res, Throw, Value, Vm};
 
 struct St {
@@ -19,7 +19,10 @@ struct St {
     tag_protos: HashMap<String, ObjId>,
     dirty: bool,
     location: String,
-    rects: HashMap<u32, [f32; 4]>,
+    rects: NodeMap<[f32; 4]>,
+    /// Which places these are, if a layouter said so, and that it has no others now (see [`same_places`]).
+    places: u64,
+    same: bool,
     viewport: (f32, f32),
     /// The document changed since the last layout the scripts were given.
     stale: bool,
@@ -62,7 +65,9 @@ impl Default for St {
             tag_protos: HashMap::default(),
             dirty: false,
             location: "about:blank".into(),
-            rects: HashMap::default(),
+            rects: NodeMap::default(),
+            places: 0,
+            same: false,
             viewport: (1280.0, 800.0),
             stale: false,
             measured: false,
@@ -99,6 +104,18 @@ pub type LayoutOut = (Vec<(usize, [f32; 4])>, (f32, f32));
 /// `offsetWidth`) after the document changed calls the layouter (until all of them took [`LAYOUT_BUDGET_MS`]), as browsers do. The layouter lays
 /// the page out for the document it is given (the one the scripts work on) and hands it back.
 pub struct LayouterGuard<'a>(std::marker::PhantomData<&'a mut ()>);
+
+/// For a layouter: whether the scripts have the places number `now` already (any number but 0, another one for each
+/// layout that moved something). Then they keep them, whatever the layouter returns: to collect the places of a large
+/// page takes longer than most changes that move nothing.
+pub fn same_places(now: u64) -> bool {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.same = s.places == now;
+        s.places = now;
+        s.same
+    })
+}
 
 /// A page that changes and measures in a loop gets the old places after this long, so that the window stays alive.
 const LAYOUT_BUDGET_MS: f64 = 1000.0;
@@ -1096,7 +1113,9 @@ fn relayout_if_stale() {
     let (rects, viewport) = out;
     ST.with(|s| {
         let mut s = s.borrow_mut();
-        s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
+        if !std::mem::take(&mut s.same) {
+            s.rects = rects.into_iter().map(|(n, r)| (NodeId::from_index(n), r)).collect();
+        }
         s.viewport = viewport;
         s.stale = false;
         s.restyle = false;
@@ -1112,7 +1131,7 @@ fn node_rect(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
         return Ok(Value::Null);
     }
     relayout_if_stale();
-    let r = ST.with(|s| s.borrow().rects.get(&(n.index() as u32)).copied());
+    let r = ST.with(|s| s.borrow().rects.get(&n).copied());
     Ok(match r {
         Some(r) => {
             let items: Vec<Value> = r.iter().map(|&v| Value::Num(v as f64)).collect();
@@ -1571,7 +1590,8 @@ impl VmRealm {
     pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
         ST.with(|s| {
             let mut s = s.borrow_mut();
-            s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
+            s.rects = rects.into_iter().map(|(n, r)| (NodeId::from_index(n), r)).collect();
+            s.places = 0;
             s.viewport = viewport;
             s.stale = false;
             s.restyle = false;
@@ -1849,7 +1869,8 @@ impl VmScripting {
         let _active = self.active();
         ST.with(|s| {
             let mut s = s.borrow_mut();
-            s.rects = rects.into_iter().map(|(n, r)| (n as u32, r)).collect();
+            s.rects = rects.into_iter().map(|(n, r)| (NodeId::from_index(n), r)).collect();
+            s.places = 0;
             s.viewport = viewport;
             s.stale = false;
             s.restyle = false;

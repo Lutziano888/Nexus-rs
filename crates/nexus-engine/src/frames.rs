@@ -292,7 +292,7 @@ impl Frame {
         if page.restyle_changes(fonts) == Update::Relayout || page.boxes.is_none() {
             page.layout(fonts);
         }
-        (page.node_rects(), page.viewport)
+        page.places()
     }
 
     fn event(&self, target: Option<NodeId>, ty: &str) {

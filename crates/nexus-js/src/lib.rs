@@ -39,7 +39,7 @@ pub use modules::{import_specifiers, ImportMap, ModuleSet};
 pub use frame_host::{About, fire, set_frame_host, switches, with_lent, with_page, FrameHost};
 pub use js::{Js, MouseKind};
 pub use media_host::{set_media_host, MediaHost};
-pub use vmhost::{install_layouter, install_styler, Answer, Ask, CanvasAnswer, CanvasAsk, Pseudo, StyleAsk, StylerGuard, LayoutOut, LayouterGuard, VmScripting};
+pub use vmhost::{install_layouter, same_places, install_styler, Answer, Ask, CanvasAnswer, CanvasAsk, Pseudo, StyleAsk, StylerGuard, LayoutOut, LayouterGuard, VmScripting};
 pub use net::{NetReply, NetRequest};
 
 /// Asks a script that runs for too long, from another thread, to print where it is (V8 only; diagnostics).

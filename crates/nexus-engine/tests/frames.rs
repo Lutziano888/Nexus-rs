@@ -243,6 +243,20 @@ fn timers_channels_and_changes_reach_across() {
     assert_eq!(t.eval("c.port1.postMessage(41)"), "port open|port 42");
 }
 
+/// Measured again and again: each time what is true then, whether something moved or not.
+#[test]
+fn measurements_follow_every_kind_of_change() {
+    let html = "<style>.m{transform:translate(9px)}.w{width:30px}</style><div id=d style='width:50px;height:10px'>x</div>";
+    let ask = "var l=[],m=()=>{const r=e.getBoundingClientRect();l.push(r.left+':'+r.width)};m();e.className='n';m();e.className='m';m();e.className='n';m();e.style.width='';e.className='w';m();e.title='t';m();console.log(l.join())";
+    let mut t = open!("<iframe id=f src=f.html></iframe><script></script>", &[(OWN, html)]);
+    assert_eq!(t.eval(&format!("var e=f.contentDocument.getElementById('d');{ask}")), "8:50,8:50,17:50,8:50,8:30,8:30");
+    let mut t = open!(&format!("{html}<script></script>"), &[]);
+    // The page itself measures through `Page::live`, as in the window.
+    let (page, js) = (&mut t.page, t.js.as_mut().unwrap());
+    page.live(&mut t.fonts, &mut |_| {}, |doc| js.run(doc, &format!("var e=document.getElementById('d');{ask}"))).unwrap();
+    assert_eq!(js.take_console(), ["8:50,8:50,17:50,8:50,8:30,8:30"]);
+}
+
 #[test]
 fn a_removed_frame_is_gone() {
     let mut t = open!("<iframe id=f src=f.html></iframe><script></script>", &[(OWN, "<script>setInterval(()=>parent.n=(parent.n||0)+1,1)</script>")]);

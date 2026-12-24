@@ -71,6 +71,14 @@ fn nodes_go_in_and_out_the_same_on_every_way() {
 }
 
 #[test]
+fn text_alone_is_parsed_like_any_other_markup() {
+    check(&[
+        ("[['li', 'a b'], ['li', ''], ['div', ' x\\n'], ['div', 'a&amp;b'], ['div', 'x\\ry'], ['pre', '\\nx'], ['ul', 'x'], ['textarea', 'a']].map(([t, h]) => { const e = document.createElement(t); e.innerHTML = '<i></i>'; e.innerHTML = h; return [e.childNodes.length, e.textContent]; })",
+         r#"[[1,"a b"],[0,""],[1," x\n"],[1,"a&b"],[1,"x\ny"],[1,"\nx"],[1,"x"],[1,"a"]]"#),
+    ]);
+}
+
+#[test]
 fn events_have_their_own_values_whoever_derives_from_them() {
     check(&[
         ("(() => { const e = new MouseEvent('click', { clientX: 3, bubbles: true }); return [e.clientX, e.clientY, e.pageX, e.x, e.button, e.which, e.detail, e.view, e.relatedTarget, e.ctrlKey, e.bubbles]; })()", "[3,0,3,3,0,1,0,null,null,false,true]"),

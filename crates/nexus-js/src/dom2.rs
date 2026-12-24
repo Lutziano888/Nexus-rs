@@ -15,7 +15,12 @@ fn context_name(doc: &Document, id: NodeId) -> String {
 
 /// Parses `html` in the context of `ctx` and returns the new (detached) nodes copied into `doc`.
 pub(crate) fn fragment_nodes(doc: &mut Document, ctx: NodeId, html: &str) -> Vec<NodeId> {
-    let frag = parse_fragment(html, &context_name(doc, ctx));
+    let context = context_name(doc, ctx);
+    // Nothing to parse: text alone, where text alone is just that.
+    if !html.contains(['<', '&', '\r', '\0']) && matches!(&*context, "div" | "span" | "p" | "li" | "a" | "b" | "i" | "em" | "strong" | "label" | "button" | "td" | "th" | "h1" | "h2" | "h3") {
+        return if html.is_empty() { Vec::new() } else { vec![doc.create(NodeData::Text(html.to_owned()))] };
+    }
+    let frag = parse_fragment(html, &context);
     let holder = doc.create_element("template");
     if let Some(root) = frag.element_children(frag.root()).next() {
         doc.import_children(&frag, root, holder);

@@ -235,6 +235,28 @@ fn measuring_after_a_change_asks_the_layouter() {
     assert_eq!(calls, 1);
 }
 
+/// A layouter that says the places are the ones the scripts have need not collect them again; those the host handed over
+/// meanwhile are others.
+#[test]
+fn places_that_stayed_are_not_handed_over_again() {
+    let mut doc = parse_html("<div id=a></div>");
+    let a = nexus_dom::NodeId::index(doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("a")).unwrap());
+    let mut js = VmScripting::new();
+    let number = std::cell::Cell::new(7);
+    let mut layouter = |_d: &mut nexus_dom::Document| {
+        let n = number.get();
+        (if nexus_js::same_places(n) { Vec::new() } else { vec![(a, [0.0, 0.0, n as f32, 1.0])] }, (800.0f32, 600.0f32))
+    };
+    let _guard = nexus_js::install_layouter(&mut layouter);
+    let ask = "a.className += 'x'; console.log(a.offsetWidth);";
+    js.run(&mut doc, &format!("var a = document.getElementById('a'); {ask} {ask}")).unwrap();
+    number.set(8);
+    js.run(&mut doc, ask).unwrap();
+    js.set_layout(vec![(a, [0.0, 0.0, 50.0, 1.0])], (800.0, 600.0));
+    js.run(&mut doc, &format!("console.log(a.offsetWidth); {ask}")).unwrap();
+    assert_eq!(js.take_console(), vec!["7", "7", "8", "50", "8"]);
+}
+
 // The host skips styles and layout when the layout it made for a measurement is still the current one.
 #[test]
 fn the_layout_made_for_a_measurement_stays_current_until_the_next_change() {

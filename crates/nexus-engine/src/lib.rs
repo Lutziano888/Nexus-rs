@@ -939,7 +939,7 @@ impl Page {
                     page.layout(fonts);
                 }
                 laid_out(page);
-                let out = (page.node_rects(), page.viewport);
+                let out = page.places();
                 std::mem::swap(&mut page.doc, d);
                 out
             };
@@ -1184,6 +1184,8 @@ impl Page {
             if !tree.retext(element, text, fonts) {
                 return None;
             }
+            // What is beside the digits may have moved a little.
+            tree.shifts += 1;
             changed = true;
         }
         Some(changed)
@@ -1382,6 +1384,13 @@ impl Page {
         let Some(tree) = &self.boxes else { return Vec::new() };
         // Inline elements first: one that has a box as well (`<img>`) is what its box is.
         inline_rects(tree).into_iter().chain(tree.node_rects()).map(|(n, r)| (n.index(), [r.x, r.y, r.width, r.height])).collect()
+    }
+
+    /// What a layouter hands to the scripts: the boxes, unless they have these already.
+    pub(crate) fn places(&self) -> nexus_js::LayoutOut {
+        let shifts = self.boxes.as_ref().map_or(0, |t| t.shifts);
+        let same = nexus_js::same_places((u64::from(self.layout_count) << 32) | u64::from(shifts));
+        (if same { Vec::new() } else { self.node_rects() }, self.viewport)
     }
 
     /// Script-visible computed values of the elements with a style (for `getComputedStyle`).

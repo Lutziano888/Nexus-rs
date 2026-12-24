@@ -364,7 +364,7 @@ pub(super) fn install(scope: &mut v8::PinScope, g: v8::Local<v8::Object>) {
 
 /// `__frameOf(iframe)`: the number of its frame, or `null`; below zero when it is on its way to another origin.
 fn frame_of(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
-    let found = node_of(scope, a.get(0)).and_then(|n| host()?.frame_of(active_frame(), n));
+    let found = node_of(a.get(0)).and_then(|n| host()?.frame_of(active_frame(), n));
     match found {
         Some((f, Some(to))) if !same_site(&site_of(active()), &to) => rv.set_int32(-(f as i32)),
         Some((f, _)) => rv.set_int32(f as i32),
