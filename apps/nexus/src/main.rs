@@ -47,6 +47,7 @@ mod input;
 mod look;
 mod menu;
 mod pages;
+mod ride;
 mod shelf;
 mod sites;
 mod update;
@@ -89,6 +90,8 @@ fn timer_time(due: Instant, gliding: bool, ran: Option<(Instant, Duration)>) -> 
 /// While a wheel glide runs, what the scripts changed is laid out and painted at most this often: such a frame takes
 /// twice as long as one that only moves the page, and pages change something on most steps.
 const GLIDE_UPDATE_GAP: Duration = Duration::from_millis(120);
+/// The same while a thread of its own moves the page (see [`ride`]): the glide does not wait for it.
+const RIDE_UPDATE_GAP: Duration = Duration::from_millis(30);
 
 /// How many times in a row the button went down with a press at `at` now; `last`: the press before, and its number.
 fn clicks_in_a_row(last: Option<(Instant, (f32, f32), u32)>, now: Instant, at: (f32, f32)) -> u32 {
@@ -98,9 +101,10 @@ fn clicks_in_a_row(last: Option<(Instant, (f32, f32), u32)>, now: Instant, at: (
     }
 }
 
-/// Whether a frame takes over what the scripts changed; `last`: when a frame did so before.
-fn update_now(gliding: bool, last: Option<Instant>, now: Instant) -> bool {
-    !gliding || last.is_none_or(|t| now.duration_since(t) >= GLIDE_UPDATE_GAP)
+/// Whether a frame takes over what the scripts changed; `last`: when a frame did so before; `gap`: the least time between
+/// two such frames, if there is one.
+fn update_now(gap: Option<Duration>, last: Option<Instant>, now: Instant) -> bool {
+    gap.is_none_or(|gap| last.is_none_or(|t| now.duration_since(t) >= gap))
 }
 
 /// Scripts may leave the page this often within [`SCRIPT_NAV_SPAN`]: a sign-in passes through several pages quickly, a
@@ -196,7 +200,9 @@ struct Shown {
     /// For the requests it makes.
     client: Client,
     scroll: Scroll,
+    /// Not here while the page is on a [`ride`].
     frame: Option<Frame>,
+    ride: Option<ride::Ride>,
     /// When the page wants to move on by itself and where to (`None`: load it again); see [`Page::refresh`].
     refresh: Option<(Instant, Option<Url>)>,
 }
@@ -369,13 +375,19 @@ struct App {
     /// leaves the script most of the time.
     last_redraw: Option<(Instant, Duration)>,
     /// The pictures of the monitor, counted.
-    beat: Option<nexus_sys::Beat>,
+    beat: Option<Arc<nexus_sys::Beat>>,
     /// A redraw that waits for its turn after script changes.
     redraw_due: Option<Instant>,
     /// When the players are asked again for pictures and events (while one plays or loads).
     media_due: Option<Instant>,
     /// Shows the pictures of a playing video, where that takes no painting of the page.
     cinema: Option<cinema::Cinema>,
+    /// Moves the page while it glides; `None` where only the window's thread can draw.
+    rider: Option<ride::Rider>,
+    /// Above 0 no ride begins.
+    still: u32,
+    /// The fonts as the rider needs them, and how many faces they had.
+    painting_fonts: Option<(usize, Arc<Fonts>)>,
     /// Where the last frame found the place of that video, and for what; `None`: to be looked for again.
     placed: Option<Placed>,
     /// The page (its generation) and the window size whose pixels the window's buffer was last filled with.
@@ -572,6 +584,24 @@ fn page_name(url: &Url) -> String {
     file.unwrap_or_else(|| url.to_string())
 }
 
+/// `scroll` as another thread had it, for `page` in a view `height` px high. A page that is laid out but not painted has
+/// no height: it must not be taken for empty.
+fn came_back(mut scroll: Scroll, page: &Page, height: f32) -> Scroll {
+    if page.display.is_some() {
+        scroll.set_extent(page.content_height(), height);
+    }
+    scroll
+}
+
+/// `fonts` as another thread needs them to paint; `kept`: the last ones and how many faces they had.
+fn painting_fonts(kept: &mut Option<(usize, Arc<Fonts>)>, fonts: &Fonts) -> Arc<Fonts> {
+    let faces = fonts.loaded_faces();
+    match kept {
+        Some((n, copy)) if *n == faces => copy.clone(),
+        _ => kept.insert((faces, Arc::new(fonts.for_painting()))).1.clone(),
+    }
+}
+
 /// Whether two display lists paint the same, whatever their generations.
 fn same_list(a: &DisplayList, b: &DisplayList) -> bool {
     a.canvas == b.canvas && a.extent == b.extent && a.items == b.items && a.bounds == b.bounds && a.glyphs == b.glyphs
@@ -607,6 +637,18 @@ fn tell_loaded_images(shown: &mut Shown, fonts: &mut Fonts) -> bool {
     true
 }
 
+/// The picture of `key` is there, or another one: the next frame shows it.
+fn show_picture(shown: &mut Shown, bitmaps: &mut DecodedCache, key: Arc<str>, bitmap: nexus_image::Bitmap) {
+    // The frame only paints new rows when scrolling: the bitmap may land in rows already shown.
+    if let (Some(frame), Some(list)) = (&mut shown.frame, &shown.page.display) {
+        frame.image_arrived(list, &key);
+    }
+    if let Some(ride) = &mut shown.ride {
+        ride.picture(key.clone(), bitmap.clone());
+    }
+    bitmaps.insert(key, bitmap);
+}
+
 /// An event of the image service for the page `generation` shown in `shown`: a header goes to the page and raises
 /// `pending` (applied once before the next frame), a bitmap goes into `bitmaps` and makes the frame paint in full.
 /// Events of other generations change nothing. True if the window must draw again.
@@ -627,11 +669,7 @@ fn apply_image_event(
             update != Update::None
         }
         ImageEvent::Decoded { generation: g, key, bitmap } if g == generation => {
-            // The frame only paints new rows when scrolling: the bitmap may land in rows already shown.
-            if let (Some(frame), Some(list)) = (&mut shown.frame, &shown.page.display) {
-                frame.image_arrived(list, &key);
-            }
-            bitmaps.insert(key, bitmap);
+            show_picture(shown, bitmaps, key, bitmap);
             true
         }
         _ => false,
@@ -785,10 +823,13 @@ impl App {
             scroll_wish: None,
             script_navs: Vec::new(),
             last_redraw: None,
-            beat: nexus_sys::screen_beat(),
+            beat: nexus_sys::screen_beat().map(Arc::new),
             redraw_due: None,
             media_due: None,
             cinema: None,
+            rider: None,
+            still: 0,
+            painting_fonts: None,
             placed: None,
             copied: None,
             menu: None,
@@ -1086,6 +1127,7 @@ impl App {
         let net_ms = (net && error.is_none()).then_some(page.timings.net_ms);
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), self.device.height);
+        self.land_ride();
         let frame = self.shown.take().and_then(|s| s.frame);
         self.first_frame_ms = None;
         // From here on only results for this page count; work for the old one is dropped.
@@ -1095,7 +1137,7 @@ impl App {
         self.decoding.clear();
         // Scripts that wait for the first picture may still change it: see `finish_scripts`.
         let refresh = refresh_due(&page, error.is_some(), Instant::now()).filter(|_| !page.scripts_left());
-        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, client, scroll, frame, refresh }));
+        self.shown = Some(Box::new(Shown { generation, name, error, net_ms, page, js, client, scroll, frame, ride: None, refresh }));
         // The screen was given to the page before; a button that is still down was pressed there.
         if self.fullscreen {
             self.set_fullscreen(false);
@@ -1596,7 +1638,7 @@ impl App {
         busy(Some("drawing"));
         let started = Instant::now();
         self.redraw_due = None;
-        let beats = self.beat.as_ref().map_or(0, nexus_sys::Beat::count);
+        let beats = self.beat.as_ref().map_or(0, |b| b.count());
         self.redraw_frame();
         nexus_engine::perf(started, format_args!("frame (all of it)"));
         self.last_redraw = Some((Instant::now(), started.elapsed()));
@@ -1623,8 +1665,12 @@ impl App {
         self.animate();
         self.media_work();
         // The frames of a glide follow each other, so what waits here is not forgotten.
-        let gliding = self.shown.as_ref().is_some_and(|s| s.scroll.gliding());
-        if update_now(gliding, self.last_flush, Instant::now()) {
+        let gap = match self.gliding() {
+            true if self.glides_here() => Some(GLIDE_UPDATE_GAP),
+            true => Some(RIDE_UPDATE_GAP),
+            false => None,
+        };
+        if update_now(gap, self.last_flush, Instant::now()) {
             self.flush_script();
         }
         self.canvas_work();
@@ -1644,6 +1690,7 @@ impl App {
         let bar_h = self.bar_height(scale).min(size.height);
         // What floats above the page is not in its list.
         let covered = menu.is_some() || self.popup.is_some() || self.tip || self.word.is_some();
+        self.keep_riding((bar_h, size.width, size.height - bar_h), covered);
         let video = self.place_video((size.width, size.height - bar_h), scale, covered);
         let t = Instant::now();
         // Waits for the font scan on the very first draw.
@@ -1680,9 +1727,14 @@ impl App {
         }
 
         let mut painted = false;
+        if self.shown.as_ref().is_some_and(|s| s.ride.is_some()) {
+            // The page is in other hands.
+            damage = Some(window_rows(w, 0, bar_h).into_iter().collect());
+            painted = true;
+        }
         // While it is held no picture of the video goes into the window but through `buf`.
         let mut stage = None;
-        if let Some(s) = &mut self.shown
+        if let Some(s) = self.shown.as_mut().filter(|s| s.ride.is_none())
             && fit(&mut s.frame, w, h - bar_h, scale)
             && let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display)
         {
@@ -1778,13 +1830,30 @@ impl App {
         };
         drop(stage);
         nexus_engine::perf(t, format_args!("present"));
-        if self.shown.as_ref().is_some_and(|s| s.scroll.gliding() || s.page.animating() || frames::animating()) {
+        if self.shown.as_ref().is_some_and(|s| s.ride.is_some() || s.scroll.gliding() || s.page.animating() || frames::animating()) {
             gfx.window.request_redraw();
+        }
+        if !covered && video.is_none() && self.still == 0 {
+            self.start_ride(bar_h);
         }
         if painted && self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
             self.refresh_title();
         }
+    }
+
+    /// Before a frame: the page on a ride looks like it does here; it goes on only while it has its place (the first row,
+    /// the width and the height of its `area`) for itself.
+    fn keep_riding(&mut self, area: (u32, u32, u32), covered: bool) {
+        let Some(s) = &mut self.shown else { return };
+        let Some(ride) = &mut s.ride else { return };
+        if covered || ride.area != area || s.page.media_moving().is_some() {
+            return self.land_ride();
+        }
+        // Laid out, but not painted yet: the thread goes on with what it has.
+        let Some(list) = &s.page.display else { return };
+        let fonts = painting_fonts(&mut self.painting_fonts, &self.fonts);
+        ride.show(list, &fonts, (s.page.content_height(), self.device.height));
     }
 
     /// Finds where the page area (`size` device px) shows the video that plays, if its pictures can be shown without
@@ -1847,10 +1916,7 @@ impl App {
             if let Some(placed) = &mut self.placed {
                 placed.old = true;
             }
-            if let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display) {
-                frame.image_arrived(list, &key);
-            }
-            self.bitmaps.insert(key, bitmap);
+            show_picture(s, &mut self.bitmaps, key, bitmap);
         }
     }
 
@@ -1873,10 +1939,7 @@ impl App {
             if let Some(placed) = &mut self.placed {
                 placed.old = true;
             }
-            if let (Some(frame), Some(list)) = (&mut s.frame, &s.page.display) {
-                frame.image_arrived(list, &key);
-            }
-            self.bitmaps.insert(key, bitmap);
+            show_picture(s, &mut self.bitmaps, key, bitmap);
         }
         if tick.relayout {
             self.pending = self.pending.max(Update::Relayout);
@@ -1983,7 +2046,66 @@ impl App {
     }
 
     fn gliding(&self) -> bool {
-        self.shown.as_ref().is_some_and(|s| s.scroll.gliding())
+        self.shown.as_ref().is_some_and(|s| s.ride.is_some() || s.scroll.gliding())
+    }
+
+    /// Whether this thread moves the page: whatever else it does stalls the glide.
+    fn glides_here(&self) -> bool {
+        self.shown.as_ref().is_some_and(|s| s.ride.is_none() && s.scroll.gliding())
+    }
+
+    /// The wheel turned; true if the page moves.
+    fn wheel(&mut self, dy: f32) -> bool {
+        let Some(s) = &mut self.shown else { return false };
+        let moved = s.scroll.glide_by(dy);
+        if let Some(ride) = &mut s.ride {
+            ride.wheel(dy);
+        }
+        moved
+    }
+
+    /// The page that glides goes to the thread that moves it, with `below` rows of the window above it. Nothing happens
+    /// if that is not possible, or its frame has not painted what the page looks like now.
+    fn start_ride(&mut self, below: u32) {
+        let (Some(rider), Some(s)) = (&self.rider, &mut self.shown) else { return };
+        let (Some(list), Some(frame)) = (&s.page.display, &s.frame) else { return };
+        if s.ride.is_some() || !s.scroll.gliding() || frame.pending(list).is_none() {
+            return;
+        }
+        let t = Instant::now();
+        let fonts = painting_fonts(&mut self.painting_fonts, &self.fonts);
+        let Some(frame) = s.frame.take() else { return };
+        let job = ride::Job { frame, list: list.clone(), fonts, bitmaps: self.bitmaps.clone(), scroll: s.scroll, below };
+        s.ride = Some(rider.start(job));
+        nexus_engine::perf(t, format_args!("ride: starts"));
+    }
+
+    /// Diagnostics: draws a frame on this thread, whose pixels can be read.
+    fn draw_here(&mut self) {
+        if self.shown.as_ref().is_none_or(|s| s.ride.is_none()) {
+            return;
+        }
+        self.land_ride();
+        self.still += 1;
+        self.redraw();
+        self.still -= 1;
+    }
+
+    /// This thread moves and draws the page again.
+    fn land_ride(&mut self) {
+        let Some(s) = &mut self.shown else { return };
+        let Some(ride) = s.ride.take() else { return };
+        let t = Instant::now();
+        if let Some(job) = ride.land() {
+            s.scroll = came_back(job.scroll, &s.page, self.device.height);
+            self.bitmaps = job.bitmaps;
+            s.frame = Some(job.frame);
+        }
+        // The window has the page, what it is drawn from does not.
+        self.copied = None;
+        self.last_glide = None;
+        self.request_redraw();
+        nexus_engine::perf(t, format_args!("ride: lands"));
     }
 
     /// Diagnostics: puts the mouse at a place of the page's viewport (CSS px).
@@ -2166,15 +2288,24 @@ impl App {
     /// Advances a wheel glide by the time since the last frame; like any scroll, it tells the page's scripts.
     fn glide(&mut self) {
         let Some(s) = &mut self.shown else { return };
-        if !s.scroll.gliding() {
+        let (moved, resting) = if let Some(ride) = &s.ride {
+            let before = s.scroll.y();
+            let (scroll, resting) = ride.at();
+            s.scroll = scroll;
+            if resting {
+                self.land_ride();
+            }
+            (self.scroll_y() != before, resting)
+        } else if s.scroll.gliding() {
+            let now = Instant::now();
+            let dt = self.last_glide.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).min(0.05);
+            self.last_glide = Some(now);
+            (s.scroll.tick(dt), !s.scroll.gliding())
+        } else {
             self.last_glide = None;
             return;
-        }
-        let now = Instant::now();
-        let dt = self.last_glide.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).min(0.05);
-        self.last_glide = Some(now);
-        let moved = s.scroll.tick(dt);
-        let resting = !s.scroll.gliding();
+        };
+        let Some(s) = &mut self.shown else { return };
         if moved {
             if let Some(j) = &mut s.js {
                 let t = Instant::now();
@@ -2198,6 +2329,7 @@ impl App {
 
     /// Scrolls with `f`; redraws only if the position changed.
     fn scroll_with(&mut self, f: impl FnOnce(&mut Scroll) -> bool) {
+        self.land_ride();
         let mut moved = false;
         if let Some(s) = &mut self.shown
             && f(&mut s.scroll)
@@ -2469,7 +2601,9 @@ impl App {
 
     /// Scrolls to where the page asked to be. Its scripts know already and tell their listeners themselves.
     fn grant_scroll(&mut self) {
-        let (Some(y), Some(s)) = (self.scroll_wish.take(), &mut self.shown) else { return };
+        let Some(y) = self.scroll_wish.take() else { return };
+        self.land_ride();
+        let Some(s) = &mut self.shown else { return };
         if s.scroll.to(y) {
             self.request_redraw();
             self.update_cursor();
@@ -2550,8 +2684,7 @@ impl App {
     fn run_timers(&mut self) {
         let now = Instant::now();
         // Long batches freeze the window: a page like YouTube has callbacks of 100 ms and more.
-        let gliding = self.shown.as_ref().is_some_and(|s| s.scroll.gliding());
-        let budget = Duration::from_millis(if gliding { 4 } else { 12 });
+        let budget = Duration::from_millis(if self.glides_here() { 4 } else { 12 });
         if self.with_js(|js, doc| js.run_due_timers_within(doc, now, Some(budget))).is_none()
             && let Some(s) = &mut self.shown
         {
@@ -2573,7 +2706,7 @@ impl App {
             Some(js) => js.next_wakeup(),
             None => frames::next_wakeup(),
         }?;
-        Some(timer_time(due, s.scroll.gliding(), self.timers_ran))
+        Some(timer_time(due, self.glides_here(), self.timers_ran))
     }
 
     /// A click on the page while a select list is open: a row chooses its option, a click on the select itself only
@@ -3752,9 +3885,7 @@ impl App {
                     self.request_redraw();
                     return;
                 }
-                if let Some(s) = &mut self.shown
-                    && s.scroll.glide_by(dy)
-                {
+                if self.wheel(dy) {
                     self.request_redraw();
                 }
             }
@@ -3779,6 +3910,7 @@ impl App {
                 }
             }
             drive::Command::Shot(path) => {
+                self.draw_here();
                 // The page itself has not seen the pictures of a video that is shown without it.
                 if let Some((key, bitmap)) = self.cinema.as_ref().and_then(cinema::Cinema::current)
                     && let Some(s) = &mut self.shown
@@ -3792,6 +3924,7 @@ impl App {
                 eprintln!("drive: shot {} {saved:?}", path.display());
             }
             drive::Command::Window(path) => {
+                self.draw_here();
                 // Before the first picture the window has no pixels.
                 let Some(gfx) = self.gfx.as_mut().filter(|_| self.bar_list.is_some()) else { return };
                 let width = gfx.window.inner_size().width;
@@ -4018,6 +4151,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let caption = {
                     let handle = system_handle(&window);
                     self.cinema = handle.and_then(cinema::Cinema::new);
+                    self.rider = handle.and_then(|h| ride::Rider::new(h, self.beat.clone()));
                     handle.and_then(nexus_sys::caption::OwnCaption::new)
                 };
                 self.gfx = Some(Gfx {
@@ -4178,6 +4312,7 @@ impl ApplicationHandler<UserEvent> for App {
                     cinema.hold();
                 }
                 self.popup = None;
+                self.land_ride();
                 // A window that comes back from being minimized has its old size, but Windows threw its picture away:
                 // all of it goes into the window again, not only the rows that change.
                 self.copied = None;
@@ -4186,7 +4321,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.request_redraw();
             }
             // The size that goes with the new scale arrives later (`Resized`, or unchanged): the frame syncs then.
-            WindowEvent::ScaleFactorChanged { .. } => self.request_redraw(),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.land_ride();
+                self.request_redraw();
+            }
             WindowEvent::ThemeChanged(_) => {
                 self.show_theme();
                 self.sync_size();
@@ -4247,9 +4385,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if self.popup_scroll(dy) {
                     return;
                 }
-                if let Some(s) = &mut self.shown
-                    && s.scroll.glide_by(dy)
-                {
+                if self.wheel(dy) {
                     self.request_redraw();
                 }
             }
@@ -4619,10 +4755,10 @@ mod tests {
     #[test]
     fn script_changes_wait_a_moment_only_while_the_page_glides() {
         let t = Instant::now();
-        assert!(update_now(false, Some(t), t));
-        assert!(update_now(true, None, t));
-        assert!(!update_now(true, Some(t), t + GLIDE_UPDATE_GAP / 2));
-        assert!(update_now(true, Some(t), t + GLIDE_UPDATE_GAP));
+        assert!(update_now(None, Some(t), t));
+        assert!(update_now(Some(GLIDE_UPDATE_GAP), None, t));
+        assert!(!update_now(Some(GLIDE_UPDATE_GAP), Some(t), t + GLIDE_UPDATE_GAP / 2));
+        assert!(update_now(Some(GLIDE_UPDATE_GAP), Some(t), t + GLIDE_UPDATE_GAP));
     }
 
     #[test]
@@ -4676,7 +4812,7 @@ mod tests {
         let mut scroll = Scroll::new();
         scroll.set_extent(page.content_height(), Device::DESKTOP.height);
         let _ = page.image_requests(scroll.y());
-        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, js: None, client: Client::new(), scroll, frame: None, refresh: None }
+        Shown { generation: 2, name: "t".into(), error: None, net_ms: None, page, js: None, client: Client::new(), scroll, frame: None, ride: None, refresh: None }
     }
 
     fn probed(generation: u64, key: &str, width: u32, height: u32) -> ImageEvent {
@@ -4686,6 +4822,19 @@ mod tests {
     fn decoded(generation: u64, key: &str, width: u32, height: u32) -> ImageEvent {
         let bitmap = Bitmap::new(width, height, Arc::from(vec![0u8; (width * height * 4) as usize])).unwrap();
         ImageEvent::Decoded { generation, key: Arc::from(key), bitmap }
+    }
+
+    #[test]
+    fn a_page_that_comes_back_unpainted_stays_where_it_was() {
+        let mut fonts = test_fonts();
+        let mut s = shown("<div style=\"height:5000px\"></div>", &mut fonts);
+        let view = Device::DESKTOP.height;
+        s.scroll.to(3000.0);
+        s.page.layout(&mut fonts);
+        assert_eq!(came_back(s.scroll, &s.page, view).y(), 3000.0);
+        // Painted, its height counts: here it got shorter.
+        let short = shown("<div style=\"height:2000px\"></div>", &mut fonts);
+        assert_eq!(came_back(s.scroll, &short.page, view).y(), short.page.content_height() - view);
     }
 
     #[test]

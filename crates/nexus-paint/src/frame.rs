@@ -15,6 +15,8 @@ use crate::raster::{render_range, render_with, snap};
 
 /// The most pixels per side of a frame.
 const MAX_SIDE: u32 = 16_384;
+/// The most stretches of rows a frame remembers to paint again.
+const MAX_DAMAGE: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
@@ -126,8 +128,8 @@ pub struct Frame {
     top: Option<i32>,
     /// The generation and canvas of the list the content shows.
     shown: Option<(u64, Rgba)>,
-    /// Document device rows (first, end) to paint again: an image arrived there.
-    damage: Option<(i32, i32)>,
+    /// Document device rows (first, end) to paint again: something changed there. In no order; they may overlap.
+    damage: Vec<(i32, i32)>,
     /// Paints large areas on several threads.
     painter: Painter,
     /// Rows (first, end) the last render changed in the pixels shown; `None`: all of them.
@@ -156,7 +158,7 @@ impl Frame {
         if !valid(width, height, scale) {
             return None;
         }
-        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, whole: OnceCell::new(), scale, top: None, shown: None, damage: None, painter: Painter::default(), changed: None, moved: None, covered: Vec::new() })
+        Some(Frame { pixmap: Pixmap::new(width, height)?, out: None, whole: OnceCell::new(), scale, top: None, shown: None, damage: Vec::new(), painter: Painter::default(), changed: None, moved: None, covered: Vec::new() })
     }
 
     /// Changes size and scale; the content becomes invalid. False (and nothing changed) for a bad
@@ -191,30 +193,46 @@ impl Frame {
                 continue;
             }
             // A pixel more on each side for soft edges; the casts saturate.
-            let (y0, y1) = (snap(b.y, self.scale).saturating_sub(1), snap(b.y + b.height, self.scale).saturating_add(1));
-            self.damage = Some(self.damage.map_or((y0, y1), |(a, z)| (a.min(y0), z.max(y1))));
+            let rows = (snap(b.y, self.scale).saturating_sub(1), snap(b.y + b.height, self.scale).saturating_add(1));
+            self.damaged(rows);
         }
     }
 
     /// `list` replaces `before`, which the content shows: the next render paints only the rows that changed. Where
     /// that cannot be told, nothing happens and the render paints everything, as for any other list.
     pub fn list_changed(&mut self, list: &DisplayList, before: &DisplayList) {
+        if self.shown == Some((before.generation(), before.canvas)) {
+            self.list_replaced(list, before, list.changed_rows(before));
+        }
+    }
+
+    /// Like [`Frame::list_changed`], with the answer of [`DisplayList::changed_rows`] at hand.
+    pub fn list_replaced(&mut self, list: &DisplayList, before: &DisplayList, rows: Option<Vec<(f32, f32)>>) {
         if self.shown != Some((before.generation(), before.canvas)) {
             return;
         }
-        let Some(rows) = list.changed_rows(before) else { return };
-        if let Some((y0, y1)) = rows {
+        let Some(rows) = rows else { return };
+        for (y0, y1) in rows {
             // Two pixels more on each side for soft edges; the casts saturate.
-            let (y0, y1) = (snap(y0, self.scale).saturating_sub(2), snap(y1, self.scale).saturating_add(2));
-            self.damage = Some(self.damage.map_or((y0, y1), |(a, z)| (a.min(y0), z.max(y1))));
+            self.damaged((snap(y0, self.scale).saturating_sub(2), snap(y1, self.scale).saturating_add(2)));
         }
         self.shown = Some((list.generation(), list.canvas));
     }
 
-    /// The rows of the document (first, end; in device px) that the next render paints because they changed, at the place
+    /// The next render paints the document rows `rows` again.
+    fn damaged(&mut self, rows: (i32, i32)) {
+        self.damage.push(rows);
+        // Nobody rendered for long: it is not worth telling them apart.
+        if self.damage.len() > MAX_DAMAGE {
+            let all = self.damage.iter().fold(rows, |(a, z), &(y0, y1)| (a.min(y0), z.max(y1)));
+            self.damage = vec![all];
+        }
+    }
+
+    /// The rows of the document (first, end; in device px) between which the next render paints what changed, at the place
     /// scrolled to for `list` (its overlays aside). The outer `None`: that may be anything.
     pub fn pending(&self, list: &DisplayList) -> Option<Option<(i32, i32)>> {
-        (self.top.is_some() && self.shown == Some((list.generation(), list.canvas))).then_some(self.damage)
+        (self.top.is_some() && self.shown == Some((list.generation(), list.canvas))).then(|| self.damage.iter().copied().reduce(|(a, z), (y0, y1)| (a.min(y0), z.max(y1))))
     }
 
     /// Paints `list` scrolled by `scroll` px. `fonts` and `glyphs` must be the [`Fonts`] the list was built with and
@@ -271,13 +289,18 @@ impl Frame {
                 Some((0, h, t))
             }
         };
-        // Rows with an image that arrived, unless the band covers them anyway.
-        let damaged = self.damage.take().and_then(|(y0, y1)| {
-            let at = |y: i32| (y as i64 - t as i64).clamp(0, h as i64) as u32;
-            let (first, end) = (at(y0), at(y1));
-            let covered = band.is_some_and(|(b, rows, _)| b <= first && end <= b + rows);
-            (first < end && !covered).then(|| (first, end - first, t + first as i32))
-        });
+        // The rows on screen where something changed, but for those the band covers anyway.
+        let at = |y: i32| (y as i64 - t as i64).clamp(0, h as i64) as u32;
+        let mut damaged: Vec<(u32, u32)> = self.damage.drain(..).map(|(y0, y1)| (at(y0), at(y1))).collect();
+        if let Some((first, rows, _)) = band {
+            // The band is at an end of the window or all of it.
+            for d in &mut damaged {
+                *d = if first == 0 { (d.0.max(rows), d.1) } else { (d.0, d.1.min(first)) };
+            }
+        }
+        damaged.retain(|&(first, end)| first < end);
+        merge(&mut damaged);
+        let damaged: Vec<(u32, u32, i32)> = damaged.into_iter().map(|(first, end)| (first, end - first, t + first as i32)).collect();
         // A band that is painted here moved the rows or covers them all.
         self.moved = match self.top {
             Some(old) if band.is_some() && !stats.full => Some(Moved {

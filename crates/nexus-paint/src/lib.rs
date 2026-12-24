@@ -4,6 +4,7 @@
 mod bands;
 mod border;
 pub mod canvas;
+mod changes;
 mod clip;
 mod effects;
 mod build;

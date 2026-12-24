@@ -303,7 +303,7 @@ fn a_changed_list_paints_only_its_rows_and_looks_like_a_full_frame() {
         (scene(0.7, BLUE, 10.0), 1..60),
         (scene(0.2, ORANGE, 10.0), 1..20),
         (scene(0.2, BLUE, 40.0), 1..60),
-        (scene(0.7, ORANGE, 40.0), 80..180),
+        (scene(0.7, ORANGE, 40.0), 60..80),
         (scene(0.2, BLUE, 10.0), 0..1),
     ] {
         let mut frame = Frame::new(200, 200, 1.0).unwrap();
@@ -315,13 +315,139 @@ fn a_changed_list_paints_only_its_rows_and_looks_like_a_full_frame() {
         fresh.render(&next, 0.0, &fonts, &mut glyphs);
         assert!(frame.rgba() == fresh.rgba());
     }
-    // Another number of items, or a list the frame does not show: everything again.
-    let mut longer = scene(0.2, BLUE, 10.0);
-    longer.push(Item::Rect { rect: rect(0.0, 180.0, 5.0, 5.0), color: RED, radii: Radii::default() });
+    // A list the frame does not show: everything again.
     let mut frame = Frame::new(200, 200, 1.0).unwrap();
-    frame.render(&first, 0.0, &fonts, &mut glyphs);
-    frame.list_changed(&longer, &first);
-    assert!(frame.render(&longer, 0.0, &fonts, &mut glyphs).full);
+    frame.render(&scene(0.7, ORANGE, 40.0), 0.0, &fonts, &mut glyphs);
+    frame.list_changed(&scene(0.2, ORANGE, 10.0), &first);
+    assert!(frame.render(&scene(0.2, ORANGE, 10.0), 0.0, &fonts, &mut glyphs).full);
+}
+
+/// Cards of a page, 50 px apart: each a rounded clip with a picture if it has one, and a text.
+fn cards(pictures: &[bool], extra: &[usize], turned: f32) -> DisplayList {
+    let (_, face) = loaded_fonts();
+    let mut l = DisplayList::new();
+    let outer = l.push_clip(rect(0.0, 0.0, 190.0, 5000.0), Radii::default());
+    for (i, &there) in pictures.iter().enumerate() {
+        let y = 50.0 * i as f32;
+        l.push(Item::Rect { rect: rect(5.0, y + 2.0, 60.0, 30.0), color: Rgba { r: 200, g: 200, b: 200, a: 255 }, radii: Radii::default() });
+        if there {
+            let c = l.push_clip(rect(5.0, y + 2.0, 60.0, 30.0), Radii([[8.0, 8.0]; 4]));
+            l.push(Item::Rect { rect: rect(0.0, y, 70.0, 40.0), color: if i % 2 == 0 { RED } else { BLUE }, radii: Radii::default() });
+            l.pop_clip(c);
+        }
+        l.push_text(5.0, y + 45.0, face, 13.0, BLACK, &[glyph(66, 0.0), glyph(67, 14.0 + i as f32)]);
+        if extra.contains(&i) {
+            let t = l.push_transform([turned, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            l.push(Item::Rect { rect: rect(80.0, y + 4.0, 40.0, 10.0), color: GREEN, radii: Radii::default() });
+            l.pop_transform(t);
+        }
+    }
+    l.pop_clip(outer);
+    l
+}
+
+/// What comes and goes (a picture that arrived) is painted alone, wherever it is, and it looks like a full frame.
+#[test]
+fn items_that_come_and_go_paint_only_their_rows() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let with = |on: &[usize]| (0..40).map(|i| on.contains(&i)).collect::<Vec<_>>();
+    let none = cards(&with(&[]), &[], 1.0);
+    let some = cards(&with(&[1, 9, 30]), &[4], 1.0);
+    // From one list to the other, scrolled to `at`; at most so many rows of 200.
+    for (n, (from, to, at, most)) in [
+        (&none, &cards(&with(&[2]), &[], 1.0), 0.0, 50),
+        (&cards(&with(&[2]), &[], 1.0), &none, 0.0, 50),
+        // Above and below what is on screen: nothing.
+        (&none, &cards(&with(&[0, 39]), &[], 1.0), 900.0, 0),
+        // Three, one of them on screen.
+        (&none, &some, 400.0, 50),
+        (&some, &none, 400.0, 50),
+        (&none, &some, 0.0, 100),
+        // One goes, others come.
+        (&some, &cards(&with(&[9, 10, 11, 31]), &[4, 5], 1.0), 400.0, 150),
+        (&some, &cards(&with(&[1, 9, 30]), &[4], 2.0), 150.0, 60),
+        // The cards end earlier.
+        (&some, &cards(&with(&[1, 9])[..20], &[4], 1.0), 0.0, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut frame = Frame::new(200, 200, 1.0).unwrap();
+        frame.render(from, at, &fonts, &mut glyphs);
+        frame.list_changed(to, from);
+        let stats = frame.render(to, at, &fonts, &mut glyphs);
+        assert!(!stats.full && stats.rows <= most, "{n}: {} rows, full {}", stats.rows, stats.full);
+        let mut fresh = Frame::new(200, 200, 1.0).unwrap();
+        fresh.render(to, at, &fonts, &mut glyphs);
+        assert!(frame.rgba() == fresh.rgba(), "{n}");
+    }
+}
+
+/// The same for lists of all kinds, from one to the next, scrolled in between.
+#[test]
+fn any_list_after_any_other_looks_like_a_full_frame() {
+    let (fonts, _) = loaded_fonts();
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    let mut seed = 7u32;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as usize % n
+    };
+    /// Something with groups in groups.
+    fn grow(l: &mut DisplayList, next: &mut impl FnMut(usize) -> usize, depth: usize) {
+        for _ in 0..1 + next(5) {
+            let r = rect(next(4) as f32 * 40.0, next(8) as f32 * 50.0, 40.0 + next(2) as f32 * 30.0, 20.0);
+            match next(if depth < 3 { 7 } else { 4 }) {
+                0..=3 => l.push(Item::Rect { rect: r, color: [RED, BLUE, GREEN, ORANGE][next(4)], radii: Radii::default() }),
+                4 => {
+                    let g = l.push_transform([1.0, 0.0, 0.0, 1.0, 0.0, next(3) as f32 * 25.0]);
+                    grow(l, next, depth + 1);
+                    l.pop_transform(g);
+                }
+                5 => {
+                    let g = l.push_clip(rect(r.x, r.y, 90.0, 120.0), Radii::default());
+                    grow(l, next, depth + 1);
+                    l.pop_clip(g);
+                }
+                _ => {
+                    let g = l.push_opacity(0.5);
+                    grow(l, next, depth + 1);
+                    l.pop_opacity(g);
+                }
+            }
+        }
+    }
+    let mut partial = 0;
+    for round in 0..300 {
+        // Two lists that share a beginning, an end and something between.
+        let seeds = [next(9), next(9), next(9)];
+        let mut build = |change: usize| {
+            let mut l = DisplayList::new();
+            for (part, &s) in seeds.iter().enumerate() {
+                let mut own = s as u32 * 31 + part as u32 + 1;
+                let mut of_part = |n: usize| {
+                    own = own.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (own >> 16) as usize % n
+                };
+                grow(&mut l, &mut of_part, 0);
+                if part < 2 && change > part {
+                    grow(&mut l, &mut next, 0);
+                }
+            }
+            l
+        };
+        let (a, b) = (build(round % 3), build(round / 3 % 3));
+        let mut frame = Frame::new(200, 200, 1.0).unwrap();
+        frame.render(&a, 60.0, &fonts, &mut glyphs);
+        frame.list_changed(&b, &a);
+        let at = if round % 2 == 0 { 60.0 } else { 95.0 };
+        partial += u32::from(!frame.render(&b, at, &fonts, &mut glyphs).full);
+        let mut fresh = Frame::new(200, 200, 1.0).unwrap();
+        fresh.render(&b, at, &fonts, &mut glyphs);
+        assert!(frame.rgba() == fresh.rgba(), "round {round}");
+    }
+    assert!(partial > 200, "{partial} of 300 painted in part");
 }
 
 #[test]

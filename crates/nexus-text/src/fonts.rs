@@ -87,6 +87,7 @@ pub(crate) struct Group {
     italic: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Face {
     pub(crate) face: rustybuzz::Face<'static>,
     data: &'static [u8],
@@ -626,6 +627,15 @@ impl Fonts {
     /// this instance has not loaded.
     pub fn face_data(&self, face: FaceId) -> Option<(&'static [u8], u32)> {
         self.faces.get(face.0 as usize).map(|f| (f.data, f.index))
+    }
+
+    /// What it takes to paint with these fonts, for another thread: the faces loaded so far under their numbers, and
+    /// nothing to lay out text with. A [`GlyphCache`](crate::GlyphCache) used with it serves these fonts too.
+    pub fn for_painting(&self) -> Fonts {
+        let mut copy = Fonts::empty(Default::default(), Vec::new());
+        copy.id = self.id;
+        copy.faces = self.faces.clone();
+        copy
     }
 
     /// Number of faces loaded so far.

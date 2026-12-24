@@ -231,9 +231,9 @@ pub struct Page {
     /// The device the styles were last computed for.
     pub device: Device,
     /// The display list; `None` before [`Page::paint`].
-    pub display: Option<DisplayList>,
+    pub display: Option<Arc<DisplayList>>,
     /// The list of before the latest layout, for [`Page::take_painted`].
-    outdated: Option<DisplayList>,
+    outdated: Option<Arc<DisplayList>>,
     /// How often [`Page::layout`] has run.
     pub layout_count: u32,
     /// What changed in the boxes since [`Page::paint`]: see [`Page::unpainted`].
@@ -410,7 +410,7 @@ impl Page {
 
     /// The display list painted last, also if a layout has dropped it since: a frame that shows it can be compared
     /// with the next one.
-    pub fn take_painted(&mut self) -> Option<DisplayList> {
+    pub fn take_painted(&mut self) -> Option<Arc<DisplayList>> {
         self.display.take().or_else(|| self.outdated.take())
     }
 
@@ -620,7 +620,7 @@ impl Page {
         if let Some(display) = &self.select_display {
             list.append(display.clone());
         }
-        self.display = Some(list);
+        self.display = Some(Arc::new(list));
         self.timings.paint_ms = ms_since(t);
         perf(t, format_args!("display list"));
     }
@@ -1686,7 +1686,7 @@ impl Page {
     /// `bottom` (CSS px, `bottom` excluded); a side that is not finite is unbounded. The window passes the lazy
     /// range (scroll position to two viewport heights below it), so the bitmaps it keeps stay within its budget.
     pub fn wanted_sizes_in(&self, scale: f32, top: f32, bottom: f32) -> Vec<(Arc<str>, u32, u32)> {
-        self.images.wanted(self.display.as_ref(), scale, top, bottom)
+        self.images.wanted(self.display.as_deref(), scale, top, bottom)
     }
 
     pub fn image_stats(&self) -> ImageStats {

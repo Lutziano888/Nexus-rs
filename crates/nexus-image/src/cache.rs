@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub const DECODED_BUDGET: usize = 48 << 20;
 pub const PACKED_BUDGET: usize = 16 << 20;
 
+#[derive(Clone)]
 struct Entry<T> {
     value: T,
     bytes: usize,
@@ -13,6 +14,7 @@ struct Entry<T> {
 }
 
 /// Byte-budgeted map with least-recently-used eviction (linear scan; entry counts are small).
+#[derive(Clone)]
 struct Lru<T> {
     budget: usize,
     bytes: usize,
@@ -61,7 +63,9 @@ impl<T> Lru<T> {
     }
 }
 
-/// Decoded bitmaps by key (URL without fragment), least recently used out first. Owned by one thread.
+/// Decoded bitmaps by key (URL without fragment), least recently used out first. Owned by one thread; a clone shares the
+/// pixels.
+#[derive(Clone)]
 pub struct DecodedCache {
     inner: Lru<Bitmap>,
 }
