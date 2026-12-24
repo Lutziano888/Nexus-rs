@@ -117,11 +117,15 @@ mod tests {
         let t = Instant::now();
         beat.after(start);
         assert!(t.elapsed() >= LONGEST, "none came");
+        // A thread may take long to start: while another test opens the first window of the process, say.
+        let (runs, started) = mpsc::channel();
         std::thread::spawn(move || {
+            runs.send(()).unwrap();
             std::thread::sleep(Duration::from_millis(10));
             give.send(()).unwrap();
             std::thread::sleep(Duration::from_secs(1));
         });
+        started.recv().unwrap();
         let t = Instant::now();
         beat.after(start);
         assert!(beat.count() > start && t.elapsed() < LONGEST);
