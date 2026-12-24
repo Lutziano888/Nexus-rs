@@ -95,6 +95,8 @@ const RIDE_UPDATE_GAP: Duration = Duration::from_millis(30);
 
 /// While scripts have timers due, pictures that arrive are drawn at most this often.
 const PICTURES_GAP: Duration = Duration::from_millis(16);
+/// While a canvas is drawn by its thread, this often is looked whether it is done.
+const CANVAS_LOOK: Duration = Duration::from_millis(3);
 /// Between two display lists of an animated page that another thread paints.
 const ANIMATED_GAP: Duration = Duration::from_millis(4);
 
@@ -383,6 +385,8 @@ struct App {
     beat: Option<Arc<nexus_sys::Beat>>,
     /// A redraw that waits for its turn after script changes.
     redraw_due: Option<Instant>,
+    /// When to look whether the canvases are drawn.
+    canvas_due: Option<Instant>,
     /// When the players are asked again for pictures and events (while one plays or loads).
     media_due: Option<Instant>,
     /// Shows the pictures of a playing video, where that takes no painting of the page.
@@ -849,6 +853,7 @@ impl App {
             last_redraw: None,
             beat: nexus_sys::screen_beat().map(Arc::new),
             redraw_due: None,
+            canvas_due: None,
             media_due: None,
             cinema: None,
             rider: None,
@@ -1943,13 +1948,23 @@ impl App {
         place
     }
 
+    /// Has the window drawn when there is something new on a canvas, and comes back while another thread draws on one.
+    fn look_at_canvases(&mut self) {
+        let Some(s) = &self.shown else { return };
+        let (changed, busy) = (s.page.canvas_changed() || frames::canvas_changed(), s.page.canvas_busy() || frames::canvas_busy());
+        self.canvas_due = busy.then(|| Instant::now() + CANVAS_LOOK);
+        if changed {
+            self.request_redraw();
+        }
+    }
+
     /// What the scripts drew on canvases goes to the pictures the page is painted from.
     fn canvas_work(&mut self) {
         let Some(s) = &mut self.shown else { return };
         let bitmaps = &self.bitmaps;
         let has = |key: &str| bitmaps.size_of(key).is_some();
-        let (mut new, relayout) = s.page.canvas_frames(&has);
-        new.extend(frames::canvas_frames(&has));
+        let (mut new, relayout) = s.page.canvas_frames(&has, false);
+        new.extend(frames::canvas_frames(&has, false));
         if relayout {
             self.pending = Update::Relayout;
         }
@@ -2614,9 +2629,7 @@ impl App {
         if self.shown.as_ref().is_some_and(|s| s.page.images_waiting()) || frames::images_waiting() {
             self.request_images();
         }
-        if self.shown.as_ref().is_some_and(|s| s.page.canvas_changed()) || frames::canvas_changed() {
-            self.request_redraw();
-        }
+        self.look_at_canvases();
         if let Some(on) = self.shown.as_mut().and_then(|s| s.js.as_mut()).and_then(Js::take_fullscreen) {
             self.set_fullscreen(on);
         }
@@ -4308,6 +4321,9 @@ impl ApplicationHandler<UserEvent> for App {
             self.redraw_due = None;
             self.request_redraw();
         }
+        if self.canvas_due.is_some_and(|t| t <= Instant::now()) {
+            self.look_at_canvases();
+        }
         // Nothing changed for a while: the page comes back.
         let lands = self.shown.as_ref().and_then(|s| s.ride.as_ref()?.until());
         if lands.is_some_and(|t| t <= Instant::now()) {
@@ -4319,6 +4335,9 @@ impl ApplicationHandler<UserEvent> for App {
         busy(Some("events"));
         self.refresh_page();
         let mut wake = Instant::now() + TITLE_REFRESH;
+        if let Some(t) = self.canvas_due {
+            wake = wake.min(t);
+        }
         if let Some(t) = lands {
             wake = wake.min(t.max(Instant::now() + Duration::from_millis(1)));
         }

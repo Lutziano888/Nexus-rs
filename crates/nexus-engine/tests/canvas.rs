@@ -69,7 +69,7 @@ impl Tab {
             }
             self.said.extend(said);
             let known = &self.bitmaps;
-            let (new, relayout) = self.page.canvas_frames(&|k| known.contains_key(k));
+            let (new, relayout) = self.page.canvas_frames(&|k| known.contains_key(k), true);
             self.bitmaps.extend(new);
             if relayout || self.page.boxes.is_none() {
                 self.page.restyle();
@@ -175,4 +175,53 @@ fn a_canvas_with_a_foreign_picture_cannot_be_read() {
     tab.run(&draw("https://b.test/x.png"));
     tab.run(&draw("https://a.test/x.png"));
     assert_eq!(tab.said(), ["SecurityError SecurityError ok", "ok ok ok"]);
+}
+
+/// The window does not wait for a canvas that is still drawn on: it gets it when it is done, or after a while.
+#[test]
+fn what_is_still_drawn_comes_later() {
+    let Some(mut tab) = open("<canvas id=c width=600 height=600></canvas><script>var x=c.getContext('2d')</script>") else { return };
+    // Long to draw, quick to say.
+    tab.page.canvas_frames(&|_| true, true);
+    let (page, js) = (&mut tab.page, &mut tab.js);
+    let code = "for(let i=0;i<300;i++){x.beginPath();x.arc(300,300,290,0,7);x.fillStyle=i<299?'red':'rgb(0,0,255)';x.fill()}";
+    page.live(&mut tab.fonts, &mut |_| (), |doc| js.run(doc, code)).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let bitmap = loop {
+        assert!(Instant::now() < end);
+        if let Some((_, b)) = page.canvas_frames(&|_| true, false).0.pop() {
+            break b;
+        }
+        assert!(page.canvas_busy() || page.canvas_changed());
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let at = (300 * 600 + 300) * 4;
+    assert_eq!(&bitmap.data()[at..at + 4], [0, 0, 255, 255]);
+    assert!(!page.canvas_busy() && !page.canvas_changed());
+    // Whoever reads the pixels waits for them.
+    let read = "x.fillStyle='lime';x.fillRect(0,0,600,600);console.log([...x.getImageData(5,5,1,1).data].join())";
+    page.live(&mut tab.fonts, &mut |_| (), |doc| js.run(doc, read)).unwrap();
+    assert_eq!(js.take_console(), ["0,255,0,255"]);
+}
+
+/// A canvas that is emptied need not be drawn first; one that was drawn on another before stays there.
+#[test]
+fn emptying_a_canvas_waits_for_nothing() {
+    let Some(mut tab) = open("<canvas id=c width=900 height=900></canvas><canvas id=d width=900 height=900></canvas><script>var x=c.getContext('2d',{alpha:false}),y=d.getContext('2d')</script>") else { return };
+    let (page, js) = (&mut tab.page, &mut tab.js);
+    let mut run = |code: &str| {
+        let t = Instant::now();
+        page.live(&mut tab.fonts, &mut |_| (), |doc| js.run(doc, code)).unwrap();
+        (t.elapsed(), js.take_console())
+    };
+    let long = "for(let i=0;i<1500;i++){x.beginPath();x.arc(450,450,440,0,7);x.fillStyle='rgb(0,0,'+(i%200+55)+')';x.fill()}x.font='30px serif';";
+    let (drawn, said) = run(&format!("{long}console.log(x.getImageData(450,450,1,1).data.join())"));
+    assert_eq!(said, ["0,0,154,255"]);
+    let (emptied, said) = run(&format!("{long}c.width=20;console.log(c.width,x.font)"));
+    assert_eq!(said, ["20 10px sans-serif"]);
+    assert!(emptied < drawn / 2, "{emptied:?} of {drawn:?}");
+    // Still without transparency, and as large as it is now.
+    assert_eq!(run("x.fillRect(0,0,1,1);console.log(x.getImageData(5,5,1,1).data.join(),x.getImageData(25,5,1,1).data.join())").1, ["0,0,0,255 0,0,0,0"]);
+    let copied = "c.width=900;x.fillStyle='red';x.fillRect(0,0,900,900);y.drawImage(c,0,0);x.fillStyle='lime';x.fillRect(0,0,900,900);y.fillRect(0,0,1,1);c.width=900;console.log(y.getImageData(5,5,1,1).data.join())";
+    assert_eq!(run(copied).1, ["255,0,0,255"]);
 }

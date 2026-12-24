@@ -966,11 +966,16 @@ pub fn canvas_changed() -> bool {
     frames().iter().any(|f| f.page().canvas_changed())
 }
 
+/// See [`Page::canvas_busy`].
+pub fn canvas_busy() -> bool {
+    frames().iter().any(|f| f.page().canvas_busy())
+}
+
 /// The bitmaps of the canvases in frames, see [`Page::canvas_frames`]; [`draw`] lays out what must be.
-pub fn canvas_frames(has: &dyn Fn(&str) -> bool) -> Vec<(Arc<str>, nexus_image::Bitmap)> {
+pub fn canvas_frames(has: &dyn Fn(&str) -> bool, wait: bool) -> Vec<(Arc<str>, nexus_image::Bitmap)> {
     let mut out = Vec::new();
     for f in frames() {
-        let (new, relayout) = f.page().canvas_frames(has);
+        let (new, relayout) = f.page().canvas_frames(has, wait);
         out.extend(new);
         if relayout {
             f.page().boxes = None;

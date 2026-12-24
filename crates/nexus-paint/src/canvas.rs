@@ -74,6 +74,75 @@ pub mod op {
     pub const STROKE_TEXT: u32 = 47;
     /// picture, sx sy sw sh, dx dy dw dh
     pub const IMAGE: u32 = 48;
+
+    /// How many of the numbers in `rest` belong to the operation `what` before them; `None` for one there is not, or if
+    /// some are missing.
+    pub(super) fn len(what: u32, rest: &[f64]) -> Option<usize> {
+        let n = match what {
+            SAVE | RESTORE | BEGIN | CLOSE | SUB | SUB_END | UNMAP | STROKE => 0,
+            ALPHA | COMPOSITE | LINE_WIDTH | LINE_CAP | LINE_JOIN | MITER | SMOOTHING | FILL | CLIP => 1,
+            COLOR | MOVE | LINE => 2,
+            SHADOW | QUAD | RECT | CLEAR_RECT | FILL_RECT | STROKE_RECT | FILL_TEXT | STROKE_TEXT => 4,
+            ARC_TO => 5,
+            TRANSFORM | FONT | CUBIC | MAP => 6,
+            ELLIPSE => 8,
+            PATTERN | IMAGE => 9,
+            DASH => (*rest.get(1)? as usize).saturating_add(2),
+            GRADIENT => (*rest.get(8)? as usize).saturating_mul(2).saturating_add(9),
+            _ => return None,
+        };
+        (n <= rest.len()).then_some(n)
+    }
+}
+
+/// The fonts a list of operations sets. The texts are laid out before anything is drawn: that needs the fonts of the
+/// page, which stay with its thread, while the drawing may happen on another one.
+pub struct Letters {
+    font: Arc<ComputedStyle>,
+    stack: Vec<Arc<ComputedStyle>>,
+}
+
+/// What [`Canvas::run`] needs to know of a list of operations beforehand.
+#[derive(Default)]
+pub struct Prepared {
+    /// For each text that is drawn, in order; `None` for one that is missing.
+    texts: Vec<Option<Laid>>,
+    /// The numbers of the pictures it draws.
+    pub pictures: Vec<i64>,
+}
+
+impl Default for Letters {
+    fn default() -> Letters {
+        Letters { font: Arc::new(font_style("10px sans-serif", 16.0).unwrap_or_else(ComputedStyle::initial)), stack: Vec::new() }
+    }
+}
+
+impl Letters {
+    /// Goes through `ops` as [`Canvas::run`] will do; texts among them are places in `texts`.
+    pub fn prepare(&mut self, ops: &[f64], texts: &[String], fonts: &mut Fonts) -> Prepared {
+        let mut out = Prepared::default();
+        let mut i = 0;
+        while let Some((&what, rest)) = ops.get(i..).and_then(<[f64]>::split_first) {
+            let what = what as u32;
+            let Some(n) = op::len(what, rest) else { break };
+            i += 1 + n;
+            match what {
+                op::SAVE => self.stack.push(self.font.clone()),
+                op::RESTORE => self.font = self.stack.pop().unwrap_or_else(|| self.font.clone()),
+                op::FONT => {
+                    if let Some(mut style) = texts.get(rest[0] as usize).and_then(|t| font_style(t, 16.0)) {
+                        spaced(&mut style, rest[4] as f32, rest[5] as f32);
+                        self.font = Arc::new(style);
+                    }
+                }
+                op::FILL_TEXT | op::STROKE_TEXT => out.texts.push(texts.get(rest[0] as usize).map(|t| lay_text(fonts, &self.font, t))),
+                op::PATTERN => out.pictures.push(rest[1] as i64),
+                op::IMAGE => out.pictures.push(rest[0] as i64),
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 /// Premultiplied pixels to draw from, shared with whoever holds them.
@@ -110,9 +179,9 @@ pub struct Measured {
     pub em: [f32; 2],
 }
 
-/// What pictures the numbers in the operations mean, and what text is drawn with.
+/// What pictures the numbers in the operations mean, and what text is drawn with ([`Fonts::for_painting`] will do).
 pub struct Tools<'a> {
-    pub fonts: &'a mut Fonts,
+    pub fonts: &'a Fonts,
     pub glyphs: &'a mut GlyphCache,
     pub picture: &'a mut dyn FnMut(i64) -> Option<Picture>,
 }
@@ -154,7 +223,6 @@ struct State {
     dash: (Vec<f32>, f32),
     shadow: Shadow,
     smoothing: bool,
-    font: Arc<ComputedStyle>,
     align: u32,
     baseline: u32,
     rtl: bool,
@@ -174,7 +242,6 @@ impl State {
             dash: (Vec::new(), 0.0),
             shadow: Shadow { color: Rgba::TRANSPARENT, blur: 0.0, x: 0.0, y: 0.0 },
             smoothing: true,
-            font: Arc::new(font_style("10px sans-serif", 16.0).unwrap_or_else(ComputedStyle::initial)),
             align: 0,
             baseline: 3,
             rtl: false,
@@ -806,12 +873,11 @@ impl Canvas {
         self.draw(&Shape::Picture { path: &path, pixels, matrix: at, quality });
     }
 
-    fn text(&mut self, tools: &mut Tools<'_>, text: &str, x: f64, y: f64, max: f64, stroke: bool) {
+    fn text(&mut self, tools: &mut Tools<'_>, laid: &Laid, x: f64, y: f64, max: f64, stroke: bool) {
         if self.state.ctm.invert().is_none() || self.pixels.is_none() {
             return;
         }
         let st = &self.state;
-        let laid = lay_text(tools.fonts, &st.font, text);
         if !(laid.width > 0.0) || max == 0.0 {
             return;
         }
@@ -847,10 +913,11 @@ impl Canvas {
         }
     }
 
-    /// Carries out `ops`: operations (see [`op`]) with their numbers; texts among them are places in `texts`. What is
-    /// not finite was dropped by the caller.
-    pub fn run(&mut self, ops: &[f64], texts: &[String], tools: &mut Tools<'_>) {
+    /// Carries out `ops`: operations (see [`op`]) with their numbers, for which [`Letters`] `prepared` the texts. What
+    /// is not finite was dropped by the caller.
+    pub fn run(&mut self, ops: &[f64], prepared: &Prepared, tools: &mut Tools<'_>) {
         let mut i = 0;
+        let mut texts = prepared.texts.iter();
         while i < ops.len() {
             let what = ops[i] as u32;
             i += 1;
@@ -924,11 +991,8 @@ impl Canvas {
                     self.set_style(target, style);
                 }
                 op::FONT => {
-                    let [font, align, baseline, rtl, letter, word] = take!(6);
-                    if let Some(mut style) = texts.get(font as usize).and_then(|t| font_style(t, 16.0)) {
-                        spaced(&mut style, letter as f32, word as f32);
-                        self.state.font = Arc::new(style);
-                    }
+                    // The font itself is in the texts that were prepared.
+                    let [_, align, baseline, rtl, ..] = take!(6);
                     (self.state.align, self.state.baseline, self.state.rtl) = (align as u32, baseline as u32, rtl != 0.0);
                 }
                 op::BEGIN => self.path.clear(),
@@ -993,8 +1057,8 @@ impl Canvas {
                     }
                 }
                 op::FILL_TEXT | op::STROKE_TEXT => {
-                    let [t, x, y, max] = take!(4);
-                    if let Some(t) = texts.get(t as usize) {
+                    let [_, x, y, max] = take!(4);
+                    if let Some(Some(t)) = texts.next() {
                         self.text(tools, t, x, y, max, what == op::STROKE_TEXT);
                     }
                 }
@@ -1129,14 +1193,15 @@ impl Laid {
 }
 
 /// What `text` measures in the CSS `font` (as [`canvas_font`] gave it); the ink only if asked for.
-pub fn measure_text(tools: &mut Tools<'_>, font: &str, text: &str, letter: f32, word: f32, ink: bool) -> Measured {
+pub fn measure_text(fonts: &mut Fonts, glyphs: &mut GlyphCache, font: &str, text: &str, letter: f32, word: f32, ink: bool) -> Measured {
     let Some(mut style) = font_style(font, 16.0) else { return Measured::default() };
     spaced(&mut style, letter, word);
-    let laid = lay_text(tools.fonts, &style, text);
+    let laid = lay_text(fonts, &style, text);
     let mut out = Measured { width: laid.width, ink: [0.0; 4], font: laid.font, em: laid.em };
     if ink {
         let mut b = PathBuilder::new();
         let mut boxes: Vec<[f32; 4]> = Vec::new();
+        let tools = &mut Tools { fonts, glyphs, picture: &mut |_| None };
         laid.outlines(tools, &mut b, &mut |pm, x, y, k| boxes.push([x, y, x + pm.width() as f32 * k, y + pm.height() as f32 * k]));
         boxes.extend(b.finish().and_then(|p| p.compute_tight_bounds()).map(|r| [r.left(), r.top(), r.right(), r.bottom()]));
         if let Some(all) = boxes.into_iter().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]) {
@@ -1144,4 +1209,43 @@ pub fn measure_text(tools: &mut Tools<'_>, font: &str, text: &str, letter: f32, 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whoever prepares a list goes through it as whoever draws it: after each operation a text is found where it is.
+    #[test]
+    fn every_operation_is_as_long_for_the_letters_as_for_the_canvas() {
+        let mut fonts = Fonts::from_static(&[nexus_text::testfont::test()], "Test");
+        let texts = vec!["Test".to_owned(), "20px Test".to_owned()];
+        let mut seen = 0;
+        for what in 0..64u32 {
+            for extra in [0.0, 1.0, 3.0] {
+                let mut ops = vec![f64::from(what)];
+                // Places of the counts of a dash and of a gradient.
+                let mut rest = vec![1.0; 40];
+                (rest[1], rest[8]) = (extra, extra);
+                let Some(n) = op::len(what, &rest) else { continue };
+                ops.extend(&rest[..n]);
+                ops.extend([op::UNMAP, op::TRANSFORM, 1, 0, 0, 1, 0, 0, op::COMPOSITE, 0, op::ALPHA, 1, op::COLOR, 0].map(f64::from));
+                ops.push(f64::from(0xFF00_00FFu32));
+                ops.extend([op::FILL_RECT, 2, 2, 4, 4].map(f64::from));
+                let mut letters = Letters::default();
+                let prepared = letters.prepare(&ops, &texts, &mut fonts);
+                let mut canvas = Canvas::new(8, 8, false);
+                let mut glyphs = GlyphCache::default();
+                canvas.run(&ops, &prepared, &mut Tools { fonts: &fonts, glyphs: &mut glyphs, picture: &mut |_| None });
+                // Clipping leaves nothing to see: the path is empty.
+                if what != op::CLIP {
+                    let at = (4 * 8 + 4) * 4;
+                    assert_ne!(canvas.data().unwrap()[at + 3], 0, "operation {what} with {extra}");
+                }
+                assert_eq!(letters.prepare(&ops[..n], &texts, &mut fonts).texts.len(), 0, "operation {what} cut short");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 3 * 38);
+    }
 }

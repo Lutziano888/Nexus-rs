@@ -20,6 +20,7 @@ pub use url::Url;
 mod activate;
 mod anim;
 mod canvas;
+mod easel;
 mod edit;
 mod focus;
 mod form;
@@ -541,10 +542,15 @@ impl Page {
         self.canvases.changed()
     }
 
+    /// Whether what the scripts drew on a canvas is not there yet: another thread draws it.
+    pub fn canvas_busy(&self) -> bool {
+        self.canvases.busy()
+    }
+
     /// The bitmaps of the canvases that changed or that `has` does not hold, by their keys; true if the page must be
-    /// laid out to show one of them for the first time.
-    pub fn canvas_frames(&mut self, has: &dyn Fn(&str) -> bool) -> (Vec<(Arc<str>, nexus_image::Bitmap)>, bool) {
-        (self.canvases.frames(has), std::mem::take(&mut self.canvases.relayout))
+    /// laid out to show one of them for the first time. Without `wait` those that are [`Page::canvas_busy`] come later.
+    pub fn canvas_frames(&mut self, has: &dyn Fn(&str) -> bool, wait: bool) -> (Vec<(Arc<str>, nexus_image::Bitmap)>, bool) {
+        (self.canvases.frames(has, wait), std::mem::take(&mut self.canvases.relayout))
     }
 
     /// Starts the players of the `<video>` and `<audio>` elements the document names (throttled; `force` always).

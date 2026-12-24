@@ -574,12 +574,12 @@ fn run(start: Instant) -> Result<(), String> {
             images = load_images(&mut page, &mut fonts, source, args.scroll, view.height, args.scale);
         }
     }
-    let (new, relayout) = page.canvas_frames(&|_| false);
+    let (new, relayout) = page.canvas_frames(&|_| false, true);
     if relayout {
         page.layout(&mut fonts);
         page.paint(&fonts);
     }
-    for (key, bitmap) in new.into_iter().chain(frames::canvas_frames(&|_| false)) {
+    for (key, bitmap) in new.into_iter().chain(frames::canvas_frames(&|_| false, true)) {
         images.decoded.insert(key, bitmap);
     }
     if let Some(png) = &args.png {
