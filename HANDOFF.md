@@ -1620,3 +1620,10 @@ Ein Kasten, der nur umgefärbt wurde und beim nächsten Layout wieder die alte F
 - **Die CPU-Last (Leerlauf, Animation) ist für diesen Stand nicht nachgemessen** (der PC musste aus).
 - Größte Rückstände gegen Brave (ms): jQuery 247/172, Perf-Dashboard 148/80, ES5 101/55, ES6-Webpack 89/49, Lit 57/26, Svelte 38/16, Preact 39/18.
 - Nächste Posten: Malliste nur teilweise bauen (sie entsteht jedes Mal ganz), Lit übernimmt teils keine Boxen (Ursache offen), `dispatch`/`fire` und der `innerHTML`-Setter in den eigenen Skripten.
+
+## Nachtrag 97 – Installer lokal gebaut, Hover nachgemessen (25.12.)
+
+- Installer lokal: `NEXUS_VERSION=0.1.0 cargo build --release --locked -p nexus --features v8`, dann `tools/installer/build.ps1` (findet Inno Setup jetzt auch in `%LOCALAPPDATA%\Programs`). Ablage: `D:\ZMC\Nexus-Installer\Nexus-Setup.exe`. **Ohne `NEXUS_VERSION` gebaut startet die exe ohne V8 und ohne Player** (`cfg(released)`).
+- Getestet in Wegwerf-Ordnern: installieren, Start (DuckDuckGo), Video ohne Umgebungsvariablen, deinstallieren; das Profil bleibt. Auf GitHub gibt es keine Veröffentlichung, der Updater ersetzt also nichts.
+- Hover auf der Watch-Seite mit laufendem Video und durchgehender Mausbewegung: Videobild 60/s, Lücken höchstens ~22 ms. Geschwister hinter dem Element werden nur noch bei `+`/`~`-Regeln geprüft; **keine messbare Wirkung**.
+- Offen: Im Wegwerf-Profil (nicht angemeldet) bricht das YouTube-Video nach ~30 s mit „Ein Fehler ist aufgetreten“ ab, mit und ohne diese Änderung.
