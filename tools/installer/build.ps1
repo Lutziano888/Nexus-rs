@@ -3,8 +3,10 @@
 param([Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "not a version like 1.2.3: $Version" }
-$iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-if (-not (Test-Path $iscc)) { throw "Inno Setup 6 is missing: $iscc" }
+# Installed for all users, or (as winget does without an administrator) for this one.
+$places = (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+$iscc = $places | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw "Inno Setup 6 is missing: $($places -join ', ')" }
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $studio = & $vswhere -latest -products * -property installationPath
 $runtime = Get-ChildItem "$studio\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
