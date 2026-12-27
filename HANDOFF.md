@@ -1627,3 +1627,9 @@ Ein Kasten, der nur umgefärbt wurde und beim nächsten Layout wieder die alte F
 - Getestet in Wegwerf-Ordnern: installieren, Start (DuckDuckGo), Video ohne Umgebungsvariablen, deinstallieren; das Profil bleibt. Auf GitHub gibt es keine Veröffentlichung, der Updater ersetzt also nichts.
 - Hover auf der Watch-Seite mit laufendem Video und durchgehender Mausbewegung: Videobild 60/s, Lücken höchstens ~22 ms. Geschwister hinter dem Element werden nur noch bei `+`/`~`-Regeln geprüft; **keine messbare Wirkung**.
 - Offen: Im Wegwerf-Profil (nicht angemeldet) bricht das YouTube-Video nach ~30 s mit „Ein Fehler ist aufgetreten“ ab, mit und ohne diese Änderung.
+
+## Nachtrag 98 - Die App heisst Lazuli (27.12.)
+
+- Setup, Programm (`lazuli.exe`), Startmenue, Texte und Symbol (`apps/nexus/assets/lazuli.ico` aus `icon_128.rgba`, keine schaerfere Vorlage vorhanden) heissen Lazuli; `build.rs` schreibt Symbol und Versionsangaben selbst. Cargo baut weiter `nexus.exe`, das Profil bleibt `%APPDATA%\Nexus`.
+- Neue AppId; `tools/installer/lazuli.iss` entfernt eine installierte 'Nexus'-Version vorher. Getestet: ueber Nexus, neu, entfernen; Profil bleibt. Ablage: `D:\ZMC\Lazuli-Installer\Lazuli-Setup.exe`.
+- Nicht gelaufen: `cargo test -p nexus`, `check.ps1`.

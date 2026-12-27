@@ -42,7 +42,7 @@ jobs:
         shell: pwsh
         run: |
           ./tools/installer/build.ps1 -Version $env:VERSION -Program target/release/nexus.exe -Out "$env:RUNNER_TEMP/out"
-          ./tools/installer/check.ps1 -Setup "$env:RUNNER_TEMP/out/Nexus-Setup.exe" -Program target/release/nexus.exe
+          ./tools/installer/check.ps1 -Setup "$env:RUNNER_TEMP/out/Lazuli-Setup.exe" -Program target/release/nexus.exe
       # Last, and only if everything above worked: from here on it is an update.
       - name: Publish
         shell: bash
@@ -50,5 +50,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP/out"
-          gh release create "$GITHUB_REF_NAME" Nexus-Setup.exe update.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title "Nexus $VERSION" --generate-notes
+          gh release create "$GITHUB_REF_NAME" Lazuli-Setup.exe update.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "Lazuli $VERSION" --generate-notes

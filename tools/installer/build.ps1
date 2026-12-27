@@ -1,4 +1,4 @@
-# build.ps1 -Version 1.2.3 -Program <nexus.exe> -Out <folder>: writes Nexus-Setup.exe and update.txt, the two files of a
+# build.ps1 -Version 1.2.3 -Program <nexus.exe> -Out <folder>: writes Lazuli-Setup.exe and update.txt, the two files of a
 # release (apps/nexus/src/update.rs reads them). Needs Inno Setup 6 and Visual Studio's C++ runtime files.
 param([Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
@@ -15,8 +15,8 @@ if (-not $runtime) { throw "no C++ runtime files in $studio" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $Program = (Resolve-Path $Program).Path
-& $iscc /Qp "/DVersion=$Version" "/DProgram=$Program" "/DRuntime=$($runtime.FullName)" "/O$Out" (Join-Path $PSScriptRoot 'nexus.iss')
+& $iscc /Qp "/DVersion=$Version" "/DProgram=$Program" "/DRuntime=$($runtime.FullName)" "/O$Out" (Join-Path $PSScriptRoot 'lazuli.iss')
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
-$hash = (Get-FileHash (Join-Path $Out 'Nexus-Setup.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+$hash = (Get-FileHash (Join-Path $Out 'Lazuli-Setup.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText((Join-Path $Out 'update.txt'), "version $Version`nsha256 $hash`n")
 Get-ChildItem $Out | Format-Table Name, Length

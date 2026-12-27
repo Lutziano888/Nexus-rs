@@ -4252,6 +4252,11 @@ impl ApplicationHandler<UserEvent> for App {
             _ if self.drive.on && std::env::var_os("NEXUS_MAXIMIZED").is_some() => attrs.with_maximized(true),
             _ => attrs,
         };
+        #[cfg(windows)]
+        let attrs = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs.with_taskbar_icon(winit::window::Icon::from_rgba(include_bytes!("../assets/icon_128.rgba").to_vec(), 128, 128).ok())
+        };
         // Nobody is to see the title bar go.
         let own_caption = self.bar.design.own_caption();
         let window = match event_loop.create_window(attrs.with_visible(!own_caption)) {
@@ -4580,14 +4585,18 @@ fn data_dir() -> Option<std::path::PathBuf> {
     var("APPDATA").map(|p| p.join("Nexus")).or_else(|| var("XDG_DATA_HOME").map(|p| p.join("nexus"))).or_else(|| var("HOME").map(|p| p.join(".local/share/nexus")))
 }
 
-/// Whether a second `nexus.exe` is running (only Windows is asked).
+/// Whether a second Lazuli is running (only Windows is asked).
 fn another_nexus_runs() -> bool {
     if !cfg!(windows) {
         return false;
     }
-    let (name, own) = ("IMAGENAME eq nexus.exe", format!("PID ne {}", std::process::id()));
-    let list = std::process::Command::new("tasklist").args(["/FI", name, "/FI", &own, "/FO", "CSV", "/NH"]).output();
-    list.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"nexus.exe\""))
+    let own = format!("PID ne {}", std::process::id());
+    // Installed it is `lazuli.exe`, as built it is `nexus.exe`, and either would overwrite the import.
+    ["lazuli.exe", "nexus.exe"].iter().any(|name| {
+        let filter = format!("IMAGENAME eq {name}");
+        let list = std::process::Command::new("tasklist").args(["/FI", &filter, "/FI", &own, "/FO", "CSV", "/NH"]).output();
+        list.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains(&format!("\"{name}\"")))
+    })
 }
 
 /// `nexus --import-cookies <file>`: takes over another browser's sign-ins from its cookie export. It prints counts
@@ -4605,7 +4614,7 @@ fn import_cookies(file: Option<String>) -> i32 {
         }
     };
     if another_nexus_runs() {
-        eprintln!("error: Nexus is still open and would overwrite the import when it exits. Close all its windows first.");
+        eprintln!("error: Lazuli is still open and would overwrite the import when it exits. Close all its windows first.");
         return 1;
     }
     let jar = dir.join("cookies.json");

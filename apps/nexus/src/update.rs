@@ -19,7 +19,7 @@ pub const VERSION: &str = match option_env!("NEXUS_VERSION") {
 /// Where the files of the newest release are (`NEXUS_UPDATE_URL` replaces it, for tests).
 const SOURCE: &str = "https://github.com/Lutziano888/Nexus-rs/releases/latest/download/";
 const INFO: &str = "update.txt";
-const SETUP: &str = "Nexus-Setup.exe";
+const SETUP: &str = "Lazuli-Setup.exe";
 const MAX_INFO: u64 = 16 << 10;
 const MAX_SETUP: u64 = 400 << 20;
 /// Written by the installer next to the program.
@@ -68,7 +68,7 @@ impl State {
             State::NotInstalled => ("Updates nur in der installierten App".to_owned(), false),
             State::Idle => ("Nach Updates suchen".to_owned(), true),
             State::Searching => ("Suche nach Updates …".to_owned(), false),
-            State::UpToDate => ("Nexus ist aktuell".to_owned(), true),
+            State::UpToDate => ("Lazuli ist aktuell".to_owned(), true),
             State::Found(r) => (format!("Version {} installieren (Neustart)", r.version), true),
             State::Loading => ("Update wird geladen …".to_owned(), false),
             State::Failed(why) => (why.clone(), true),
@@ -159,7 +159,7 @@ mod tests {
         TestServer::start(move |r| {
             let (status, body) = match r.path.as_str() {
                 "/new/update.txt" => (200, info.clone().into_bytes()),
-                "/new/Nexus-Setup.exe" => (200, setup.as_bytes().to_vec()),
+                "/new/Lazuli-Setup.exe" => (200, setup.as_bytes().to_vec()),
                 _ => (404, Vec::new()),
             };
             Reply::Normal { status, headers: Vec::new(), body }
