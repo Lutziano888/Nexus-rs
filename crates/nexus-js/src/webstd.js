@@ -27,11 +27,11 @@
   // ---- EventTarget: every node, the window and anything a page derives from it ----
   // Only a node may be the element that is being upgraded: `new AbortController()` in its constructor is an object of
   // its own.
-  const ET = function EventTarget() { if (g.__pending && g.Node.prototype.isPrototypeOf(this)) return g.__pending; };
+  const PageEvent = g.Event, ET = function EventTarget() { if (g.__pending && g.Node.prototype.isPrototypeOf(this)) return g.__pending; };
   methods(ET.prototype, { addEventListener: NP.addEventListener, removeEventListener: NP.removeEventListener,
     dispatchEvent(ev) {
       // An event may come from another window of the same origin, which has an `Event` of its own.
-      if (!(ev instanceof g.Event) && !(ev && typeof ev.type === 'string' && typeof ev.composedPath === 'function' && 'eventPhase' in ev)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
+      if (!(ev instanceof PageEvent) && !(ev && typeof ev.type === 'string' && typeof ev.composedPath === 'function' && 'eventPhase' in ev)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
       return dispatch(this == null ? g : this, ev);
     } });
   hide(ET.prototype, 'constructor', ET); tag(ET, 'EventTarget');
@@ -56,23 +56,36 @@
   prop(EP, 'returnValue', function () { return !this.defaultPrevented; }, function (v) { if (v === false) this.preventDefault(); });
   prop(EP, 'cancelBubble', function () { return !!this._stop; }, function (v) { if (v) this.stopPropagation(); });
   tag(g.Event, 'Event');
+  // The defaults are on the prototypes; an event has of its own what its init says.
+  const filled = (ev, init) => {
+    const names = ev.__init, like = Object.getPrototypeOf(init), plain = hasOwn.call(Object.getPrototypeOf(ev), '__init');
+    // An init that is no plain object may hide what it has from a loop over it (an event given as the init of another).
+    if (like !== null && like !== Object.prototype) for (const k in names) { const v = init[k]; if (v !== undefined) give(ev, k, v, plain); }
+    for (const k in init) {
+      if (hasOwn.call(names, k)) { const v = init[k]; if (v !== undefined) give(ev, k, v, plain); }
+      // What the host tells beyond the standard's list (`which`, `pageX`) stays readable.
+      else if (!(k in ev)) ev[k] = init[k];
+    }
+  };
+  const hasOwn = Object.prototype.hasOwnProperty;
+  const give = (ev, k, v, plain) => { if (plain) ev[k] = v; else Object.defineProperty(ev, k, { value: v, writable: true, configurable: true, enumerable: true }); };
   const eventClass = (name, parent, defaults, more) => {
-    const names = Object.keys(defaults);
+    const first = parent === BaseEvent;
     const C = { [name]: class extends parent {
       constructor(type, init) {
         if (!arguments.length) throw new TypeError(`Failed to construct '${name}': 1 argument required, but only 0 present.`);
         super(type, init);
-        for (let i = 0; i < names.length; i++) { const k = names[i], v = init && init[k] !== undefined ? init[k] : defaults[k]; if (k in this) Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); else this[k] = v; }
-        // What the host tells beyond the standard's list (`which`, `pageX`) stays readable.
-        if (init) for (const k in init) if (!(k in this)) this[k] = init[k];
+        if (first && init) filled(this, init);
       }
     } }[name];
+    for (const k of Object.keys(defaults)) Object.defineProperty(C.prototype, k, { value: defaults[k], writable: true, configurable: true, enumerable: true });
+    hide(C.prototype, '__init', { ...parent.prototype.__init, ...defaults });
     if (more) methods(C.prototype, more);
     tag(C, name); hide(g, name, C);
     return C;
   };
   // vmdom.js calls `Event` as a function; a class needs a constructor it can extend.
-  const BaseEvent = g.Event;
+  const BaseEvent = g.Event; hide(EP, '__init', {});
   eventClass('CustomEvent', BaseEvent, { detail: null }, { initCustomEvent(t, b, c, d) { this.initEvent(t, b, c); this.detail = d; } });
   const UIEvent = eventClass('UIEvent', BaseEvent, { view: null, detail: 0, sourceCapabilities: null }, { initUIEvent(t, b, c, v, d) { this.initEvent(t, b, c); this.view = v; this.detail = d; } });
   const keys = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
@@ -751,7 +764,7 @@
   Object.defineProperty(NP, Symbol.toStringTag, { configurable: true, get() { return isNode(this) ? interfaceOf(this).name : 'HTMLElement'; }, set(v) { hide(this, Symbol.toStringTag, v); } });
 
   // Namespaces: an element is what its place in the parsed tree says, or what `createElementNS` was told.
-  const placeOf = g.__nodeBasics.namespace, SPACES = [HTMLNS, SVGNS, MATHNS], { rename, attrAt, having, insertPlain, removePlain, sayMark } = g.__nodeBasics;
+  const placeOf = g.__nodeBasics.namespace, SPACES = [HTMLNS, SVGNS, MATHNS], { rename, attrAt, having, insertPlain, removePlain, sayMark, setAttribute: setPlain, removeAttribute: removeAttr } = g.__nodeBasics;
   prop(NP, 'namespaceURI', function () { const n = placeOf.call(this); return typeof n === 'number' ? SPACES[n] : n; });
   prop(NP, 'prefix', function () { return null; });
   prop(NP, 'localName', g.__nodeBasics.localName);
@@ -871,7 +884,52 @@
   only('sandbox', 'iframe', function () { let t = this.__sbx; if (!t) hide(this, '__sbx', t = tokens(this, 'sandbox')); return t; }, function (v) { this.setAttribute('sandbox', v); });
   prop(NP, 'part', function () { let t = this.__pt; if (!t) hide(this, '__pt', t = tokens(this, 'part')); return t; }, function (v) { this.setAttribute('part', v); });
   // `el.classList = 'a b'` writes the attribute.
-  const cl = Object.getOwnPropertyDescriptor(NP, 'classList'); Object.defineProperty(NP, 'classList', { configurable: true, enumerable: true, get: cl.get, set(v) { this.className = v; } });
+  let listing = false;
+  class DOMTokenList {
+    #el; #text = ''; #all = [];
+    constructor(el) { if (!listing) throw new TypeError('Illegal constructor'); this.#el = el; }
+    // The names as the attribute has them now, each once; read again only when it says something else.
+    #now() {
+      const s = this.#el.className;
+      if (s !== this.#text) { this.#all = [...new Set(s.split(/[\t\n\f\r ]+/))].filter((x) => x); this.#text = s; }
+      return this.#all;
+    }
+    #set(all) { const s = all.join(' '); if (s || this.#el.hasAttribute('class')) { this.#el.className = s; this.#text = s; this.#all = all; } }
+    #check(what, t) {
+      t = String(t);
+      if (t === '') throw new DOMException(`Failed to execute '${what}' on 'DOMTokenList': The token provided must not be empty.`, 'SyntaxError');
+      if (/[\t\n\f\r ]/.test(t)) throw new DOMException(`Failed to execute '${what}' on 'DOMTokenList': The token provided ('${t}') contains HTML space characters, which are not valid in tokens.`, 'InvalidCharacterError');
+      return t;
+    }
+    get length() { return this.#now().length; }
+    get value() { return this.#el.className; }
+    set value(v) { this.#el.className = v; }
+    item(i) { const v = this.#now()[i >>> 0]; return v === undefined ? null : v; }
+    contains(t) { return this.#now().includes(String(t)); }
+    add(...t) { for (let i = 0; i < t.length; i++) t[i] = this.#check('add', t[i]); const all = this.#now().slice(); for (const x of t) if (!all.includes(x)) all.push(x); this.#set(all); }
+    remove(...t) { for (let i = 0; i < t.length; i++) t[i] = this.#check('remove', t[i]); this.#set(this.#now().filter((x) => !t.includes(x))); }
+    toggle(t, force) {
+      t = this.#check('toggle', t); const all = this.#now(), has = all.includes(t);
+      if (has) { if (force) return true; this.#set(all.filter((x) => x !== t)); return false; }
+      if (force !== undefined && !force) return false;
+      this.#set([...all, t]); return true;
+    }
+    replace(a, b) { a = this.#check('replace', a); b = this.#check('replace', b); const all = this.#now(); if (!all.includes(a)) return false; this.#set([...new Set(all.map((x) => x === a ? b : x))]); return true; }
+    supports() { return true; }
+    forEach(f, self) { this.#now().slice().forEach((x, i) => f.call(self, x, i, this)); }
+    keys() { return this.#now().slice().keys(); }
+    values() { return this.#now().slice().values(); }
+    entries() { return this.#now().slice().entries(); }
+    toString() { return this.#el.className; }
+  }
+  hide(DOMTokenList.prototype, Symbol.iterator, DOMTokenList.prototype.values); tag(DOMTokenList, 'DOMTokenList'); hide(g, 'DOMTokenList', DOMTokenList);
+  // `classList[0]`: only what nothing else on the way up answers gets here.
+  const nth = (k) => typeof k === 'string' && k.charCodeAt(0) - 48 >>> 0 < 10 && /^(0|[1-9]\d*)$/.test(k);
+  Object.setPrototypeOf(DOMTokenList.prototype, new Proxy(Object.create(Object.prototype), {
+    get(t, k, r) { if (nth(k)) { const v = r.item(+k); return v === null ? undefined : v; } return Reflect.get(t, k, r); }
+  }));
+  const listFor = (el) => { if (el.nodeType !== 1) return undefined; listing = true; try { const l = new DOMTokenList(el); if (el.__cl === null) el.__cl = l; else hide(el, '__cl', l); return l; } finally { listing = false; } };
+  Object.defineProperty(NP, 'classList', { configurable: true, enumerable: true, get() { return this.__cl || listFor(this); }, set(v) { this.className = v; } });
 
   // An address in pieces, on links.
   for (const k of ['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'])
@@ -1197,13 +1255,20 @@
     hide(NP, name, function (n, ref) { const r = orig.call(this, n, ref); if (this.__sr) g.__slotsChanged(this); else if (this.nodeType === 11 || this.nodeType === 1) { const root = this.__shadow ? this : anyShadow && this.getRootNode(); if (root && root.__host) g.__slotsChanged(root.__host); } return r; });
   }
   // Where nobody watches the tree and nothing special comes in, all of the above is one call.
-  const watches = g.__watches || (() => true), defines = g.__defines || (() => true); delete g.__watches; delete g.__defines;
+  const watches = g.__watches || (() => true); delete g.__watches;
+  // An attribute is one call where nobody watches, no element of the page's own making hears of it and no picture starts
+  // to load.
+  { const set = NP.setAttribute, remove = NP.removeAttribute;
+    methods(NP, {
+      setAttribute(n, v) { if (arguments.length < 2) throw new TypeError(`Failed to execute 'setAttribute' on 'Element': 2 arguments required, but only ${arguments.length} present.`); if (n !== 'src' && this.__ce === undefined && !watches()) setPlain.call(this, n, v); else set.apply(this, arguments); },
+      removeAttribute(n) { if (this.__ce === undefined && !watches() && arguments.length) removeAttr.call(this, n); else remove.apply(this, arguments); },
+    }); }
   if (insertPlain) {
     const append = NP.appendChild, insert = NP.insertBefore, remove = NP.removeChild;
     methods(NP, {
-      appendChild(n) { return !watches() && !defines() && insertPlain.call(this, n, null) ? n : append.call(this, n); },
-      insertBefore(n, ref) { return !watches() && !defines() && insertPlain.call(this, n, ref) ? n : insert.call(this, n, ref); },
-      removeChild(n) { return !watches() && !defines() && removePlain.call(this, n) ? n : remove.call(this, n); },
+      appendChild(n) { return !watches() && insertPlain.call(this, n, null) ? n : append.call(this, n); },
+      insertBefore(n, ref) { return !watches() && insertPlain.call(this, n, ref) ? n : insert.call(this, n, ref); },
+      removeChild(n) { return !watches() && removePlain.call(this, n) ? n : remove.call(this, n); },
     });
   }
   let anyShadow = false;
@@ -1625,8 +1690,9 @@
     fixed('applets', () => asList([])); fixed('plugins', () => d.embeds);
     for (const k of ['forms', 'images', 'links', 'scripts', 'anchors', 'embeds']) { const get = Object.getOwnPropertyDescriptor(d, k).get; prop(d, k, () => { const l = get(); if (k === 'forms' || k === 'images') for (const e of l) for (const n of [e.id, e.getAttribute('name')]) if (n && !(n in l)) hide(l, n, e); return l; }); }
     d.dir = ''; d.designMode = 'off';
+    const madeBefore = Object.create(null); // names that were found valid, scripts aside
     methods(d, {
-      createElement(name, o) { name = String(name); if (!/^[A-Za-z_:][^\s/>\0]*$/.test(name)) throw new DOMException(`Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`, 'InvalidCharacterError'); const e = NP.createElement.call(this, name); if (name === 'script' || e.localName === 'script') hide(e, '__made', true); if (o && o.is) e.setAttribute('is', o.is); return e; },
+      createElement(name, o) { name = String(name); if (madeBefore[name] === true && !o) return NP.createElement.call(this, name); if (!/^[A-Za-z_:][^\s/>\0]*$/.test(name)) throw new DOMException(`Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`, 'InvalidCharacterError'); const e = NP.createElement.call(this, name); if (name === 'script' || e.localName === 'script') hide(e, '__made', true); else madeBefore[name] = true; if (o && o.is) e.setAttribute('is', o.is); return e; },
       createElementNS(ns, name) { ns = ns === null ? null : String(ns); name = String(name); const e = NP.createElement.call(d, name.replace(/^.*:/, '')); if (ns !== HTMLNS) rename(e, ns || '', name.replace(/^.*:/, '')); return e; },
       createAttribute: (n) => new Attr(String(n).toLowerCase(), ''), createAttributeNS: (ns, n) => new Attr(String(n), ''), createCDATASection: (t) => d.createTextNode(t), createProcessingInstruction: (t, x) => d.createComment(`?${t} ${x}`),
       createEvent(n) { const m = /^(html|svg)?events?$/i.test(n) ? 'Event' : /^customevent$/i.test(n) ? 'CustomEvent' : /^mouseevents?$/i.test(n) ? 'MouseEvent' : /^uievents?$/i.test(n) ? 'UIEvent' : /^keyboardevent$/i.test(n) ? 'KeyboardEvent' : /^messageevent$/i.test(n) ? 'MessageEvent' : /^focusevent$/i.test(n) ? 'FocusEvent' : /^(storage|touch|drag|hashchange|composition|beforeunload|device\w+)event$/i.test(n) ? 'Event' : null; if (!m) throw new DOMException(`Failed to execute 'createEvent' on 'Document': The provided event type ('${n}') is invalid.`, 'NotSupportedError'); return new g[m](''); },
@@ -2194,7 +2260,9 @@
 
   // ---- `onclick="…"` in the page's HTML: made into a function when the event first gets there ----
   // `dispatch` asks for each node on the way; the handler takes the place of the property (`el.onclick`).
-  const inlineSet = g.__setInline; delete g.__setInline; if (inlineSet) inlineSet((target, path, ev) => {
+  const inlineSet = g.__setInline; delete g.__setInline; if (inlineSet) inlineSet((target, path, ev, hit) => {
+    // Without shadow trees the way itself says who has the attribute.
+    if (hit !== undefined) { if (hit !== null) for (const el of hit) handlerOf(el, ev.type); if (inlined) for (let q = 0; q < path.length && (q === 0 || ev.bubbles); q++) if (path[q].__inl) handlerOf(path[q], ev.type); return; }
     if (target.nodeType !== 1) { if (!ev.bubbles) return; path = path.slice(1); target = path[0]; if (!target || target.nodeType !== 1) return; }
     // Those with the attribute now, and those a function was made for (the attribute may be gone).
     const now = having.call(target, 'on' + ev.type, ev.bubbles); if (now) now.forEach((el) => handlerOf(el, ev.type));

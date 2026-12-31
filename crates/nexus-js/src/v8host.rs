@@ -134,6 +134,12 @@ fn shape_template(scope: &mut v8::PinScope, proto: v8::Local<v8::Object>) -> Opt
     let maker = v8::FunctionTemplate::builder(|_: &mut v8::PinScope, _: Args, _: Ret| {}).build(scope);
     let template = maker.instance_template(scope);
     template.set_internal_field_count(NODE_FIELDS);
+    // Where vmdom.js keeps the listeners, `classList` and `style`; there from the start, for adding a property to an
+    // object takes much longer than writing one, and events look for listeners in every node they pass.
+    for place in ["__l", "__cl", "__st"] {
+        let (place, none) = (v8::String::new(scope, place)?, v8::null(scope));
+        template.set_with_attr(place.into(), none.into(), v8::PropertyAttribute::DONT_ENUM);
+    }
     let key = v8::String::new(scope, "prototype")?;
     maker.get_function(scope)?.set(scope, key.into(), proto.into())?;
     Some(v8::Global::new(scope, template))
@@ -230,6 +236,19 @@ fn name_string<'s>(scope: &mut v8::PinScope<'s, '_>, s: &str) -> v8::Local<'s, v
         names.insert(s.into(), v8::Global::new(scope, new));
         new.into()
     })
+}
+
+/// [`name_string`] of the name in capitals, as `tagName` has it.
+fn upper_string<'s>(scope: &mut v8::PinScope<'s, '_>, s: &str) -> v8::Local<'s, v8::Value> {
+    let mut short = [0; 24];
+    match short.get_mut(..s.len()) {
+        Some(room) if s.is_ascii() => {
+            room.copy_from_slice(s.as_bytes());
+            room.make_ascii_uppercase();
+            name_string(scope, std::str::from_utf8(room).unwrap_or_default())
+        }
+        _ => name_string(scope, &s.to_uppercase()),
+    }
 }
 
 fn arg_str(scope: &mut v8::PinScope, a: &Args, i: i32) -> String {
@@ -400,14 +419,14 @@ fn tag_name(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let name = dd!(scope, |d| match &d.node(n).data {
         NodeData::Element(_) => {
             let name = d.local_name(n).unwrap_or("");
-            if space_of(d, n) == Some(HTML) { name.to_uppercase() } else { name.to_owned() }
+            if space_of(d, n) == Some(HTML) { upper_string(scope, name) } else { name_string(scope, name) }
         }
-        NodeData::Text(_) => "#text".into(),
-        NodeData::Comment(_) => "#comment".into(),
-        NodeData::Document => if n == d.root() { "#document".into() } else { "#document-fragment".into() },
-        NodeData::Doctype { name } => name.clone(),
+        NodeData::Text(_) => name_string(scope, "#text"),
+        NodeData::Comment(_) => name_string(scope, "#comment"),
+        NodeData::Document => name_string(scope, if n == d.root() { "#document" } else { "#document-fragment" }),
+        NodeData::Doctype { name } => name_string(scope, name),
     });
-    rv.set(name_string(scope, &name));
+    rv.set(name);
 }
 
 fn is_connected(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -498,6 +517,40 @@ fn having(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         let items: Vec<v8::Local<v8::Value>> = found.into_iter().map(|n| wrap(scope, n)).collect();
         rv.set(v8::Array::new_with_elements(scope, &items).into());
     }
+}
+
+/// `way.call(node, attribute, up)`: the node and all above it, as an event passes them; those that have the attribute
+/// (only the node itself without `up`) in a list `hit` of its own on the array, if there are any. Nothing for what is no
+/// node.
+fn way(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = node_of(a.this().into()) else { return };
+    let (name, up) = (arg_str(scope, &a, 0), a.get(1).boolean_value(scope));
+    let mark = nexus_dom::mark_of_attr(&nexus_dom::LocalName::from(name.as_str()));
+    let (path, hit) = dd!(scope, |d| {
+        let path: Vec<NodeId> = std::iter::successors(Some(n), |&n| d.node(n).parent).collect();
+        let hit: Vec<NodeId> = path.iter().take(if up { usize::MAX } else { 1 }).copied().filter(|&n| d.may_have(n, mark) && d.attr(n, &name).is_some()).collect();
+        (path, hit)
+    });
+    let items: Vec<v8::Local<v8::Value>> = path.into_iter().map(|n| wrap(scope, n)).collect();
+    let list = v8::Array::new_with_elements(scope, &items);
+    if !hit.is_empty() {
+        let items: Vec<v8::Local<v8::Value>> = hit.into_iter().map(|n| wrap(scope, n)).collect();
+        let (k, hit) = (string(scope, "hit"), v8::Array::new_with_elements(scope, &items));
+        list.set(scope, k, hit.into());
+    }
+    rv.set(list.into());
+}
+
+/// `acting.call(node)`: the node itself or the nearest above it that does something when it is clicked: a button, an
+/// `<input>` or a link.
+fn acting(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
+    let Some(n) = this_node(scope, &a) else { return };
+    let found = dd!(scope, |d| std::iter::successors(Some(n), |&n| d.node(n).parent).find(|&n| match d.local_name(n) {
+        Some("button" | "input") => true,
+        Some("a") => d.attr(n, "href").is_some(),
+        _ => false,
+    }));
+    rv.set(opt_wrap(scope, found));
 }
 
 fn local_name(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -720,8 +773,17 @@ fn is_plain(d: &Document, p: NodeId, c: NodeId) -> bool {
         && p != c
         && !d.has_shadows()
         && d.local_name(c) != Some("script")
+        && !defined_in(d, c)
         && (d.node(c).first_child.is_none()
             || (std::iter::successors(d.node(p).parent, |&n| d.node(n).parent).all(|n| n != c) && d.descendants(c).all(|n| d.local_name(n) != Some("script"))))
+}
+
+/// Whether `n` or something in it is called like an element the page defined.
+fn defined_in(d: &Document, n: NodeId) -> bool {
+    CE_NAMES.with(|c| {
+        let names = c.borrow();
+        !names.is_empty() && d.descendants(n).any(|n| d.local_name(n).is_some_and(|t| t.contains('-') && names.contains(t)))
+    })
 }
 
 /// `insertPlain.call(parent, node, before)`: `appendChild` and `insertBefore` where they are nothing special (see
@@ -766,7 +828,7 @@ fn remove_plain(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     rv.set_bool(false);
     let (Some(p), Some(c)) = (node_of(a.this().into()), node_of(a.get(0))) else { return };
     let shows = doc(|d| {
-        if d.node(c).parent != Some(p) || d.has_shadows() {
+        if d.node(c).parent != Some(p) || d.has_shadows() || defined_in(d, c) {
             return None;
         }
         let shows = d.is_connected(c);
@@ -1824,6 +1886,8 @@ impl V8Realm {
             def(scope, n, "rename", rename);
             def(scope, n, "attrAt", attr_at);
             def(scope, n, "having", having);
+            def(scope, n, "way", way);
+            def(scope, n, "acting", acting);
             def(scope, n, "ownerDocument", owner_document);
             def(scope, n, "parentNode", parent_node);
             def(scope, n, "__root", root_of);
