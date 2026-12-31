@@ -1497,9 +1497,21 @@ fn console_log(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     log_line(scope, &a);
 }
 
+/// Diagnostics (`NEXUS_PERF`): the marks of a page stand between the steps of the work.
+fn say_mark(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+    eprintln!("mark: {} {:?}", a.get(0).to_rust_string_lossy(scope), std::time::Instant::now());
+}
+
 fn report(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
     let line = format!("uncaught: {}", a.get(0).to_rust_string_lossy(scope));
     V.with(|v| v.borrow_mut().output.push(line));
+}
+
+/// The time in steps of 0.1 ms, which never goes back; realms count from when they began (`performance.now()`).
+fn now(_scope: &mut v8::PinScope, _a: Args, mut rv: Ret) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let steps = START.get_or_init(std::time::Instant::now).elapsed().as_micros() / 100;
+    rv.set_double(steps as f64);
 }
 
 fn run_jobs(scope: &mut v8::PinScope, _a: Args, _rv: Ret) {
@@ -1865,6 +1877,10 @@ impl V8Realm {
             def(scope, n, "locationHref", location_href);
             def(scope, n, "runJobs", run_jobs);
             def(scope, n, "report", report);
+            def(scope, n, "now", now);
+            if std::env::var_os("NEXUS_PERF").is_some() {
+                def(scope, n, "sayMark", say_mark);
+            }
             let k = v8::String::new(scope, "__natives").unwrap();
             g.set(scope, k.into(), n.into());
 

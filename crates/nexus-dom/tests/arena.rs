@@ -267,7 +267,7 @@ fn what_comes_and_goes_leaves_no_change() {
 /// `may_have` never says no about something an element has, however it came to it.
 #[test]
 fn an_element_may_have_what_it_has() {
-    use nexus_dom::{mark_of_attr, mark_of_class, LocalName};
+    use nexus_dom::{mark_of_attr, mark_of_class, mark_of_value, LocalName};
     let mut d = parse_html("<html lang=x><body><p class='a b' data-x=1>t</p><p>u</p><template><i class=in></i></template></body></html><html class=late>");
     let class = |c: &str| mark_of_class(c);
     let attr = |a: &str| mark_of_attr(&LocalName::from(a));
@@ -285,6 +285,13 @@ fn an_element_may_have_what_it_has() {
     assert!(d.may_have(ps[1], attr("hidden")));
     let copy = d.clone_node(ps[0], true);
     assert!(d.may_have(copy, class("a") | class("b") | attr("data-x")));
+    // The value of a `data-*` attribute, as parsed, as set and as copied.
+    let value = |v: &str| mark_of_value(&LocalName::from("data-x"), v);
+    assert!(d.may_have(ps[0], value("1")) && d.may_have(copy, value("1")));
+    d.set_attr(ps[0], "data-x", "second");
+    assert!(d.may_have(ps[0], value("second") | attr("data-x") | class("a")));
+    d.set_attr(ps[1], "data-x", "new");
+    assert!(d.may_have(ps[1], value("new")));
     // Text has nothing, and everything has nothing asked for.
     let text = d.children(ps[0]).next().unwrap();
     assert!(!d.may_have(text, attr("class")) && d.may_have(text, 0));

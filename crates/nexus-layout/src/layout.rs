@@ -122,7 +122,35 @@ fn stack_left() -> usize {
     here.saturating_sub(low)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn stack_left() -> usize {
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_getattr_np(thread: usize, attr: *mut [u64; 16]) -> i32;
+        fn pthread_attr_getstack(attr: *const [u64; 16], low: *mut usize, size: *mut usize) -> i32;
+        fn pthread_attr_destroy(attr: *mut [u64; 16]) -> i32;
+    }
+    thread_local! {
+        // For the main thread the first call reads a file.
+        static LOW: usize = {
+            let (mut attr, mut low, mut size) = ([0; 16], usize::MAX, 0);
+            // SAFETY: a `pthread_attr_t` has 56 bytes, the functions write it and the two numbers.
+            unsafe {
+                if pthread_getattr_np(pthread_self(), &mut attr) == 0 {
+                    if pthread_attr_getstack(&attr, &mut low, &mut size) != 0 {
+                        low = usize::MAX;
+                    }
+                    pthread_attr_destroy(&mut attr);
+                }
+            }
+            low
+        };
+    }
+    let here = 0u8;
+    std::ptr::from_ref(&here).addr().saturating_sub(LOW.try_with(|low| *low).unwrap_or(usize::MAX))
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
 fn stack_left() -> usize {
     0
 }

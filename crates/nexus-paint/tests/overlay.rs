@@ -321,3 +321,25 @@ fn a_page_with_backdrop_filter_is_not_painted_ahead() {
         assert_eq!(frame.paint_ahead(&list, false, 20, &fonts, &mut glyphs, &nexus_paint::NoImages), rows);
     }
 }
+
+/// The picture a page gets of a frame leaves out what is out of sight; what is in sight must be all there.
+#[test]
+fn a_flattened_list_shows_what_the_page_shows() {
+    let item = |i: u32| {
+        let more = ["", "opacity:.5", "transform:translateY(150px) rotate(20deg)", "overflow:hidden", "box-shadow:0 0 9px 4px #00f", "position:relative;left:9px"][i as usize % 6];
+        format!("<div style=\"height:17px;margin:3px;background:#0a{}0;border:1px solid #f00;{more}\"><p style=\"margin:0;background:#ff0;width:30px;height:40px\">x{i}</p></div>", i % 10)
+    };
+    let html: String = (0..40).map(item).chain([FIXED_PAGE.to_owned()]).collect();
+    let (list, fonts) = build(&html, 100.0, 100.0);
+    let mut glyphs = GlyphCache::new(DEFAULT_GLYPH_BUDGET);
+    for scroll in [0.0, 7.0, 230.0, 655.0, 2000.0] {
+        let flat = list.flattened(100.0, 100.0, scroll);
+        assert!(flat.items.len() < list.items.len() / 2, "{} of {}", flat.items.len(), list.items.len());
+        let mut shown = Frame::new(100, 100, 1.0).unwrap();
+        shown.render(&list, scroll, &fonts, &mut glyphs);
+        let mut in_page = Frame::new(100, 100, 1.0).unwrap();
+        in_page.render(&flat, 0.0, &fonts, &mut glyphs);
+        let off = shown.rgba().iter().zip(in_page.rgba()).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+        assert_eq!(off, 0, "scrolled by {scroll}");
+    }
+}

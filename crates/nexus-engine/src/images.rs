@@ -1,6 +1,7 @@
 //! The images of one page: which ones it needs now (with the lazy range), what their headers said, what a new
 //! header means for the page (relayout or repaint) and the device sizes to decode them at.
 
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use nexus_css::hash::{FastMap, FastSet};
@@ -69,11 +70,48 @@ pub struct ImageStats {
     pub skipped: u32,
 }
 
+/// The address of a picture with its hash: that of an inline one is all of its markup, too long to be read again each
+/// time the table is asked for it.
+#[derive(Clone, Debug)]
+struct Key {
+    text: Arc<str>,
+    hash: u64,
+}
+
+impl Key {
+    fn new(text: Arc<str>) -> Key {
+        let hash = nexus_css::hash::FastBuild::default().hash_one(&*text);
+        Key { text, hash }
+    }
+}
+
+impl std::hash::Hash for Key {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Key) -> bool {
+        Arc::ptr_eq(&self.text, &other.text) || (self.hash == other.hash && self.text == other.text)
+    }
+}
+
+impl Eq for Key {}
+
+impl std::ops::Deref for Key {
+    type Target = Arc<str>;
+    fn deref(&self) -> &Arc<str> {
+        &self.text
+    }
+}
+
 /// The source chosen for an `<img>`.
 #[derive(Clone, Debug)]
 struct Selected {
-    url: Url,
-    key: Arc<str>,
+    /// `None` for the inline ones: their key is a whole address, and reading a long one takes longer than all else here.
+    url: Option<Url>,
+    key: Key,
     density: f32,
 }
 
@@ -99,7 +137,7 @@ enum State {
 #[derive(Clone, Debug)]
 struct Use {
     url: Url,
-    key: Arc<str>,
+    key: Key,
     top: f32,
     bottom: f32,
     lazy: bool,
@@ -121,22 +159,24 @@ pub struct PageImages {
     /// What the `<img>`s were chosen for.
     device: Option<Device>,
     /// Requested keys (at most [`MAX_IMAGES`]) and what is known about them.
-    entries: FastMap<Arc<str>, State>,
+    entries: FastMap<Key, State>,
     /// Keys not requested because the page has [`MAX_IMAGES`] already.
-    skipped: FastSet<Arc<str>>,
+    skipped: FastSet<Key>,
     /// Background URLs as written in the styles and their keys (`None`: not allowed).
-    backgrounds: FastMap<Arc<str>, Option<(Url, Arc<str>)>>,
+    backgrounds: FastMap<Arc<str>, Option<(Url, Key)>>,
+    /// The background last looked up that is not in there, and its key.
+    last: std::cell::RefCell<(String, Option<Key>)>,
     /// The same for the pictures in the `content` of pseudo-elements.
-    contents: FastMap<Arc<str>, Option<(Url, Arc<str>)>>,
+    contents: FastMap<Arc<str>, Option<(Url, Key)>>,
     /// The source of each `<img>` its scripts were told about, and whether it loaded.
     told: NodeMap<(Arc<str>, bool)>,
     /// `<img>`s outside of the document (`new Image()`) whose picture a script waits for.
-    loose: Vec<(NodeId, Url, Arc<str>)>,
+    loose: Vec<(NodeId, Url, Key)>,
     /// Whether there may be something to tell.
     news: bool,
     /// Position of each node in document order.
     order: NodeMap<u32>,
-    /// The uses in the current box tree; `None` after a new layout.
+    /// The uses in the current box tree of what was not asked for when it was looked through; `None` after a new layout.
     uses: Option<Vec<Use>>,
 }
 
@@ -170,28 +210,34 @@ impl PageImages {
         };
         let touched = touched.filter(|_| self.device == Some(*device));
         self.device = Some(*device);
-        let mut before = std::mem::take(&mut self.selected);
         for &n in &imgs {
-            let known = before.remove(&n).filter(|_| touched.is_some_and(|t| !t.contains(&n)));
-            let sel = known.unwrap_or_else(|| {
-                let (written, density) = select_image(doc, n, device)?;
+            if touched.is_some_and(|t| !t.contains(&n)) && self.selected.contains_key(&n) {
+                continue;
+            }
+            let sel = select_image(doc, n, device).and_then(|(written, density)| {
                 let (url, key) = self.resolve(&written)?;
-                Some(Selected { url, key, density })
+                Some(Selected { url: Some(url), key, density })
             });
             self.selected.insert(n, sel);
         }
-        let mut before = std::mem::take(&mut self.svgs);
         for &n in &svgs {
             let inherited = styles.get(n).map(|s| &s.inherited);
-            let mut svg = before.remove(&n).unwrap_or_else(|| Svg { markup: String::new(), inherited: None, selected: None, stale: true });
+            let svg = self.svgs.entry(n).or_insert_with(|| {
+                self.selected.insert(n, None);
+                Svg { markup: String::new(), inherited: None, selected: None, stale: true }
+            });
             // Beside its own changes only what it inherits gets in.
             svg.stale |= touched.is_none_or(|t| t.contains(&n))
                 || match (&svg.inherited, inherited) {
                     (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
                     (a, b) => a.is_some() || b.is_some(),
                 };
-            self.selected.insert(n, svg.selected.clone());
-            self.svgs.insert(n, svg);
+        }
+        // All of them are in there by now: more means that some are gone.
+        if self.selected.len() > imgs.len() + svgs.len() || self.svgs.len() > svgs.len() {
+            let there: NodeSet = imgs.iter().chain(&svgs).copied().collect();
+            self.selected.retain(|n, _| there.contains(n));
+            self.svgs.retain(|n, _| there.contains(n));
         }
         self.places = Some((now, imgs, svgs));
         self.uses = None;
@@ -211,10 +257,7 @@ impl PageImages {
                 Some(svg) => svg.selected.clone(),
                 None => {
                     changed.push(n);
-                    svg_data_url(&markup).and_then(|written| {
-                        let (url, key) = self.resolve(&written)?;
-                        Some(Selected { url, key, density: 1.0 })
-                    })
+                    svg_data_url(&markup).map(|written| Selected { url: None, key: Key::new(written.into()), density: 1.0 })
                 }
             };
             self.selected.insert(n, selected.clone());
@@ -236,7 +279,7 @@ impl PageImages {
         }
         let sel = select_image(doc, n, device).and_then(|(written, density)| {
             let (url, key) = self.resolve(&written)?;
-            Some(Selected { url, key, density })
+            Some(Selected { url: Some(url), key, density })
         });
         if sel.as_ref().is_some_and(|s| self.entries.get(&s.key) == Some(&State::Broken)) {
             return false;
@@ -254,7 +297,7 @@ impl PageImages {
 
     /// `written` resolved against the base (absolute only without one), without fragment, and its key; `None` for
     /// schemes that are never requested.
-    fn resolve(&self, written: &str) -> Option<(Url, Arc<str>)> {
+    fn resolve(&self, written: &str) -> Option<(Url, Key)> {
         let written = written.trim();
         let mut url = match &self.base {
             Some(b) => b.join(written).ok()?,
@@ -266,7 +309,7 @@ impl PageImages {
             _ => return None,
         }
         url.set_fragment(None);
-        let key = Arc::from(url.as_str());
+        let key = Key::new(Arc::from(url.as_str()));
         Some((url, key))
     }
 
@@ -286,7 +329,7 @@ impl PageImages {
     }
 
     pub(crate) fn awaited(&self, key: &str) -> bool {
-        self.loose.iter().any(|l| &*l.2 == key)
+        self.loose.iter().any(|l| **l.2 == *key)
     }
 
     /// The pixel size of the picture at `written`, if it is there.
@@ -298,7 +341,7 @@ impl PageImages {
     }
 
     /// The key of background URL `written` (memoized).
-    fn background_key(&mut self, written: &Arc<str>) -> Option<(Url, Arc<str>)> {
+    fn background_key(&mut self, written: &Arc<str>) -> Option<(Url, Key)> {
         if let Some(known) = self.backgrounds.get(written) {
             return known.clone();
         }
@@ -314,7 +357,7 @@ impl PageImages {
             let Some(sel) = sel else { continue };
             let state = match self.entries.get(&sel.key) {
                 Some(&State::Ready { width, height }) => {
-                    ImageState::Ready { key: sel.key.clone(), width, height, density: sel.density }
+                    ImageState::Ready { key: sel.key.text.clone(), width, height, density: sel.density }
                 }
                 Some(State::Broken) => ImageState::Broken,
                 _ => ImageState::Pending,
@@ -324,15 +367,21 @@ impl PageImages {
         for (written, resolved) in &self.contents {
             let Some((_, key)) = resolved else { continue };
             if let Some(&State::Ready { width, height }) = self.entries.get(key) {
-                out.contents.insert(written.clone(), ImageState::Ready { key: key.clone(), width, height, density: 1.0 });
+                out.contents.insert(written.clone(), ImageState::Ready { key: key.text.clone(), width, height, density: 1.0 });
             }
         }
         out
     }
 
-    /// Every place in `tree` that shows an image, in box order.
+    /// Whether `key` was requested, or never will be.
+    fn asked(&self, key: &Key) -> bool {
+        self.entries.contains_key(key) || self.skipped.contains(key)
+    }
+
+    /// Every place in `tree` that shows an image that was not asked for yet, in box order.
     fn collect(&mut self, doc: &Document, tree: &BoxTree) -> Vec<Use> {
         let mut uses = Vec::new();
+        // Only what shows a picture needs its place: a page has thousands of boxes that show none.
         let order_of = |source: Source, order: &NodeMap<u32>| match source {
             Source::Element(n) | Source::Before(n) | Source::After(n) | Source::Marker(n) => {
                 order.get(&n).copied().unwrap_or(u32::MAX)
@@ -348,22 +397,29 @@ impl PageImages {
                     let resolved = self.resolve(written);
                     self.contents.insert(written.clone(), resolved);
                 }
-                if let Some(Some((url, key))) = self.contents.get(written) {
+                if let Some(Some((url, key))) = self.contents.get(written)
+                    && !self.asked(key)
+                {
                     uses.push(Use { url: url.clone(), key: key.clone(), top: 0.0, bottom: 0.0, lazy: false, order: order_of(source, &self.order) });
                 }
             }
         }
         for b in &tree.boxes {
             let rect = b.geo.border_box();
-            let order = order_of(b.source, &self.order);
             if let Source::Element(n) = b.source
                 && let Some(Some(sel)) = self.selected.get(&n)
+                && !self.asked(&sel.key)
             {
                 let lazy = doc.attr(n, "loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy"));
-                let (url, key) = (sel.url.clone(), sel.key.clone());
+                let Some(url) = sel.url.clone().or_else(|| Url::parse(&sel.key).ok()) else { continue };
+                let key = sel.key.clone();
+                let order = order_of(b.source, &self.order);
                 uses.push(Use { url, key, top: rect.y, bottom: rect.y + rect.height, lazy, order });
             }
-            self.background_uses(&b.style, rect.y, rect.y + rect.height, order, &mut uses);
+            if shows_background(&b.style) {
+                let order = order_of(b.source, &self.order);
+                self.background_uses(&b.style, rect.y, rect.y + rect.height, order, &mut uses);
+            }
             if let Children::Inline(i) = b.children
                 && let Some(content) = tree.inlines.get(i as usize)
             {
@@ -372,6 +428,9 @@ impl PageImages {
                     let FragKind::Box { ib, .. } = f.kind else { continue };
                     let Some(ibox) = tree.inline_boxes.get(ib as usize) else { continue };
                     let top = origin.y + f.y;
+                    if !shows_background(&ibox.style) {
+                        continue;
+                    }
                     let order = order_of(ibox.source, &self.order);
                     self.background_uses(&ibox.style, top, top + f.height, order, &mut uses);
                 }
@@ -383,7 +442,7 @@ impl PageImages {
     /// The background layers of `style` on a box from `top` to `bottom`.
     fn background_uses(&mut self, style: &ComputedStyle, top: f32, bottom: f32, order: u32, uses: &mut Vec<Use>) {
         for written in style.reset.background_image.iter().chain(style.reset.mask_image.iter()).flatten() {
-            if let Some((url, key)) = self.background_key(written) {
+            if let Some((url, key)) = self.background_key(written).filter(|(_, key)| !self.asked(key)) {
                 uses.push(Use { url, key, top, bottom, lazy: true, order });
             }
         }
@@ -418,7 +477,7 @@ impl PageImages {
         // Many places show the same picture, and the key of an inline one is all of its markup.
         let mut seen: FastSet<*const u8> = FastSet::default();
         for (url, key) in due.iter().map(|&(_, _, i)| (&uses[i].url, &uses[i].key)).chain(self.loose.iter().map(|(_, url, key)| (url, key))) {
-            if !seen.insert(key.as_ptr()) || self.entries.contains_key(key) || self.skipped.contains(key) {
+            if !seen.insert(key.as_ptr()) || self.asked(key) {
                 continue;
             }
             if self.entries.len() >= MAX_IMAGES {
@@ -427,7 +486,7 @@ impl PageImages {
                 continue;
             }
             self.entries.insert(key.clone(), State::Requested);
-            out.push(ImageRequest { url: url.clone(), key: key.clone() });
+            out.push(ImageRequest { url: url.clone(), key: key.text.clone() });
         }
         self.uses = Some(uses);
         out
@@ -465,8 +524,8 @@ impl PageImages {
                 Some(State::Broken) => false,
                 _ => continue,
             };
-            if self.told.get(&n).is_none_or(|(key, was)| *key != sel.key || *was != ok) {
-                self.told.insert(n, (sel.key.clone(), ok));
+            if self.told.get(&n).is_none_or(|(key, was)| *key != *sel.key || *was != ok) {
+                self.told.insert(n, (sel.key.text.clone(), ok));
                 out.push((n, ok));
             }
         }
@@ -483,7 +542,7 @@ impl PageImages {
         key: &str,
         probe: Probe,
     ) -> (Update, Vec<NodeId>) {
-        let Some(state) = self.entries.get_mut(key) else { return (Update::None, Vec::new()) };
+        let Some(state) = self.entries.get_mut(&Key::new(key.into())) else { return (Update::None, Vec::new()) };
         let new = match probe {
             Probe::Ready { width, height } => State::Ready { width, height },
             Probe::Broken => State::Broken,
@@ -497,7 +556,7 @@ impl PageImages {
         let mut update = Update::None;
         let mut fixed = Vec::new();
         for (&n, sel) in &self.selected {
-            if sel.as_ref().is_none_or(|s| &*s.key != key) {
+            if sel.as_ref().is_none_or(|s| **s.key != *key) {
                 continue;
             }
             if styles.get(n).is_none() {
@@ -516,11 +575,11 @@ impl PageImages {
             };
             update = update.max(this);
         }
-        let background = self.backgrounds.values().flatten().any(|(_, k)| &**k == key);
+        let background = self.backgrounds.values().flatten().any(|(_, k)| ***k == *key);
         if background && (matches!(probe, Probe::Ready { .. }) || was_ready) {
             update = update.max(Update::Repaint);
         }
-        if self.contents.values().flatten().any(|(_, k)| &**k == key) && (matches!(probe, Probe::Ready { .. }) || was_ready) {
+        if self.contents.values().flatten().any(|(_, k)| ***k == *key) && (matches!(probe, Probe::Ready { .. }) || was_ready) {
             update = Update::Relayout;
         }
         (update, fixed)
@@ -530,7 +589,7 @@ impl PageImages {
     pub(crate) fn ready_img(&self, n: NodeId) -> Option<(Arc<str>, u32, u32, f32)> {
         let sel = self.selected.get(&n)?.as_ref()?;
         match self.entries.get(&sel.key)? {
-            &State::Ready { width, height } => Some((sel.key.clone(), width, height, sel.density)),
+            &State::Ready { width, height } => Some((sel.key.text.clone(), width, height, sel.density)),
             _ => None,
         }
     }
@@ -551,7 +610,9 @@ impl PageImages {
             let d = (v * scale).ceil();
             if d.is_finite() && d > 0.0 { d.min(u32::MAX as f32) as u32 } else { 0 }
         };
-        let mut wanted: FastMap<&Arc<str>, (u32, u32, u32, u32)> = FastMap::default();
+        let mut wanted: FastMap<&Key, (u32, u32, u32, u32)> = FastMap::default();
+        // Many places show the same picture.
+        let mut keys: FastMap<*const u8, Option<(&Key, &State)>> = FastMap::default();
         // The overlays (`fixed` and `sticky` boxes) are on screen wherever the page is scrolled to.
         let page = display.items.iter().map(|i| (i, false));
         let overlays = display.overlays.iter().flat_map(|o| o.list.items.iter()).map(|i| (i, true));
@@ -561,7 +622,8 @@ impl PageImages {
             if !overlay && (clip.y >= bottom || clip.y + clip.height <= top) {
                 continue;
             }
-            let Some((key, &State::Ready { width, height })) = self.entries.get_key_value(&**key) else { continue };
+            let known = keys.entry(key.as_ptr()).or_insert_with(|| self.entries.get_key_value(&Key::new(key.clone())));
+            let Some((key, &State::Ready { width, height })) = *known else { continue };
             let (w, h) = (device(tile.width), device(tile.height));
             if width == 0 || height == 0 || w == 0 || h == 0 {
                 continue;
@@ -576,7 +638,7 @@ impl PageImages {
                 // A vector image can be drawn sharp at any size; a bitmap is never made larger than it is.
                 let vector = key.starts_with("data:image/svg") || key.ends_with(".svg");
                 let (w, h) = if vector { nexus_image::cap_bitmap(w, h) } else { nexus_image::cap_bitmap(w.min(pw), h.min(ph)) };
-                (key.clone(), w, h)
+                (key.text.clone(), w, h)
             })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -599,10 +661,17 @@ impl ImageLookup for PageImages {
     fn background(&self, url: &str) -> Option<(Arc<str>, u32, u32)> {
         let key = match self.backgrounds.get(url) {
             Some(known) => known.as_ref()?.1.clone(),
-            None => self.resolve(url)?.1,
+            // Before its first layout is looked through a page asks for the same one again and again.
+            None => {
+                let mut last = self.last.borrow_mut();
+                if last.0 != url {
+                    *last = (url.to_owned(), self.resolve(url).map(|r| r.1));
+                }
+                last.1.clone()?
+            }
         };
         match self.entries.get_key_value(&key)? {
-            (key, &State::Ready { width, height }) => Some((key.clone(), width, height)),
+            (key, &State::Ready { width, height }) => Some((key.text.clone(), width, height)),
             _ => None,
         }
     }
@@ -645,6 +714,11 @@ fn known_side(doc: &Document, styles: &StyleMap, n: NodeId, side: fn(&ComputedSt
         }
         at = parent;
     }
+}
+
+/// Whether `style` has a picture as a background or a mask.
+fn shows_background(style: &ComputedStyle) -> bool {
+    style.reset.background_image.iter().chain(style.reset.mask_image.iter()).any(Option::is_some)
 }
 
 /// The `<img>`s and the outermost `<svg>`s of `doc`, in document order.

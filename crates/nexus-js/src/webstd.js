@@ -751,7 +751,7 @@
   Object.defineProperty(NP, Symbol.toStringTag, { configurable: true, get() { return isNode(this) ? interfaceOf(this).name : 'HTMLElement'; }, set(v) { hide(this, Symbol.toStringTag, v); } });
 
   // Namespaces: an element is what its place in the parsed tree says, or what `createElementNS` was told.
-  const placeOf = g.__nodeBasics.namespace, SPACES = [HTMLNS, SVGNS, MATHNS], { rename, attrAt, having, insertPlain, removePlain } = g.__nodeBasics;
+  const placeOf = g.__nodeBasics.namespace, SPACES = [HTMLNS, SVGNS, MATHNS], { rename, attrAt, having, insertPlain, removePlain, sayMark } = g.__nodeBasics;
   prop(NP, 'namespaceURI', function () { const n = placeOf.call(this); return typeof n === 'number' ? SPACES[n] : n; });
   prop(NP, 'prefix', function () { return null; });
   prop(NP, 'localName', g.__nodeBasics.localName);
@@ -2072,7 +2072,7 @@
   const markAt = (v, dflt) => { if (v === undefined || v === null) return dflt; if (typeof v === 'number') return v; for (let i = list.length - 1; i >= 0; i--) if (list[i].entryType === 'mark' && list[i].name === String(v)) return list[i].startTime; if (v in timing) return timing[v] ? timing[v] - start : 0; throw new DOMException(`Failed to execute 'measure' on 'Performance': The mark '${v}' does not exist.`, 'SyntaxError'); };
   const byTime = (l) => l.sort((a, b) => a.startTime - b.startTime), dropType = (t) => (n) => { for (let i = list.length - 1; i >= 0; i--) if (list[i].entryType === t && (n === undefined || list[i].name === n)) list.splice(i, 1); };
   methods(perf, {
-    now: now0, mark: (n, o) => added(new PerformanceMark(n, o)),
+    now: now0, mark: (n, o) => { if (sayMark) sayMark(n); return added(new PerformanceMark(n, o)); },
     measure(n, a, b) { let from, to, detail = null; if (a !== null && typeof a === 'object') { detail = a.detail === undefined ? null : a.detail; to = a.end !== undefined ? markAt(a.end) : a.duration !== undefined && a.start !== undefined ? markAt(a.start) + a.duration : perf.now(); from = a.start !== undefined ? markAt(a.start) : a.duration !== undefined ? to - a.duration : 0; } else { from = markAt(a, 0); to = markAt(b, perf.now()); } return added(new PerformanceMeasure(String(n), 'measure', from, to - from, { detail })); },
     clearMarks: dropType('mark'), clearMeasures: dropType('measure'), clearResourceTimings() {}, setResourceTimingBufferSize() {},
     getEntries: () => byTime([nav, ...list]), getEntriesByType: (t) => t === 'navigation' ? [nav] : byTime(list.filter((e) => e.entryType === t)), getEntriesByName: (n, t) => perf.getEntries().filter((e) => e.name === n && (t === undefined || e.entryType === t)),

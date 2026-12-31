@@ -4272,6 +4272,10 @@ impl ApplicationHandler<UserEvent> for App {
                     self.rider = handle.and_then(|h| ride::Rider::new(h, self.beat.clone()));
                     handle.and_then(nexus_sys::caption::OwnCaption::new)
                 };
+                #[cfg(not(windows))]
+                {
+                    self.rider = ride::Rider::blind(self.beat.clone());
+                }
                 self.gfx = Some(Gfx {
                     window: window.clone(),
                     #[cfg(windows)]

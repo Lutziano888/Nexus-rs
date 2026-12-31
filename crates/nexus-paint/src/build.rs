@@ -52,6 +52,9 @@ pub fn build_display_list(doc: &Document, tree: &BoxTree, fonts: &Fonts) -> Disp
 pub fn build_display_list_with(doc: &Document, tree: &BoxTree, _fonts: &Fonts, images: &dyn ImageLookup) -> DisplayList {
     let mut list = DisplayList::new();
     let Some(root) = tree.root else { return list };
+    // Growing them step by step copies everything over and over.
+    list.items.reserve(tree.boxes.len() * 2);
+    list.bounds.reserve(tree.boxes.len() * 2);
     let donor = canvas(doc, tree, root, &mut list);
     let mut text = TextPainter::default();
     let inline_decos = text.decos.of_inline_boxes(tree);
@@ -534,7 +537,8 @@ impl Builder<'_> {
             self.list.push(Item::Shadow { rect, radii, dx: sh.x.0, dy: sh.y.0, blur: sh.blur.0, spread: sh.spread.0, color: sh.color });
         }
         // A field or button nobody styled is drawn with a thin, slightly round border, not with the inset one it has.
-        let native = self.native_control(b);
+        let control = control_name(self.doc, b);
+        let native = control.and_then(|name| self.native_control(b, name));
         let (radii, paper) = match native {
             Some(paper) => (Radii([[NATIVE_RADIUS; 2]; 4]), paper),
             None => (radii, style.reset.background_color),
@@ -569,11 +573,12 @@ impl Builder<'_> {
                 self.list.push(item);
             }
         }
-        let colors = std::array::from_fn(|s| style.border_color(s));
-        self.list.push(match native {
-            Some(_) => Item::Border { rect, widths: [1.0; 4], styles: [BorderStyle::Solid; 4], colors: [CONTROL_BORDER; 4], radii },
-            None => Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii },
-        });
+        if native.is_some() {
+            self.list.push(Item::Border { rect, widths: [1.0; 4], styles: [BorderStyle::Solid; 4], colors: [CONTROL_BORDER; 4], radii });
+        } else if b.geo.border.iter().any(|w| *w > 0.0) {
+            let colors = std::array::from_fn(|s| style.border_color(s));
+            self.list.push(Item::Border { rect, widths: b.geo.border, styles: style.reset.border_style, colors, radii });
+        }
         // `outline`: a ring outside the border box, `outline-offset` away from it, over the box; it takes no space
         // and does not change the document size (a page cut short must still reach its box).
         let outline = outline_ring(style, rect, radii);
@@ -581,8 +586,8 @@ impl Builder<'_> {
             self.list.push(item);
         }
         // The browser's own look of a form control, unless the page turned it off.
-        if style.reset.appearance != Appearance::None {
-            self.control(b, rect);
+        if let Some(name) = control {
+            self.control(b, name, rect);
         }
         if let BoxKind::Replaced { natural_w, natural_h, image, .. } = &b.kind {
             let content = b.geo.content_box();
@@ -623,11 +628,9 @@ impl Builder<'_> {
     }
 
     /// The background of form control `b` when the page left its border and background as they are.
-    fn native_control(&self, b: &LayoutBox) -> Option<Rgba> {
-        let Source::Element(node) = b.source else { return None };
-        let name = self.doc.local_name(node)?;
+    fn native_control(&self, b: &LayoutBox, name: &str) -> Option<Rgba> {
         let r = &b.style.reset;
-        if !matches!(name, "input" | "button" | "select" | "textarea") || r.appearance == Appearance::None {
+        if !matches!(name, "input" | "button" | "select" | "textarea") {
             return None;
         }
         let dark = b.style.inherited.color_scheme.is_dark();
@@ -648,10 +651,9 @@ impl Builder<'_> {
 
     /// The browser's own look of a form control (`appearance: auto`): the box of a checkbox or radio, the arrow
     /// of a select, the bar of a progress or meter. Background, border and text are painted as usual.
-    fn control(&mut self, b: &LayoutBox, rect: Rect) {
+    fn control(&mut self, b: &LayoutBox, name: &str, rect: Rect) {
         let Source::Element(node) = b.source else { return };
         let doc = self.doc;
-        let name = doc.local_name(node).unwrap_or("");
         let accent = b.style.inherited.accent_color.unwrap_or(ACCENT);
         let disabled = doc.attr(node, "disabled").is_some();
         let fill = if disabled { CONTROL_DISABLED } else { accent };
@@ -869,6 +871,16 @@ fn outline_ring(style: &ComputedStyle, rect: Rect, radii: Radii) -> Option<Item>
     Some(Item::Border { rect: outer, widths: [width; 4], styles: [reset.outline_style; 4], colors: [color; 4], radii })
 }
 
+/// The name of the element of `b` if it is a form control that keeps the browser's own look.
+fn control_name<'d>(doc: &'d Document, b: &LayoutBox) -> Option<&'d str> {
+    let Source::Element(node) = b.source else { return None };
+    if b.style.reset.appearance == Appearance::None {
+        return None;
+    }
+    let name = doc.local_name(node)?;
+    matches!(name, "input" | "button" | "select" | "textarea" | "progress" | "meter").then_some(name)
+}
+
 /// The box has a `mask-image` (any layer other than `none`).
 fn has_mask(style: &ComputedStyle) -> bool {
     style.reset.mask_image.iter().any(Option::is_some)
@@ -1025,6 +1037,10 @@ pub(crate) fn fade(c: Rgba, alpha: f32) -> Rgba {
 /// axis ≤ 0 is square; then all radii shrink by the same factor until adjacent radii fit their side (CSS
 /// Backgrounds 3 §5.5).
 pub(crate) fn radii(style: &ComputedStyle, w: f32, h: f32, keep: [bool; 4]) -> Radii {
+    // Most boxes have none.
+    if style.reset.border_radius.iter().flatten().all(|r| r.px.0 == 0.0 && r.pct.0 == 0.0) {
+        return Radii::default();
+    }
     let (w, h) = (w.max(0.0) as f64, h.max(0.0) as f64);
     let mut c = [[0.0f64; 2]; 4];
     for (i, [rx, ry]) in style.reset.border_radius.iter().enumerate() {

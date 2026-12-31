@@ -100,6 +100,14 @@ impl Rider {
         })
     }
 
+    /// Diagnostics (`NEXUS_RIDE=1` where no other thread can draw in the window): paints as [`Rider::new`] does and shows
+    /// nothing, to measure what is left for the window's thread.
+    #[cfg(not(windows))]
+    pub fn blind(beat: Option<Arc<Beat>>) -> Option<Rider> {
+        std::env::var_os("NEXUS_RIDE")?;
+        Rider::with(beat, |_, _, _| ())
+    }
+
     /// `put` gets the pixels to show (0RGB words, so many from row to row) and where they belong in the window.
     fn with(beat: Option<Arc<Beat>>, put: impl FnMut(&[u32], usize, [u32; 4]) + Send + 'static) -> Option<Rider> {
         let (news, heard) = channel();

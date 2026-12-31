@@ -109,6 +109,12 @@ pub fn mark_of_class(class: &str) -> u64 {
     mark(class.as_bytes(), 2)
 }
 
+/// The mark of an element whose attribute `name` is `value`; none (0) for an attribute whose values have no marks: pages look
+/// for one of many by its `data-…`.
+pub fn mark_of_value(name: &LocalName, value: &str) -> u64 {
+    if name.starts_with("data-") { mark(value.as_bytes(), 3) } else { 0 }
+}
+
 fn mark(word: &[u8], kind: u64) -> u64 {
     let hash = word.iter().fold(kind, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23));
     1 << (hash.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58)
@@ -116,7 +122,7 @@ fn mark(word: &[u8], kind: u64) -> u64 {
 
 fn marks_of(data: &NodeData) -> u64 {
     let NodeData::Element(e) = data else { return 0 };
-    e.attrs.iter().fold(0, |m, a| m | mark_of_attr(&a.name.local) | if a.name.local == local_name!("class") { marks_of_classes(&a.value) } else { 0 })
+    e.attrs.iter().fold(0, |m, a| m | mark_of_attr(&a.name.local) | mark_of_value(&a.name.local, &a.value) | if a.name.local == local_name!("class") { marks_of_classes(&a.value) } else { 0 })
 }
 
 fn marks_of_classes(value: &str) -> u64 {
@@ -489,7 +495,7 @@ impl Document {
                 e.attrs.push(Attr { name: QualName::new(None, ns!(), name), value: value.into() });
             }
         }
-        if name == "class" {
+        if name == "class" || name.starts_with("data-") {
             *marks = marks_of(&node.data);
         }
         self.sheet_changed(id);

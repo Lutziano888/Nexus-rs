@@ -129,9 +129,10 @@ impl Decorations {
     }
 }
 
-/// Per inline formatting context and item: the innermost inline box the item is in.
+/// Per inline formatting context and item: the innermost inline box the item is in (nothing for a context without any).
 pub(crate) fn item_boxes(tree: &BoxTree) -> Vec<Vec<Option<u32>>> {
-    tree.inlines.iter().map(|ifc| ifc_item_boxes(tree, ifc)).collect()
+    let any = |ifc: &InlineContent| ifc.carried.is_some() || ifc.items.iter().any(|i| matches!(i.kind, ItemKind::Open(_)));
+    tree.inlines.iter().map(|ifc| if any(ifc) { ifc_item_boxes(tree, ifc) } else { Vec::new() }).collect()
 }
 
 /// Per item of `ifc`: the innermost inline box the item is in.

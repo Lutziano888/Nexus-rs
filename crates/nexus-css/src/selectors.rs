@@ -148,6 +148,7 @@ impl Selector {
             m | match s {
                 Simple::Class(c) => nexus_dom::mark_of_class(c),
                 Simple::Id(_) => nexus_dom::mark_of_attr(&local_name!("id")),
+                Simple::Attr { name, op: AttrOp::Equals, value, ci: false } => nexus_dom::mark_of_attr(name) | nexus_dom::mark_of_value(name, value),
                 Simple::Attr { name, .. } => nexus_dom::mark_of_attr(name),
                 _ => 0,
             }
