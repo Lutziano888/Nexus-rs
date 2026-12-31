@@ -1338,6 +1338,8 @@
     if (d && d.observed.indexOf(n) >= 0 && old !== null) ceCall(this, 'attributeChangedCallback', n, old, null); return r;
   };
   var ihd = Object.getOwnPropertyDescriptor(NP, 'innerHTML');
+  // What was written into `n` as HTML has elements of the page's own (webstd.js).
+  g.__htmlCame = function (n) { if (!inert(n)) { var l = n.__ceFind(); for (var i = 0; i < l.length; i++) ceUp(l[i]); } };
   if (ihd && ihd.set) Object.defineProperty(NP, 'innerHTML', { get: ihd.get, set: function (v) { ihd.set.call(this, v); if (CEN && !inert(this)) { var l = this.__ceFind(); for (var i = 0; i < l.length; i++) ceUp(l[i]); } }, configurable: true, enumerable: false });
   g.Node = function () { if (g.__pending) return g.__pending; };
   [['ELEMENT_NODE', 1], ['ATTRIBUTE_NODE', 2], ['TEXT_NODE', 3], ['CDATA_SECTION_NODE', 4], ['PROCESSING_INSTRUCTION_NODE', 7], ['COMMENT_NODE', 8], ['DOCUMENT_NODE', 9], ['DOCUMENT_TYPE_NODE', 10], ['DOCUMENT_FRAGMENT_NODE', 11]].forEach(function (p) { g.Node[p[0]] = p[1]; NP[p[0]] = p[1]; }); g.Node.prototype = NP; g.Element = g.HTMLElement = g.EventTarget = g.Node;

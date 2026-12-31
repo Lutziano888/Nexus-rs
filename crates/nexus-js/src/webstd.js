@@ -764,7 +764,7 @@
   Object.defineProperty(NP, Symbol.toStringTag, { configurable: true, get() { return isNode(this) ? interfaceOf(this).name : 'HTMLElement'; }, set(v) { hide(this, Symbol.toStringTag, v); } });
 
   // Namespaces: an element is what its place in the parsed tree says, or what `createElementNS` was told.
-  const placeOf = g.__nodeBasics.namespace, SPACES = [HTMLNS, SVGNS, MATHNS], { rename, attrAt, having, insertPlain, removePlain, sayMark, setAttribute: setPlain, removeAttribute: removeAttr } = g.__nodeBasics;
+  const placeOf = g.__nodeBasics.namespace, SPACES = [HTMLNS, SVGNS, MATHNS], { rename, attrAt, having, insertPlain, removePlain, sayMark, setAttribute: setPlain, removeAttribute: removeAttr, set_innerHTML: setHtml } = g.__nodeBasics;
   prop(NP, 'namespaceURI', function () { const n = placeOf.call(this); return typeof n === 'number' ? SPACES[n] : n; });
   prop(NP, 'prefix', function () { return null; });
   prop(NP, 'localName', g.__nodeBasics.localName);
@@ -1035,9 +1035,16 @@
     while (holder.firstChild) f.appendChild(holder.firstChild);
     return f;
   };
-  const inner = Object.getOwnPropertyDescriptor(NP, 'innerHTML');
+  const inner = Object.getOwnPropertyDescriptor(NP, 'innerHTML'), watches = g.__watches || (() => true), htmlCame = g.__htmlCame; delete g.__watches; delete g.__htmlCame;
   prop(NP, 'innerHTML', inner.get, function (v) {
-    v = v === null ? '' : String(v); inner.set.call(this, v);
+    v = v === null ? '' : String(v);
+    if (!watches()) {
+      const made = setHtml.call(this, v);
+      if (made & 2) htmlCame(this);
+      if (made & 1) for (const s of (this.localName === 'template' ? this.content : this).querySelectorAll('script')) hide(s, '__ran', true);
+      return;
+    }
+    inner.set.call(this, v);
     if (v.includes('<script') || v.includes('<SCRIPT')) for (const s of (this.localName === 'template' ? this.content : this).querySelectorAll('script')) hide(s, '__ran', true);
   });
   const outer = Object.getOwnPropertyDescriptor(NP, 'outerHTML');
@@ -1255,7 +1262,6 @@
     hide(NP, name, function (n, ref) { const r = orig.call(this, n, ref); if (this.__sr) g.__slotsChanged(this); else if (this.nodeType === 11 || this.nodeType === 1) { const root = this.__shadow ? this : anyShadow && this.getRootNode(); if (root && root.__host) g.__slotsChanged(root.__host); } return r; });
   }
   // Where nobody watches the tree and nothing special comes in, all of the above is one call.
-  const watches = g.__watches || (() => true); delete g.__watches;
   // An attribute is one call where nobody watches, no element of the page's own making hears of it and no picture starts
   // to load.
   { const set = NP.setAttribute, remove = NP.removeAttribute;

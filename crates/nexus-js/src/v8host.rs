@@ -639,10 +639,12 @@ fn get_outer_html(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     rv.set(string(scope, &t));
 }
 
-fn set_inner_html(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
+/// The scripts around it do not see what was made: 1 if a `<script>` is among it, 2 if an element the page defined, 3 for
+/// both.
+fn set_inner_html(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = this_node(scope, &a) else { return };
     let html = arg_str(scope, &a, 0);
-    let shows = dd!(scope, |d| {
+    let (shows, made) = dd!(scope, |d| {
         let target = d.element(n).and_then(|e| e.template_contents).unwrap_or(n);
         for n in [n, target] {
             while let Some(c) = d.node(n).first_child {
@@ -652,9 +654,16 @@ fn set_inner_html(scope: &mut v8::PinScope, a: Args, _rv: Ret) {
         for k in crate::dom2::fragment_nodes(d, n, &html) {
             d.append(target, k);
         }
-        d.is_connected(n)
+        let scripts = has_script(html.as_bytes()) && d.descendants(target).any(|n| d.local_name(n) == Some("script"));
+        (d.is_connected(n), u32::from(scripts) | u32::from(defined_in(d, target)) << 1)
     });
     dirty_if(shows);
+    rv.set_uint32(made);
+}
+
+/// Whether there is a `<script` in any spelling.
+fn has_script(html: &[u8]) -> bool {
+    html.windows(7).any(|w| w[0] == b'<' && w[1..].eq_ignore_ascii_case(b"script"))
 }
 
 fn get_id(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {

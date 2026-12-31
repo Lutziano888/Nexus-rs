@@ -8,11 +8,11 @@ use std::collections::HashMap;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-use nexus_css::{Display, Position, SizeC, LP};
+use nexus_css::{Position, SizeC, LP};
 
 use crate::block::size;
 use crate::build::MAX_DEPTH;
-use crate::carry::{carry, Kept, Kin, Known, NONE};
+use crate::carry::{carry, traits, Kept, Kin, Known, NONE};
 use crate::float::Exclusions;
 use crate::layer::Anchor;
 use crate::renew::Before;
@@ -263,8 +263,8 @@ impl Layouter<'_> {
             let i = id.0 as usize;
             let p = kin.parent[i];
             if p != NONE {
-                context[i] = if self.is_bfc_root(BoxId(p)) { p } else { context[p as usize] };
-                if self.tree.get(id).level == Level::Float {
+                context[i] = if kin.traits[p as usize] & traits::CONTEXT != 0 { p } else { context[p as usize] };
+                if kin.traits[i] & traits::FLOAT != 0 {
                     floats[context[i] as usize] = true;
                 }
             }
@@ -274,21 +274,20 @@ impl Layouter<'_> {
         let mut open = vec![(false, false); n];
         for &id in kin.order.iter().rev() {
             let i = id.0 as usize;
-            let b = self.tree.get(id);
-            let r = &b.style.reset;
+            let is = |what: u16| kin.traits[i] & what != 0;
             let (mut absolute, mut fixed) = open[i];
-            if matches!(r.display, Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup) {
+            if is(traits::ROW) {
                 // Placed by the table itself: what is in it is laid out against a box further up.
-            } else if r.transformed {
+            } else if is(traits::TRANSFORMED) {
                 (absolute, fixed) = (false, false);
-            } else if r.position != Position::Static {
+            } else if is(traits::POSITIONED) {
                 absolute = false;
             }
-            self.reusable[i] = !absolute && !fixed && (self.is_bfc_root(id) || (context[i] != NONE && !floats[context[i] as usize]));
+            self.reusable[i] = !absolute && !fixed && (is(traits::CONTEXT) || (context[i] != NONE && !floats[context[i] as usize]));
             let p = kin.parent[i];
             if p != NONE {
-                if b.level == Level::OutOfFlow {
-                    if r.position == Position::Fixed { fixed = true } else { absolute = true }
+                if is(traits::OUT) {
+                    if is(traits::FIXED) { fixed = true } else { absolute = true }
                 }
                 let up = &mut open[p as usize];
                 *up = (up.0 || absolute, up.1 || fixed);
@@ -299,13 +298,12 @@ impl Layouter<'_> {
     fn run(&mut self, old: Option<BoxTree>) {
         let Some(root) = self.tree.root else { return };
         // Before anything is measured: the borders of a table and its cells count for their widths.
-        for i in 0..self.tree.boxes.len() {
+        let kin = Kin::of(self.tree, root);
+        for i in (0..self.tree.boxes.len()).filter(|&i| kin.traits[i] & traits::COLLAPSED != 0) {
             self.collapse_borders(BoxId(i as u32));
         }
-        let mut kin = Kin::default();
         if self.reuse {
             let n = self.tree.boxes.len();
-            kin = Kin::of(self.tree, root);
             self.prepare(&kin);
             self.asked = vec![false; n];
             self.worked = vec![false; n];
@@ -330,7 +328,7 @@ impl Layouter<'_> {
         let mut flow = vec![Geometry::default(); if self.reuse { self.tree.boxes.len() } else { 0 }];
         let held = self.absolutize(root, &mut flow);
         if held {
-            self.set_anchors(root);
+            self.set_anchors(&kin);
         }
         if self.reuse {
             let kept = Kept { kin, known: std::mem::take(&mut self.known), sizes: std::mem::take(&mut self.memo), flow, frags: std::mem::take(&mut self.frags) };
@@ -455,46 +453,40 @@ impl Layouter<'_> {
     /// Gives the `fixed` boxes and the `sticky` boxes with `top` or `bottom` their [`Anchor`], once the page is laid
     /// out (absolute coordinates). Boxes inside an anchored box belong to it; a `fixed` box inside a transformed box
     /// is positioned against that one and scrolls with the page.
-    fn set_anchors(&mut self, root: BoxId) {
+    fn set_anchors(&mut self, kin: &Kin) {
         let vh = self.vh;
-        // (box, its parent, inside an anchored box, inside a transformed box)
-        let mut stack = vec![(root, None::<BoxId>, false, false)];
-        while let Some((id, parent, anchored, transformed)) = stack.pop() {
-            let b = self.tree.get(id);
-            let r = &b.style.reset;
+        // Whether each box is inside an anchored box or is one, and the same for a transformed box.
+        let mut inside = vec![(false, false); kin.parent.len()];
+        for &id in &kin.order {
+            let i = id.0 as usize;
+            let (is, p) = (kin.traits[i], kin.parent[i]);
+            let (anchored, transformed) = if p == NONE { (false, false) } else { inside[p as usize] };
             let mut anchor = None;
-            if !anchored && matches!(b.level, Level::Block | Level::Atomic | Level::Float | Level::OutOfFlow) {
-                anchor = match r.position {
-                    Position::Fixed if !transformed => Some(Anchor::Fixed),
-                    Position::Sticky => {
-                        let top = size(r.inset[0], Some(vh)).map(clamp_len);
-                        let bottom = size(r.inset[2], Some(vh)).map(clamp_len);
-                        parent.filter(|_| top.is_some() || bottom.is_some()).map(|p| Anchor::Sticky {
-                            top,
-                            bottom,
-                            flow: b.geo.border_box(),
-                            limit: self.tree.get(p).geo.content_box(),
-                        })
-                    }
-                    _ => None,
-                };
-            }
-            let (anchored, transformed) = (anchored || anchor.is_some(), transformed || r.transformed);
-            let kids: Vec<BoxId> = match &b.children {
-                Children::Empty => Vec::new(),
-                Children::Blocks(list) => list.clone(),
-                Children::Inline(i) => self.tree.inlines[*i as usize]
-                    .items
-                    .iter()
-                    .filter_map(|item| match item.kind {
-                        ItemKind::Atomic(k) | ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(k),
+            if !anchored && is & (traits::FIXED | traits::STICKY) != 0 {
+                let b = self.tree.get(id);
+                let r = &b.style.reset;
+                if matches!(b.level, Level::Block | Level::Atomic | Level::Float | Level::OutOfFlow) {
+                    anchor = match r.position {
+                        Position::Fixed if !transformed => Some(Anchor::Fixed),
+                        Position::Sticky => {
+                            let top = size(r.inset[0], Some(vh)).map(clamp_len);
+                            let bottom = size(r.inset[2], Some(vh)).map(clamp_len);
+                            (p != NONE && (top.is_some() || bottom.is_some())).then(|| Anchor::Sticky {
+                                top,
+                                bottom,
+                                flow: b.geo.border_box(),
+                                limit: self.tree.get(BoxId(p)).geo.content_box(),
+                            })
+                        }
                         _ => None,
-                    })
-                    .collect(),
-            };
-            let marker = b.marker;
-            self.tree.get_mut(id).anchor = anchor;
-            stack.extend(kids.into_iter().chain(marker).map(|k| (k, Some(id), anchored, transformed)));
+                    };
+                }
+            }
+            inside[i] = (anchored || anchor.is_some(), transformed || is & traits::TRANSFORMED != 0);
+            // No other box has one.
+            if is & (traits::FIXED | traits::STICKY) != 0 {
+                self.tree.get_mut(id).anchor = anchor;
+            }
         }
     }
 

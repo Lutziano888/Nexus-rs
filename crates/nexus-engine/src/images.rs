@@ -404,6 +404,8 @@ impl PageImages {
                 }
             }
         }
+        // Many boxes have the same style; its addresses are only looked up once.
+        let mut known: FastSet<*const u8> = FastSet::default();
         for b in &tree.boxes {
             let rect = b.geo.border_box();
             if let Source::Element(n) = b.source
@@ -418,7 +420,7 @@ impl PageImages {
             }
             if shows_background(&b.style) {
                 let order = order_of(b.source, &self.order);
-                self.background_uses(&b.style, rect.y, rect.y + rect.height, order, &mut uses);
+                self.background_uses(&b.style, rect.y, rect.y + rect.height, order, &mut known, &mut uses);
             }
             if let Children::Inline(i) = b.children
                 && let Some(content) = tree.inlines.get(i as usize)
@@ -432,18 +434,24 @@ impl PageImages {
                         continue;
                     }
                     let order = order_of(ibox.source, &self.order);
-                    self.background_uses(&ibox.style, top, top + f.height, order, &mut uses);
+                    self.background_uses(&ibox.style, top, top + f.height, order, &mut known, &mut uses);
                 }
             }
         }
         uses
     }
 
-    /// The background layers of `style` on a box from `top` to `bottom`.
-    fn background_uses(&mut self, style: &ComputedStyle, top: f32, bottom: f32, order: u32, uses: &mut Vec<Use>) {
+    /// The background layers of `style` on a box from `top` to `bottom`. `known`: the addresses (by where they lie, the
+    /// styles keep them there) that turned out to need nothing.
+    fn background_uses(&mut self, style: &ComputedStyle, top: f32, bottom: f32, order: u32, known: &mut FastSet<*const u8>, uses: &mut Vec<Use>) {
         for written in style.reset.background_image.iter().chain(style.reset.mask_image.iter()).flatten() {
+            if known.contains(&written.as_ptr()) {
+                continue;
+            }
             if let Some((url, key)) = self.background_key(written).filter(|(_, key)| !self.asked(key)) {
                 uses.push(Use { url, key, top, bottom, lazy: true, order });
+            } else {
+                known.insert(written.as_ptr());
             }
         }
     }
