@@ -1722,8 +1722,26 @@
       createHTMLDocument(title) { const x = otherDocument('text/html'); if (title !== undefined) { const t = d.createElement('title'); t.textContent = String(title); x.head.appendChild(t); } return x; },
       createDocument(ns, name) { const x = otherDocument('application/xml'); x.documentElement.remove(); if (name) x.appendChild(d.createElementNS(ns, name)); return x; }
     };
-    const FS = class FontFaceSet extends ET { constructor() { super(); hide(this, '_s', new Set()); this.status = 'loaded'; this.ready = Promise.resolve(this); } load() { return Promise.resolve([]); } check() { return true; } add(f) { this._s.add(f); return this; } delete(f) { return this._s.delete(f); } clear() { this._s.clear(); } has(f) { return this._s.has(f); } get size() { return this._s.size; } forEach(f, s) { this._s.forEach(f, s); } values() { return this._s.values(); } [Symbol.iterator]() { return this._s.values(); } };
+    const FS = class FontFaceSet extends ET { constructor() { super(); hide(this, '_s', new Set()); } get status() { return fontsLoading() ? 'loading' : 'loaded'; } get ready() { fontsLoading(); return fontsReady || (fontsReady = Promise.resolve(this)); } load(font, text) { if (!arguments.length) throw new TypeError("Failed to execute 'load' on 'FontFaceSet': 1 argument required, but only 0 present."); fontsLoading(String(font), text === undefined ? ' ' : String(text)); return new Promise((r) => { if (fontsHere) fontsAsked.push(r); else r([]); }); } check() { return !fontsLoading(); } add(f) { this._s.add(f); return this; } delete(f) { return this._s.delete(f); } clear() { this._s.clear(); } has(f) { return this._s.has(f); } get size() { return this._s.size; } forEach(f, s) { this._s.forEach(f, s); } values() { return this._s.values(); } [Symbol.iterator]() { return this._s.values(); } };
     handlers(FS.prototype, 'loading loadingdone loadingerror'); d.fonts = new FS();
+  };
+  // The fonts of the page come once some text needs them: `document.fonts.ready` waits for those on their way.
+  const fontsHost = { ask: null };
+  let fontsReady = null, fontsHere = null, fontsAsked = [];
+  const fontsLoading = (font, text) => {
+    const on = !!fontsHost.ask && fontsHost.ask(font, text);
+    if (on && !fontsHere) {
+      fontsReady = new Promise((r) => { fontsHere = r; });
+      const set = g.document.fonts; task(() => dispatch(set, new Event('loading')));
+    }
+    return on;
+  };
+  g.__fontsDone = () => {
+    if (!fontsHere || fontsHost.ask()) return;
+    const set = g.document.fonts, here = fontsHere; fontsHere = null;
+    for (const r of fontsAsked.splice(0)) r([]);
+    // Who asked for a font hears of it first.
+    Promise.resolve().then(() => {}).then(() => { dispatch(set, new Event('loadingdone')); here(set); });
   };
   // What `document.open` and `write` make of a document that is there already.
   const written = {
@@ -2385,5 +2403,5 @@
   // Timers also take a string of code.
   for (const k of ['setTimeout', 'setInterval']) { const t = g[k]; hide(g, k, function (f, ms, ...a) { return t(typeof f === 'function' ? f : () => (0, g.eval)(String(f)), ms, ...a); }); }
   // For canvas.js.
-  g.__std = { NP, hide, prop, methods, tag, typeProto, task, absUrl, localUrl, send, dispatch, ET };
+  g.__std = { NP, hide, prop, methods, tag, typeProto, task, absUrl, localUrl, send, dispatch, ET, fontsHost };
 })(globalThis);

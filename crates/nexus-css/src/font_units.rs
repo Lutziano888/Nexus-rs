@@ -45,6 +45,8 @@ pub struct FontUnits {
     asked: Mutex<HashMap<FontKey, Arc<InheritedStyle>>>,
     /// The elements whose styles were computed without such a measure.
     users: Mutex<Vec<NodeId>>,
+    /// One style for each font that is known.
+    styles: Mutex<HashMap<FontKey, Arc<InheritedStyle>>>,
 }
 
 impl FontUnits {
@@ -56,10 +58,27 @@ impl FontUnits {
         }
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         let table = Arc::make_mut(&mut known);
+        let mut styles = self.styles.lock().unwrap_or_else(PoisonError::into_inner);
         for (key, style) in asked {
-            table.insert(key, measure(&style));
+            table.insert(key.clone(), measure(&style));
+            styles.insert(key, style);
         }
         true
+    }
+
+    /// The fonts changed: measures them again. True if one is another than before, then all styles are out of date.
+    pub fn measure_again(&self, mut measure: impl FnMut(&InheritedStyle) -> FontMeasure) -> bool {
+        let styles = self.styles.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut changed = false;
+        for (key, style) in styles.iter() {
+            let new = measure(style);
+            if known.get(key) != Some(&new) {
+                Arc::make_mut(&mut known).insert(key.clone(), new);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// The elements whose styles lacked a measure since the last call (some may be named twice).

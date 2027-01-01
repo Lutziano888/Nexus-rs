@@ -11,7 +11,7 @@ use nexus_css::Device;
 use nexus_net::{Client, Kind, NetError, Response, ScriptRequest};
 
 use crate::late::{self, Feed, Plan, Wake};
-use crate::{looks_binary, ms_since, open_path, FileError, ImageSource, NoLoader, Page, ResourceLoader, Url};
+use crate::{looks_binary, ms_since, open_path, FileError, ImageSource, LateFonts, NoLoader, Page, ResourceLoader, Url};
 
 /// Shown when a file cannot be read.
 const FILE_UNREADABLE: &str = "Die Datei kann nicht gelesen werden.";
@@ -114,7 +114,7 @@ fn load_post(url: &Url, body: &[u8], device: &Device, client: &Client, wake: Opt
     dump_html(&res.url, &res.body);
     let encoding = nexus_dom::decode_html(&res.body, content_type.as_deref()).encoding.name();
     let client = &client.for_page(&res.url);
-    let loader = NetLoader { wake: Mutex::new(wake), ..NetLoader::new(client) };
+    let loader = NetLoader::early(client, wake);
     let mut page = Page::load(&res.body, content_type.as_deref(), Some(&res.url), &loader, device);
     page.timings.net_ms = net_ms;
     let images = ImageSource { client: Some(client.clone()), ..ImageSource::default() };
@@ -158,7 +158,7 @@ fn dump_html(url: &Url, body: &[u8]) {
 fn load_url(url: &Url, device: &Device, client: &Client, wake: Option<Wake>) -> Result<Loaded, LoadError> {
     let client = &client.for_browser().for_page(url);
     let t = Instant::now();
-    let loader = NetLoader { wake: Mutex::new(wake), ..NetLoader::new(client) };
+    let loader = NetLoader::early(client, wake);
     // Like a browser's preload scanner: while the document is still arriving, start fetching the scripts and
     // stylesheets already in it (the server sends the head first and builds the rest for another half second).
     // `NEXUS_PRELOAD=0` waits for the whole document first, as before.
@@ -283,11 +283,24 @@ pub struct NetLoader<'a> {
     early: [Arc<AtomicUsize>; 2],
     /// Whom to tell that a script came which the first picture did not wait for; `None`: it waits for all of them.
     wake: Mutex<Option<Wake>>,
+    /// The same for fonts.
+    fonts_wake: Mutex<Option<Wake>>,
 }
 
 impl<'a> NetLoader<'a> {
     pub fn new(client: &'a Client) -> NetLoader<'a> {
-        NetLoader { client, cache: Arc::new(Mutex::new(HashMap::new())), early: Default::default(), wake: Mutex::new(None) }
+        NetLoader { client, cache: Arc::new(Mutex::new(HashMap::new())), early: Default::default(), wake: Mutex::new(None), fonts_wake: Mutex::new(None) }
+    }
+
+    /// For a page that is shown before all of it is here, if there is somebody to `wake`.
+    fn early(client: &'a Client, wake: Option<Wake>) -> NetLoader<'a> {
+        let Some(wake) = wake else { return NetLoader::new(client) };
+        let shared = Arc::new(Mutex::new(wake));
+        let one = || -> Option<Wake> {
+            let shared = shared.clone();
+            Some(Box::new(move || (shared.lock().unwrap_or_else(|e| e.into_inner()))()))
+        };
+        NetLoader { wake: Mutex::new(one()), fonts_wake: Mutex::new(one()), ..NetLoader::new(client) }
     }
 
     fn cache(&self) -> MutexGuard<'_, HashMap<String, Arc<Slot>>> {
@@ -594,13 +607,19 @@ impl ResourceLoader for NetLoader<'_> {
             let (client, cache, early) = (self.client.clone(), self.cache.clone(), self.early.clone());
             let (plan, feed) = (plan.clone(), Arc::downgrade(&feed));
             let thread = std::thread::Builder::new().name("late scripts".into());
-            started += usize::from(thread.spawn(move || late::work(&plan, &feed, &NetLoader { client: &client, cache, early, wake: Mutex::new(None) })).is_ok());
+            started += usize::from(thread.spawn(move || late::work(&plan, &feed, &NetLoader { cache, early, ..NetLoader::new(&client) })).is_ok());
         }
         // Without threads the page waits, as it would without this.
         if started == 0 {
             late::work(&plan, &Arc::downgrade(&feed), self);
         }
         Some(feed)
+    }
+
+    fn late_fonts(&self) -> Option<LateFonts> {
+        let wake = self.fonts_wake.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let client = self.client.clone();
+        Some(LateFonts { fetch: Arc::new(move |url| ok_body(client.fetch(url, Kind::Stylesheet))), wake })
     }
 
     fn client(&self) -> Option<Client> {

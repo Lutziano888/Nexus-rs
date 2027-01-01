@@ -27,6 +27,7 @@ mod form;
 pub mod frames;
 mod image_service;
 mod late;
+mod web_fonts;
 mod left_out;
 mod select;
 mod images;
@@ -51,6 +52,7 @@ pub use media::{release_media_host, MediaHub, MediaTick};
 pub use nexus_media::{Frame as VideoFrame, Next as NextPicture, Viewer};
 pub use images::{near, ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
 pub use late::{Feed, Plan, Wake};
+pub use web_fonts::LateFonts;
 pub use load::{error_page, escape, load_own, load_target, load_target_early, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
     fragment_only, interpret_input, link_allowed, split_fragment, OWN, START, Action, Entry, History, Navigator, Search, Session,
@@ -90,6 +92,11 @@ pub trait ResourceLoader {
     /// Starts fetching the scripts that do not stand in the way of the page's first picture and says where they arrive.
     /// `None`: this loader does not do that, and `load_script` is asked for them before the page is there.
     fn fetch_late(&self, _plan: Plan) -> Option<Arc<Feed>> {
+        None
+    }
+
+    /// Lets the page be shown before its `@font-face` files are here. `None`: they are all asked for with `load` before.
+    fn late_fonts(&self) -> Option<LateFonts> {
         None
     }
 
@@ -258,6 +265,8 @@ pub struct Page {
     shadow_sheets: shadow_sheets::ShadowSheets,
     /// The `@font-face` files of the page, registered in [`Page::layout`].
     pub page_fonts: Vec<PageFont>,
+    /// Those that come once some text needs them.
+    late_fonts: Option<web_fonts::Desk>,
     pub timings: Timings,
     /// Width and height of the viewport, from the device the page was loaded for.
     pub viewport: (f32, f32),
@@ -384,7 +393,14 @@ impl Page {
         perf(t, format_args!("load: {} sheets here", stylesheets.len()));
 
         let t = Instant::now();
-        let page_fonts = load_fonts(&stylesheets, base.as_ref(), loader, device);
+        let mut late_fonts = loader.late_fonts().map(web_fonts::Desk::new);
+        let page_fonts = match &mut late_fonts {
+            Some(desk) => {
+                desk.add(&all_font_faces(&stylesheets, device), base.as_ref());
+                Vec::new()
+            }
+            None => load_fonts(&stylesheets, base.as_ref(), loader, device),
+        };
         let fonts_ms = ms_since(t);
         perf(t, format_args!("load: {} fonts here", page_fonts.len()));
 
@@ -406,8 +422,16 @@ impl Page {
         anim.update(&mut styles, Instant::now(), false, &doc, &[&stylesheets, &shadow_sheets.keyframes], device);
         let style_ms = ms_since(t);
         perf(t, format_args!("load: styled"));
+        if let Some(desk) = &mut late_fonts {
+            desk.ask(desk.needed(&doc, &styles));
+        }
         let images = PageImages::new(&doc, base_url, base.as_ref(), device, &styles);
         let id = PAGE_IDS.fetch_add(1, Ordering::Relaxed);
+        if let Some(desk) = late_fonts.as_ref().filter(|d| d.loading()) {
+            let t = Instant::now();
+            desk.wait(FONTS_WAIT);
+            perf(t, format_args!("load: waited for fonts"));
+        }
 
         Page {
             doc,
@@ -424,6 +448,7 @@ impl Page {
             left_out,
             shadow_sheets,
             page_fonts,
+            late_fonts,
             timings: Timings { parse_ms, js_ms, css_ms, fonts_ms, style_ms, ..Timings::default() },
             viewport: (device.width, device.height),
             boxes: None,
@@ -465,12 +490,66 @@ impl Page {
     }
 
     /// Has `fonts` hold the faces the page brought along.
-    fn use_fonts(&self, fonts: &mut Fonts) {
-        if if self.frame == 0 { fonts.begin_page(self.id) } else { fonts.begin_page_beside(self.id) } {
+    fn use_fonts(&mut self, fonts: &mut Fonts) {
+        let new = if self.frame == 0 { fonts.begin_page(self.id) } else { fonts.begin_page_beside(self.id) };
+        if new {
             for f in &self.page_fonts {
                 fonts.add_face(&f.family, f.weight, f.italic, f.ranges.clone(), f.data.clone());
             }
         }
+        if let Some(desk) = &mut self.late_fonts {
+            desk.tell(fonts, new);
+        }
+    }
+
+    /// Has the fonts fetched that some text turned out to need.
+    fn ask_fonts(&mut self, fonts: &mut Fonts) {
+        if let Some(desk) = &mut self.late_fonts {
+            desk.ask(fonts.take_asked());
+        }
+    }
+
+    /// Brings the fonts that came since (see [`load_target_early`]) into the page: [`Update::Repaint`] if it was laid
+    /// out again with them.
+    pub fn take_fonts(&mut self, js: Option<&mut Js>, fonts: &mut Fonts) -> Update {
+        let Some(desk) = &mut self.late_fonts else { return Update::None };
+        let came = desk.take();
+        if came.over.is_empty() && came.overdue.is_empty() {
+            return Update::None;
+        }
+        self.use_fonts(fonts);
+        for f in came.fonts {
+            fonts.add_face(&f.family, f.weight, f.italic, f.ranges.clone(), f.data.clone());
+            self.page_fonts.push(f);
+        }
+        fonts.end_promises(|face| came.over.contains(&face));
+        fonts.show_waiting(|face| came.overdue.contains(&face));
+        let shown = self.boxes.is_some();
+        if shown {
+            let t = Instant::now();
+            self.restyle_changes(fonts);
+            let units = self.shadow_sheets.scopes.units.clone();
+            if units.measure_again(|style| nexus_layout::font_measure(fonts, style)) {
+                let ix = self.interaction();
+                let index = rule_index(&mut self.rules, &self.doc, &self.stylesheets, &self.device);
+                let scopes = &self.shadow_sheets.scopes;
+                scopes.memory.forget();
+                self.styles = compute_styles_indexed(&self.doc, index, scopes, &self.device, ix);
+                self.anim.update(&mut self.styles, Instant::now(), false, &self.doc, &[&self.stylesheets, &self.shadow_sheets.keyframes], &self.device);
+                self.stale.everything();
+            }
+            self.layout(fonts);
+            perf(t, format_args!("fonts that came: {}", came.over.len()));
+        }
+        if let Some(Js::Vm(js)) = js {
+            if shown {
+                js.set_layout(self.node_rects(), self.viewport);
+            }
+            if self.late_fonts.as_ref().is_some_and(|d| !d.loading()) {
+                self.live(fonts, &mut |_| (), |doc| js.fonts_done(doc));
+            }
+        }
+        if shown { Update::Repaint } else { Update::None }
     }
 
     /// Measures the fonts that `ch` and `ex` were used with for the first time and computes the styles again; false if
@@ -520,6 +599,7 @@ impl Page {
             self.stale.everything();
         }
         let mut tree = rebuild_box_tree(&self.doc, &self.styles, fonts, &states, self.boxes.take(), &std::mem::take(&mut self.stale));
+        self.ask_fonts(fonts);
         self.timings.box_ms = ms_since(t);
         perf(t, format_args!("boxes ({} of {} taken over)", tree.taken_over(), tree.boxes.len()));
 
@@ -1123,7 +1203,23 @@ impl Page {
                     let ok = ask.texts.first().is_some_and(|url| self.images.load_loose(n, url));
                     nexus_js::CanvasAnswer::Nums(vec![f64::from(u8::from(ok))])
                 }
-                _ => self.canvases.answer(fonts, self.address.as_ref(), ask),
+                // `document.fonts`: has the fonts of a text fetched and says whether some are on their way.
+                ("fonts", _) => {
+                    if let [font, text] = &ask.texts[..] {
+                        self.canvases.measure(fonts, font, text);
+                        self.ask_fonts(fonts);
+                    }
+                    let loading = self.late_fonts.as_ref().is_some_and(|d| d.loading());
+                    nexus_js::CanvasAnswer::Nums(vec![f64::from(u8::from(loading))])
+                }
+                _ => {
+                    // What is on a canvas stays as it was drawn.
+                    fonts.reveal(true);
+                    let answer = self.canvases.answer(fonts, self.address.as_ref(), ask);
+                    fonts.reveal(false);
+                    self.ask_fonts(fonts);
+                    answer
+                }
             }),
         }
     }
@@ -1165,6 +1261,9 @@ impl Page {
         let (mut new_sheets, mut rehosted) = (false, Vec::new());
         if self.sheets_seen != seen {
             new_sheets = self.refresh_stylesheets();
+            if let Some(desk) = self.late_fonts.as_mut().filter(|_| new_sheets) {
+                desk.add(&all_font_faces(&self.stylesheets, &self.device), self.base.as_ref());
+            }
             rehosted = self.shadow_sheets.refresh(&self.doc, &self.device, self.base.as_ref());
             self.sheets_seen = seen;
         }
@@ -1336,6 +1435,12 @@ impl Page {
     /// needed for one of them.
     fn retext(&mut self, elements: &[NodeId], fonts: &mut Fonts) -> Option<bool> {
         self.use_fonts(fonts);
+        let changed = self.retext_boxes(elements, fonts);
+        self.ask_fonts(fonts);
+        changed
+    }
+
+    fn retext_boxes(&mut self, elements: &[NodeId], fonts: &mut Fonts) -> Option<bool> {
         let tree = self.boxes.as_mut()?;
         let mut changed = false;
         for &element in elements {
@@ -2177,13 +2282,14 @@ static PAGE_IDS: AtomicU64 = AtomicU64::new(0);
 /// At most this many `@font-face` files per page.
 const MAX_FONTS: usize = 32;
 
+/// A page that can be shown before its fonts are here still waits this long for those its text needs: text that
+/// changes its look right away is worse. Browsers do so for preloaded ones.
+const FONTS_WAIT: Duration = Duration::from_millis(50);
+
 /// Fetches one file per `@font-face` rule that applies to `device`: the first source in a format the font
 /// database reads. A missing or unreadable file leaves the family to the fallback.
 fn load_fonts(sheets: &[Stylesheet], base: Option<&Url>, loader: &dyn ResourceLoader, device: &Device) -> Vec<PageFont> {
-    let mut rules = Vec::new();
-    for sheet in sheets {
-        font_face_rules(&sheet.rules, device, &mut rules);
-    }
+    let mut rules = all_font_faces(sheets, device);
     rules.truncate(MAX_FONTS);
     let urls: Vec<Url> = rules
         .iter()
@@ -2207,6 +2313,14 @@ fn load_fonts(sheets: &[Stylesheet], base: Option<&Url>, loader: &dyn ResourceLo
         });
     }
     out
+}
+
+fn all_font_faces<'a>(sheets: &'a [Stylesheet], device: &Device) -> Vec<&'a FontFace> {
+    let mut rules = Vec::new();
+    for sheet in sheets {
+        font_face_rules(&sheet.rules, device, &mut rules);
+    }
+    rules
 }
 
 fn font_face_rules<'a>(rules: &'a [CssRule], device: &Device, out: &mut Vec<&'a FontFace>) {

@@ -1160,6 +1160,7 @@ impl App {
         page.media_install();
         frames::begin(Some(&page));
         page.fragment = self.session.fragment().map(str::to_owned);
+        page.take_fonts(None, &mut self.fonts);
         let mut js = page.start_scripts(&mut self.fonts);
         page.media_install();
         page.media_scan(true);
@@ -1230,8 +1231,23 @@ impl App {
         }
     }
 
-    /// More scripts of the page came. Until its first picture is there they wait with the others.
+    /// Fonts of the page came: its text is shown in them.
+    fn fonts_came(&mut self, generation: u64) {
+        let Some(s) = self.shown.as_mut().filter(|s| s.generation == generation) else { return };
+        let fonts = &mut self.fonts;
+        let all_fonts: *mut Fonts = &raw mut *fonts;
+        s.page.media_install();
+        let update = frames::with_fonts(all_fonts, || s.page.take_fonts(s.js.as_mut(), fonts));
+        if update != Update::None {
+            self.pending = self.pending.max(update);
+            self.request_redraw();
+            self.after_script();
+        }
+    }
+
+    /// More scripts or fonts of the page came. Until its first picture is there they wait with the others.
     fn scripts_came(&mut self, generation: u64) {
+        self.fonts_came(generation);
         if self.rest_due.is_none() && self.shown.as_ref().is_some_and(|s| s.generation == generation) {
             self.finish_scripts();
         }

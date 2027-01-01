@@ -3,9 +3,10 @@
 // somebody looks at the pixels.
 (function (g) {
   'use strict';
-  const { NP, hide, prop, methods, tag, typeProto, task, localUrl, send, dispatch, ET } = g.__std, resolve = g.__std.absUrl; delete g.__std;
+  const { NP, hide, prop, methods, tag, typeProto, task, localUrl, send, dispatch, ET, fontsHost } = g.__std, resolve = g.__std.absUrl; delete g.__std;
   const absUrl = (u) => { try { return resolve(u); } catch (e) { return ''; } };
   const ask = g.__canvas; delete g.__canvas;
+  fontsHost.ask = (font, text) => { const r = ask('fonts', 0, null, null, font === undefined ? [] : [font, text]); return !!r && r[0] === 1; };
   const DOMException = g.DOMException, DOMMatrix = g.DOMMatrix, PI2 = Math.PI * 2, finite = Number.isFinite;
   const fail = (name, text) => new DOMException(text, name);
   const F1 = new Float64Array(8);

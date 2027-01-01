@@ -1709,3 +1709,13 @@ Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RI
 - **Jetzt** nehmen `classList`, `getComputedStyle` und `commitStyles` die Zugriffe des Browsers selbst (`classOf`, `styleOf`, `inlineStyle`), nicht was die Seite darüber legt. Test `what_an_element_of_the_page_defines_does_not_reach_the_browser`, Werte aus Chromium.
 - **Zweite Ursache** (nur 3 statt 20 Treffer in der Suche, erster Absatz im Cookie-Fenster leer): YouTube ersetzt `window.HTMLElement` durch eine Hülle mit demselben `prototype`. Unser `Symbol.hasInstance` sah dann nur die Prototypkette an, und weil alle Knoten einen Prototyp teilen, galten auch Fragmente, Textknoten und das Dokument als `HTMLElement`. Jetzt fragt eine Funktion mit demselben `prototype` wie das Original. Test `a_stand_in_for_an_interface_knows_the_same_nodes`.
 - **Merken:** Was die Skripte des Browsers von einem Element lesen, darf nicht über Eigenschaften gehen, die eine Seite überschreiben kann.
+
+## Nachtrag 104 – Das erste Bild wartet nicht auf Schriftdateien (1.1.)
+
+- **Vorher** holte `Page::load` bis zu 32 `@font-face`-Dateien, gebraucht oder nicht, und die Seite wartete auf alle. Regeln aus später geladenen Stylesheets luden nie, ebenso alles ab Platz 33.
+- **Jetzt** (nur `load_target_early`, also im Fenster mit V8; `nexus-shot` und Rahmen wie bisher) holt `web_fonts.rs` (`Desk`) eine Datei erst, wenn Text sie braucht. `Desk::needed` schätzt das gleich nach den Stilen, das Layout fragt den Rest nach: `Fonts::promise_face` meldet eine Schrift an, die erste Schriftwahl für ein Zeichen merkt den Bedarf (`take_asked`). Die Seite wartet höchstens 50 ms (`FONTS_WAIT`).
+- **`font-display`:** `auto`/`block` halten den Text bis zu 3 s unsichtbar (die Schrift ohne Bild ist ein „ghost“ in `Fonts`), `swap` zeigt sofort eine andere, `optional` und `fallback` verwerfen, was zu spät kommt. Auf einem Canvas ist Text nie unsichtbar (`Fonts::reveal`).
+- **Ankunft:** `UserEvent::ScriptsCame` → `Page::take_fonts`: Schrift anmelden, `ch`/`ex` neu messen (`FontUnits::measure_again`), neu anordnen. `document.fonts.ready`, `status`, `load`, `check` und `loadingdone` folgen dem.
+- **Vergleich mit Chromium** (die Seiten aus `tests/late_fonts.rs`): dieselben Dateien angefragt, dieselben Wechsel der Breite, dieselbe Reihenfolge `load`, `loadingdone`, `ready`. Anders: `document.fonts.status` ist in einem Skript schon `loading`, bevor das erste Layout war.
+- **Gemessen** (Cloud, lokaler Server, 12 Schriften mit je 800 ms, 2 gebraucht): erstes Bild nach 0,06 statt 1,72 s, 2 statt 12 Dateien. Speedometer unverändert (je 3 Läufe: 12,1 und 12,1).
+- **Nicht geprüft:** echte Seiten, Windows.

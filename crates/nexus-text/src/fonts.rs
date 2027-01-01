@@ -1,6 +1,6 @@
 //! Font database, family resolution and font metrics.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -85,6 +85,23 @@ pub(crate) struct Group {
     pub(crate) faces: Vec<FaceId>,
     weight: u16,
     italic: bool,
+    /// Faces the page will bring once they are asked for, each with its place among `faces`.
+    waiting: Vec<(usize, Arc<Promise>)>,
+}
+
+/// A face a page names with `@font-face` whose file is not here; see [`Fonts::promise_face`].
+#[derive(Clone, Debug)]
+struct Promise {
+    key: usize,
+    weight: u16,
+    italic: bool,
+    ranges: Vec<(u32, u32)>,
+    /// Text that waits for it is not seen.
+    hides: bool,
+}
+
+fn within(ranges: &[(u32, u32)], ch: char) -> bool {
+    ranges.is_empty() || ranges.iter().any(|&(a, b)| (a..=b).contains(&(ch as u32)))
 }
 
 #[derive(Clone)]
@@ -103,6 +120,8 @@ pub(crate) struct Face {
     em: (f32, f32),
     /// Which of the first characters it has a glyph for, by bits: nearly all text is made of them.
     low: [u64; LOW / 64],
+    /// Takes the place of its text but paints nothing.
+    ghost: bool,
 }
 
 /// See [`Face::low`].
@@ -120,7 +139,7 @@ impl Face {
         for c in (0..LOW).filter(|&c| char::from_u32(c as u32).is_some_and(|c| face.glyph_index(c).is_some())) {
             low[c / 64] |= 1 << (c % 64);
         }
-        Face { face, data, index, name, upem, ascent, descent, line_gap, x_height, em, low }
+        Face { face, data, index, name, upem, ascent, descent, line_gap, x_height, em, low, ghost: false }
     }
 }
 
@@ -155,7 +174,7 @@ static FONTS_ID: AtomicU64 = AtomicU64::new(0);
 
 /// The sfnt font inside a WOFF or WOFF2 file; `data` itself for anything else. `None` when the file is a broken
 /// web font.
-fn webfont_sfnt(data: Vec<u8>) -> Option<Vec<u8>> {
+pub fn webfont_sfnt(data: Vec<u8>) -> Option<Vec<u8>> {
     if data.starts_with(b"wOFF") {
         wuff::decompress_woff1(&data).ok()
     } else if data.starts_with(b"wOF2") {
@@ -163,6 +182,11 @@ fn webfont_sfnt(data: Vec<u8>) -> Option<Vec<u8>> {
     } else {
         Some(data)
     }
+}
+
+/// How well a `@font-face` of `weight` and `italic` fits text that wants `for_weight` and `for_italic`: the least first.
+pub fn face_rank(weight: u16, italic: bool, for_weight: u16, for_italic: bool) -> (bool, u16) {
+    (italic != for_italic, weight.abs_diff(for_weight))
 }
 
 /// One face a page brought and the `@font-face` descriptors it stands for.
@@ -175,6 +199,9 @@ struct PageFace {
 
 /// A font file a page brought and the `unicode-range` it came with.
 type WebFile = (Arc<Vec<u8>>, Vec<(u32, u32)>);
+
+/// Families, weight, italic and [`Fonts::reveal`].
+type GroupKey = (Vec<Key>, u16, bool, bool);
 
 /// Fonts of the system (or a fixed set for tests), with cached family groups and faces.
 ///
@@ -191,7 +218,15 @@ pub struct Fonts {
     pub(crate) faces: Vec<Face>,
     by_id: HashMap<fontdb::ID, FaceId>,
     pub(crate) groups: Vec<Group>,
-    group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
+    group_cache: HashMap<GroupKey, GroupId>,
+    /// The faces of the page that are not here: lowercase CSS family → its faces, in the order of the rules.
+    promised: HashMap<String, Vec<Arc<Promise>>>,
+    /// The keys of those that some text needs; see [`Fonts::take_asked`].
+    asked: HashSet<usize>,
+    /// The face that paints nothing in place of another.
+    ghosts: HashMap<FaceId, FaceId>,
+    /// Text that waits for its face is seen all the same; see [`Fonts::reveal`].
+    reveal: bool,
     /// The page whose faces are in `css_faces`; see [`Fonts::begin_page`].
     page: Option<u64>,
     /// See [`Fonts::version`].
@@ -220,7 +255,9 @@ struct PageFonts {
     faces_version: u64,
     css_faces: HashMap<String, Vec<PageFace>>,
     page_ranges: HashMap<FaceId, Vec<(u32, u32)>>,
-    group_cache: HashMap<(Vec<Key>, u16, bool), GroupId>,
+    promised: HashMap<String, Vec<Arc<Promise>>>,
+    asked: HashSet<usize>,
+    group_cache: HashMap<GroupKey, GroupId>,
     char_cache: HashMap<(GroupId, char), FaceId>,
 }
 
@@ -236,6 +273,10 @@ impl Fonts {
             by_id: HashMap::new(),
             groups: Vec::new(),
             group_cache: HashMap::new(),
+            promised: HashMap::new(),
+            asked: HashSet::new(),
+            ghosts: HashMap::new(),
+            reveal: false,
             page: None,
             faces_version: 0,
             css_faces: HashMap::new(),
@@ -358,13 +399,30 @@ impl Fonts {
                 Family::SystemUi => Key::Generic(5),
             })
             .collect();
-        let cache_key = (key, weight, italic);
+        let cache_key = (key, weight, italic, self.reveal);
         if let Some(&g) = self.group_cache.get(&cache_key) {
             return g;
         }
 
-        let mut faces = Vec::new();
+        let (mut faces, mut waiting) = (Vec::new(), Vec::new());
         for family in families {
+            let mut beside = Vec::new();
+            if let Family::Name(name) = family && !self.promised.is_empty() {
+                // Only what comes before the faces that are here.
+                let name = name.trim().to_lowercase();
+                let rank = |w: u16, i: bool| face_rank(w, i, weight, italic);
+                let here = self.css_faces.get(&name).and_then(|l| l.iter().map(|f| rank(f.weight, f.italic)).min());
+                let mut list: Vec<_> = self.promised.get(&name).into_iter().flatten().rev().cloned().collect();
+                list.sort_by_key(|p| rank(p.weight, p.italic));
+                for p in list {
+                    // One that fits no better is for the characters those here have not.
+                    match here {
+                        Some(h) if rank(p.weight, p.italic) > h => break,
+                        Some(h) if rank(p.weight, p.italic) == h => beside.push(p),
+                        _ => waiting.push((faces.len(), p)),
+                    }
+                }
+            }
             let mut found = match *family {
                 Family::Name(name) => self.page_faces(name, weight, italic),
                 _ => Vec::new(),
@@ -383,6 +441,7 @@ impl Fonts {
                     faces.push(face);
                 }
             }
+            waiting.extend(beside.into_iter().map(|p| (faces.len(), p)));
         }
         if faces.is_empty() {
             let face = match self.canonical(&Family::Serif).and_then(|name| self.query(&name, weight, italic)) {
@@ -396,7 +455,7 @@ impl Fonts {
         }
 
         let g = GroupId(self.groups.len() as u32);
-        self.groups.push(Group { faces, weight, italic });
+        self.groups.push(Group { faces, weight, italic, waiting });
         self.group_cache.insert(cache_key, g);
         g
     }
@@ -412,13 +471,12 @@ impl Fonts {
         }
         self.beside.clear();
         self.page = Some(page);
-        if !self.css_faces.is_empty() {
-            self.faces_version = FONTS_ID.fetch_add(1, Ordering::Relaxed) + 1;
+        if !self.css_faces.is_empty() || !self.promised.is_empty() {
             self.css_faces.clear();
             self.page_ranges.clear();
-            self.group_cache.clear();
-            self.char_cache.clear();
-            self.shaper.forget();
+            self.promised.clear();
+            self.asked.clear();
+            self.faces_changed();
         }
         true
     }
@@ -436,6 +494,8 @@ impl Fonts {
             faces_version: std::mem::replace(&mut self.faces_version, next.faces_version),
             css_faces: std::mem::replace(&mut self.css_faces, next.css_faces),
             page_ranges: std::mem::replace(&mut self.page_ranges, next.page_ranges),
+            promised: std::mem::replace(&mut self.promised, next.promised),
+            asked: std::mem::replace(&mut self.asked, next.asked),
             group_cache: std::mem::replace(&mut self.group_cache, next.group_cache),
             char_cache: std::mem::replace(&mut self.char_cache, next.char_cache),
         };
@@ -477,12 +537,67 @@ impl Fonts {
             }
         }
         if !faces.is_empty() {
-            self.faces_version = FONTS_ID.fetch_add(1, Ordering::Relaxed) + 1;
-            self.group_cache.clear();
-            self.char_cache.clear();
-            self.shaper.forget();
+            self.faces_changed();
         }
         !faces.is_empty()
+    }
+
+    /// The same text may look different from now on.
+    fn faces_changed(&mut self) {
+        self.faces_version = FONTS_ID.fetch_add(1, Ordering::Relaxed) + 1;
+        self.group_cache.clear();
+        self.char_cache.clear();
+        self.shaper.forget();
+    }
+
+    /// Like [`Fonts::add_face`] for a file that is not here: the first text that needs it asks for `key` (see
+    /// [`Fonts::take_asked`]). Until [`Fonts::end_promises`] another face stands in for it; with `hides` its text takes
+    /// up room but is not seen.
+    pub fn promise_face(&mut self, key: usize, family: &str, weight: u16, italic: bool, ranges: Vec<(u32, u32)>, hides: bool) {
+        let promise = Promise { key, weight: weight.clamp(1, 1000), italic, ranges, hides };
+        self.promised.entry(family.trim().to_lowercase()).or_default().push(Arc::new(promise));
+        self.faces_changed();
+    }
+
+    /// The promises `over` says are over: the file is here (see [`Fonts::add_face`]) or cannot be had.
+    pub fn end_promises(&mut self, over: impl Fn(usize) -> bool) {
+        for list in self.promised.values_mut() {
+            list.retain(|p| !over(p.key));
+        }
+        self.promised.retain(|_, list| !list.is_empty());
+        self.faces_changed();
+    }
+
+    /// Text that waits for the promised faces `which` is seen from now on, in another face.
+    pub fn show_waiting(&mut self, which: impl Fn(usize) -> bool) {
+        for p in self.promised.values_mut().flatten().filter(|p| p.hides && which(p.key)) {
+            Arc::make_mut(p).hides = false;
+        }
+        self.faces_changed();
+    }
+
+    /// The promised faces some text needed since the last call.
+    pub fn take_asked(&mut self) -> Vec<usize> {
+        let mut keys: Vec<usize> = self.asked.drain().collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// While `on`, text that waits for its face is seen in another, for a picture that is not painted again when the
+    /// face comes (a canvas).
+    pub fn reveal(&mut self, on: bool) {
+        self.reveal = on;
+    }
+
+    /// `face` without a picture.
+    fn ghost_of(&mut self, face: FaceId) -> FaceId {
+        if let Some(&ghost) = self.ghosts.get(&face) {
+            return ghost;
+        }
+        let ghost = FaceId(self.faces.len() as u32);
+        self.faces.push(Face { ghost: true, ..self.faces[face.0 as usize].clone() });
+        self.ghosts.insert(face, ghost);
+        ghost
     }
 
     /// The faces in the font file `data`, loaded only the first time: a loaded face stays in memory for the rest of
@@ -509,7 +624,7 @@ impl Fonts {
         let Some(list) = self.css_faces.get(&family.trim().to_lowercase()) else { return Vec::new() };
         let mut list = list.clone();
         list.reverse();
-        list.sort_by_key(|f| (f.italic != italic, u32::from(f.weight.abs_diff(weight))));
+        list.sort_by_key(|f| face_rank(f.weight, f.italic, weight, italic));
         list.into_iter().map(|f| f.face).collect()
     }
 
@@ -565,8 +680,7 @@ impl Fonts {
 
     fn covers(&self, face: FaceId, ch: char) -> bool {
         if let Some(ranges) = self.page_ranges.get(&face) {
-            let cp = ch as u32;
-            if !ranges.iter().any(|&(a, b)| (a..=b).contains(&cp)) {
+            if !within(ranges, ch) {
                 return false;
             }
         }
@@ -581,7 +695,7 @@ impl Fonts {
     /// else the first fallback face that does, else the primary face (`.notdef`).
     pub(crate) fn face_for_char(&mut self, group: GroupId, ch: char) -> FaceId {
         let primary = self.primary(group);
-        if self.covers(primary, ch) {
+        if self.groups[group.0 as usize].waiting.is_empty() && self.covers(primary, ch) {
             return primary;
         }
         if let Some(&face) = self.char_cache.get(&(group, ch)) {
@@ -589,13 +703,22 @@ impl Fonts {
         }
         let g = &self.groups[group.0 as usize];
         let (weight, italic) = (g.weight, g.italic);
-        let in_group = g.faces.iter().copied().find(|&f| self.covers(f, ch));
+        let at = g.faces.iter().position(|&f| self.covers(f, ch));
+        let in_group = at.map(|i| g.faces[i]);
+        let waits = g.waiting.iter().find(|(place, p)| at.is_none_or(|i| *place <= i) && within(&p.ranges, ch)).map(|(_, p)| (p.key, p.hides));
         let face = match in_group {
             Some(face) => face,
             None => {
                 let fallback = self.fallback_faces(weight, italic);
                 fallback.into_iter().find(|&f| self.covers(f, ch)).unwrap_or(primary)
             }
+        };
+        let face = match waits {
+            Some((key, hides)) => {
+                self.asked.insert(key);
+                if hides && !self.reveal { self.ghost_of(face) } else { face }
+            }
+            None => face,
         };
         if self.char_cache.len() >= CHAR_CACHE_LIMIT {
             self.char_cache.clear();
@@ -650,9 +773,9 @@ impl Fonts {
     }
 
     /// The font file of `face` and the face's index in it (as loaded), for other font parsers; `None` for a face
-    /// this instance has not loaded.
+    /// this instance has not loaded or that paints nothing.
     pub fn face_data(&self, face: FaceId) -> Option<(&'static [u8], u32)> {
-        self.faces.get(face.0 as usize).map(|f| (f.data, f.index))
+        self.faces.get(face.0 as usize).filter(|f| !f.ghost).map(|f| (f.data, f.index))
     }
 
     /// What it takes to paint with these fonts, for another thread: the faces loaded so far under their numbers, and
