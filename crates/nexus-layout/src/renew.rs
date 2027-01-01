@@ -18,7 +18,7 @@ const MAX_STALE: usize = 8192;
 #[derive(Default)]
 pub struct Stale {
     nodes: Vec<NodeId>,
-    /// Came into the document: what is in them may have changed outside, unseen.
+    /// Came into the document, or what they show did: what is in them may have changed outside, unseen.
     added: Vec<NodeId>,
     /// Their boxes are not as they were built: the styles and pictures of that time say nothing about them.
     patched: NodeSet,
@@ -38,20 +38,39 @@ impl Stale {
         }
     }
 
-    /// Adds what the document says of itself (see `Document::take_changes`). Changes to what slots show are not for
-    /// here: they need [`Stale::everything`].
-    pub fn note(&mut self, changes: &[Change]) {
+    /// Adds what the document says of itself: `changes` of `Document::take_changes` and `loose` of
+    /// `Document::take_loose`.
+    pub fn note(&mut self, doc: &Document, changes: &[Change], loose: &[NodeId]) {
         if self.all {
             return;
         }
+        let shadows = doc.has_shadows();
+        let slots = |n: NodeId| shadows && doc.descendants(n).any(|n| doc.local_name(n) == Some("slot"));
+        // Where a slot was that is gone is not known any more.
+        if loose.iter().any(|&n| slots(n)) {
+            return self.everything();
+        }
+        // The children of a host are shown in its slots: a change to either may move each of them.
+        let host_around = |n: NodeId| doc.containing_shadow(n).and_then(|root| doc.shadow_host(root));
         for change in changes {
             match *change {
+                Change::Attr(n, ref name) if shadows && &**name == "slot" => self.added.extend(doc.node(n).parent.filter(|&p| doc.shadow_root(p).is_some())),
+                Change::Attr(n, ref name) if shadows && &**name == "name" && doc.local_name(n) == Some("slot") => self.added.extend(host_around(n)),
                 // They only count through the styles.
                 Change::Attr(_, ref name) if matches!(&**name, "class" | "style" | "id" | "title" | "href" | "role") || name.starts_with("data-") || name.starts_with("aria-") => {}
                 Change::Attr(n, _) | Change::Text(n) => self.nodes.push(n),
-                Change::Added(n) => self.added.push(n),
-                Change::Removed { parent, .. } => self.nodes.push(parent),
-                Change::Shadow(_) => return self.everything(),
+                Change::Added(n) => {
+                    self.added.push(n);
+                    if slots(n) {
+                        // (Without children of the host the slots show what is in them.)
+                        self.added.extend(host_around(n).filter(|&host| doc.node(host).first_child.is_some()));
+                    }
+                    self.added.extend(doc.node(n).parent.filter(|&p| doc.shadow_root(p).is_some()));
+                }
+                Change::Removed { node, .. } if slots(node) => return self.everything(),
+                Change::Removed { parent, .. } if doc.shadow_root(parent).is_some() => self.added.push(parent),
+                Change::Removed { parent, .. } => self.nodes.push(doc.shadow_host(parent).unwrap_or(parent)),
+                Change::Shadow(host) => self.added.push(host),
             }
         }
         if self.nodes.len() + self.added.len() > MAX_STALE {
@@ -242,9 +261,13 @@ pub(crate) fn stale_paths(doc: &Document, flat: &Flat<'_>, stale: &Stale, styled
         }
     };
     stale.nodes.iter().chain(&stale.patched).copied().chain(styled).for_each(&mut mark);
+    let mut whole = NodeSet::default();
     for &n in &stale.added {
-        if doc.is_connected(n) {
-            flat.descendants(n).for_each(&mut mark);
+        if !whole.contains(&n) && doc.is_connected(n) {
+            for n in flat.descendants(n) {
+                whole.insert(n);
+                mark(n);
+            }
         }
     }
     images.iter().filter(|(n, state)| before.get(n) != Some(state)).for_each(|(&n, _)| mark(n));

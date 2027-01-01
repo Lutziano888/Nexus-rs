@@ -464,14 +464,16 @@ pub fn gone_nodes(doc: &Document, changes: &[Change], loose: Vec<NodeId>) -> Opt
     if shadows && gone.iter().any(|&n| slots(n)) {
         return None;
     }
+    // (A host without children has nothing to show in its slots.)
+    let shows = |host: Option<NodeId>| host.is_some_and(|host| doc.node(host).first_child.is_some());
     for change in changes {
         // What a slot shows depends on the other slots and on the children of the host.
         let slotting = shadows
             && match *change {
                 Change::Attr(n, ref name) => &**name == "slot" || (&**name == "name" && doc.local_name(n) == Some("slot")),
-                Change::Added(n) => doc.node(n).parent.is_some_and(|p| doc.shadow_root(p).is_some()) || slots(n),
+                Change::Added(n) => doc.node(n).parent.is_some_and(|p| doc.shadow_root(p).is_some()) || (shows(doc.containing_shadow(n).and_then(|root| doc.shadow_host(root))) && slots(n)),
                 Change::Removed { parent, node, .. } => doc.shadow_root(parent).is_some() || slots(node),
-                Change::Shadow(_) => true,
+                Change::Shadow(host) => shows(Some(host)),
                 Change::Text(_) => false,
             };
         if slotting {

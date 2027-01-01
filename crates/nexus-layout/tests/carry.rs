@@ -81,8 +81,9 @@ impl Renewed {
     fn step(&mut self, w: f32) -> Result<usize, String> {
         let doc = &mut self.doc;
         let mut stale = Stale::default();
+        let loose = doc.take_loose();
         match doc.take_changes() {
-            Some(changes) => stale.note(&changes),
+            Some(changes) => stale.note(doc, &changes, &loose),
             None => stale.everything(),
         }
         let css: String = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("style")).map(|n| doc.text_content(n)).collect();
@@ -497,4 +498,112 @@ fn random_changes_give_the_boxes_of_a_new_page() {
         }
     }
     assert!(failures.is_empty(), "{} failures\n\n{}", failures.len(), failures.join("\n\n"));
+}
+
+/// A host whose shadow tree came after it was in the page does not hold up what is beside it.
+#[test]
+fn a_new_shadow_tree_builds_its_host_only() {
+    let mut p = Renewed::new("<body><section><p>a</p><p>b</p><p>c</p></section><ul id=list></ul></body>");
+    p.step(400.0).unwrap();
+    let list = find(&p.doc, "list");
+    let host = p.doc.create_element("div");
+    p.doc.append(list, host);
+    let root = p.doc.create(nexus_dom::NodeData::Document);
+    p.doc.attach_shadow(host, root);
+    let inside = p.doc.create_element("b");
+    p.doc.set_text_content(inside, "new");
+    p.doc.append(root, inside);
+    p.step(400.0).unwrap();
+    assert!(p.taken.0 >= 4, "{:?}", p.taken);
+    // What is taken out of a shadow tree is gone, and its host is another.
+    p.doc.detach(inside);
+    p.step(400.0).unwrap();
+    assert!(p.taken.0 >= 4, "{:?}", p.taken);
+}
+
+/// Shadow trees with slots: what the children of a host show as comes out as made anew, wherever they, the slots and
+/// the hosts go.
+#[test]
+fn random_changes_of_shadow_trees_give_the_boxes_of_a_new_page() {
+    let seeds: u64 = std::env::var("NEXUS_FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let first: u64 = std::env::var("NEXUS_FUZZ_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let (mut failures, mut taken) = (Vec::new(), 0);
+    for seed in first..first + seeds {
+        let mut rng = Rng(seed.wrapping_mul(0xA076_1D64_78BD_642F) | 1);
+        let mut p = Renewed::new(&format!("<!doctype html><style>{CSS}</style><body></body>"));
+        let body = p.doc.find_first("body").expect("body");
+        for _ in 0..4 {
+            let kid = grow(&mut p.doc, &mut rng, 4);
+            p.doc.append(body, kid);
+        }
+        // Whatever was ever made, in the page or not.
+        let mut known: Vec<NodeId> = Vec::new();
+        let mut log = Vec::new();
+        for step in 0..12 {
+            if let Err(wrong) = p.step(400.0) {
+                failures.push(format!("seed {seed} step {step}: {wrong}\n{}\n{}", log.join("\n"), p.doc.outer_html(body)));
+                break;
+            }
+            taken += usize::from(p.taken.0 > 0 && p.doc.has_shadows());
+            for _ in 0..1 + rng.below(3) {
+                let doc = &mut p.doc;
+                known.extend(doc.descendants_deep(body).filter(|&n| n != body && doc.element(n).is_some()).collect::<Vec<_>>());
+                known.sort_by_key(|n| n.index());
+                known.dedup();
+                if known.is_empty() {
+                    break;
+                }
+                let (n, at) = (known[rng.below(known.len())], known[rng.below(known.len())]);
+                // Inside the shadow tree of `at`, if it has one, or beside its own children.
+                let at = doc.shadow_root(at).filter(|_| rng.below(2) == 0).unwrap_or(at);
+                let what = rng.below(8);
+                log.push(format!("{step}: {what} {n:?} {:?} at {at:?}", doc.local_name(n)));
+                match what {
+                    0 | 1 if doc.shadow_root(n).is_none() && doc.local_name(n) != Some("slot") => {
+                        let root = doc.create(nexus_dom::NodeData::Document);
+                        if rng.below(2) == 0 {
+                            doc.attach_shadow(n, root);
+                        }
+                        for _ in 0..1 + rng.below(2) {
+                            let slot = doc.create_element("slot");
+                            if rng.below(2) == 0 {
+                                doc.set_attr(slot, "name", "x");
+                            }
+                            if rng.below(2) == 0 {
+                                let inside = grow(doc, &mut rng, 1);
+                                doc.append(slot, inside);
+                            }
+                            doc.append(root, slot);
+                        }
+                        let inside = grow(doc, &mut rng, 2);
+                        doc.append(root, inside);
+                        if doc.shadow_root(n).is_none() {
+                            doc.attach_shadow(n, root);
+                        }
+                    }
+                    2 => {
+                        let name = if doc.local_name(n) == Some("slot") { "name" } else { "slot" };
+                        doc.set_attr(n, name, ["x", ""][rng.below(2)]);
+                    }
+                    3 => doc.detach(n),
+                    4 | 5 if !std::iter::successors(Some(at), |&a| doc.node(a).parent.or_else(|| doc.shadow_host(a))).any(|a| a == n) => {
+                        doc.detach(n);
+                        if rng.below(2) == 0 || doc.node(at).parent.is_none() { doc.append(at, n) } else { doc.insert_before(at, n) }
+                    }
+                    6 => {
+                        let text = doc.create(nexus_dom::NodeData::Text(WORDS[rng.below(WORDS.len())].into()));
+                        doc.append(at, text);
+                    }
+                    _ => {
+                        doc.set_attr(n, "class", CLASSES[rng.below(CLASSES.len())]);
+                    }
+                }
+            }
+        }
+        if failures.len() >= 3 {
+            break;
+        }
+    }
+    assert!(failures.is_empty(), "{} failures\n\n{}", failures.len(), failures.join("\n\n"));
+    assert!(taken > 0, "nothing was ever taken over");
 }

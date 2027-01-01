@@ -74,19 +74,22 @@
     var path = [], n = target, hit;
     // Only what hangs in the document reaches the window; a load event of an element does not (its own never leaves the page).
     // Through shadow trees (webstd.js): each place on the way sees the element of its own tree as the target.
-    var seen = g.__shadowPath ? g.__shadowPath(target, ev) : null;
+    // (Where the event comes from or goes to may end its way: that is not for `way`.)
+    var seen = g.__shadowPath && (!way || ev.relatedTarget) ? g.__shadowPath(target, ev) : null;
     if (seen) path = seen.path;
-    else if (way && (path = way.call(target, 'on' + ev.type, ev.bubbles))) {
+    else if (way && (path = way.call(target, 'on' + ev.type, ev.bubbles, ev.composed))) {
       hit = path.hit || null;
-      if (ev.type !== 'load' && path[path.length - 1] === document) path.push(g);
+      if (path.seen) seen = { targets: path.seen };
+      if (ev.type !== 'load' && path[path.length - 1] === document) { path.push(g); if (seen) seen.targets.push(seen.targets[path.length - 2]); }
     }
     else for (path = []; n;) { path.push(n); n = n.parentNode || (n === document && ev.type !== 'load' ? g : null); }
     ev._path = path;
     if (inline) inline(target, path, ev, hit);
     if (seen) {
-      var from = seen.targets;
-      for (var a = path.length - 1; a >= 0 && !ev._stop; a--) { ev.target = from[a]; ev.eventPhase = from[a] === path[a] ? 2 : 1; fire(path[a], ev, 1); }
-      for (var b = 0; b < path.length && !ev._stop; b++) if (ev.bubbles || from[b] === path[b]) { ev.target = from[b]; ev.eventPhase = from[b] === path[b] ? 2 : 3; fire(path[b], ev, 3); }
+      var from = seen.targets, heard = heardOf, some = false;
+      for (var s = 0; s < path.length && !some; s++) { var on = path[s].__l; some = !!on && on[ev.type] !== undefined; }
+      for (var a = path.length - 1; a >= 0 && !ev._stop && (some || heardOf !== heard); a--) { ev.target = from[a]; ev.eventPhase = from[a] === path[a] ? 2 : 1; fire(path[a], ev, 1); }
+      for (var b = 0; b < path.length && !ev._stop && (some || heardOf !== heard); b++) if (ev.bubbles || from[b] === path[b]) { ev.target = from[b]; ev.eventPhase = from[b] === path[b] ? 2 : 3; fire(path[b], ev, 3); }
       ev.target = from[from.length - 1]; ev.currentTarget = null; ev.eventPhase = 0; ev._path = null;
       return !ev.defaultPrevented;
     }

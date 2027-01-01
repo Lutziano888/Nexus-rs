@@ -1060,12 +1060,11 @@ impl Page {
         // What the document changed since the styles were computed, if that is known (see `Document::take_changes`).
         let loose = self.doc.take_loose();
         let changes = self.doc.take_changes();
-        let gone = changes.as_ref().and_then(|changes| gone_nodes(&self.doc, changes, loose));
-        // Without `gone` slots may show something else.
         match &changes {
-            Some(changes) if gone.is_some() => self.stale.note(changes),
-            _ => self.stale.everything(),
+            Some(changes) => self.stale.note(&self.doc, changes, &loose),
+            None => self.stale.everything(),
         }
+        let gone = changes.as_ref().and_then(|changes| gone_nodes(&self.doc, changes, loose));
         let sheets_before = self.left_out.sheets.len();
         if self.left_out.look(&self.doc, changes.as_deref()) {
             self.stylesheets.extend(self.left_out.sheets[sheets_before..].iter().cloned());
