@@ -327,6 +327,29 @@ impl Document {
         id
     }
 
+    /// [`Document::create`] as the last child of `parent`, whose last child so far is `last`: for a tree that is made from
+    /// nothing, is not in the document and has no style sheets in it.
+    pub(crate) fn create_in(&mut self, data: NodeData, parent: NodeId, last: Option<NodeId>) -> NodeId {
+        let id = self.create(data);
+        let node = &mut self.nodes[id.index()];
+        (node.parent, node.prev_sibling) = (Some(parent), last);
+        if let Some(last) = last {
+            self.nodes[last.index()].next_sibling = Some(id);
+        }
+        let parent = &mut self.nodes[parent.index()];
+        parent.first_child = parent.first_child.or(Some(id));
+        parent.last_child = Some(id);
+        id
+    }
+
+    /// Takes back the nodes made since there were `len`. Nobody has seen them, none of them was ever in the document, and
+    /// no frame or style sheet is among them.
+    pub(crate) fn forget_new(&mut self, len: usize) {
+        self.nodes.truncate(len);
+        self.marks.truncate(len);
+        self.sheets.holds.truncate(len);
+    }
+
     /// Whether node `id` may have all the attributes and classes that `marks` stands for: when not, it lacks one of
     /// them. This is much quicker to say than to look at them.
     #[inline]
