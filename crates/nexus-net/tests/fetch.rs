@@ -181,7 +181,7 @@ fn other_schemes_are_refused() {
     for url in ["ftp://x/", "file:///c:/x"] {
         let err = client().fetch(&Url::parse(url).unwrap(), Kind::Document).unwrap_err();
         assert_eq!(err.kind, NetErrorKind::Scheme, "{url}");
-        assert_eq!(err.message(), "Diese Adresse kann Nexus nicht öffnen.");
+        assert_eq!(err.message(), "Diese Adresse kann Lazuli nicht öffnen.");
     }
 }
 

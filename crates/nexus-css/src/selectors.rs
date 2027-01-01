@@ -367,6 +367,15 @@ impl Selector {
         }
     }
 
+    /// Whether an element this matches may be decided by one before it (`+`, `~`), here or in `:not()` and `:is()`.
+    pub(crate) fn looks_at_siblings(&self) -> bool {
+        self.combinators.iter().any(|c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling))
+            || self.compounds.iter().flatten().any(|s| match s {
+                Simple::Not(l) | Simple::Is(l) => l.iter().any(Selector::looks_at_siblings),
+                _ => false,
+            })
+    }
+
     fn note_kinds(&self, r: &mut Reach) {
         self.note_attrs(false, &mut r.ancestor_attrs);
         if self.combinators.iter().any(|c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling)) {

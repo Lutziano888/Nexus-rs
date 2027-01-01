@@ -150,7 +150,7 @@ impl NetError {
     /// The German message shown to the user.
     pub fn message(&self) -> &'static str {
         match self.kind {
-            NetErrorKind::Scheme => "Diese Adresse kann Nexus nicht öffnen.",
+            NetErrorKind::Scheme => "Diese Adresse kann Lazuli nicht öffnen.",
             NetErrorKind::Dns => "Der Server wurde nicht gefunden.",
             NetErrorKind::Connect => "Keine Verbindung zum Server.",
             NetErrorKind::Tls => "Die sichere Verbindung ist fehlgeschlagen.",

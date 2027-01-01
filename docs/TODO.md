@@ -9,7 +9,7 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 95). Mit de
 ## Zweige
 | Zweig | Inhalt |
 |---|---|
-| `claude/project-thread-dk9ad6` | **Hier weitermachen.** Nachtrag 97: Speedometer weiter beschleunigt (Pull Request nach `main`) |
+| `claude/project-thread-dk9ad6` | **Hier weitermachen.** Nachtrag 99: Speedometer weiter beschleunigt (Pull Request nach `main`) |
 | `claude/youtube-overlay-scroll-74dc6b`, `claude/smooth-video`, `claude/faster-styles`, `claude/smooth-scroll`, `claude/faster-dom` | erledigt, in `main` |
 | `main` | Enthält Nachtrag 90 bis 96 (seit 31.12.). Weiteres nur, wenn der Nutzer es will |
 
