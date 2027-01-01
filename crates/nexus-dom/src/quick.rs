@@ -76,7 +76,7 @@ fn attribute_name(name: &str) -> LocalName {
 /// whole parser to say.
 pub fn quick_fragment(doc: &mut Document, html: &str, context: &str) -> Option<Vec<NodeId>> {
     // The first two are replaced on the way in.
-    if !CONTEXTS.contains(&context) || html.bytes().any(|b| b == b'\r' || b == 0) {
+    if !CONTEXTS.contains(&context) || html.as_bytes().contains(&b'\r') || html.as_bytes().contains(&0) {
         return None;
     }
     let before = doc.len();
@@ -182,15 +182,21 @@ impl<'h> Reader<'_, 'h> {
     }
 }
 
-fn is_space(c: char) -> bool {
-    matches!(c, ' ' | '\n' | '\t' | '\x0C')
+fn is_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\n' | b'\t' | 0x0C)
+}
+
+/// `s` from its first byte on that is no space.
+fn after_space(s: &str) -> &str {
+    // Before an ASCII byte or the first one of a character is always a place to cut.
+    &s[s.bytes().position(|b| !is_space(b)).unwrap_or(s.len())..]
 }
 
 /// The attributes up to the end of the tag, whether it ends in `/>`, and what comes after it.
 fn attributes(mut rest: &str) -> Option<(Vec<Attr>, bool, &str)> {
     let mut attrs: Vec<Attr> = Vec::new();
     loop {
-        let next = rest.trim_start_matches(is_space);
+        let next = after_space(rest);
         if let Some(rest) = next.strip_prefix('>') {
             return Some((attrs, false, rest));
         }
@@ -201,7 +207,7 @@ fn attributes(mut rest: &str) -> Option<(Vec<Attr>, bool, &str)> {
         if next.len() == rest.len() {
             return None;
         }
-        let end = next.find(|c: char| is_space(c) || matches!(c, '/' | '>' | '=' | '"' | '\'' | '<'))?;
+        let end = next.bytes().position(|b| is_space(b) || matches!(b, b'/' | b'>' | b'=' | b'"' | b'\'' | b'<'))?;
         if end == 0 || matches!(next.as_bytes()[end], b'"' | b'\'' | b'<') {
             return None;
         }
@@ -209,15 +215,15 @@ fn attributes(mut rest: &str) -> Option<(Vec<Attr>, bool, &str)> {
         let name = attribute_name(name);
         let mut value = String::new();
         rest = after;
-        if let Some(v) = after.trim_start_matches(is_space).strip_prefix('=') {
-            let v = v.trim_start_matches(is_space);
+        if let Some(v) = after_space(after).strip_prefix('=') {
+            let v = after_space(v);
             let quote = v.chars().next()?;
             let (raw, after) = if matches!(quote, '"' | '\'') {
                 let end = v[1..].find(quote)?;
                 (&v[1..1 + end], &v[end + 2..])
             } else {
-                let end = v.find(|c: char| is_space(c) || matches!(c, '>' | '"' | '\'' | '<' | '`'))?;
-                if end == 0 || quote == '=' || !(v[end..].starts_with('>') || v[end..].starts_with(is_space)) {
+                let end = v.bytes().position(|b| is_space(b) || matches!(b, b'>' | b'"' | b'\'' | b'<' | b'`'))?;
+                if end == 0 || quote == '=' || !(v[end..].starts_with('>') || v.as_bytes().get(end).is_some_and(|&b| is_space(b))) {
                     return None;
                 }
                 v.split_at(end)

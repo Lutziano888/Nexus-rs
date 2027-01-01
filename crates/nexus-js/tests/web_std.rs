@@ -304,3 +304,20 @@ fn events_say_what_they_are_and_meet_everybody() {
          r#"["aclick",0,0]"#),
     ]);
 }
+
+/// What `DOMParser` makes of a string; the expected values are Chromium's.
+#[test]
+fn documents_from_strings() {
+    check(&[
+        (r##"(() => { const p = (s) => { const d = new DOMParser().parseFromString(s, 'text/html'); return [d.head.innerHTML, d.body.innerHTML, d.title]; }; return [p('<li data-id="1"><b>a</b></li><li>b</li>'), p(' <title>q</title><meta name=a><p>x</p><style>b{}</style>'), p('<header>h</header>'), p('text'), p('')]; })()"##,
+         r##"[["","<li data-id=\"1\"><b>a</b></li><li>b</li>",""],["<title>q</title><meta name=\"a\">","<p>x</p><style>b{}</style>","q"],["","<header>h</header>",""],["","text",""],["","",""]]"##),
+        (r##"(() => { const p = (s) => { const d = new DOMParser().parseFromString(s, 'text/html'); return [d.head.innerHTML, d.body.innerHTML, d.title]; }; return [p('<!DOCTYPE html><html lang=de><head><title>t</title></head><body class=k><p>x</p></body></html>'), p('<body id=b>y'), p('a</body>')]; })()"##,
+         r##"[["<title>t</title>","<p>x</p>","t"],["","y",""],["","a",""]]"##),
+        (r##"(() => { const a = new DOMParser().parseFromString('<i id=q name=n>1</i><form></form><img>', 'text/html'), b = new DOMParser().parseFromString('<u>2</u>', 'text/html'); b.title = 'B'; return [a.getElementById('q').textContent, a.getElementsByName('n').length, a.forms.length, a.images.length, b.body.textContent, a.title, b.title, a.nodeType, a.nodeName, a.contentType, a.defaultView, a.body === a.body, a.documentElement.children.length, a.querySelector('u'), a.hasFocus(), a !== b]; })()"##,
+         r##"["1",1,1,1,"2","","B",9,"#document","text/html",null,true,2,null,false,true]"##),
+        (r##"(() => { const d = new DOMParser().parseFromString('<a><b x="1"/></a>', 'application/xml'); return [d.contentType, d.documentElement.localName, d.documentElement.firstChild.getAttribute('x')]; })()"##,
+         r##"["application/xml","a","1"]"##),
+        (r##"(() => { const d = new DOMParser().parseFromString('<script>globalThis.ran = 1</scr' + 'ipt><p>x</p>', 'text/html'); document.body.appendChild(document.importNode(d.body.firstChild, true)); return [typeof globalThis.ran, d.scripts.length]; })()"##,
+         r##"["undefined",1]"##),
+    ]);
+}

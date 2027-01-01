@@ -360,7 +360,16 @@ fn selectors(vm: &mut Vm, text: &str) -> Res<SelectorList> {
     parse_selector_list(text).map_err(|_| vm.throw_error("SyntaxError", &format!("'{text}' is not a valid selector")))
 }
 
-fn query(doc: &Document, root: NodeId, list: &SelectorList, first_only: bool) -> Vec<NodeId> {
+fn query(doc: &mut Document, root: NodeId, list: &SelectorList, first_only: bool) -> Vec<NodeId> {
+    // One element at most can fit: no need to look at the others.
+    if let [s] = &list.0[..]
+        && let Some((name, value)) = s.data_value()
+        && let Some(found) = doc.one_with_value(root, name, value)
+    {
+        let mut cx = if doc.element(root).is_some() { MatchContext::scoped(root) } else { MatchContext::new() };
+        return found.into_iter().filter(|&n| matches_in(s, doc, n, &mut cx)).collect();
+    }
+    let doc = &*doc;
     let mut out = Vec::new();
     let id = list.single_id();
     // One context for the whole query: what `:nth-child` and `:is()` find out is kept from element to element.
