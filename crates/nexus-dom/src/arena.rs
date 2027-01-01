@@ -156,6 +156,8 @@ pub struct Document {
     frames: Vec<NodeId>,
     /// Goes up when one of them may show something else.
     frames_version: u64,
+    /// See [`Document::ever_pictured`].
+    pictured: bool,
     /// The shadow roots (see `shadow.rs`).
     pub(crate) shadows: crate::shadow::Shadows,
     /// The custom elements scripts have made theirs (`:defined`).
@@ -191,7 +193,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), marks: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), loose: Vec::new(), fresh: Default::default(), after_gap: Default::default(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), marks: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), loose: Vec::new(), fresh: Default::default(), after_gap: Default::default(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, pictured: false, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
         doc.create(NodeData::Document);
         doc
     }
@@ -278,6 +280,11 @@ impl Document {
         self.frames_version
     }
 
+    /// Whether an `<img>` or an `<svg>` was ever made here, in the document or not.
+    pub fn ever_pictured(&self) -> bool {
+        self.pictured
+    }
+
     /// Whether `node` is `ancestor` or somewhere below it.
     pub fn is_inclusive_descendant(&self, node: NodeId, ancestor: NodeId) -> bool {
         std::iter::successors(Some(node), |&n| self.node(n).parent).any(|n| n == ancestor)
@@ -298,6 +305,7 @@ impl Document {
             self.frames.push(id);
             self.frames_version += 1;
         }
+        self.pictured |= matches!(&data, NodeData::Element(e) if matches!(&*e.name.local, "img" | "svg"));
         if matches!(&data, NodeData::Element(e) if &*e.name.local == "link") {
             self.sheets.links.push(id);
         }

@@ -1351,7 +1351,7 @@ fn node_rect(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         return rv.set_null();
     }
     relayout_if_stale();
-    let r = ST.with(|s| s.borrow().rects.get(&n).copied());
+    let r = ST.with(|s| s.borrow_mut().rects.get(n));
     match r {
         Some(r) => {
             let items: Vec<v8::Local<v8::Value>> = r.iter().map(|&v| v8::Number::new(scope, f64::from(v)).into()).collect();

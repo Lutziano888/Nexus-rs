@@ -732,6 +732,9 @@ fn shows_background(style: &ComputedStyle) -> bool {
 /// The `<img>`s and the outermost `<svg>`s of `doc`, in document order.
 fn pictures(doc: &Document) -> (Vec<NodeId>, Vec<NodeId>) {
     let (mut imgs, mut svgs) = (Vec::new(), Vec::new());
+    if !doc.ever_pictured() {
+        return (imgs, svgs);
+    }
     for n in doc.descendants_deep(doc.root()) {
         match doc.element(n).map(|e| &e.name.local) {
             Some(name) if *name == local_name!("img") => imgs.push(n),

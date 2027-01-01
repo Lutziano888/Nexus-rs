@@ -7,6 +7,7 @@ use nexus_dom::{Change, Document, Flat, NodeId, NodeMap, NodeSet};
 
 use crate::build::is_table_part;
 use crate::carry::{Kept, NONE};
+use crate::pool::Pool;
 use crate::tree::{BoxId, BoxTree, Children, FragKind, ImageStates, InlineBox, InlineContent, ItemKind, LayoutBox, Level, Source};
 
 /// More nodes than this are not worth listing.
@@ -83,9 +84,9 @@ pub(crate) struct Span {
 
 /// The tree before, while the next one is made of it.
 pub(crate) struct Before {
-    pub(crate) boxes: Vec<Option<LayoutBox>>,
-    pub(crate) inlines: Vec<Option<InlineContent>>,
-    pub(crate) inline_boxes: Vec<Option<InlineBox>>,
+    pub(crate) boxes: Pool<LayoutBox>,
+    pub(crate) inlines: Pool<InlineContent>,
+    pub(crate) inline_boxes: Pool<InlineBox>,
     pub(crate) root: BoxId,
     pub(crate) by_node: NodeMap<BoxId>,
     pub(crate) kept: Box<Kept>,
@@ -100,9 +101,9 @@ impl Before {
         Some(Before {
             root: old.root?,
             kept: old.kept?,
-            boxes: old.boxes.into_iter().map(Some).collect(),
-            inlines: old.inlines.into_iter().map(Some).collect(),
-            inline_boxes: old.inline_boxes.into_iter().map(Some).collect(),
+            boxes: Pool::new(old.boxes),
+            inlines: Pool::new(old.inlines),
+            inline_boxes: Pool::new(old.inline_boxes),
             by_node: old.by_node,
             spans: old.spans,
             moved: Vec::new(),
@@ -110,7 +111,7 @@ impl Before {
     }
 
     pub(crate) fn get(&self, id: u32) -> Option<&LayoutBox> {
-        self.boxes.get(id as usize)?.as_ref()
+        self.boxes.get(id)
     }
 
     /// Whether `id` is a part of a table with collapsed borders: the layout changed its style.
@@ -124,6 +125,20 @@ impl Before {
         }
         // One around it was taken away, or there is none.
         true
+    }
+
+    /// Takes the elements out of `tree.by_node` whose boxes of this tree, which it started from, were not taken over and
+    /// that have none now.
+    pub(crate) fn forget_gone(&self, tree: &mut BoxTree) {
+        for (_, b) in self.boxes.left() {
+            let Source::Element(n) = b.source else { continue };
+            // Who has a box now has put it there.
+            if let Some(&id) = tree.by_node.get(&n)
+                && tree.boxes.get(id.0 as usize).is_none_or(|b| b.source != Source::Element(n))
+            {
+                tree.by_node.remove(&n);
+            }
+        }
     }
 
     /// Moves the box of element `n` with all that is in it to the end of `tree`, if it is there and as asked.
@@ -144,40 +159,43 @@ impl Before {
         let by: [u32; 3] = std::array::from_fn(|i| to[i].wrapping_sub(span.start[i]));
         let range = |i: usize| span.start[i] as usize..span.end[i] as usize;
         let stay = by == [0; 3];
-        for i in range(0) {
-            let mut b = self.boxes[i].take().expect("the boxes of an unchanged element are all there");
-            if !stay {
+        self.boxes.take(range(0), &mut tree.boxes);
+        self.inlines.take(range(1), &mut tree.inlines);
+        self.inline_boxes.take(range(2), &mut tree.inline_boxes);
+        if stay {
+            tree.spans.extend_from_slice(&self.spans[range(0)]);
+        } else {
+            for (i, b) in (to[0]..).zip(&mut tree.boxes[to[0] as usize..]) {
                 b.marker = b.marker.map(|m| moved(m, by[0]));
                 match &mut b.children {
                     Children::Empty => {}
                     Children::Blocks(list) => list.iter_mut().for_each(|k| *k = moved(*k, by[0])),
                     Children::Inline(c) => *c = c.wrapping_add(by[1]),
                 }
+                if let Source::Element(n) = b.source {
+                    tree.by_node.insert(n, BoxId(i));
+                }
             }
-            if let Source::Element(n) = b.source {
-                tree.by_node.insert(n, BoxId(tree.boxes.len() as u32));
+            tree.spans.extend(self.spans[range(0)].iter().map(|s| Span {
+                start: std::array::from_fn(|k| s.start[k].wrapping_add(by[k])),
+                end: std::array::from_fn(|k| s.end[k].wrapping_add(by[k])),
+                ..*s
+            }));
+            for b in &mut tree.inline_boxes[to[2] as usize..] {
+                b.parent = b.parent.map(|p| p.wrapping_add(by[2]));
             }
-            tree.boxes.push(b);
-            let mut s = self.spans[i];
-            for k in 0..3 {
-                (s.start[k], s.end[k]) = (s.start[k].wrapping_add(by[k]), s.end[k].wrapping_add(by[k]));
-            }
-            tree.spans.push(s);
         }
-        for i in range(1) {
-            let mut c = self.inlines[i].take().expect("the texts of an unchanged element are all there");
-            if let Some(frags) = self.kept.frags.remove(&(i as u32)) {
-                c.frags = frags;
+        // (Most pages have none.)
+        let moved_frags = !self.kept.frags.is_empty();
+        if moved_frags || !stay {
+            for (i, c) in range(1).zip(&mut tree.inlines[to[1] as usize..]) {
+                if let Some(frags) = self.kept.frags.remove(&(i as u32)) {
+                    c.frags = frags;
+                }
+                if !stay {
+                    shift(c, by);
+                }
             }
-            if !stay {
-                shift(&mut c, by);
-            }
-            tree.inlines.push(c);
-        }
-        for i in range(2) {
-            let mut b = self.inline_boxes[i].take().expect("the inline boxes of an unchanged element are all there");
-            b.parent = b.parent.map(|p| p.wrapping_add(by[2]));
-            tree.inline_boxes.push(b);
         }
         self.moved.push((old.0, to[0], span.end[0] - span.start[0]));
         Some(BoxId(to[0]))
