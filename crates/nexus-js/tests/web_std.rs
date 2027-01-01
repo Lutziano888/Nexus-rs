@@ -207,6 +207,13 @@ fn elements_keep_what_a_page_puts_on_them() {
     check(&[
         ("(() => { const o = Object.create(DocumentFragment.prototype); o.host = a; a.host = 1; a.body = 2; a.head = 3; a.documentElement = 4; return [o.host === a, a.host, a.body, a.head, a.documentElement, f.body === undefined, document.body.localName]; })()",
          r#"[true,1,2,3,4,true,"body"]"#),
+        // Through a slot into the tree of the slot, out at its host: who hears it, in which order, and what it sees.
+        ("(() => { const h = document.createElement('div'), r = h.attachShadow({ mode: 'open' }), log = []; h.id = 'h'; r.innerHTML = '<p><slot></slot><u></u></p>'; h.innerHTML = '<b></b>'; document.body.append(h); \
+          const b = h.firstChild, p = r.firstChild, u = r.querySelector('u'), name = (n) => n === window ? 'win' : n === r ? 'root' : n.nodeName.toLowerCase(); \
+          for (const n of [b, p, r, h, window]) { n.addEventListener('q', (e) => log.push(name(n) + '<' + name(e.target) + e.eventPhase)); n.addEventListener('q', (e) => log.push('^' + name(n)), true); } \
+          const go = (at, o) => { log.length = 0; const e = new Event('q', o); let path = 0; at.addEventListener('q', (e) => path = e.composedPath().map(name).join('/'), { once: true }); at.dispatchEvent(e); return log.join(' ') + ' ' + path; }; \
+          const all = [go(b, { bubbles: true }), go(u, { bubbles: true }), go(u, { bubbles: true, composed: true }), go(u, { composed: true })]; h.remove(); return all.join('; '); })()",
+         r#""^win ^div ^root ^p ^b b<b2 p<b3 root<b3 div<b3 win<b3 b/slot/p/root/div/body/html/#document/win; ^root ^p p<u3 root<u3 u/p/root; ^win ^div ^root ^p p<u3 root<u3 div<div2 win<div3 u/p/root/div/body/html/#document/win; ^win ^div ^root ^p div<div2 u/p/root/div/body/html/#document/win""#),
         ("(() => { const d = document.createElement('div'), r = d.attachShadow({ mode: 'open' }); return [r.host === d, r.mode, d.shadowRoot === r]; })()", r#"[true,"open",true]"#),
     ]);
 }

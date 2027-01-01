@@ -519,17 +519,63 @@ fn having(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     }
 }
 
-/// `way.call(node, attribute, up)`: the node and all above it, as an event passes them; those that have the attribute
-/// (only the node itself without `up`) in a list `hit` of its own on the array, if there are any. Nothing for what is no
-/// node.
+/// The slot `n` is shown in, in the page or not: the first one of its name in the shadow tree of its parent.
+fn slot_of(d: &Document, n: NodeId) -> Option<NodeId> {
+    let root = d.shadow_root(d.node(n).parent?)?;
+    let name = match kind_of(d, n) {
+        1 => d.attr(n, "slot").unwrap_or(""),
+        3 => "",
+        _ => return None,
+    };
+    d.descendants(root).find(|&s| d.local_name(s) == Some("slot") && d.attr(s, "name").unwrap_or("") == name)
+}
+
+/// The way of an event from `target` through shadow trees: from a slotted node into its slot, and from a root to its
+/// host if the event is `composed`. Each place with what its own tree holds of the target. `None` if it stays in one tree.
+fn shadow_way(d: &Document, target: NodeId, composed: bool) -> Option<Vec<(NodeId, NodeId)>> {
+    let (mut path, mut seen, mut into, mut crossed) = (Vec::new(), target, 0, false);
+    let mut at = Some(target);
+    while let Some(n) = at {
+        path.push((n, seen));
+        at = if let Some(slot) = slot_of(d, n) {
+            (crossed, into) = (true, into + 1);
+            Some(slot)
+        } else if let Some(parent) = d.node(n).parent {
+            Some(parent)
+        } else if let Some(host) = d.shadow_host(n) {
+            crossed = true;
+            if into > 0 {
+                into -= 1;
+            } else if composed {
+                seen = host;
+            } else {
+                break;
+            }
+            Some(host)
+        } else {
+            None
+        };
+    }
+    crossed.then_some(path)
+}
+
+/// `way.call(node, attribute, up, composed)`: the node and all above it, as an event passes them; those that have the
+/// attribute (only what is the target itself without `up`) in a list `hit` of its own on the array, if there are any, and
+/// what each place sees as the target in a list `seen`, if the way leads through shadow trees. Nothing for what is no node.
 fn way(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
     let Some(n) = node_of(a.this().into()) else { return };
     let (name, up) = (arg_str(scope, &a, 0), a.get(1).boolean_value(scope));
     let mark = nexus_dom::mark_of_attr(&nexus_dom::LocalName::from(name.as_str()));
-    let (path, hit) = dd!(scope, |d| {
-        let path: Vec<NodeId> = std::iter::successors(Some(n), |&n| d.node(n).parent).collect();
-        let hit: Vec<NodeId> = path.iter().take(if up { usize::MAX } else { 1 }).copied().filter(|&n| d.may_have(n, mark) && d.attr(n, &name).is_some()).collect();
-        (path, hit)
+    let composed = a.get(2).boolean_value(scope);
+    let (path, seen, hit) = dd!(scope, |d| {
+        let through = if d.has_shadows() { shadow_way(d, n, composed) } else { None };
+        let (path, seen): (Vec<NodeId>, Vec<NodeId>) = match through {
+            Some(way) => way.into_iter().unzip(),
+            None => (std::iter::successors(Some(n), |&n| d.node(n).parent).collect(), Vec::new()),
+        };
+        let itself = |i: usize| seen.get(i).map_or(i == 0, |&t| t == path[i]);
+        let hit: Vec<NodeId> = path.iter().enumerate().filter(|&(i, &n)| (up || itself(i)) && d.may_have(n, mark) && d.attr(n, &name).is_some()).map(|(_, &n)| n).collect();
+        (path, seen, hit)
     });
     let items: Vec<v8::Local<v8::Value>> = path.into_iter().map(|n| wrap(scope, n)).collect();
     let list = v8::Array::new_with_elements(scope, &items);
@@ -537,6 +583,11 @@ fn way(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         let items: Vec<v8::Local<v8::Value>> = hit.into_iter().map(|n| wrap(scope, n)).collect();
         let (k, hit) = (string(scope, "hit"), v8::Array::new_with_elements(scope, &items));
         list.set(scope, k, hit.into());
+    }
+    if !seen.is_empty() {
+        let items: Vec<v8::Local<v8::Value>> = seen.into_iter().map(|n| wrap(scope, n)).collect();
+        let (k, seen) = (string(scope, "seen"), v8::Array::new_with_elements(scope, &items));
+        list.set(scope, k, seen.into());
     }
     rv.set(list.into());
 }

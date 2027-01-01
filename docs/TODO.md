@@ -9,9 +9,9 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 95). Mit de
 ## Zweige
 | Zweig | Inhalt |
 |---|---|
-| `claude/project-thread-dk9ad6` | **Hier weitermachen.** Nachtrag 100: Seitenaufbau (Pull Request nach `main`) |
+| `claude/project-thread-dk9ad6` | **Hier weitermachen.** Nachtrag 101: Shadow-Bäume (Pull Request nach `main`) |
 | `claude/youtube-overlay-scroll-74dc6b`, `claude/smooth-video`, `claude/faster-styles`, `claude/smooth-scroll`, `claude/faster-dom` | erledigt, in `main` |
-| `main` | Enthält Nachtrag 90 bis 99 (seit 1.1.). Weiteres nur, wenn der Nutzer es will |
+| `main` | Enthält Nachtrag 90 bis 100 (seit 1.1.). Weiteres nur, wenn der Nutzer es will |
 
 ## Todo
 

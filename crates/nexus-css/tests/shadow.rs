@@ -213,3 +213,64 @@ fn languages_and_empty_fields_match() {
     assert!(is("p", ":lang(de)") && !is("p", ":lang(en)") && is("p", ":dir(ltr)"));
     assert!(is("i", ":placeholder-shown") && !is("j", ":placeholder-shown") && is("j", ":required") && is("i", ":optional"));
 }
+
+/// Hosts with and without children, whose trees and slots come while they are in the page or before.
+#[test]
+fn random_shadow_trees_are_styled_as_from_nothing() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) as usize % n
+    };
+    for _ in 0..120 {
+        let mut p = Page::new("<div id=a class=x><p>t</p></div><div id=b><i class=y>t</i></div>", ".x{color:red} .x p{color:blue} .y + *{color:green} :empty{color:blue}", &[]);
+        let body = p.doc.find_first("body").unwrap();
+        for _ in 0..8 {
+            for _ in 0..1 + below(3) {
+                let all: Vec<NodeId> = p.doc.descendants_deep(body).filter(|&n| n != body && p.doc.element(n).is_some()).collect();
+                if all.is_empty() {
+                    break;
+                }
+                let (n, at) = (all[below(all.len())], all[below(all.len())]);
+                let doc = &mut p.doc;
+                let at = doc.shadow_root(at).filter(|_| below(2) == 0).unwrap_or(at);
+                match below(6) {
+                    0 | 1 => {
+                        // A host like a list of components gets them, or one that is there already.
+                        let new = doc.create_element("div");
+                        let host = if below(2) == 0 || doc.shadow_root(n).is_some() || doc.local_name(n) == Some("slot") { new } else { n };
+                        let early = below(2) == 0;
+                        if early && host == new {
+                            doc.append(at, new);
+                        }
+                        let root = doc.create(nexus_dom::NodeData::Document);
+                        doc.attach_shadow(host, root);
+                        for tag in ["p", "slot", "b"] {
+                            let k = doc.create_element(tag);
+                            doc.set_attr(k, "class", ["x", "y", "z"][below(3)]);
+                            doc.append(root, k);
+                            if tag == "slot" {
+                                let spare = doc.create_element("i");
+                                doc.append(k, spare);
+                            }
+                        }
+                        if !early && host == new {
+                            doc.append(at, new);
+                        }
+                    }
+                    2 | 3 => {
+                        let k = doc.create_element(["p", "slot", "i"][below(3)]);
+                        doc.append(at, k);
+                    }
+                    4 => doc.detach(n),
+                    _ => {
+                        doc.set_attr(n, "class", ["x", "y", "z"][below(3)]);
+                    }
+                }
+            }
+            p.restyle(Interaction::default());
+        }
+    }
+}

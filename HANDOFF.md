@@ -1677,3 +1677,16 @@ Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RI
 - **Einfaches HTML** (`quick.rs`): ein Durchgang. Was er dem ganzen Parser überlässt, hinterlässt nichts im Dokument.
 - **Gemessen** (Cloud, Verhältnisse): gegen Nachtrag 99 etwa +2 bis 3 % über alle Aufgaben, etwa +5 % bei langen Listen. Gegen Chromium im Mittel noch das 1,4-Fache: Lit 2,4, Preact 2,0, Svelte 1,9, ES6, jQuery, ES5 und Backbone etwa 1,7.
 - **Geprüft:** ohne V8 1409 bestanden; mit V8 nur die bekannten Fehler (und `the_latest_requests…`, das manchmal fällt).
+
+## Nachtrag 101 – Shadow-Bäume bauen nicht mehr die ganze Seite neu (1.1.)
+
+**Auf dem PC des Nutzers gemessen** (i5-10400F, je 3 Läufe, Stand Nachtrag 100 in Lazuli): Lazuli **14,08**, Brave **19,51**, Bau vom 25.12. 12,61. Faktor zu Brave: Lit 2,0, Perf-Dashboard 1,95, Svelte 1,66, ES5 1,64, Preact 1,57, ES6 1,52.
+
+- **Ursache bei Lit und Perf-Dashboard** (die offene Frage aus Nachtrag 96): Jeder neue Shadow-Baum und jeder neue Slot erklärte alle Kästen der Seite für veraltet. `Stale::note` (`renew.rs`) kennt jetzt das Dokument und merkt sich nur den betroffenen Host. Alles neu nur noch, wenn ein Slot aus der Seite verschwindet.
+- Dabei behoben: Wer nur etwas direkt aus einem Shadow-Baum nahm, ließ den Kasten des Hosts stehen (der Weg nach oben endete an der Wurzel des Baums).
+- **Stile** (`gone_nodes`): Ein Host ohne Kinder zeigt nichts in seinen Slots, also bleibt der kurze Weg.
+- **Ereignisse** (`way` in `v8host.rs`): Der Weg durch Shadow-Bäume ist ein Aufruf statt vieler. Mit `relatedTarget` weiter `__shadowPath`. Reihenfolge und Ziele mit Chromium verglichen: gleich.
+- **Canvas** (`canvas.js`): Befehle werden ohne Zwischenliste eingetragen.
+- **Gemessen** (Cloud, abwechselnd, gegen Nachtrag 100): Lit etwa 3 bis 10 % schneller, Perf-Dashboard etwa 5 %. Über alle 20 Aufgaben unter 1 %, also im Rauschen. Auf dem PC noch nicht gemessen.
+- **Geprüft:** neue Zufallstests für Shadow-Bäume in `carry` (2500 Seeds) und `nexus-css/tests/shadow.rs`; `NEXUS_LAYOUT_CHECK` und `NEXUS_RESTYLE_CHECK` bei Lit, Perf-Dashboard, WebComponents: keine Abweichung.
+- **Offen:** Das Profil beider Aufgaben ist danach flach. Beim Perf-Dashboard ist der größte Teil Skript der Seite, bei Lit rund 38 % das Bild (Stile 10, Layout 13, Malliste 8).

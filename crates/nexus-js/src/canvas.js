@@ -53,7 +53,7 @@
     return D.f;
   };
   const waiting = new Set();
-  const put = (D, ...v) => { const f = room(D, v.length); f.set(v, D.n); D.n += v.length; };
+  const put = (D, ...v) => { const k = v.length, f = room(D, k); let n = D.n; for (let i = 0; i < k; i++) f[n++] = v[i]; D.n = n; };
   const put2 = (D, o, x, y) => { const f = room(D, 3); let n = D.n; f[n++] = o; f[n++] = x; f[n++] = y; D.n = n; };
   const flush = (D) => {
     if (!D.n) return;
@@ -277,7 +277,7 @@
   })) prop(TextMetrics.prototype, k, function () { return f(this, measured(this, true)); });
 
   const Drawing = {
-    save() { const D = on(this); D.stack.push(Object.assign({}, D.st)); put(D, 1); },
+    save() { const D = on(this); D.stack.push({ ...D.st }); put(D, 1); },
     restore() { const D = on(this), st = D.stack.pop(); if (st) { D.st = st; put(D, 2); } },
     reset() { const D = on(this); reset(D); },
     isContextLost() { return false; },
@@ -290,8 +290,8 @@
     resetTransform() { matrix(on(this), [1, 0, 0, 1, 0, 0]); },
     getTransform() { return new DOMMatrix(on(this).st.m); },
     beginPath() { put(on(this), 20); },
-    fill(...a) { const D = on(this); withPath(D, a, ([r]) => { const e = ruleOf(r); style(D, 'fill'); put(D, 40, e); }); },
-    stroke(...a) { const D = on(this); withPath(D, a, () => { style(D, 'stroke'); put(D, 41); }); },
+    fill(...a) { const D = on(this); if (!a.length) { style(D, 'fill'); put(D, 40, 0); return; } withPath(D, a, ([r]) => { const e = ruleOf(r); style(D, 'fill'); put(D, 40, e); }); },
+    stroke(...a) { const D = on(this); if (!a.length) { style(D, 'stroke'); put(D, 41); return; } withPath(D, a, () => { style(D, 'stroke'); put(D, 41); }); },
     clip(...a) { const D = on(this); withPath(D, a, ([r]) => put(D, 42, ruleOf(r))); },
     isPointInPath(...a) { const D = on(this); return withPath(D, a, ([x, y, r]) => { x = +x; y = +y; const e = ruleOf(r); if (!all(x, y)) return false; flush(D); return !!ask('hit', D.id, null, nums(x, y, e, 0))[0]; }); },
     isPointInStroke(...a) { const D = on(this); return withPath(D, a, ([x, y]) => { x = +x; y = +y; if (!all(x, y)) return false; flush(D); return !!ask('hit', D.id, null, nums(x, y, 0, 1))[0]; }); },
