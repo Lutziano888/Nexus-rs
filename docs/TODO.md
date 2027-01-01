@@ -9,16 +9,16 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 95). Mit de
 ## Zweige
 | Zweig | Inhalt |
 |---|---|
-| `claude/project-thread-dk9ad6` | **Hier weitermachen.** Nachtrag 99: Speedometer weiter beschleunigt (Pull Request nach `main`) |
+| `claude/project-thread-dk9ad6` | **Hier weitermachen.** Nachtrag 100: Seitenaufbau (Pull Request nach `main`) |
 | `claude/youtube-overlay-scroll-74dc6b`, `claude/smooth-video`, `claude/faster-styles`, `claude/smooth-scroll`, `claude/faster-dom` | erledigt, in `main` |
-| `main` | Enthält Nachtrag 90 bis 96 (seit 31.12.). Weiteres nur, wenn der Nutzer es will |
+| `main` | Enthält Nachtrag 90 bis 99 (seit 1.1.). Weiteres nur, wenn der Nutzer es will |
 
 ## Todo
 
 ### A. Angefangenes fertig machen
 1. Erledigt: Nachtrag 90 ist komplett getestet (1594 grün, dazu nur die 8 alten Fehler mit V8).
 2. Erledigt: `claude/faster-styles` (Nachtrag 91) und `claude/smooth-video` (Nachtrag 93).
-3. Erledigt: `apps/nexus/src` ist nach Lazuli übertragen (31.12.). Nach jedem neuen `main` wieder: gleiche Dateien, dann dort `cargo update -p nexus-engine`.
+3. Erledigt: `apps/nexus/src` ist nach Lazuli übertragen (1.1.). Nach jedem neuen `main` wieder: gleiche Dateien, dann dort `cargo update -p nexus-engine`.
 4. Unter Windows noch offen: andere Bildschirm-Skalierungen (125 %, 150 %; nur mit Zustimmung des Nutzers umstellen).
 
 ### B. Gewünscht am 23.12., eingebaut in Nachtrag 91 und 92

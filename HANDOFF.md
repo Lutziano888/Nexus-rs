@@ -1668,3 +1668,12 @@ Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RI
 ### Offen
 - Größte Rückstände gegen Chromium: jQuery, Perf-Dashboard, ES5, ES6-Webpack (je das 1,5- bis 1,7-Fache), Angular, Backbone, Nuxt (um 1,4). Es gibt keinen einzelnen großen Posten mehr: rund 27 % ein Bild (Stile, Boxen, Layout und Malliste je 4 bis 6 %), 20 % eigene DOM-Funktionen.
 - Nächste große Schritte: Boxenbaum an Ort und Stelle ändern statt neu bauen, Malliste nur für das Sichtbare, erzwungenes Layout (Nuxt) nicht über die ganze Seite.
+
+## Nachtrag 100 – Seitenaufbau: Unverändertes am Stück übernehmen (1.1.)
+
+- **Layout** (`pool.rs`, `renew.rs`, `carry.rs`, `build.rs`): Kästen und Zeilen liegen in `Pool<T>`. Was gleich blieb, zieht in Blöcken um statt einzeln.
+- **Stile** (`cascade.rs`): `NodeBits` statt Nachschlagen; ganze Teilbäume sind als `whole` markiert.
+- **Messwerte für Skripte** (`Rects` in `vmhost.rs`): Die Liste wird erst nach 6 Fragen sortiert.
+- **Einfaches HTML** (`quick.rs`): ein Durchgang. Was er dem ganzen Parser überlässt, hinterlässt nichts im Dokument.
+- **Gemessen** (Cloud, Verhältnisse): gegen Nachtrag 99 etwa +2 bis 3 % über alle Aufgaben, etwa +5 % bei langen Listen. Gegen Chromium im Mittel noch das 1,4-Fache: Lit 2,4, Preact 2,0, Svelte 1,9, ES6, jQuery, ES5 und Backbone etwa 1,7.
+- **Geprüft:** ohne V8 1409 bestanden; mit V8 nur die bekannten Fehler (und `the_latest_requests…`, das manchmal fällt).
