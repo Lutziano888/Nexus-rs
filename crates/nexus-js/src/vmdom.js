@@ -505,16 +505,25 @@
     loc.toString = function () { return loc.href; };
   };
   function stage() { if (g.__loadStage) g.__loadStage.apply(null, arguments); }
+  var told = false;
   // The page is parsed: before the deferred scripts, which may ask for it.
   g.__parsed = function () {
     var d = g.document;
     if (d.readyState !== 'loading') return;
     stage('domInteractive'); d.readyState = 'interactive'; dispatch(d, new Event('readystatechange'));
   };
-  g.__finishLoading = function () {
+  // The deferred scripts ran; `async` ones may still be on their way.
+  g.__contentLoaded = function () {
     var d = g.document;
     g.__parsed();
-    stage('domContentLoadedEventStart'); dispatch(d, new Event('DOMContentLoaded', { bubbles: true })); stage('domContentLoadedEventEnd', 'domComplete');
+    if (told) return;
+    told = true;
+    stage('domContentLoadedEventStart'); dispatch(d, new Event('DOMContentLoaded', { bubbles: true })); stage('domContentLoadedEventEnd');
+  };
+  g.__finishLoading = function () {
+    var d = g.document;
+    g.__contentLoaded();
+    stage('domComplete');
     d.readyState = 'complete'; dispatch(d, new Event('readystatechange'));
     // `<body onload="…">` is the window's handler: pages that only pass a form on to the next one send it there.
     var code = d.body && d.body.getAttribute('onload');

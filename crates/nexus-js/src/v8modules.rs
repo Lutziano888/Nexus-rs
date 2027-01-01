@@ -259,6 +259,15 @@ impl V8Realm {
         });
     }
 
+    pub(crate) fn add_modules(&mut self, sources: HashMap<String, String>, missing: Vec<String>) {
+        let _active = super::activate(self.id);
+        V.with(|v| {
+            let m = &mut v.borrow_mut().modules;
+            m.whole.extend(sources.keys().cloned().chain(missing));
+            m.sources.extend(sources);
+        });
+    }
+
     /// Runs the module script `key`; the error text when it does not load, parse or run.
     pub(crate) fn run_module(&mut self, d: &mut nexus_dom::Document, key: &str) -> Result<(), String> {
         self.set_current_script(d, None);

@@ -4,6 +4,7 @@ use nexus_dom::Document;
 use nexus_js::{ImportMap, ModuleSet, Scripting};
 use url::Url;
 
+use crate::late::{imports, Graph, Plan, Wanted};
 use crate::ResourceLoader;
 
 /// Scripts run per page, and the longest external script that is fetched.
@@ -23,15 +24,23 @@ fn is_classic(t: Option<&str>) -> bool {
     )
 }
 
-/// Modules fetched per page.
-const MAX_MODULES: usize = 2000;
+/// The page's `<script type="module">`s and its import map, before anything is fetched.
+pub(crate) struct ModuleScripts {
+    /// The entries, with the text of those inside the page.
+    pub set: ModuleSet,
+    /// The arena index of the element of each entry.
+    pub nodes: Vec<usize>,
+    /// The modules each entry starts from: its own file, or what its text imports.
+    roots: Vec<Vec<Url>>,
+    map: ImportMap,
+    /// Whether what `import()` names is fetched too: where it cannot be fetched when it is asked for. A store has
+    /// hundreds of such files, and the page would wait for all of them.
+    dynamic: bool,
+}
 
-/// The page's `<script type="module">`s with every module they import (fetched through `loader`) and its import map.
-/// The second part is the arena index of the element of each entry.
-pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> (ModuleSet, Vec<usize>) {
-    let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
+pub(crate) fn module_scripts(doc: &Document, base: Option<&Url>) -> ModuleScripts {
     let mut set = ModuleSet::default();
-    let mut nodes = Vec::new();
+    let (mut nodes, mut roots) = (Vec::new(), Vec::new());
     let scripts: Vec<_> = doc.descendants(doc.root()).filter(|&n| doc.local_name(n) == Some("script")).collect();
     for &n in &scripts {
         if doc.attr(n, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap")) && set.import_map.is_none() {
@@ -40,10 +49,7 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
     }
     let map = ImportMap::parse(set.import_map.as_deref().unwrap_or(""), base.cloned());
     let home = base.cloned().or_else(|| Url::parse("https://nexus.invalid/").ok());
-    // What `import()` names is fetched when it is asked for, if that can be done: a store has hundreds of such files,
-    // and the page would wait for all of them.
-    let needed = if uses_v8() && nexus_js::fetches_modules() { nexus_js::static_imports } else { nexus_js::import_specifiers };
-    let mut queue: Vec<Url> = Vec::new();
+    let dynamic = !(uses_v8() && nexus_js::fetches_modules());
     for (i, &n) in scripts.iter().enumerate() {
         if !doc.attr(n, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module")) {
             continue;
@@ -53,52 +59,46 @@ pub(crate) fn collect_modules(doc: &Document, base: Option<&Url>, loader: &dyn R
                 if let Some(url) = home.as_ref().and_then(|h| h.join(src.trim()).ok()) {
                     set.entries.push(url.to_string());
                     nodes.push(n.index());
-                    queue.push(url);
+                    roots.push(vec![url]);
                 }
             }
             None => {
                 let Some(mut key) = home.clone() else { continue };
                 key.set_fragment(Some(&format!("inline-module-{i}")));
                 let text = doc.text_content(n);
-                for spec in needed(&text) {
-                    if let Some(u) = map.resolve(&spec, Some(&key)) {
-                        queue.push(u);
-                    }
-                }
+                roots.push(imports(&text, dynamic).iter().filter_map(|spec| map.resolve(spec, Some(&key))).collect());
                 set.entries.push(key.to_string());
                 nodes.push(n.index());
                 set.sources.insert(key.to_string(), text);
             }
         }
     }
-    while !queue.is_empty() && set.sources.len() < MAX_MODULES {
-        let batch: Vec<Url> = std::mem::take(&mut queue).into_iter().filter(|u| !set.sources.contains_key(u.as_str())).collect();
-        loader.prefetch_scripts(&batch);
-        for url in batch {
-            if set.sources.contains_key(url.as_str()) {
-                continue;
-            }
-            let Some(bytes) = loader.load_script(&url) else {
-                if report {
-                    eprintln!("load: module NOT loaded {url}");
-                }
-                continue;
-            };
-            let text = nexus_net::text_of_slice(&bytes);
-            if report {
-                eprintln!("load: module {url} ({} bytes)", bytes.len());
-            }
-            if !url.path().ends_with(".json") {
-                for spec in needed(&text) {
-                    if let Some(u) = map.resolve(&spec, Some(&url)) {
-                        queue.push(u);
-                    }
-                }
-            }
-            set.sources.insert(url.to_string(), text);
+    ModuleScripts { set, nodes, roots, map, dynamic }
+}
+
+impl ModuleScripts {
+    /// Fetches every module the entries import through `loader`.
+    pub fn fetch(&mut self, loader: &dyn ResourceLoader) {
+        let mut graph = Graph::default();
+        graph.fetch(self.roots.concat(), &self.map, self.dynamic, loader, &|| true);
+        self.set.sources.extend(graph.sources);
+    }
+}
+
+/// What the page's first picture need not wait for: its `defer` and `async` scripts and what its modules import.
+pub(crate) fn late_plan(doc: &Document, base: Option<&Url>, modules: &ModuleScripts) -> Plan {
+    let mut wanted: Vec<(usize, Wanted)> = classic_scripts(doc)
+        .filter(|&n| when(doc, n) != When::Now)
+        .filter_map(|n| Some((n.index(), Wanted::Script { node: n.index(), url: wanted_url(base, doc.attr(n, "src")?)? })))
+        .collect();
+    for ((key, &node), roots) in modules.set.entries.iter().zip(&modules.nodes).zip(&modules.roots) {
+        if !roots.is_empty() {
+            wanted.push((node, Wanted::Module { key: key.clone(), roots: roots.clone() }));
         }
     }
-    (set, nodes)
+    // The parser numbers the nodes in document order.
+    wanted.sort_by_key(|(node, _)| *node);
+    Plan { wanted: wanted.into_iter().map(|(_, w)| w).collect(), map: modules.map.clone(), dynamic: modules.dynamic }
 }
 
 /// YouTube's player bundle (`/s/player/<hash>/.../base.js`): only needed for video playback.
@@ -145,18 +145,27 @@ fn script_url(base: Option<&Url>, src: &str) -> Option<Url> {
 
 /// The URL of the script `src` names, unless `collect_scripts` leaves it out (the player, the animation polyfill).
 pub(crate) fn early_script_url(base: &Url, src: &str) -> Option<Url> {
-    let url = script_url(Some(base), src)?;
+    wanted_url(Some(base), src)
+}
+
+fn wanted_url(base: Option<&Url>, src: &str) -> Option<Url> {
+    let url = script_url(base, src)?;
     let player = std::env::var_os("NEXUS_PLAYER").is_some();
     (player || !(is_player_script(&url) || is_animation_polyfill(&url))).then_some(url)
 }
 
-/// The external classic scripts that `collect_scripts` is going to read, for fetching them ahead.
-pub(crate) fn classic_script_urls(doc: &Document, base: Option<&Url>) -> Vec<Url> {
-    let player = std::env::var_os("NEXUS_PLAYER").is_some();
-    classic_scripts(doc)
-        .filter_map(|n| script_url(base, doc.attr(n, "src")?))
-        .filter(|url| player || !(is_player_script(url) || is_animation_polyfill(url)))
-        .collect()
+/// The external classic scripts that `collect_scripts` is going to read, for fetching them ahead. `late`: see there.
+pub(crate) fn classic_script_urls(doc: &Document, base: Option<&Url>, late: bool) -> Vec<Url> {
+    classic_scripts(doc).filter(|&n| !late || when(doc, n) == When::Now).filter_map(|n| wanted_url(base, doc.attr(n, "src")?)).collect()
+}
+
+/// When the script with a source `n` runs.
+fn when(doc: &Document, n: nexus_dom::NodeId) -> When {
+    match (doc.attr(n, "src"), doc.attr(n, "async"), doc.attr(n, "defer")) {
+        (None, _, _) | (_, None, None) => When::Now,
+        (_, Some(_), _) => When::Whenever,
+        (_, None, Some(_)) => When::Parsed,
+    }
 }
 
 /// When a script runs.
@@ -166,26 +175,28 @@ pub enum When {
     Now,
     /// Once the page is parsed, in document order with the module scripts (`defer`).
     Parsed,
-    /// Whenever it has arrived (`async`): here after the deferred ones, so whatever it leans on is there, and before
-    /// `DOMContentLoaded`, so it can still wait for that.
+    /// Whenever it has arrived (`async`): if that is before the page is parsed, after the deferred ones that are here
+    /// too, so whatever it leans on is there, and before `DOMContentLoaded`, so it can still wait for that.
     Whenever,
 }
 
 /// A classic script of the page.
 #[derive(Clone, Debug)]
 pub struct PageScript {
-    /// `None` when it could not be fetched: its element gets an `error` event.
+    /// `None` when it could not be fetched (its element gets an `error` event) or is not [`PageScript::here`] yet.
     pub source: Option<String>,
     /// The arena index of its element (for `document.currentScript` while it runs).
     pub node: usize,
     /// Its address; `None` for a script inside the page.
     pub url: Option<String>,
     pub when: When,
+    /// False while it is on its way.
+    pub here: bool,
 }
 
 /// The page's classic scripts in document order (external ones fetched through `loader`). Run later, on the thread that
-/// owns the realm.
-pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader) -> Vec<PageScript> {
+/// owns the realm. `late`: those that do not block come by themselves (see [`late_plan`]).
+pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn ResourceLoader, late: bool) -> Vec<PageScript> {
     let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
     let mut out = Vec::new();
     if report {
@@ -218,6 +229,11 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
                     }
                     continue;
                 }
+                let when = when(doc, n);
+                if late && when != When::Now {
+                    out.push(PageScript { source: None, node: n.index(), url: Some(url.to_string()), when, here: false });
+                    continue;
+                }
                 let source = loader.load_script(&url).map(|bytes| nexus_net::text_of_slice(&bytes));
                 if report {
                     match &source {
@@ -225,18 +241,13 @@ pub(crate) fn collect_scripts(doc: &Document, base: Option<&Url>, loader: &dyn R
                         None => eprintln!("load: script NOT loaded {url}"),
                     }
                 }
-                let when = match (doc.attr(n, "async"), doc.attr(n, "defer")) {
-                    (Some(_), _) => When::Whenever,
-                    (None, Some(_)) => When::Parsed,
-                    (None, None) => When::Now,
-                };
-                out.push(PageScript { source, node: n.index(), url: Some(url.to_string()), when });
+                out.push(PageScript { source, node: n.index(), url: Some(url.to_string()), when, here: true });
             }
             None => {
                 if report {
                     eprintln!("load: inline script ({} bytes)", doc.text_content(n).len());
                 }
-                out.push(PageScript { source: Some(doc.text_content(n)), node: n.index(), url: None, when: When::Now });
+                out.push(PageScript { source: Some(doc.text_content(n)), node: n.index(), url: None, when: When::Now, here: true });
             }
         }
     }

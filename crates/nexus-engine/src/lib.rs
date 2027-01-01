@@ -1,6 +1,6 @@
 //! Nexus engine: loads a page (HTML and its stylesheets), computes styles and lays it out.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,6 +26,7 @@ mod focus;
 mod form;
 pub mod frames;
 mod image_service;
+mod late;
 mod left_out;
 mod select;
 mod images;
@@ -49,7 +50,8 @@ pub use image_service::{data_url, ImageEvent, ImageService, ImageSource};
 pub use media::{release_media_host, MediaHub, MediaTick};
 pub use nexus_media::{Frame as VideoFrame, Next as NextPicture, Viewer};
 pub use images::{near, ImageRequest, ImageStats, MAX_IMAGES, PageImages, Probe, Update};
-pub use load::{error_page, escape, load_own, load_target, LoadError, Loaded, NetLoader, Target};
+pub use late::{Feed, Plan, Wake};
+pub use load::{error_page, escape, load_own, load_target, load_target_early, LoadError, Loaded, NetLoader, Target};
 pub use nav::{
     fragment_only, interpret_input, link_allowed, split_fragment, OWN, START, Action, Entry, History, Navigator, Search, Session,
 };
@@ -84,6 +86,12 @@ pub trait ResourceLoader {
     /// Announces the stylesheets and classic scripts the page's markup names, before the first of them is asked
     /// for, so a loader can fetch both kinds at once. A loader that cannot need not do anything.
     fn prefetch_page(&self, _sheets: &[Url], _scripts: &[Url]) {}
+
+    /// Starts fetching the scripts that do not stand in the way of the page's first picture and says where they arrive.
+    /// `None`: this loader does not do that, and `load_script` is asked for them before the page is there.
+    fn fetch_late(&self, _plan: Plan) -> Option<Arc<Feed>> {
+        None
+    }
 
     /// The client that makes the requests of the page, if it comes from the network: it knows what is left out there.
     fn client(&self) -> Option<nexus_net::Client> {
@@ -181,13 +189,37 @@ pub struct Timings {
 
 /// The scripts a page lets wait: `defer`, modules and `async` do not stand in the way of its first picture.
 struct Rest {
-    parsed: Vec<PageScript>,
-    whenever: Vec<PageScript>,
-    modules: nexus_js::ModuleSet,
-    module_nodes: Vec<usize>,
+    /// `defer` and modules in document order: each waits for those before it.
+    parsed: VecDeque<Late>,
+    /// `async` ones.
+    whenever: Vec<Late>,
+    /// `DOMContentLoaded` was sent.
+    told: bool,
     /// How many scripts ran before them.
     ran: usize,
     started: Instant,
+}
+
+/// A script of [`Rest`].
+enum Late {
+    Classic(PageScript),
+    Module { node: usize, key: String, here: bool },
+}
+
+impl Late {
+    fn here(&self) -> bool {
+        match self {
+            Late::Classic(s) => s.here,
+            Late::Module { here, .. } => *here,
+        }
+    }
+
+    fn node(&self) -> usize {
+        match self {
+            Late::Classic(s) => s.node,
+            Late::Module { node, .. } => *node,
+        }
+    }
 }
 
 /// A font file a page brought with `@font-face`, with the family and descriptors it stands for.
@@ -266,6 +298,10 @@ pub struct Page {
     pub modules: nexus_js::ModuleSet,
     /// The arena index of the element of each entry of `modules`.
     pub module_nodes: Vec<usize>,
+    /// The scripts still on their way when the page was loaded arrive here.
+    feed: Option<Arc<Feed>>,
+    /// The module scripts among them.
+    late_modules: HashSet<String>,
     /// The element with the focus (`:focus`, `:focus-visible`, `:focus-within`); set by the window on a click.
     pub focus: Option<NodeId>,
     /// The element under the mouse (`:hover`) and the one being pressed (`:active`); see [`Page::set_hover`].
@@ -319,14 +355,22 @@ impl Page {
         perf(t, format_args!("load: parsed ({} bytes)", html.len()));
 
         let t = Instant::now();
+        let (mut modules, feed, late_modules);
         {
             let base = document_base(&doc, base_url);
-            loader.prefetch_page(&linked_sheets(&doc, base.as_ref(), device), &script::classic_script_urls(&doc, base.as_ref()));
+            modules = script::module_scripts(&doc, base.as_ref());
+            let plan = script::late_plan(&doc, base.as_ref(), &modules);
+            late_modules = plan.modules().map(str::to_owned).collect();
+            feed = if plan.wanted.is_empty() { None } else { loader.fetch_late(plan) };
+            loader.prefetch_page(&linked_sheets(&doc, base.as_ref(), device), &script::classic_script_urls(&doc, base.as_ref(), feed.is_some()));
         }
-        let scripts = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader);
+        let scripts = script::collect_scripts(&doc, document_base(&doc, base_url).as_ref(), loader, feed.is_some());
         perf(t, format_args!("load: {} scripts here", scripts.len()));
         let t_modules = Instant::now();
-        let (modules, module_nodes) = script::collect_modules(&doc, document_base(&doc, base_url).as_ref(), loader);
+        if feed.is_none() {
+            modules.fetch(loader);
+        }
+        let script::ModuleScripts { set: modules, nodes: module_nodes, .. } = modules;
         perf(t_modules, format_args!("load: {} modules here", modules.entries.len()));
         let js_ms = ms_since(t);
 
@@ -398,6 +442,8 @@ impl Page {
             scripts,
             modules,
             module_nodes,
+            feed,
+            late_modules,
             focus: None,
             hover: None,
             active: None,
@@ -694,7 +740,7 @@ impl Page {
             return self.run_scripts().map(Js::from);
         }
         let mut js = self.begin_vm(fonts)?;
-        if self.rest.as_ref().is_some_and(|r| r.parsed.is_empty() && r.whenever.is_empty() && r.modules.is_empty()) {
+        if self.rest.as_ref().is_some_and(|r| r.parsed.is_empty() && r.whenever.is_empty()) {
             self.end_vm(&mut js, fonts, true);
         }
         js.take_dirty();
@@ -702,7 +748,8 @@ impl Page {
         Some(Js::from(js))
     }
 
-    /// Runs what [`Page::start_scripts`] left. What it changed is still to be styled: [`Page::restyle_changes`].
+    /// Runs what [`Page::start_scripts`] left, as far as it has arrived: with [`Page::scripts_left`] the page is not
+    /// loaded yet, and this is to be called again when more came (see [`load_target_early`]). What it changed is still to be styled: [`Page::restyle_changes`].
     pub fn finish_scripts(&mut self, js: &mut Js, fonts: &mut Fonts) {
         let Js::Vm(js) = js else { return };
         // What was hidden after the scripts measured is not in their layout.
@@ -753,6 +800,13 @@ impl Page {
     fn run_vm(&mut self, fonts: &mut Fonts, live: bool) -> Option<nexus_js::VmScripting> {
         let mut js = self.begin_vm(fonts)?;
         self.end_vm(&mut js, fonts, live);
+        while self.rest.is_some() {
+            if let Some(feed) = self.feed.clone() {
+                let arrived = feed.wait(Duration::from_millis(50));
+                self.arrive(&mut js, arrived);
+            }
+            self.end_vm(&mut js, fonts, live);
+        }
         js.take_dirty();
         self.restyle_quiet();
         Some(js)
@@ -815,51 +869,105 @@ impl Page {
         // Scripts that stand in the parser's way first, then what waits for the parsed page (`defer` and modules, in
         // document order), then `async`.
         let (now, later): (Vec<_>, Vec<_>) = scripts.into_iter().partition(|s| s.when == When::Now);
-        let (parsed, whenever): (Vec<_>, Vec<_>) = later.into_iter().partition(|s| s.when == When::Parsed);
+        let (mut parsed, mut whenever) = (Vec::new(), Vec::new());
+        for s in later {
+            if s.when == When::Parsed { &mut parsed } else { &mut whenever }.push(Late::Classic(s));
+        }
+        for (key, &node) in modules.entries.iter().zip(&module_nodes) {
+            // One without anything to fetch is here already.
+            let late = Late::Module { node, key: key.clone(), here: self.feed.is_none() || !self.late_modules.contains(key) };
+            let any_time = self.doc.attr(NodeId::from_index(node), "async").is_some();
+            if any_time { &mut whenever } else { &mut parsed }.push(late);
+        }
+        // The parser numbers the nodes in document order.
+        parsed.sort_by_key(Late::node);
+        whenever.sort_by_key(Late::node);
         for (i, s) in now.iter().enumerate() {
             self.run_one(&mut js, fonts, i, s, report);
         }
         perf(started, format_args!("scripts: {} in the parser's way done", now.len()));
-        self.rest = Some(Rest { parsed, whenever, modules, module_nodes, ran: now.len(), started });
+        self.timings.js_ms += ms_since(started);
+        self.rest = Some(Rest { parsed: parsed.into(), whenever, told: false, ran: now.len(), started });
         Some(js)
     }
 
-    /// Runs what [`Page::begin_vm`] left and tells the scripts that the page is there. True if a `<noscript>` they
-    /// brought was hidden after that.
-    fn end_vm(&mut self, js: &mut nexus_js::VmScripting, fonts: &mut Fonts, live: bool) -> bool {
-        let Some(Rest { parsed, whenever, modules, module_nodes, ran, started }) = self.rest.take() else { return false };
+    /// Takes over what the loader fetched while the page was shown.
+    fn arrive(&mut self, js: &mut nexus_js::VmScripting, came: late::Arrived) {
+        let Some(rest) = &mut self.rest else { return };
         let report = std::env::var_os("NEXUS_JS_CONSOLE").is_some();
-        self.live(fonts, &mut |_| (), |doc| js.parsed(doc));
-        let mut deferred: Vec<(usize, Result<&PageScript, &String>)> = parsed.iter().map(|s| (s.node, Ok(s))).collect();
-        deferred.extend(modules.entries.iter().enumerate().map(|(i, key)| (module_nodes.get(i).copied().unwrap_or(usize::MAX), Err(key))));
-        // The parser numbers the nodes in document order.
-        deferred.sort_by_key(|(node, _)| *node);
-        for (i, (node, what)) in deferred.into_iter().enumerate() {
-            match what {
-                Ok(s) => self.run_one(js, fonts, ran + i, s, report),
-                Err(key) => {
-                    let t = Instant::now();
-                    let r = self.live(fonts, &mut |_| (), |doc| js.run_module(doc, key));
-                    if node != usize::MAX && !key.contains("#inline-module-") {
-                        let ty = if r.is_ok() { "load" } else { "error" };
-                        self.live(fonts, &mut |_| (), |doc| js.dispatch(doc, Some(NodeId::from_index(node)), ty, false));
-                    }
-                    if report {
-                        match r {
-                            Ok(()) => eprintln!("run[vm]: module {key} ok {:.0} ms", ms_since(t)),
-                            Err(e) => eprintln!("run[vm]: module {key} ERROR {e}"),
+        let (mut scripts, modules): (HashMap<usize, Option<String>>, HashSet<String>) = (came.scripts.into_iter().collect(), came.modules.into_iter().collect());
+        js.add_modules(came.sources, came.missing);
+        for late in rest.parsed.iter_mut().chain(&mut rest.whenever) {
+            match late {
+                Late::Classic(s) => {
+                    if let Some(source) = scripts.remove(&s.node) {
+                        if report {
+                            let size = source.as_ref().map_or("NOT loaded".to_owned(), |t| format!("{} bytes", t.len()));
+                            eprintln!("load: script {} ({size})", s.url.as_deref().unwrap_or_default());
                         }
+                        (s.source, s.here) = (source, true);
                     }
-                    self.after_script_run(js, fonts, report);
                 }
+                Late::Module { key, here, .. } => *here |= modules.contains(key),
             }
         }
-        perf(started, format_args!("scripts: deferred ones and modules done"));
-        for (i, s) in whenever.iter().enumerate() {
-            self.run_one(js, fonts, ran + parsed.len() + i, s, report);
+    }
+
+    fn run_late(&mut self, js: &mut nexus_js::VmScripting, fonts: &mut Fonts, i: usize, late: &Late, report: bool) {
+        let (node, key) = match late {
+            Late::Classic(s) => return self.run_one(js, fonts, i, s, report),
+            Late::Module { node, key, .. } => (*node, key),
+        };
+        let t = Instant::now();
+        let r = self.live(fonts, &mut |_| (), |doc| js.run_module(doc, key));
+        if !key.contains("#inline-module-") {
+            let ty = if r.is_ok() { "load" } else { "error" };
+            self.live(fonts, &mut |_| (), |doc| js.dispatch(doc, Some(NodeId::from_index(node)), ty, false));
         }
+        if report {
+            match r {
+                Ok(()) => eprintln!("run[vm]: module {key} ok {:.0} ms", ms_since(t)),
+                Err(e) => eprintln!("run[vm]: module {key} ERROR {e}"),
+            }
+        }
+        self.after_script_run(js, fonts, report);
+    }
+
+    /// Runs what [`Page::begin_vm`] left, as far as it is here, and tells the scripts that the page is parsed and, once
+    /// nothing is left, loaded. True if a `<noscript>` they brought was hidden after that.
+    fn end_vm(&mut self, js: &mut nexus_js::VmScripting, fonts: &mut Fonts, live: bool) -> bool {
+        if self.rest.is_some() && let Some(came) = self.feed.as_ref().map(|f| f.take()) {
+            self.arrive(js, came);
+        }
+        let Some(mut rest) = self.rest.take() else { return false };
+        let (report, pass) = (std::env::var_os("NEXUS_JS_CONSOLE").is_some(), Instant::now());
+        let started = rest.started;
+        self.live(fonts, &mut |_| (), |doc| js.parsed(doc));
+        while let Some(late) = rest.parsed.pop_front_if(|l| l.here()) {
+            self.run_late(js, fonts, rest.ran, &late, report);
+            rest.ran += 1;
+        }
+        perf(started, format_args!("scripts: deferred ones and modules done, {} on their way", rest.parsed.len()));
+        for late in rest.whenever.extract_if(.., |l| l.here()).collect::<Vec<_>>() {
+            self.run_late(js, fonts, rest.ran, &late, report);
+            rest.ran += 1;
+        }
+        if !rest.parsed.is_empty() || !rest.whenever.is_empty() {
+            if rest.parsed.is_empty() && !std::mem::replace(&mut rest.told, true) {
+                self.live(fonts, &mut |_| (), |doc| js.content_loaded(doc));
+            }
+            if report {
+                for line in js.take_console() {
+                    eprintln!("js: {line}");
+                }
+            }
+            self.rest = Some(rest);
+            self.timings.js_ms += ms_since(pass);
+            return self.hide_noscripts();
+        }
+        self.feed = None;
         self.live(fonts, &mut |_| (), |doc| js.finish_loading(doc));
-        perf(started, format_args!("scripts: all {} done", ran + parsed.len() + whenever.len()));
+        perf(started, format_args!("scripts: all {} done", rest.ran));
         let mut relayouts = 0;
         // How long scripts may keep running after the page loaded (NEXUS_JS_BUDGET_MS overrides, for measuring).
         let budget = Duration::from_millis(std::env::var("NEXUS_JS_BUDGET_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8000));
@@ -922,11 +1030,16 @@ impl Page {
             }
             eprintln!("run[vm]: total {:.0} ms (waiting {:.0} ms), {relayouts} layouts, last change at {:.0} ms", ms_since(started), idle.as_secs_f64() * 1000.0, last_change.as_secs_f64() * 1000.0);
         }
+        self.timings.js_ms += ms_since(pass);
+        self.hide_noscripts()
+    }
+
+    /// Hides each `<noscript>` the scripts brought; true if there was one.
+    fn hide_noscripts(&mut self) -> bool {
         let noscripts: Vec<_> = self.doc.descendants(self.doc.root()).filter(|&n| self.doc.local_name(n) == Some("noscript") && self.doc.attr(n, "hidden").is_none()).collect();
         for &n in &noscripts {
             self.doc.set_attr(n, "hidden", "");
         }
-        self.timings.js_ms += ms_since(started);
         !noscripts.is_empty()
     }
 

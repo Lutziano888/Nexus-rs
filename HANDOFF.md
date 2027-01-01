@@ -1690,3 +1690,15 @@ Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RI
 - **Gemessen** (Cloud, abwechselnd, gegen Nachtrag 100): Lit etwa 3 bis 10 % schneller, Perf-Dashboard etwa 5 %. Über alle 20 Aufgaben unter 1 %, also im Rauschen. Auf dem PC noch nicht gemessen.
 - **Geprüft:** neue Zufallstests für Shadow-Bäume in `carry` (2500 Seeds) und `nexus-css/tests/shadow.rs`; `NEXUS_LAYOUT_CHECK` und `NEXUS_RESTYLE_CHECK` bei Lit, Perf-Dashboard, WebComponents: keine Abweichung.
 - **Offen:** Das Profil beider Aufgaben ist danach flach. Beim Perf-Dashboard ist der größte Teil Skript der Seite, bei Lit rund 38 % das Bild (Stile 10, Layout 13, Malliste 8).
+
+## Nachtrag 102 – Das erste Bild wartet nicht mehr auf `defer`, `async` und Module (1.1.)
+
+- **Vorher:** `Page::load` wartete auf jede Skriptdatei. Eine langsame `async`-Datei hielt das erste Bild so lange auf, wie sie brauchte.
+- **Jetzt:** `load_target_early` gibt die Seite zurück, sobald HTML, Stylesheets und blockierende Skripte da sind. Den Rest holen bis zu 8 Threads (`late.rs`: `Plan`, `Feed`). Kommt etwas an, weckt der `Feed` das Fenster (`UserEvent::ScriptsCame`), und `finish_scripts` führt aus, was da ist. `scripts_left()` bleibt wahr, bis `load` gefeuert hat.
+- **Reihenfolge** nach Standard, in Chromium nachgemessen (`tests/late.rs`): `defer` und Module warten aufeinander, `async` (auch an Modulen) läuft, sobald es da ist, `DOMContentLoaded` wartet nur auf die erste Gruppe, `load` auf alles. Ist alles schon da, bleibt es wie bisher: `async` vor `DOMContentLoaded`.
+- **Seite weg** (Tab zu, neue Adresse): Die Threads halten nur `Weak<Feed>` und holen nichts Neues mehr.
+- Ein fehlendes statisches `import` wird nicht noch einmal im Oberflächenthread geholt.
+- **Vorausleser:** `type=module` wird gleich geholt. Wartendes hat eigene 8 Plätze und nimmt Stylesheets keine mehr weg.
+- `load_target` (nexus-shot, Rahmen auf ihrem eigenen Thread) wartet weiter auf alles.
+- **Gemessen** (Cloud, lokaler Server): eine `async`-Datei mit 3 s: erstes Bild nach 0,05 statt 4,04 s. 40 `defer`-Dateien mit 0 bis 780 ms und 3000 Absätze: erstes Bild 0,10 statt 3,0 s, fertig nach 2,4 statt 3,1 s. Dieselbe Seite ohne Verzögerung: fertig nach 0,24 statt 0,39 s. Im Fenster geprüft: Anker, den erst ein spätes Skript anlegt; eigenes Scrollen dazwischen bleibt; Weiterleitung, während Dateien fehlen.
+- **Nicht geprüft:** echte Seiten und YouTube (aus der Cloud nicht erreichbar), Windows von Hand.
