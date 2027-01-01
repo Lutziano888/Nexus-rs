@@ -99,6 +99,10 @@ const PICTURES_GAP: Duration = Duration::from_millis(16);
 const CANVAS_LOOK: Duration = Duration::from_millis(3);
 /// Between two display lists of an animated page that another thread paints.
 const ANIMATED_GAP: Duration = Duration::from_millis(4);
+/// The script engine does its own work (collecting garbage) when no script and no picture is due for this long.
+const ENGINE_ROOM: Duration = Duration::from_millis(1);
+/// On a page that is never that quiet, the script engine waits at most this long.
+const ENGINE_PATIENCE: Duration = Duration::from_secs(2);
 
 /// The time to wake up instead of the one in `flow`, if something is due before it.
 fn sooner(flow: ControlFlow, due: Option<Instant>) -> Option<Instant> {
@@ -396,6 +400,8 @@ struct App {
     beat: Option<Arc<nexus_sys::Beat>>,
     /// A redraw that waits for its turn after script changes.
     redraw_due: Option<Instant>,
+    /// The window was asked to draw and has not yet.
+    redraw_asked: std::cell::Cell<bool>,
     /// When to look whether the canvases are drawn.
     canvas_due: Option<Instant>,
     /// When the players are asked again for pictures and events (while one plays or loads).
@@ -870,6 +876,7 @@ impl App {
             last_redraw: None,
             beat: nexus_sys::screen_beat().map(Arc::new),
             redraw_due: None,
+            redraw_asked: std::cell::Cell::new(false),
             canvas_due: None,
             media_due: None,
             cinema: None,
@@ -1414,6 +1421,7 @@ impl App {
 
     fn request_redraw(&self) {
         if let Some(gfx) = &self.gfx {
+            self.redraw_asked.set(true);
             gfx.window.request_redraw();
         }
     }
@@ -1677,6 +1685,7 @@ impl App {
         let Ok(mut buf) = gfx.surface.buffer_mut() else { return };
         if buf.age() != 1 {
             drop(buf);
+            self.redraw_asked.set(true);
             return gfx.window.request_redraw();
         }
         App::copy_bar(frame, &mut buf[..(size.width * bar_h) as usize], size.width, scale, loading);
@@ -1691,6 +1700,7 @@ impl App {
         busy(Some("drawing"));
         let started = Instant::now();
         self.redraw_due = None;
+        self.redraw_asked.set(false);
         let beats = self.beat.as_ref().map_or(0, |b| b.count());
         self.redraw_frame();
         nexus_engine::perf(started, format_args!("frame (all of it)"));
@@ -1891,6 +1901,7 @@ impl App {
         drop(stage);
         nexus_engine::perf(t, format_args!("present"));
         if self.shown.as_ref().is_some_and(|s| s.ride.as_ref().is_some_and(ride::Ride::moves) || s.scroll.gliding()) {
+            self.redraw_asked.set(true);
             gfx.window.request_redraw();
         } else if let Some(s) = &self.shown
             && (s.page.animating() || frames::animating())
@@ -1898,7 +1909,10 @@ impl App {
             // The thread that paints shows one picture per picture of the monitor; there is no use for more lists.
             match &s.ride {
                 Some(_) => self.redraw_due = Some(Instant::now() + ANIMATED_GAP),
-                None => gfx.window.request_redraw(),
+                None => {
+                    self.redraw_asked.set(true);
+                    gfx.window.request_redraw();
+                }
             }
         }
         if !covered && video.is_none() && self.still == 0 {
@@ -1975,7 +1989,25 @@ impl App {
         let lands = self.shown.as_ref().and_then(|s| s.ride.as_ref()?.until());
         let lands = lands.map(|t| t.max(Instant::now() + Duration::from_millis(1)));
         let mouse = self.mouse_due.filter(|_| !self.gliding());
-        [self.next_timer(), self.next_engine_task(), self.redraw_due, self.canvas_due, self.rest_due, self.media_due, self.bar_due, mouse, lands].into_iter().flatten().min()
+        [self.next_timer(), self.engine_due(), self.redraw_due, self.canvas_due, self.rest_due, self.media_due, self.bar_due, mouse, lands].into_iter().flatten().min()
+    }
+
+    /// Whether the script engine may do what it has wanted to do since `due`: when the next timer and the next picture
+    /// leave it room, or when it has waited long enough. What the page or the user waits for comes first.
+    fn engine_may_run(&self, due: Instant) -> bool {
+        let now = Instant::now();
+        if due > now {
+            return false;
+        }
+        let busy = self.redraw_asked.get() || [self.next_timer(), self.redraw_due].into_iter().flatten().any(|t| t < now + ENGINE_ROOM);
+        !busy || now >= due + ENGINE_PATIENCE
+    }
+
+    /// When to look after the script engine again. What waits for a quiet moment gets it after something else woke the
+    /// window, at the latest when its patience ends.
+    fn engine_due(&self) -> Option<Instant> {
+        let due = self.next_engine_task()?;
+        Some(if due > Instant::now() { due } else { due + ENGINE_PATIENCE })
     }
 
     /// Has the window drawn when there is something new on a canvas, and comes back while another thread draws on one.
@@ -4324,7 +4356,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Nothing else to do: the turn of the script engine. Garbage it collects now does not stop a script later.
-        if self.next_engine_task().is_some_and(|t| t <= Instant::now()) {
+        if self.next_engine_task().is_some_and(|t| self.engine_may_run(t)) {
             busy(Some("the script engine"));
             if self.with_js(|js, doc| js.run_engine_tasks(doc)) == Some(true) {
                 self.after_script();
