@@ -884,17 +884,19 @@
   only('sandbox', 'iframe', function () { let t = this.__sbx; if (!t) hide(this, '__sbx', t = tokens(this, 'sandbox')); return t; }, function (v) { this.setAttribute('sandbox', v); });
   prop(NP, 'part', function () { let t = this.__pt; if (!t) hide(this, '__pt', t = tokens(this, 'part')); return t; }, function (v) { this.setAttribute('part', v); });
   // `el.classList = 'a b'` writes the attribute.
+  // What a page defines over `className` on an element of its own is not the class list's business.
+  const { get: classOf, set: setClass } = Object.getOwnPropertyDescriptor(NP, 'className');
   let listing = false;
   class DOMTokenList {
     #el; #text = ''; #all = [];
     constructor(el) { if (!listing) throw new TypeError('Illegal constructor'); this.#el = el; }
     // The names as the attribute has them now, each once; read again only when it says something else.
     #now() {
-      const s = this.#el.className;
+      const s = classOf.call(this.#el);
       if (s !== this.#text) { this.#all = [...new Set(s.split(/[\t\n\f\r ]+/))].filter((x) => x); this.#text = s; }
       return this.#all;
     }
-    #set(all) { const s = all.join(' '); if (s || this.#el.hasAttribute('class')) { this.#el.className = s; this.#text = s; this.#all = all; } }
+    #set(all) { const s = all.join(' '); if (s || this.#el.hasAttribute('class')) { setClass.call(this.#el, s); this.#text = s; this.#all = all; } }
     #check(what, t) {
       t = String(t);
       if (t === '') throw new DOMException(`Failed to execute '${what}' on 'DOMTokenList': The token provided must not be empty.`, 'SyntaxError');
@@ -902,8 +904,8 @@
       return t;
     }
     get length() { return this.#now().length; }
-    get value() { return this.#el.className; }
-    set value(v) { this.#el.className = v; }
+    get value() { return classOf.call(this.#el); }
+    set value(v) { setClass.call(this.#el, v); }
     item(i) { const v = this.#now()[i >>> 0]; return v === undefined ? null : v; }
     contains(t) { return this.#now().includes(String(t)); }
     add(...t) { for (let i = 0; i < t.length; i++) t[i] = this.#check('add', t[i]); const all = this.#now().slice(); for (const x of t) if (!all.includes(x)) all.push(x); this.#set(all); }
@@ -920,7 +922,7 @@
     keys() { return this.#now().slice().keys(); }
     values() { return this.#now().slice().values(); }
     entries() { return this.#now().slice().entries(); }
-    toString() { return this.#el.className; }
+    toString() { return classOf.call(this.#el); }
   }
   hide(DOMTokenList.prototype, Symbol.iterator, DOMTokenList.prototype.values); tag(DOMTokenList, 'DOMTokenList'); hide(g, 'DOMTokenList', DOMTokenList);
   // `classList[0]`: only what nothing else on the way up answers gets here.
@@ -929,7 +931,7 @@
     get(t, k, r) { if (nth(k)) { const v = r.item(+k); return v === null ? undefined : v; } return Reflect.get(t, k, r); }
   }));
   const listFor = (el) => { if (el.nodeType !== 1) return undefined; listing = true; try { const l = new DOMTokenList(el); if (el.__cl === null) el.__cl = l; else hide(el, '__cl', l); return l; } finally { listing = false; } };
-  Object.defineProperty(NP, 'classList', { configurable: true, enumerable: true, get() { return this.__cl || listFor(this); }, set(v) { this.className = v; } });
+  Object.defineProperty(NP, 'classList', { configurable: true, enumerable: true, get() { return this.__cl || listFor(this); }, set(v) { setClass.call(this, v); } });
 
   // An address in pieces, on links.
   for (const k of ['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'])
@@ -1333,6 +1335,7 @@
   for (const k of ['margin', 'padding']) SHORT[k] = (s) => sides(each4(k).map(s));
   for (const k of ['width', 'style', 'color']) SHORT['border-' + k] = (s) => sides(each4('border', '-' + k).map(s));
   for (const p of ['border', ...each4('border')]) SHORT[p] = (s) => { const q = p === 'border' ? 'border-top' : p; return `${s(q + '-width')} ${s(q + '-style')} ${s(q + '-color')}`; };
+  const inlineStyle = Object.getOwnPropertyDescriptor(NP, 'style').get;
   const olderStyle = g.getComputedStyle, numOf = (v) => parseFloat(v) || 0;
   // Chrome's boxes have edges at 64ths of a pixel; numbers in styles have six digits.
   const laidOut = (n) => +(Math.floor(n * 64 + 0.01) / 64).toPrecision(6) + 'px';
@@ -2196,7 +2199,7 @@
     pause() { this._hold = this.currentTime || 0; this._state = 'paused'; g.clearTimeout(this._timer); } reverse() { this._rate = -this._rate; this.play(); } persist() {}
     finish() { g.clearTimeout(this._timer); if (this._state === 'finished') return; if (this._end === Infinity && this._rate > 0) throw new DOMException("Failed to execute 'finish' on 'Animation': Cannot finish Animation with an infinite target effect end.", 'InvalidStateError'); this._hold = this._rate < 0 ? 0 : this._end; this._state = 'finished'; lively.delete(this); if (this.effect && /^(forwards|both)$/.test(this.effect._t.fill)) this.commitStyles(); this._fin.r(this); task(() => fireAt(this, 'finish')); }
     cancel() { g.clearTimeout(this._timer); if (this._state === 'idle') return; const was = this._state; this._state = 'idle'; this._hold = this._from = null; lively.delete(this); if (was !== 'finished') { this._fin.j(new DOMException('The user aborted a request.', 'AbortError')); this._fresh(); } task(() => fireAt(this, 'cancel')); }
-    commitStyles() { const e = this.effect, f = e && e._f[this._rate < 0 || e._t.direction === 'reverse' ? 0 : e._f.length - 1]; if (!f || !e.target) return; for (const k of Object.keys(f)) if (!/^(offset|easing|composite|computedOffset)$/.test(k)) if (k.startsWith('--')) e.target.style.setProperty(k, f[k]); else e.target.style[camel(k)] = f[k]; }
+    commitStyles() { const e = this.effect, style = e && e.target && inlineStyle.call(e.target), f = e && e._f[this._rate < 0 || e._t.direction === 'reverse' ? 0 : e._f.length - 1]; if (!f || !e.target) return; for (const k of Object.keys(f)) if (!/^(offset|easing|composite|computedOffset)$/.test(k)) if (k.startsWith('--')) style.setProperty(k, f[k]); else style[camel(k)] = f[k]; }
   }
   handlers(Animation.prototype, 'finish cancel remove');
   methods(NP, { animate(frames, o) { const a = new Animation(new KeyframeEffect(this, frames, o)); if (o && o.id) a.id = o.id; a.play(); return a; }, getAnimations() { return [...lively].filter((a) => a.effect && a.effect.target === this); } });

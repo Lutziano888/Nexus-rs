@@ -1702,3 +1702,9 @@ Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RI
 - `load_target` (nexus-shot, Rahmen auf ihrem eigenen Thread) wartet weiter auf alles.
 - **Gemessen** (Cloud, lokaler Server): eine `async`-Datei mit 3 s: erstes Bild nach 0,05 statt 4,04 s. 40 `defer`-Dateien mit 0 bis 780 ms und 3000 Absätze: erstes Bild 0,10 statt 3,0 s, fertig nach 2,4 statt 3,1 s. Dieselbe Seite ohne Verzögerung: fertig nach 0,24 statt 0,39 s. Im Fenster geprüft: Anker, den erst ein spätes Skript anlegt; eigenes Scrollen dazwischen bleibt; Weiterleitung, während Dateien fehlen.
 - **Nicht geprüft:** echte Seiten und YouTube (aus der Cloud nicht erreichbar), Windows von Hand.
+
+## Nachtrag 103 – YouTube: Menü, Videotitel und Cookie-Fenster fehlten (1.1.)
+
+- **Ursache** (auf dem PC des Nutzers belegt): `yt-attributed-string` legt auf seinem Prototyp eigene Zugriffe für `className`, `style` und `hidden` an, die `undefined` liefern. `DOMTokenList` las `el.className` und warf, `updateText_` brach ab, der Text blieb `display: none`.
+- **Jetzt** nehmen `classList`, `getComputedStyle` und `commitStyles` die Zugriffe des Browsers selbst (`classOf`, `styleOf`, `inlineStyle`), nicht was die Seite darüber legt. Test `what_an_element_of_the_page_defines_does_not_reach_the_browser`, Werte aus Chromium.
+- **Merken:** Was die Skripte des Browsers von einem Element lesen, darf nicht über Eigenschaften gehen, die eine Seite überschreiben kann.
