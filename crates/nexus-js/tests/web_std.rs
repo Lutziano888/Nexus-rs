@@ -297,6 +297,16 @@ fn what_an_element_of_the_page_defines_does_not_reach_the_browser() {
     )]);
 }
 
+/// Pages put a function of their own in the place of `HTMLElement`, with the same prototype: what it says of a node is
+/// what the original says.
+#[test]
+fn a_stand_in_for_an_interface_knows_the_same_nodes() {
+    check(&[(
+        "(() => { const H = HTMLElement, w = function () { return Reflect.construct(H, [], this.constructor); }; w.prototype = H.prototype; Object.setPrototypeOf(w, H); class X extends w {} customElements.define('stood-in', X); const f = document.createDocumentFragment(), x = document.createElement('stood-in'); return [f, document.createTextNode('t'), document, document.createComment(''), a, x, {}, null].map((n) => n instanceof w).concat(x instanceof X, a instanceof X); })()",
+        "[false,false,false,false,true,true,false,false,true,false]",
+    )]);
+}
+
 /// An event has what its init says and the defaults of the standard, and it meets everybody on its way, those that begin to
 /// listen while it is under way too.
 #[test]

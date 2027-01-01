@@ -718,8 +718,9 @@
   const byTag = Object.create(null);
   const instance = (C, test) => Object.defineProperty(C, Symbol.hasInstance, { configurable: true, value(v) {
     if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return false;
-    // A class of the page that extends this one asks about its own prototype.
-    if (this !== C) return typeof this === 'function' && !!this.prototype && Object.prototype.isPrototypeOf.call(this.prototype, v);
+    // A class of the page that extends this one asks about its own prototype; a function that only stands in for it (it
+    // has the same one) asks as this one does.
+    if (this !== C && !(typeof this === 'function' && this.prototype === C.prototype)) return typeof this === 'function' && !!this.prototype && Object.prototype.isPrototypeOf.call(this.prototype, v);
     return isNode(v) ? test(v) : Object.prototype.isPrototypeOf.call(C.prototype, v) && v !== C.prototype;
   } });
   const newElement = g.__newElement; delete g.__newElement;
