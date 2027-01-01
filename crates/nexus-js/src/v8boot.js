@@ -64,6 +64,7 @@
     return ran;
   };
 
-  var t0 = Date.now();
-  g.performance = { now: function () { return Date.now() - t0; } };
+  // In steps of 0.1 ms, as in Chrome.
+  var steps = N.now, t0 = steps();
+  g.performance = { now: function () { return (steps() - t0) / 10; } };
 })(globalThis);

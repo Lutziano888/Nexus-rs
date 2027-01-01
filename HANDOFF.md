@@ -1620,3 +1620,51 @@ Ein Kasten, der nur umgefärbt wurde und beim nächsten Layout wieder die alte F
 - **Die CPU-Last (Leerlauf, Animation) ist für diesen Stand nicht nachgemessen** (der PC musste aus).
 - Größte Rückstände gegen Brave (ms): jQuery 247/172, Perf-Dashboard 148/80, ES5 101/55, ES6-Webpack 89/49, Lit 57/26, Svelte 38/16, Preact 39/18.
 - Nächste Posten: Malliste nur teilweise bauen (sie entsteht jedes Mal ganz), Lit übernimmt teils keine Boxen (Ursache offen), `dispatch`/`fire` und der `innerHTML`-Setter in den eigenen Skripten.
+
+## Nachtrag 97 – Installer lokal gebaut, Hover nachgemessen (25.12.)
+
+- Installer lokal: `NEXUS_VERSION=0.1.0 cargo build --release --locked -p nexus --features v8`, dann `tools/installer/build.ps1` (findet Inno Setup jetzt auch in `%LOCALAPPDATA%\Programs`). Ablage: `D:\ZMC\Nexus-Installer\Nexus-Setup.exe`. **Ohne `NEXUS_VERSION` gebaut startet die exe ohne V8 und ohne Player** (`cfg(released)`).
+- Getestet in Wegwerf-Ordnern: installieren, Start (DuckDuckGo), Video ohne Umgebungsvariablen, deinstallieren; das Profil bleibt. Auf GitHub gibt es keine Veröffentlichung, der Updater ersetzt also nichts.
+- Hover auf der Watch-Seite mit laufendem Video und durchgehender Mausbewegung: Videobild 60/s, Lücken höchstens ~22 ms. Geschwister hinter dem Element werden nur noch bei `+`/`~`-Regeln geprüft; **keine messbare Wirkung**.
+- Offen: Im Wegwerf-Profil (nicht angemeldet) bricht das YouTube-Video nach ~30 s mit „Ein Fehler ist aufgetreten“ ab, mit und ohne diese Änderung.
+
+## Nachtrag 98 - Die App heisst Lazuli (27.12.)
+
+- Setup, Programm (`lazuli.exe`), Startmenue, Texte und Symbol (`apps/nexus/assets/lazuli.ico` aus `icon_128.rgba`, keine schaerfere Vorlage vorhanden) heissen Lazuli; `build.rs` schreibt Symbol und Versionsangaben selbst. Cargo baut weiter `nexus.exe`, das Profil bleibt `%APPDATA%\Nexus`.
+- Neue AppId; `tools/installer/lazuli.iss` entfernt eine installierte 'Nexus'-Version vorher. Getestet: ueber Nexus, neu, entfernen; Profil bleibt. Ablage: `D:\ZMC\Lazuli-Installer\Lazuli-Setup.exe`.
+- Nicht gelaufen: `cargo test -p nexus`, `check.ps1`.
+
+## Nachtrag 99 – Speedometer 3.1: weniger Umwege (31.12./1.1.)
+
+Ziel des Nutzers: etwa 20, so schnell wie Brave oder schneller. **Noch nicht erreicht.**
+
+### Gemessen
+Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RIDE=1`. Die Maschine schwankt stark, deshalb zählen nur die Verhältnisse. Auf dem PC des Nutzers ist dieser Stand nicht gemessen.
+
+| Stand | Ergebnis |
+|---|---|
+| `main` (`5540314`), ohne LTO | 11,3 |
+| dieser Stand, ohne LTO | **12,7** (+12 %) |
+| dieser Stand, LTO „fat“ (so baut Lazuli; noch ohne den Punkt „Leiste“) | **13,6** |
+| Chromium auf derselben Maschine | 19,6 |
+
+### So geht es jetzt
+- **Ereignisse** (`vmdom.js`, `way` in `v8host.rs`): Nur die Stellen auf dem Weg, an denen jemand zuhört, werden besucht. Kommt unterwegs ein Zuhörer dazu, geht es den ganzen Weg.
+- **`DOMTokenList`, `style`, Attribute** (`webstd.js`): Kurze Wege, wenn niemand zuschaut (`watches`). `DOMTokenList` nach Standard.
+- **`innerHTML`**: Der Setter fragt die Engine nur einmal; sie sagt, ob Skripte oder eigene Elemente dabei waren.
+- **Layout** (`carry.rs`, `traits`): Was ein Kasten ist, wird einmal je Durchgang festgestellt. Wer dort neue Eigenschaften braucht, trägt sie in `traits_of` ein.
+- **Bilder**: Adressen werden je Stil nur einmal nachgesehen.
+- **Leiste** (`bar_copied` in `main.rs`): Während ein anderer Thread malt, wird sie nur kopiert, wenn sie sich geändert hat.
+- `NEXUS_RIDE=1` (nur außerhalb von Windows, nur zum Messen): Der Thread, der malt, läuft auch hier, **zeigt aber nichts**.
+
+### Geprüft
+- Ohne V8 1405 bestanden, mit `NEXUS_ENGINE=v8` nur die 8 bekannten rot. `the_latest_requests_come_first_and_a_server_is_not_flooded` fällt manchmal, `existing_relative_path_on_the_command_line_opens_the_file` immer unter Linux (beides hier nicht geändert).
+- `restyle_fuzz`, `carry` und `quick` mit 1500 Seeds grün. Fünf Speedometer-Aufgaben mit `NEXUS_LAYOUT_CHECK` und `NEXUS_RESTYLE_CHECK`: keine Abweichung.
+
+### Ausprobiert, bringt nichts
+- V8-Schalter; Bau mit Messdaten (PGO): 1 bis 2 %, im Rauschen. V8 Pointer Compression: 2 bis 4 % unter Linux, für Windows gibt es keine fertige Bibliothek.
+- LTO „fat“ bringt etwa 7 bis 20 %. Lazuli baut schon so, die Läufe auf GitHub hier nicht.
+
+### Offen
+- Größte Rückstände gegen Chromium: jQuery, Perf-Dashboard, ES5, ES6-Webpack (je das 1,5- bis 1,7-Fache), Angular, Backbone, Nuxt (um 1,4). Es gibt keinen einzelnen großen Posten mehr: rund 27 % ein Bild (Stile, Boxen, Layout und Malliste je 4 bis 6 %), 20 % eigene DOM-Funktionen.
+- Nächste große Schritte: Boxenbaum an Ort und Stelle ändern statt neu bauen, Malliste nur für das Sichtbare, erzwungenes Layout (Nuxt) nicht über die ganze Seite.

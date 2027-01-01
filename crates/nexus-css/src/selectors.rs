@@ -148,6 +148,7 @@ impl Selector {
             m | match s {
                 Simple::Class(c) => nexus_dom::mark_of_class(c),
                 Simple::Id(_) => nexus_dom::mark_of_attr(&local_name!("id")),
+                Simple::Attr { name, op: AttrOp::Equals, value, ci: false } => nexus_dom::mark_of_attr(name) | nexus_dom::mark_of_value(name, value),
                 Simple::Attr { name, .. } => nexus_dom::mark_of_attr(name),
                 _ => 0,
             }
@@ -364,6 +365,15 @@ impl Selector {
                 }
             }
         }
+    }
+
+    /// Whether an element this matches may be decided by one before it (`+`, `~`), here or in `:not()` and `:is()`.
+    pub(crate) fn looks_at_siblings(&self) -> bool {
+        self.combinators.iter().any(|c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling))
+            || self.compounds.iter().flatten().any(|s| match s {
+                Simple::Not(l) | Simple::Is(l) => l.iter().any(Selector::looks_at_siblings),
+                _ => false,
+            })
     }
 
     fn note_kinds(&self, r: &mut Reach) {

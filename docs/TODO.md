@@ -9,16 +9,16 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 95). Mit de
 ## Zweige
 | Zweig | Inhalt |
 |---|---|
-| `claude/youtube-overlay-scroll-74dc6b` | **Hier weitermachen.** Alles aus `main`, dazu Nachtrag 90 (erstes Bild vor den wartenden Skripten), 91, 92 (schnellere Stile, Werbung, Lesezeichenleiste, Einstellungen) 93 (unter Windows geprüft, flüssigere Videos), 94 (flüssiger scrollen) 95 und 96 (Speedometer, Schritt 1 bis 3) |
-| `claude/smooth-video`, `claude/faster-styles`, `claude/smooth-scroll`, `claude/faster-dom` | erledigt, im Arbeitszweig |
-| `main` | Stand vor Nachtrag 90; erst nachziehen, wenn alles zusammen grün ist und der Nutzer es will |
+| `claude/project-thread-dk9ad6` | **Hier weitermachen.** Nachtrag 99: Speedometer weiter beschleunigt (Pull Request nach `main`) |
+| `claude/youtube-overlay-scroll-74dc6b`, `claude/smooth-video`, `claude/faster-styles`, `claude/smooth-scroll`, `claude/faster-dom` | erledigt, in `main` |
+| `main` | Enthält Nachtrag 90 bis 96 (seit 31.12.). Weiteres nur, wenn der Nutzer es will |
 
 ## Todo
 
 ### A. Angefangenes fertig machen
 1. Erledigt: Nachtrag 90 ist komplett getestet (1594 grün, dazu nur die 8 alten Fehler mit V8).
 2. Erledigt: `claude/faster-styles` (Nachtrag 91) und `claude/smooth-video` (Nachtrag 93).
-3. **Als Nächstes:** `apps/nexus/src` nach Lazuli übertragen.
+3. Erledigt: `apps/nexus/src` ist nach Lazuli übertragen (31.12.). Nach jedem neuen `main` wieder: gleiche Dateien, dann dort `cargo update -p nexus-engine`.
 4. Unter Windows noch offen: andere Bildschirm-Skalierungen (125 %, 150 %; nur mit Zustimmung des Nutzers umstellen).
 
 ### B. Gewünscht am 23.12., eingebaut in Nachtrag 91 und 92
@@ -30,7 +30,7 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 95). Mit de
 8. `defer`-, `async`- und Modul-Dateien im Hintergrund holen, statt das Laden aufzuhalten. Plan am Ende dieser Datei.
 
 9. **Scrollen** (Nachtrag 94): fertig bis auf Hänger am Ende der geladenen Liste, solange YouTubes Skripte die nächsten Einträge bauen. Außerdem offen: `documentElement.scrollHeight` (erst in Chrome vergleichen), `backdrop-filter` mitten in der Seite, feste Ebenen zwischenspeichern.
-10. **Speedometer 3.1** (Nachtrag 95 und 96): **12,6 ± 0,43**, vor Schritt 3 9,54, Brave 18,5. Alle drei Schritte sind fertig. Noch nachmessen: CPU-Last. Als Nächstes, wenn der Nutzer weiter will: Malliste teilweise bauen, jQuery, Lit. Kleiner offen: `:popover-open`, feineres `performance.now()`, Skriptänderungen öfter als alle 120 ms zeigen.
+10. **Speedometer 3.1** (Nachtrag 95 bis 97; Ziel des Nutzers: 20): **12,6 ± 0,43**, vor Schritt 3 9,54, Brave 18,5. Alle drei Schritte sind fertig. Noch nachmessen: CPU-Last. Als Nächstes, wenn der Nutzer weiter will: Malliste teilweise bauen, jQuery, Lit. Kleiner offen: `:popover-open`, feineres `performance.now()`, Skriptänderungen öfter als alle 120 ms zeigen.
 
 ### D. Später
 11. Phase 2 des Designs: Fokus-Taste, Tab-Übersicht mit Vorschaubildern, Verlauf beim Gedrückthalten von „Zurück“.

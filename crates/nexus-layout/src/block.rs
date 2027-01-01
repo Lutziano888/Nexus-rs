@@ -9,7 +9,7 @@ use crate::float::Exclusions;
 use crate::carry::Seen;
 use crate::layout::{BoxKey, Layouter};
 use crate::text::clamp_len;
-use crate::tree::{BoxId, BoxKind, Children, Control, Geometry, ItemKind, Level, Source};
+use crate::tree::{BoxTree, BoxId, BoxKind, Children, Control, Geometry, ItemKind, Level, Source};
 
 /// How a box sizes an `auto` width (CSS 2.1 §10.3.3, §10.3.7).
 #[derive(Clone, Copy, Debug)]
@@ -239,17 +239,7 @@ impl Layouter<'_> {
     /// Whether box `id` establishes a block formatting context: its margins never collapse
     /// with its children's.
     pub(crate) fn is_bfc_root(&self, id: BoxId) -> bool {
-        let b = self.tree.get(id);
-        let r = &b.style.reset;
-        let clips = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
-        Some(id) == self.tree.root
-            || b.level != Level::Block
-            || b.item
-            || b.control != Control::None
-            || matches!(b.kind, BoxKind::Replaced { .. })
-            || !matches!(r.display, Display::Block | Display::ListItem)
-            || clips(r.overflow_x)
-            || clips(r.overflow_y)
+        is_bfc_root(self.tree, id)
     }
 
     /// Lays out block-level box `id` in a containing block `cb_w` wide whose height is
@@ -894,4 +884,19 @@ struct Placed {
     top: Strut,
     /// Something other than margins was placed.
     content: bool,
+}
+
+/// See [`Layouter::is_bfc_root`].
+pub(crate) fn is_bfc_root(tree: &BoxTree, id: BoxId) -> bool {
+    let b = tree.get(id);
+    let r = &b.style.reset;
+    let clips = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
+    Some(id) == tree.root
+        || b.level != Level::Block
+        || b.item
+        || b.control != Control::None
+        || matches!(b.kind, BoxKind::Replaced { .. })
+        || !matches!(r.display, Display::Block | Display::ListItem)
+        || clips(r.overflow_x)
+        || clips(r.overflow_y)
 }

@@ -86,24 +86,24 @@ pub(crate) fn parents(tree: &BoxTree) -> Vec<Option<BoxId>> {
     let mut out = vec![None; tree.boxes.len()];
     for (i, b) in tree.boxes.iter().enumerate() {
         let id = BoxId(i as u32);
-        let mut kids: Vec<BoxId> = Vec::new();
-        match &b.children {
-            Children::Empty => {}
-            Children::Blocks(list) => kids.extend(list),
-            Children::Inline(c) => {
-                if let Some(ifc) = tree.inlines.get(*c as usize) {
-                    kids.extend(ifc.items.iter().filter_map(|item| match item.kind {
-                        ItemKind::Atomic(k) | ItemKind::Float(k) | ItemKind::OutOfFlow(k) => Some(k),
-                        _ => None,
-                    }));
-                }
-            }
-        }
-        kids.extend(b.marker);
-        for k in kids {
+        let mut is_in = |k: BoxId| {
             if let Some(slot) = out.get_mut(k.0 as usize) {
                 *slot = Some(id);
             }
+        };
+        match &b.children {
+            Children::Empty => {}
+            Children::Blocks(list) => list.iter().for_each(|&k| is_in(k)),
+            Children::Inline(c) => {
+                for item in tree.inlines.get(*c as usize).map_or(&[][..], |ifc| &ifc.items[..]) {
+                    if let ItemKind::Atomic(k) | ItemKind::Float(k) | ItemKind::OutOfFlow(k) = item.kind {
+                        is_in(k);
+                    }
+                }
+            }
+        }
+        if let Some(m) = b.marker {
+            is_in(m);
         }
     }
     out

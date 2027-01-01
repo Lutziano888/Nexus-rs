@@ -264,3 +264,36 @@ fn the_html_of_a_template_is_its_content() {
         ("(() => { const t = document.createElement('template'); t.innerHTML = '<b>1</b>'; t.content.firstChild.textContent = 'x'; return t.innerHTML; })()", r#""<b>x</b>""#),
     ]);
 }
+
+/// `classList`, inline styles and attributes, whichever way they take to the document.
+#[test]
+fn class_lists_styles_and_attributes_are_as_in_a_browser() {
+    check(&[
+        ("(() => { const l = a.classList, log = []; l.add('z', 'x'); log.push(a.className, l.length, l[2], l[3] === undefined, l.item(3)); l.remove('x', 'nix'); log.push(l.value, l.contains('x'), l.toggle('y'), l.toggle('y', false), l.toggle('n', true), l.toggle('n', true), String(l), l.replace('z', 'n'), l.replace('z', 'q'), a.getAttribute('class')); a.className = ' x  y x '; log.push(l.length, [...l].join(), Array.from(l.entries()).join(), l instanceof DOMTokenList, Object.prototype.toString.call(l)); l.remove('x', 'y'); log.push(a.getAttribute('class')); a.classList = 'x y'; return log; })()",
+         r#"["x y z",3,"z",true,null,"y z",false,false,false,true,true,"z n",true,false,"n",2,"x,y","0,x,1,y",true,"[object DOMTokenList]",""]"#),
+        ("(() => { const l = a.classList, name = (f) => { try { f(); return 'ok'; } catch (e) { return e.name; } }, p = a.firstChild; p.classList.remove('a'); return [name(() => l.add('')), name(() => l.add('a b')), name(() => l.toggle(' ')), name(() => l.contains(' ')), name(() => new DOMTokenList()), a.className, p.hasAttribute('class'), document.classList === undefined, a.classList === l]; })()",
+         r#"["SyntaxError","InvalidCharacterError","InvalidCharacterError","ok","TypeError","x y",false,true,true]"#),
+        ("(() => { const e = document.createElement('p'); e.style.setProperty('background-color', 'red'); e.style.width = '3px'; e.style.setProperty('height', '4px', 'important'); const names = []; for (const k in e.style) if (/^_/.test(k)) names.push(k); const one = e.getAttribute('style'); e.setAttribute('style', 'width: 9px'); return [one, e.style.width, e.style.height, names.length]; })()",
+         r#"["background-color: red; width: 3px; height: 4px !important;","9px","",0]"#),
+        ("(() => { const log = [], mo = new MutationObserver(() => {}), e = document.createElement('p'); mo.observe(e, { attributes: true, attributeOldValue: true }); e.setAttribute('a', '1'); e.setAttribute('a', '2'); e.removeAttribute('a'); for (const r of mo.takeRecords()) log.push(r.attributeName + r.oldValue); mo.disconnect(); e.setAttribute('b', 1); let n = ''; try { e.setAttribute('b'); } catch (x) { n = x.name; } return [log.join(), e.getAttribute('b'), n]; })()",
+         r#"["anull,a1,a2","1","TypeError"]"#),
+    ]);
+}
+
+/// An event has what its init says and the defaults of the standard, and it meets everybody on its way, those that begin to
+/// listen while it is under way too.
+#[test]
+fn events_say_what_they_are_and_meet_everybody() {
+    check(&[
+        ("(() => { const e = new MouseEvent('click', { bubbles: true, clientX: 5, detail: 2 }), k = new KeyboardEvent('keydown', { key: 'a' }), d = new MouseEvent('x', e); return [e.bubbles, e.clientX, e.clientY, e.pageX, e.button, e.detail, e.view, e.ctrlKey, 'relatedTarget' in e, k.key, k.code, k.keyCode, 'clientX' in k, d.clientX, d.bubbles, new CustomEvent('c').detail, new CustomEvent('c', { detail: 0 }).detail, new CustomEvent('c', { detail: undefined }).detail]; })()",
+         r#"[true,5,0,5,0,2,null,false,true,"a","",0,false,5,true,null,0,null]"#),
+        ("(() => { class E extends MouseEvent { constructor(t, i) { super(t, i); this.own = 1; } get detail() { return 'mine'; } } class I { get clientX() { return 7; } } const e = new E('x', { clientX: 3, screenX: undefined }); return [e.clientX, e.screenX, e.own, e.detail, e instanceof UIEvent, new MouseEvent('x', new I()).clientX]; })()",
+         r#"[3,0,1,"mine",true,7]"#),
+        ("(() => { const p = a.firstChild, log = [], late = () => log.push('late'); const up = () => log.push('body'), first = (e) => { log.push('p' + e.eventPhase); a.addEventListener('q', late); }; p.addEventListener('q', first, { once: true }); document.body.addEventListener('q', up); p.dispatchEvent(new Event('q', { bubbles: true })); p.dispatchEvent(new Event('q', { bubbles: true })); p.dispatchEvent(new Event('q')); a.removeEventListener('q', late); document.body.removeEventListener('q', up); return log; })()",
+         r#"["p2","late","body","late","body"]"#),
+        ("(() => { const p = a.firstChild, log = [], cap = (e) => { log.push('cap' + e.eventPhase + e.currentTarget.nodeName); p.addEventListener('w', () => log.push('target'), { once: true }); }, win = (e) => log.push('win', e.composedPath().length, e.composedPath()[0] === p); document.addEventListener('w', cap, true); window.addEventListener('w', win); const e = new Event('w', { bubbles: true }); log.push(p.dispatchEvent(e), e.eventPhase, e.currentTarget, e.target === p, e.composedPath().length); document.removeEventListener('w', cap, true); window.removeEventListener('w', win); return log; })()",
+         r#"["cap1#document","target","win",6,true,true,0,null,true,0]"#),
+        ("(() => { const p = a.firstChild, log = []; a.setAttribute('onclick', 'window.__hit = this.id + event.type'); p.click(); log.push(window.__hit); a.removeAttribute('onclick'); window.__hit = 0; p.click(); log.push(window.__hit); a.setAttribute('onfoo', 'window.__hit = 1'); p.dispatchEvent(new Event('foo', { bubbles: true })); log.push(window.__hit); a.removeAttribute('onfoo'); return log; })()",
+         r#"["aclick",0,0]"#),
+    ]);
+}

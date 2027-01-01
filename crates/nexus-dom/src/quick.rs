@@ -89,7 +89,7 @@ fn read(html: &str) -> Option<Vec<Piece>> {
     if html.bytes().any(|b| b == b'\r' || b == 0) {
         return None;
     }
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(html.len() / 16 + 4);
     let mut open: Vec<(&str, Kind)> = Vec::new();
     let mut rest = html;
     while !rest.is_empty() {

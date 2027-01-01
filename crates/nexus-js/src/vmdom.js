@@ -6,9 +6,12 @@
   ['dir', 'dirxml', 'table', 'group', 'groupCollapsed', 'groupEnd', 'time', 'timeEnd', 'timeLog', 'timeStamp', 'trace', 'count', 'countReset', 'clear', 'profile', 'profileEnd', 'assert'].forEach(function (k) { if (typeof console[k] !== 'function') console[k] = function () {}; });
 
   // ---- events (listeners live on the wrapper objects; dispatch walks the parent chain) ----
+  var heardOf = 0; // how many listeners were ever added
   function listenersOf(t, create) {
     var l = t.__l;
-    if (!l && create) { l = {}; Object.defineProperty(t, '__l', { value: l }); }
+    // A node has a place for them (v8host.rs), empty at first.
+    if (l === null && create) t.__l = l = {};
+    else if (!l && create) { l = {}; Object.defineProperty(t, '__l', { value: l }); }
     return l;
   }
   function addL(type, f, opts) {
@@ -18,7 +21,7 @@
     for (var i = 0; i < arr.length; i++) if (arr[i].f === f && arr[i].c === cap) return;
     var sig = opts && typeof opts === 'object' ? opts.signal : null;
     if (sig && sig.aborted) return;
-    arr.push({ f: f, c: cap, once: !!(opts && opts.once) });
+    arr.push({ f: f, c: cap, once: !!(opts && opts.once) }); heardOf++;
     if (sig && sig.addEventListener) { var self = this; sig.addEventListener('abort', function () { removeL.call(self, type, f, opts); }); }
   }
   function removeL(type, f, opts) {
@@ -64,30 +67,45 @@
   var inline = null;
   g.__setInline = function (f) { inline = f; };
   g.__fireAt = dispatch;
+  var basics = g.__nodeBasics || {}, way = basics.way, acting = basics.acting;
   function dispatch(target, ev) {
     if (typeof ev === 'string') ev = new Event(ev);
     ev.target = target;
-    var path = [], n = target;
+    var path = [], n = target, hit;
     // Only what hangs in the document reaches the window; a load event of an element does not (its own never leaves the page).
     // Through shadow trees (webstd.js): each place on the way sees the element of its own tree as the target.
     var seen = g.__shadowPath ? g.__shadowPath(target, ev) : null;
     if (seen) path = seen.path;
-    else while (n) { path.push(n); n = n.parentNode || (n === document && ev.type !== 'load' ? g : null); }
+    else if (way && (path = way.call(target, 'on' + ev.type, ev.bubbles))) {
+      hit = path.hit || null;
+      if (ev.type !== 'load' && path[path.length - 1] === document) path.push(g);
+    }
+    else for (path = []; n;) { path.push(n); n = n.parentNode || (n === document && ev.type !== 'load' ? g : null); }
     ev._path = path;
-    if (inline) inline(target, path, ev);
+    if (inline) inline(target, path, ev, hit);
     if (seen) {
       var from = seen.targets;
       for (var a = path.length - 1; a >= 0 && !ev._stop; a--) { ev.target = from[a]; ev.eventPhase = from[a] === path[a] ? 2 : 1; fire(path[a], ev, 1); }
       for (var b = 0; b < path.length && !ev._stop; b++) if (ev.bubbles || from[b] === path[b]) { ev.target = from[b]; ev.eventPhase = from[b] === path[b] ? 2 : 3; fire(path[b], ev, 3); }
-      ev.target = from[from.length - 1]; ev.currentTarget = null; ev.eventPhase = 0;
+      ev.target = from[from.length - 1]; ev.currentTarget = null; ev.eventPhase = 0; ev._path = null;
       return !ev.defaultPrevented;
     }
+    // The places where somebody listens: most have nobody. Listeners that come while the event is on its way count, too.
+    var before = heardOf, type = ev.type, at = [];
+    for (var p = 0; p < path.length; p++) { var ls = path[p].__l; if (ls && ls[type] !== undefined) at.push(p); }
+    if (at.length === 0) { ev.eventPhase = 0; ev._path = null; return !ev.defaultPrevented; }
     ev.eventPhase = 1;
-    for (var i = path.length - 1; i > 0 && !ev._stop; i--) fire(path[i], ev, 1);
+    for (var i = path.length - 1, q = at.length - 1; i > 0 && !ev._stop; i--) {
+      if (heardOf === before) { while (q >= 0 && at[q] > i) q--; if (q < 0 || at[q] === 0) break; i = at[q]; }
+      fire(path[i], ev, 1);
+    }
     ev.eventPhase = 2;
     if (!ev._stop) { var l = target.__l && target.__l[ev.type]; if (l) { ev.currentTarget = target; var c = l.slice(); for (var j = 0; j < c.length; j++) { var h = c[j]; if (h.once) removeL.call(target, ev.type, h.f, h.c ? true : false); try { if (typeof h.f === 'function') h.f.call(target, ev); else if (h.f && h.f.handleEvent) h.f.handleEvent(ev); } catch (e) { g.__reportError(e); } if (ev._stop === 2) break; } } }
-    if (ev.bubbles) { ev.eventPhase = 3; for (var k = 1; k < path.length && !ev._stop; k++) fire(path[k], ev, 3); }
-    ev.currentTarget = null; ev.eventPhase = 0;
+    if (ev.bubbles) { ev.eventPhase = 3; for (var k = 1, w = 0; k < path.length && !ev._stop; k++) {
+      if (heardOf === before) { while (w < at.length && at[w] < k) w++; if (w === at.length) break; k = at[w]; }
+      fire(path[k], ev, 3);
+    } }
+    ev.currentTarget = null; ev.eventPhase = 0; ev._path = null;
     return !ev.defaultPrevented;
   }
   NP.dispatchEvent = function (ev) { return dispatch(this, ev); };
@@ -176,8 +194,8 @@
     return new Proxy(list, { get: function (t, k, r) { if (typeof k === 'string') { var c = k.charCodeAt(0); if (c >= 48 && c <= 57) { var v = cur()[+k]; return v; } } return Reflect.get(t, k, r); } });
   }
   function define(name, get, set) { Object.defineProperty(NP, name, { get: get, set: set, configurable: true }); }
-  function cache(el, key, make) { var v = el['__' + key]; if (!v) { v = make(el); Object.defineProperty(el, '__' + key, { value: v }); } return v; }
-  define('classList', function () { var l = cache(this, 'cl', classList); return l.__sync ? l.__sync() : l; });
+  function cache(el, key, make) { var v = el[key]; if (!v) { v = make(el); if (v === null) return v; if (el[key] === null) el[key] = v; else Object.defineProperty(el, key, { value: v }); } return v; }
+  define('classList', function () { var l = cache(this, '__cl', classList); return l.__sync ? l.__sync() : l; });
   // `el.style`: a declaration block that writes through to the `style` attribute, which is what styling reads.
   function dash(k) { return k.replace(/^webkit/, '-webkit-').replace(/^moz/, '-moz-').replace(/^ms([A-Z])/, '-ms-$1').replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
   function parseDecls(text) {
@@ -213,13 +231,18 @@
     }
     return o.trim() + q + open;
   }
-  function StyleDecl(el) { Object.defineProperty(this, '_el', { value: el }); Object.defineProperty(this, '_m', { value: {}, writable: true }); Object.defineProperty(this, '_last', { value: null, writable: true }); }
+  // What it keeps is under symbols in V8, which are out of sight without the slow way to make a property that is.
+  var secret = g.__nodeBasics ? Symbol : String, EL = secret('_el'), DECLS = secret('_m'), LAST = secret('_last');
+  function StyleDecl(el) {
+    if (g.__nodeBasics) { this[EL] = el; this[DECLS] = {}; this[LAST] = null; return; }
+    Object.defineProperty(this, EL, { value: el }); Object.defineProperty(this, DECLS, { value: {}, writable: true }); Object.defineProperty(this, LAST, { value: null, writable: true });
+  }
   var SP = StyleDecl.prototype;
-  function sync(d) { var a = d._el.getAttribute('style'); a = a === null || a === undefined ? '' : a; if (a !== d._last) { d._m = parseDecls(a); d._last = a; } }
+  function sync(d) { var a = d[EL].getAttribute('style'); a = a === null || a === undefined ? '' : a; if (a !== d[LAST]) { d[DECLS] = parseDecls(a); d[LAST] = a; } }
   function write(d) {
-    var o = ''; for (var k in d._m) o += k + ': ' + d._m[k] + '; ';
-    o = o.replace(/ $/, ''); d._last = o;
-    if (o) d._el.setAttribute('style', o); else d._el.removeAttribute('style');
+    var o = ''; for (var k in d[DECLS]) o += k + ': ' + d[DECLS][k] + '; ';
+    o = o.slice(0, -1); d[LAST] = o;
+    if (o) d[EL].setAttribute('style', o); else d[EL].removeAttribute('style');
   }
   function plain(v) { return v.indexOf('!') < 0 ? v : v.replace(/\s*!\s*important$/i, ''); }
   function setDecl(d, name, v, important) {
@@ -230,23 +253,23 @@
       if (v === null || (v && g.__cssTakes && !g.__cssTakes(name, v))) return;
       if (v && important) v += ' !important';
     }
-    if (v === null || v === undefined || v === '') { if (!(name in d._m)) return; delete d._m[name]; } else { v = String(v); if (d._m[name] === v) return; d._m[name] = v; }
+    if (v === null || v === undefined || v === '') { if (!(name in d[DECLS])) return; delete d[DECLS][name]; } else { v = String(v); if (d[DECLS][name] === v) return; d[DECLS][name] = v; }
     write(d);
   }
   ['alignContent', 'alignItems', 'alignSelf', 'animation', 'animationDelay', 'animationDuration', 'animationName', 'animationPlayState', 'appearance', 'aspectRatio', 'backdropFilter', 'background', 'backgroundColor', 'backgroundImage', 'backgroundPosition', 'backgroundRepeat', 'backgroundSize', 'border', 'borderBottom', 'borderBottomColor', 'borderBottomWidth', 'borderColor', 'borderLeft', 'borderLeftColor', 'borderLeftWidth', 'borderRadius', 'borderRight', 'borderRightColor', 'borderRightWidth', 'borderStyle', 'borderTop', 'borderTopColor', 'borderTopWidth', 'borderWidth', 'bottom', 'boxShadow', 'boxSizing', 'clip', 'clipPath', 'color', 'columnGap', 'contain', 'content', 'contentVisibility', 'cursor', 'direction', 'display', 'filter', 'flex', 'flexBasis', 'flexDirection', 'flexFlow', 'flexGrow', 'flexShrink', 'flexWrap', 'float', 'font', 'fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'gap', 'grid', 'gridArea', 'gridColumn', 'gridRow', 'gridTemplateColumns', 'gridTemplateRows', 'height', 'inset', 'justifyContent', 'justifyItems', 'justifySelf', 'left', 'letterSpacing', 'lineHeight', 'margin', 'marginBottom', 'marginLeft', 'marginRight', 'marginTop', 'maxHeight', 'maxWidth', 'minHeight', 'minWidth', 'objectFit', 'objectPosition', 'opacity', 'order', 'outline', 'outlineOffset', 'overflow', 'overflowX', 'overflowY', 'overscrollBehavior', 'padding', 'paddingBottom', 'paddingLeft', 'paddingRight', 'paddingTop', 'pointerEvents', 'position', 'resize', 'right', 'rowGap', 'scrollBehavior', 'stroke', 'fill', 'textAlign', 'textDecoration', 'textIndent', 'textOverflow', 'textShadow', 'textTransform', 'top', 'transform', 'transformOrigin', 'transition', 'transitionDelay', 'transitionDuration', 'transitionProperty', 'transitionTimingFunction', 'userSelect', 'verticalAlign', 'visibility', 'whiteSpace', 'width', 'willChange', 'wordBreak', 'wordSpacing', 'zIndex', 'webkitLineClamp', 'webkitBoxOrient', 'webkitTransform', 'webkitTransition', 'webkitAppearance', 'webkitUserSelect', 'webkitTapHighlightColor'].forEach(function (n) {
     var d = dash(n);
-    Object.defineProperty(SP, n, { enumerable: true, configurable: true, get: function () { sync(this); var v = this._m[d]; return v === undefined ? '' : plain(v); }, set: function (v) { setDecl(this, d, v); } });
+    Object.defineProperty(SP, n, { enumerable: true, configurable: true, get: function () { sync(this); var v = this[DECLS][d]; return v === undefined ? '' : plain(v); }, set: function (v) { setDecl(this, d, v); } });
   });
   Object.defineProperty(SP, 'cssFloat', { enumerable: true, configurable: true, get: function () { return this.float; }, set: function (v) { this.float = v; } });
-  Object.defineProperty(SP, 'cssText', { enumerable: false, configurable: true, get: function () { sync(this); var o = ''; for (var k in this._m) o += k + ': ' + this._m[k] + '; '; return o.replace(/ $/, ''); }, set: function (v) { this._m = parseDecls(String(v)); write(this); } });
-  Object.defineProperty(SP, 'length', { enumerable: false, configurable: true, get: function () { sync(this); return Object.keys(this._m).length; } });
-  Object.defineProperty(SP, 'setProperty', { enumerable: false, value: function (k, v, pr) { k = String(k); if (k.charAt(0) !== '-') k = dash(k.replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); })); setDecl(this, k, v, String(pr).toLowerCase() === 'important'); } });
-  Object.defineProperty(SP, 'getPropertyValue', { enumerable: false, value: function (k) { sync(this); var v = this._m[String(k)]; return v === undefined ? '' : plain(v); } });
-  Object.defineProperty(SP, 'getPropertyPriority', { enumerable: false, value: function (k) { sync(this); return /!\s*important$/i.test(this._m[String(k)] || '') ? 'important' : ''; } });
-  Object.defineProperty(SP, 'removeProperty', { enumerable: false, value: function (k) { sync(this); var v = this._m[String(k)]; setDecl(this, String(k), null); return v === undefined ? '' : plain(v); } });
-  Object.defineProperty(SP, 'item', { enumerable: false, value: function (i) { sync(this); return Object.keys(this._m)[i] || ''; } });
+  Object.defineProperty(SP, 'cssText', { enumerable: false, configurable: true, get: function () { sync(this); var o = ''; for (var k in this[DECLS]) o += k + ': ' + this[DECLS][k] + '; '; return o.replace(/ $/, ''); }, set: function (v) { this[DECLS] = parseDecls(String(v)); write(this); } });
+  Object.defineProperty(SP, 'length', { enumerable: false, configurable: true, get: function () { sync(this); return Object.keys(this[DECLS]).length; } });
+  Object.defineProperty(SP, 'setProperty', { enumerable: false, value: function (k, v, pr) { k = String(k); if (k.charAt(0) !== '-') k = /^[a-z]+(-[a-z]+)*$/.test(k) && !/^(webkit|moz|ms)/.test(k) ? k : dash(k.replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); })); setDecl(this, k, v, String(pr).toLowerCase() === 'important'); } });
+  Object.defineProperty(SP, 'getPropertyValue', { enumerable: false, value: function (k) { sync(this); var v = this[DECLS][String(k)]; return v === undefined ? '' : plain(v); } });
+  Object.defineProperty(SP, 'getPropertyPriority', { enumerable: false, value: function (k) { sync(this); return /!\s*important$/i.test(this[DECLS][String(k)] || '') ? 'important' : ''; } });
+  Object.defineProperty(SP, 'removeProperty', { enumerable: false, value: function (k) { sync(this); var v = this[DECLS][String(k)]; setDecl(this, String(k), null); return v === undefined ? '' : plain(v); } });
+  Object.defineProperty(SP, 'item', { enumerable: false, value: function (i) { sync(this); return Object.keys(this[DECLS])[i] || ''; } });
   function styleObj(el) { return new StyleDecl(el); }
-  define('style', function () { return cache(this, 'st', styleObj); }, function (v) { cache(this, 'st', styleObj).cssText = v; });
+  define('style', function () { return this.__st || cache(this, '__st', styleObj); }, function (v) { cache(this, '__st', styleObj).cssText = v; });
   // Prototypes of the element types with properties of their own; the host gives each element its type's prototype.
   var typed = Object.create(null);
   g.__typeProto = typeProto;
@@ -267,7 +290,7 @@
     only('content', 'template', function () { var f = templateContent.call(this); if (f && !f.__inert) flag(f, '__inert', true); return f; });
     only('content', 'meta', function () { return this.getAttribute('content') || ''; }, function (v) { this.setAttribute('content', v); });
   })();
-  define('dataset', function () { return cache(this, 'ds', function () { return {}; }); });
+  define('dataset', function () { return cache(this, '__ds', function () { return {}; }); });
   define('attributes', function () { var self = this, n = this.getAttributeNames().map(function (k) { return { name: k, value: self.getAttribute(k), nodeName: k, nodeValue: self.getAttribute(k), specified: true, ownerElement: self }; }).map(function (a) { return a; }); var out = n; Object.defineProperty(out, 'getNamedItem', { value: function (k) { for (var i = 0; i < out.length; i++) if (out[i].name === k) return out[i]; return null; } }); Object.defineProperty(out, 'item', { value: function (i) { return out[i] || null; } }); Object.defineProperty(out, 'setNamedItem', { value: function (a) { self.setAttribute(a.name, a.value); return null; } }); Object.defineProperty(out, 'removeNamedItem', { value: function (k) { self.removeAttribute(k); return null; } }); return out; });
   define('ownerDocument', function () { return document; });
   define('isConnected', function () { return this.__root === document; });
@@ -350,8 +373,8 @@
   // clicks the same element again does nothing (the "click in progress" of the HTML standard), or it would never end.
   var clicking = [];
   NP.click = function () {
-    var n = this, tag = n.localName, kind = (n.getAttribute && n.getAttribute('type') || '').toLowerCase();
-    if (n.nodeType !== 1 || (/^(button|input|select|textarea)$/.test(tag) && n.hasAttribute('disabled')) || clicking.indexOf(n) >= 0) return;
+    var n = this, tag = n.localName, kind = tag === 'input' ? (n.getAttribute('type') || '').toLowerCase() : '';
+    if (n.nodeType !== 1 || ((tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea') && n.hasAttribute('disabled')) || clicking.indexOf(n) >= 0) return;
     var box = tag === 'input' && (kind === 'checkbox' || kind === 'radio'), was = [];
     if (box) {
       was.push([n, n.checked]);
@@ -368,6 +391,7 @@
       else if (n.checked !== was[0][1]) { dispatch(n, new Event('input', { bubbles: true })); dispatch(n, new Event('change', { bubbles: true })); }
       return;
     }
+    if (go && acting) n = acting.call(n);
     for (; go && n && n.nodeType === 1; n = n.parentNode) {
       tag = n.localName;
       if (tag === 'button' || tag === 'input') {
@@ -543,7 +567,7 @@
     // The host's computed values for the element (after the last layout): flat `[name, value, …]`.
     var cv = el && el.nodeType === 1 && g.__computedAll ? g.__computedAll(el) : null;
     if (cv) for (var q = 0; q + 1 < cv.length; q += 2) { var kk = cv[q]; dashed[kk] = cv[q + 1]; r[kk.replace(/-([a-z])/g, function (m, x) { return x.toUpperCase(); })] = cv[q + 1]; }
-    if (s._m) { sync(s); for (var k in s._m) { var c = k.replace(/-([a-z])/g, function (m, x) { return x.toUpperCase(); }); r[c] = s._m[k]; dashed[k] = s._m[k]; } }
+    if (s[DECLS]) { sync(s); for (var k in s[DECLS]) { var c = k.replace(/-([a-z])/g, function (m, x) { return x.toUpperCase(); }); r[c] = s[DECLS][k]; dashed[k] = s[DECLS][k]; } }
     r.getPropertyValue = function (k) { k = String(k); var v = dashed[k]; return v === undefined ? '' : v; };
     return r;
   };
@@ -1138,7 +1162,6 @@
   };
   function connect(el) { if (el.__ce && !el.__conn && el.isConnected) { flag(el, '__conn', true); ceCall(el, 'connectedCallback'); } }
   function disconnect(el) { if (el.__ce && el.__conn) { flag(el, '__conn', false); ceCall(el, 'disconnectedCallback'); } }
-  g.__defines = function () { return CEN > 0; };
   function ceTree(root, fn) { if (!CEN || !root) return; if (root.nodeType === 1) fn(root); if (root.nodeType === 1 || root.nodeType === 11) { var l = root.__ceFind(); for (var i = 0; i < l.length; i++) fn(l[i]); } }
   function ceUp(el) { upgrade(el); connect(el); }
   g.__upgradeTree = function (root) { ceTree(root, upgrade); };
@@ -1285,7 +1308,7 @@
   });
   ['removeChild'].forEach(function (name) { var orig = NP[name]; NP[name] = function (c) { var r = orig.apply(this, arguments); if (CEN) ceTree(c, disconnect); return r; }; });
   var origRemove = NP.remove; NP.remove = function () { var r = origRemove.apply(this, arguments); if (CEN) ceTree(this, disconnect); return r; };
-  var origCreate = NP.createElement; NP.createElement = function (t) { var r = origCreate.apply(this, arguments); if (CEN) upgrade(r); return r; };
+  var origCreate = NP.createElement; NP.createElement = function (t) { var r = origCreate.call(this, t); if (CEN && String(t).indexOf('-') > 0) upgrade(r); return r; };
   var origClone = NP.cloneNode; NP.cloneNode = function () { var r = origClone.apply(this, arguments); if (CEN && !inert(this)) ceTree(r, upgrade); return r; };
   // The host loads pictures after the scripts; pages only need to hear that an <img> finished loading.
   function imgLoads(el) { setTimeout(function () {
@@ -1315,6 +1338,8 @@
     if (d && d.observed.indexOf(n) >= 0 && old !== null) ceCall(this, 'attributeChangedCallback', n, old, null); return r;
   };
   var ihd = Object.getOwnPropertyDescriptor(NP, 'innerHTML');
+  // What was written into `n` as HTML has elements of the page's own (webstd.js).
+  g.__htmlCame = function (n) { if (!inert(n)) { var l = n.__ceFind(); for (var i = 0; i < l.length; i++) ceUp(l[i]); } };
   if (ihd && ihd.set) Object.defineProperty(NP, 'innerHTML', { get: ihd.get, set: function (v) { ihd.set.call(this, v); if (CEN && !inert(this)) { var l = this.__ceFind(); for (var i = 0; i < l.length; i++) ceUp(l[i]); } }, configurable: true, enumerable: false });
   g.Node = function () { if (g.__pending) return g.__pending; };
   [['ELEMENT_NODE', 1], ['ATTRIBUTE_NODE', 2], ['TEXT_NODE', 3], ['CDATA_SECTION_NODE', 4], ['PROCESSING_INSTRUCTION_NODE', 7], ['COMMENT_NODE', 8], ['DOCUMENT_NODE', 9], ['DOCUMENT_TYPE_NODE', 10], ['DOCUMENT_FRAGMENT_NODE', 11]].forEach(function (p) { g.Node[p[0]] = p[1]; NP[p[0]] = p[1]; }); g.Node.prototype = NP; g.Element = g.HTMLElement = g.EventTarget = g.Node;

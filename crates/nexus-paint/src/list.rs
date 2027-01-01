@@ -467,6 +467,12 @@ impl DisplayList {
     /// Appends the items `which` of `other`, moved by (`dx`, `dy`): the picture of a frame inside that of its page. A
     /// range must not cut a group in two.
     pub fn append_moved(&mut self, other: &DisplayList, which: Range<usize>, dx: f32, dy: f32) {
+        self.append_seen(other, which, dx, dy, None);
+    }
+
+    /// Like [`DisplayList::append_moved`], without what paints nothing inside `view` (px of this list): of a long page in
+    /// a frame most is out of sight.
+    fn append_seen(&mut self, other: &DisplayList, which: Range<usize>, dx: f32, dy: f32, view: Option<Rect>) {
         let which = which.start.min(other.items.len())..which.end.min(other.items.len());
         let (dx, dy) = (clamp_len(dx), clamp_len(dy));
         // Only the glyphs these items use come along.
@@ -476,14 +482,63 @@ impl DisplayList {
         });
         let (from, to) = used.fold((u32::MAX, 0), |(a, b), r| (a.min(r.start), b.max(r.end)));
         let base = self.glyphs.len() as u32;
-        if from < to {
+        // With a view they are copied one by one below.
+        if from < to && view.is_none() {
             self.glyphs.extend_from_slice(&other.glyphs[from as usize..to as usize]);
+        }
+        if view.is_none() {
+            self.items.reserve(which.len());
+            self.bounds.reserve(which.len());
         }
         let first = self.items.len() as i64 - which.start as i64;
         let r = |r: Rect| clamp_rect(Rect { x: r.x + dx, y: r.y + dy, ..r });
         let g = |r: Range<u32>| (r.start - from + base)..(r.end - from + base);
         let e = |end: u32| (i64::from(end) + first).max(0) as u32;
-        for (item, bounds) in other.items[which.clone()].iter().zip(&other.bounds[which]) {
+        // The groups that are open (where they start here), and the item before which nothing is seen.
+        let (mut open, mut skip_to, mut whole_to) = (Vec::new(), 0, 0);
+        for (k, (item, bounds)) in which.clone().zip(other.items[which.clone()].iter().zip(&other.bounds[which])) {
+            if k < skip_to {
+                continue;
+            }
+            // Inside a transformed group the bounds do not say where on the page something is.
+            if let Some(v) = view
+                && k >= whole_to
+                && *bounds != EVERYWHERE
+            {
+                // The margin is for the smoothing at the edges.
+                let b = r(*bounds);
+                let seen = b.x < v.x + v.width + 4.0 && b.x + b.width > v.x - 4.0 && b.y < v.y + v.height + 4.0 && b.y + b.height > v.y - 4.0;
+                if !seen {
+                    if let Item::PushOpacity { end, .. } | Item::PushTransform { end, .. } | Item::PushClip { end, .. } = item {
+                        skip_to = *end as usize + 1;
+                    }
+                    // The end of a group that is seen has the bounds of the group: it is not here.
+                    continue;
+                }
+                if let Item::PushTransform { end, .. } = item {
+                    whole_to = *end as usize;
+                }
+            }
+            let mut g = |r: Range<u32>| {
+                if view.is_none() {
+                    return g(r);
+                }
+                let start = self.glyphs.len() as u32;
+                self.glyphs.extend_from_slice(&other.glyphs[r.start as usize..r.end as usize]);
+                start..self.glyphs.len() as u32
+            };
+            match item {
+                Item::PushOpacity { .. } | Item::PushTransform { .. } | Item::PushClip { .. } => open.push(self.items.len()),
+                Item::PopOpacity | Item::PopTransform | Item::PopClip => {
+                    let at = self.items.len() as u32;
+                    if let Some(Item::PushOpacity { end, .. } | Item::PushTransform { end, .. } | Item::PushClip { end, .. }) =
+                        open.pop().and_then(|k: usize| self.items.get_mut(k))
+                    {
+                        *end = at;
+                    }
+                }
+                _ => {}
+            }
             let item = match item.clone() {
                 Item::Rect { rect, color, radii } => Item::Rect { rect: r(rect), color, radii },
                 Item::Shadow { rect, radii, dx, dy, blur, spread, color } => Item::Shadow { rect: r(rect), radii, dx, dy, blur, spread, color },
@@ -529,10 +584,11 @@ impl DisplayList {
         let mut out = DisplayList::new();
         out.extent = Rect { x: 0.0, y: 0.0, width, height };
         out.push(Item::Rect { rect: out.extent, color: self.canvas, radii: Radii::default() });
-        out.append_moved(self, 0..self.items.len(), 0.0, -scroll);
+        let view = Some(out.extent);
+        out.append_seen(self, 0..self.items.len(), 0.0, -scroll, view);
         for o in &self.overlays {
             out.append_moved(&o.list, 0..o.list.items.len(), 0.0, o.anchor.offset(scroll, height) - scroll);
-            out.append_moved(self, o.at..o.until, 0.0, -scroll);
+            out.append_seen(self, o.at..o.until, 0.0, -scroll, view);
         }
         out
     }

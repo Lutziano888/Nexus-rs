@@ -414,6 +414,8 @@ struct App {
     placed: Option<Placed>,
     /// The page (its generation) and the window size whose pixels the window's buffer was last filled with.
     copied: Option<(u64, u32, u32)>,
+    /// The window size for which its buffer has the bar as last painted, also while another thread shows the page.
+    bar_copied: Option<(u32, u32)>,
     /// The menu under the three dots is open; the row under the mouse.
     menu: Option<Option<usize>>,
     /// Something to tell the user, below the bar, and until when.
@@ -872,6 +874,7 @@ impl App {
             painting_fonts: None,
             placed: None,
             copied: None,
+            bar_copied: None,
             menu: None,
             word: None,
             update: update::State::new(),
@@ -1462,6 +1465,7 @@ impl App {
         let design = self.bar.design;
         remember(design_file(), (design != Design::default()).then_some(design.name()));
         (self.bar_list, self.bar_frame, self.copied, self.menu, self.popup) = (None, None, None, None, None);
+        self.bar_copied = None;
         self.show_caption(self.fullscreen, true);
         self.show_theme();
         self.sync_size();
@@ -1757,6 +1761,7 @@ impl App {
         // Whether the buffer still holds what was put there the last time.
         let kept = buf.age() == 1;
         let copied = self.copied.take();
+        let bar_copied = self.bar_copied.take();
         // The rows of the window that change, if not all of them.
         let mut damage = None;
         let empty = if self.device.dark { DARK_BACKGROUND } else { BACKGROUND };
@@ -1766,9 +1771,11 @@ impl App {
         if let (Some(stats), Some(frame)) = (bar_stats, &self.bar_frame) {
             ms += stats.ms;
             // The window has it already, unless the bar changed.
-            if stats.rows > 0 || loading.is_some() || !kept || copied.is_none_or(|(_, cw, ch)| (cw, ch) != (w, h)) {
+            if stats.rows > 0 || loading.is_some() || !kept || bar_copied != Some((w, h)) {
                 App::copy_bar(frame, bar_buf, w, scale, loading);
             }
+            // The line of a loading page is not part of the bar.
+            self.bar_copied = Some((w, h)).filter(|_| loading.is_none());
         } else {
             bar_buf.fill(empty);
         }
@@ -1835,7 +1842,7 @@ impl App {
                 nexus_paint::paint_over(&mut part, part_w as u32, list.extent, &list, scale, &self.fonts, &mut self.glyphs, &self.icons);
                 classic::menu::put(&mut buf, w as usize, &part, part_w, px(place.x), px(place.y));
                 // The page below it is not in the buffer: the next frame fills it in again.
-                self.copied = None;
+                (self.copied, self.bar_copied) = (None, None);
                 damage = None;
                 None
             }
@@ -1866,7 +1873,7 @@ impl App {
         if let Some((list, region)) = floating {
             nexus_paint::paint_over(&mut buf, w, region, &list, scale, &self.fonts, &mut self.glyphs, &Pictures(&self.icons, &self.sites));
             // The page below it is not in the buffer: the next frame fills it in again.
-            self.copied = None;
+            (self.copied, self.bar_copied) = (None, None);
             damage = None;
         }
         self.frame_ms = ms;
@@ -2114,7 +2121,7 @@ impl App {
         self.fullscreen = on;
         self.fullscreen_news = true;
         (self.menu, self.popup) = (None, None);
-        self.copied = None;
+        (self.copied, self.bar_copied) = (None, None);
         self.request_redraw();
     }
 
@@ -4252,6 +4259,11 @@ impl ApplicationHandler<UserEvent> for App {
             _ if self.drive.on && std::env::var_os("NEXUS_MAXIMIZED").is_some() => attrs.with_maximized(true),
             _ => attrs,
         };
+        #[cfg(windows)]
+        let attrs = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs.with_taskbar_icon(winit::window::Icon::from_rgba(include_bytes!("../assets/icon_128.rgba").to_vec(), 128, 128).ok())
+        };
         // Nobody is to see the title bar go.
         let own_caption = self.bar.design.own_caption();
         let window = match event_loop.create_window(attrs.with_visible(!own_caption)) {
@@ -4272,6 +4284,10 @@ impl ApplicationHandler<UserEvent> for App {
                     self.rider = handle.and_then(|h| ride::Rider::new(h, self.beat.clone()));
                     handle.and_then(nexus_sys::caption::OwnCaption::new)
                 };
+                #[cfg(not(windows))]
+                {
+                    self.rider = ride::Rider::blind(self.beat.clone());
+                }
                 self.gfx = Some(Gfx {
                     window: window.clone(),
                     #[cfg(windows)]
@@ -4428,7 +4444,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.land_ride();
                 // A window that comes back from being minimized has its old size, but Windows threw its picture away:
                 // all of it goes into the window again, not only the rows that change.
-                self.copied = None;
+                (self.copied, self.bar_copied) = (None, None);
                 self.sync_size();
                 self.track_bar();
                 self.request_redraw();
@@ -4580,14 +4596,18 @@ fn data_dir() -> Option<std::path::PathBuf> {
     var("APPDATA").map(|p| p.join("Nexus")).or_else(|| var("XDG_DATA_HOME").map(|p| p.join("nexus"))).or_else(|| var("HOME").map(|p| p.join(".local/share/nexus")))
 }
 
-/// Whether a second `nexus.exe` is running (only Windows is asked).
+/// Whether a second Lazuli is running (only Windows is asked).
 fn another_nexus_runs() -> bool {
     if !cfg!(windows) {
         return false;
     }
-    let (name, own) = ("IMAGENAME eq nexus.exe", format!("PID ne {}", std::process::id()));
-    let list = std::process::Command::new("tasklist").args(["/FI", name, "/FI", &own, "/FO", "CSV", "/NH"]).output();
-    list.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"nexus.exe\""))
+    let own = format!("PID ne {}", std::process::id());
+    // Installed it is `lazuli.exe`, as built it is `nexus.exe`, and either would overwrite the import.
+    ["lazuli.exe", "nexus.exe"].iter().any(|name| {
+        let filter = format!("IMAGENAME eq {name}");
+        let list = std::process::Command::new("tasklist").args(["/FI", &filter, "/FI", &own, "/FO", "CSV", "/NH"]).output();
+        list.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains(&format!("\"{name}\"")))
+    })
 }
 
 /// `nexus --import-cookies <file>`: takes over another browser's sign-ins from its cookie export. It prints counts
@@ -4605,7 +4625,7 @@ fn import_cookies(file: Option<String>) -> i32 {
         }
     };
     if another_nexus_runs() {
-        eprintln!("error: Nexus is still open and would overwrite the import when it exits. Close all its windows first.");
+        eprintln!("error: Lazuli is still open and would overwrite the import when it exits. Close all its windows first.");
         return 1;
     }
     let jar = dir.join("cookies.json");

@@ -111,7 +111,7 @@ fn content_types_decide() {
     assert!(load(&Target::Url(server.url("/untyped-html"))).is_ok());
     for path in ["/untyped", "/png"] {
         let err = load_err(&Target::Url(server.url(path)));
-        assert_eq!(err.message, "Diese Art von Inhalt kann Nexus nicht anzeigen.", "{path}");
+        assert_eq!(err.message, "Diese Art von Inhalt kann Lazuli nicht anzeigen.", "{path}");
         assert_eq!(err.url, server.url(path).as_str());
     }
 }
@@ -144,7 +144,7 @@ fn network_errors_become_messages() {
 
     let ftp = Url::parse("ftp://x/").unwrap();
     let err = load_err(&Target::Url(ftp));
-    assert_eq!(err.message, "Diese Adresse kann Nexus nicht öffnen.");
+    assert_eq!(err.message, "Diese Adresse kann Lazuli nicht öffnen.");
     assert_eq!(err.url, "ftp://x/");
 }
 
@@ -198,7 +198,7 @@ fn file_errors_become_messages() {
     let binary = dir.join("bild.png");
     std::fs::write(&binary, [0u8; 64]).unwrap();
     let err = load_err(&Target::File(binary));
-    assert_eq!(err.message, "Diese Art von Inhalt kann Nexus nicht anzeigen.");
+    assert_eq!(err.message, "Diese Art von Inhalt kann Lazuli nicht anzeigen.");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

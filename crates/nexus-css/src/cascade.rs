@@ -714,7 +714,9 @@ fn state_changed(doc: &Document, sheets: &[&Stylesheet], scopes: &Scopes, device
     if live.is_empty() && live_universal.is_empty() && !scoped {
         return Vec::new();
     }
-    // Candidates: each flipped element, what is below it and the siblings after it with what is below them.
+    // Candidates: each flipped element and what is below it; with `+` or `~` also the siblings after it with what is
+    // below them (in a list of videos those are all the videos further down).
+    let beside = scoped || live.values().flatten().chain(&live_universal).any(|s| s.looks_at_siblings());
     let mut candidates: Vec<NodeId> = Vec::new();
     let mut seen: NodeSet = NodeSet::default();
     let flat = doc.flat();
@@ -727,7 +729,7 @@ fn state_changed(doc: &Document, sheets: &[&Stylesheet], scopes: &Scopes, device
     };
     for &f in &flipped {
         add_subtree(f, &mut candidates);
-        let mut next = doc.node(f).next_sibling;
+        let mut next = doc.node(f).next_sibling.filter(|_| beside);
         while let Some(s) = next {
             add_subtree(s, &mut candidates);
             next = doc.node(s).next_sibling;

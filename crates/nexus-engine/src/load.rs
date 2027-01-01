@@ -15,7 +15,7 @@ use crate::{looks_binary, ms_since, open_path, FileError, ImageSource, NoLoader,
 /// Shown when a file cannot be read.
 const FILE_UNREADABLE: &str = "Die Datei kann nicht gelesen werden.";
 /// Shown for content that is not HTML (images, PDF, …).
-const NOT_A_PAGE: &str = "Diese Art von Inhalt kann Nexus nicht anzeigen.";
+const NOT_A_PAGE: &str = "Diese Art von Inhalt kann Lazuli nicht anzeigen.";
 /// The page at [`crate::START`].
 const START_PAGE: &str = include_str!("start.html");
 /// Heading of the error page.

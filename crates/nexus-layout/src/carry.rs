@@ -6,12 +6,12 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use nexus_css::{BorderCollapse, ComputedStyle, Display};
+use nexus_css::{BorderCollapse, ComputedStyle, Display, Position};
 
-use crate::block::Flow;
+use crate::block::{is_bfc_root, Flow};
 use crate::layout::BoxKey;
 use crate::renew::Before;
-use crate::tree::{BoxId, BoxTree, Children, Ellipsis, FragKind, Fragment, Geometry, Hyphen, InlineContent, ItemKind, LayoutBox, Source};
+use crate::tree::{BoxId, BoxTree, Children, Ellipsis, FragKind, Fragment, Geometry, Hyphen, InlineContent, ItemKind, LayoutBox, Level, Source};
 
 pub(crate) const NONE: u32 = u32::MAX;
 
@@ -29,12 +29,32 @@ pub(crate) struct Kin {
     kids: Vec<Range<u32>>,
     /// Where each box is in `order`.
     pub(crate) place: Vec<u32>,
+    /// What each box is ([`traits`]).
+    pub(crate) traits: Vec<u16>,
+}
+
+/// What the passes over all boxes ask of each of them: noted once, for a style is somewhere else in memory for every box.
+pub(crate) mod traits {
+    /// It starts a block formatting context.
+    pub(crate) const CONTEXT: u16 = 1;
+    pub(crate) const FLOAT: u16 = 2;
+    /// `Level::OutOfFlow`.
+    pub(crate) const OUT: u16 = 4;
+    pub(crate) const TRANSFORMED: u16 = 8;
+    /// `position` is not `static`.
+    pub(crate) const POSITIONED: u16 = 16;
+    pub(crate) const FIXED: u16 = 32;
+    pub(crate) const STICKY: u16 = 64;
+    /// A row or a group of rows.
+    pub(crate) const ROW: u16 = 128;
+    /// `border-collapse: collapse`.
+    pub(crate) const COLLAPSED: u16 = 256;
 }
 
 impl Kin {
     pub(crate) fn of(tree: &BoxTree, root: BoxId) -> Kin {
         let n = tree.boxes.len();
-        let mut kin = Kin { order: Vec::with_capacity(n), parent: vec![NONE; n], kids: vec![0..0; n], place: vec![NONE; n] };
+        let mut kin = Kin { order: Vec::with_capacity(n), parent: vec![NONE; n], kids: vec![0..0; n], place: vec![NONE; n], traits: vec![0; n] };
         kin.order.push(root);
         kin.place[root.0 as usize] = 0;
         let mut i = 0;
@@ -43,6 +63,7 @@ impl Kin {
             i += 1;
             let start = kin.order.len() as u32;
             let b = tree.get(id);
+            kin.traits[id.0 as usize] = traits_of(tree, id);
             if let Some(m) = b.marker {
                 kin.add(id, m);
             }
@@ -74,6 +95,31 @@ impl Kin {
         let r = &self.kids[id.0 as usize];
         &self.order[r.start as usize..r.end as usize]
     }
+}
+
+fn traits_of(tree: &BoxTree, id: BoxId) -> u16 {
+    use traits::*;
+    let b = tree.get(id);
+    let r = &b.style.reset;
+    let place = match r.position {
+        Position::Static => 0,
+        Position::Fixed => POSITIONED | FIXED,
+        Position::Sticky => POSITIONED | STICKY,
+        _ => POSITIONED,
+    };
+    let level = match b.level {
+        Level::Float => FLOAT,
+        Level::OutOfFlow => OUT,
+        _ => 0,
+    };
+    let row = matches!(r.display, Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup);
+    let when = |yes: bool, what: u16| if yes { what } else { 0 };
+    place
+        | level
+        | when(is_bfc_root(tree, id), CONTEXT)
+        | when(r.transformed, TRANSFORMED)
+        | when(row, ROW)
+        | when(b.style.inherited.border_collapse == BorderCollapse::Collapse, COLLAPSED)
 }
 
 /// One answer: what a box came out as for an input. Its position is its parent's business.
