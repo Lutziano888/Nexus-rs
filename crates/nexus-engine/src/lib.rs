@@ -2315,11 +2315,22 @@ fn load_fonts(sheets: &[Stylesheet], base: Option<&Url>, loader: &dyn ResourceLo
     out
 }
 
+/// The `@font-face` rules of `sheets` that apply to `device` and to text of the normal width, in their order.
 fn all_font_faces<'a>(sheets: &'a [Stylesheet], device: &Device) -> Vec<&'a FontFace> {
     let mut rules = Vec::new();
     for sheet in sheets {
         font_face_rules(&sheet.rules, device, &mut rules);
     }
+    // All text has the normal width: of each family only the faces that fit that best count, whatever their weight.
+    let mut best: HashMap<String, (bool, f32)> = HashMap::new();
+    let name = |f: &FontFace| f.family.trim().to_lowercase();
+    for f in &rules {
+        let rank = best.entry(name(f)).or_insert_with(|| f.stretch_rank());
+        if f.stretch_rank() < *rank {
+            *rank = f.stretch_rank();
+        }
+    }
+    rules.retain(|f| best.get(&name(f)).is_none_or(|b| f.stretch_rank() == *b));
     rules
 }
 

@@ -151,6 +151,30 @@ fn only_the_fonts_that_text_needs_are_fetched() {
     site.until_asked("/e.ttf");
 }
 
+/// The width comes before the weight, and narrower faces before wider ones; the order of the rules says nothing.
+#[test]
+fn of_faces_of_several_widths_the_nearest_to_normal_is_fetched() {
+    if !early() {
+        return;
+    }
+    let site = Site::new(
+        "<!doctype html><style>\
+        @font-face{font-family:A;src:url(a75.ttf);font-stretch:75%}@font-face{font-family:A;src:url(a100.ttf);font-stretch:normal}\
+        @font-face{font-family:A;src:url(a125.ttf);font-stretch:125%}@font-face{font-family:B;src:url(b75.ttf);font-stretch:condensed}\
+        @font-face{font-family:B;src:url(b87.ttf);font-stretch:semi-condensed}@font-face{font-family:B;src:url(b112.ttf);font-stretch:semi-expanded}\
+        @font-face{font-family:C;src:url(c7.ttf);font-weight:700;font-stretch:150%}@font-face{font-family:C;src:url(c4.ttf);font-weight:400}\
+        @font-face{font-family:D;src:url(d1.ttf);font-stretch:50% 80%}@font-face{font-family:D;src:url(d2.ttf);font-stretch:90% 120%}\
+        @font-face{font-family:D;src:url(d3.ttf);font-stretch:200%}</style>\
+        <p style='font-family:A'>A</p><p style='font-family:B'>A</p><p style='font-family:C;font-weight:700'>A</p><p style='font-family:D'>A</p>",
+    );
+    let _shown = Shown::open(&site);
+    for path in ["/a100.ttf", "/b87.ttf", "/c4.ttf", "/d2.ttf"] {
+        site.until_asked(path);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(site.asked(), ["/a100.ttf", "/b87.ttf", "/c4.ttf", "/d2.ttf"]);
+}
+
 #[test]
 fn text_waits_unseen_for_its_font_or_shows_in_another_with_swap() {
     if !early() {

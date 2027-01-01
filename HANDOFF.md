@@ -1718,4 +1718,7 @@ Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RI
 - **Ankunft:** `UserEvent::ScriptsCame` → `Page::take_fonts`: Schrift anmelden, `ch`/`ex` neu messen (`FontUnits::measure_again`), neu anordnen. `document.fonts.ready`, `status`, `load`, `check` und `loadingdone` folgen dem.
 - **Vergleich mit Chromium** (die Seiten aus `tests/late_fonts.rs`): dieselben Dateien angefragt, dieselben Wechsel der Breite, dieselbe Reihenfolge `load`, `loadingdone`, `ready`. Anders: `document.fonts.status` ist in einem Skript schon `loading`, bevor das erste Layout war.
 - **Gemessen** (Cloud, lokaler Server, 12 Schriften mit je 800 ms, 2 gebraucht): erstes Bild nach 0,06 statt 1,72 s, 2 statt 12 Dateien. Speedometer unverändert (je 3 Läufe: 12,1 und 12,1).
-- **Nicht geprüft:** echte Seiten, Windows.
+- **`font-stretch`:** Text hat immer normale Breite. Von einer Familie zählen nur die Regeln, die dazu am besten passen (erst schmalere, dann breitere, vor der Stärke). Ohne das gewann bei YouTube Marquee die breiteste von acht Dateien.
+- **Auf dem PC des Nutzers** (Windows, vor `font-stretch`): YouTube, Suche, Wikipedia, GitHub, heise ohne Absturz und ohne fehlenden Text. Erstes Bild gegen Nachtrag 102 auf Wikipedia, GitHub, heise je 5 Läufe: kein Unterschied über dem Rauschen; Wikipedia und GitHub laden keine Webschrift.
+- **Offen:** Das neue Anordnen auf der YouTube-Startseite, wenn Schriften kommen, dauert einmal 119 ms am Stück. Die Eigenschaft `font-stretch` am Element fehlt. `document.fonts` zählt die Schriften der Seite nicht auf.
+- **Nicht geprüft:** Symbolschriften und ein langsames Netz auf echten Seiten.
