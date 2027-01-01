@@ -252,7 +252,8 @@ fn build<'a>(doc: &'a Document, flat: Flat<'a>, styles: &'a StyleMap, fonts: &mu
         b.tree.boxes.reserve(before.boxes.len() + 16);
         b.tree.spans.reserve(before.boxes.len() + 16);
         b.tree.inlines.reserve(before.inlines.len() + 16);
-        b.tree.by_node.reserve(before.by_node.len() + 16);
+        // What is taken over where it was stays in it.
+        b.tree.by_node = before.by_node.clone();
     }
     if let Some(root) = doc.element_children(doc.root()).next() {
         b.root(root);
@@ -260,6 +261,10 @@ fn build<'a>(doc: &'a Document, flat: Flat<'a>, styles: &'a StyleMap, fonts: &mu
         b.shape_rest();
     }
     b.tree.before = b.before.map(|(before, _)| before);
+    if let Some(before) = b.tree.before.take() {
+        before.forget_gone(&mut b.tree);
+        b.tree.before = Some(before);
+    }
     b.tree
 }
 

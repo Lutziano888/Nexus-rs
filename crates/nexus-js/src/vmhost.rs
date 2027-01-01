@@ -10,6 +10,37 @@ use nexus_css::{matches, matches_in, parse_selector_list, MatchContext, Selector
 use nexus_dom::{Document, NodeData, NodeId, NodeMap};
 use nexus_vm::{NativeFn, ObjId, Res, Throw, Value, Vm};
 
+/// Where the boxes of a layout are. Scripts measure one element, change something and measure again: most layouts are
+/// asked for very few, and sorting all of them in would take longer than looking for these.
+#[derive(Default)]
+struct Rects {
+    /// The last of a node counts.
+    all: Vec<(usize, [f32; 4])>,
+    asked: u32,
+    /// By node, once there were many questions.
+    sorted: NodeMap<[f32; 4]>,
+}
+
+impl Rects {
+    /// Worth about as much as sorting them in.
+    const FEW: u32 = 6;
+
+    fn new(all: Vec<(usize, [f32; 4])>) -> Rects {
+        Rects { all, ..Rects::default() }
+    }
+
+    fn get(&mut self, n: NodeId) -> Option<[f32; 4]> {
+        self.asked = self.asked.saturating_add(1);
+        if self.asked <= Rects::FEW {
+            return self.all.iter().rev().find(|(i, _)| *i == n.index()).map(|(_, r)| *r);
+        }
+        if self.asked == Rects::FEW + 1 {
+            self.sorted = self.all.iter().map(|&(i, r)| (NodeId::from_index(i), r)).collect();
+        }
+        self.sorted.get(&n).copied()
+    }
+}
+
 struct St {
     wrappers: HashMap<u32, Value>,
     proto: Option<ObjId>,
@@ -19,7 +50,7 @@ struct St {
     tag_protos: HashMap<String, ObjId>,
     dirty: bool,
     location: String,
-    rects: NodeMap<[f32; 4]>,
+    rects: Rects,
     /// Which places these are, if a layouter said so, and that it has no others now (see [`same_places`]).
     places: u64,
     same: bool,
@@ -65,7 +96,7 @@ impl Default for St {
             tag_protos: HashMap::default(),
             dirty: false,
             location: "about:blank".into(),
-            rects: NodeMap::default(),
+            rects: Rects::default(),
             places: 0,
             same: false,
             viewport: (1280.0, 800.0),
@@ -1121,7 +1152,7 @@ fn relayout_if_stale() {
     ST.with(|s| {
         let mut s = s.borrow_mut();
         if !std::mem::take(&mut s.same) {
-            s.rects = rects.into_iter().map(|(n, r)| (NodeId::from_index(n), r)).collect();
+            s.rects = Rects::new(rects);
         }
         s.viewport = viewport;
         s.stale = false;
@@ -1138,7 +1169,7 @@ fn node_rect(vm: &mut Vm, _t: Value, a: &[Value]) -> Res<Value> {
         return Ok(Value::Null);
     }
     relayout_if_stale();
-    let r = ST.with(|s| s.borrow().rects.get(&n).copied());
+    let r = ST.with(|s| s.borrow_mut().rects.get(n));
     Ok(match r {
         Some(r) => {
             let items: Vec<Value> = r.iter().map(|&v| Value::Num(v as f64)).collect();
@@ -1597,7 +1628,7 @@ impl VmRealm {
     pub fn set_layout(&mut self, rects: Vec<(usize, [f32; 4])>, viewport: (f32, f32)) {
         ST.with(|s| {
             let mut s = s.borrow_mut();
-            s.rects = rects.into_iter().map(|(n, r)| (NodeId::from_index(n), r)).collect();
+            s.rects = Rects::new(rects);
             s.places = 0;
             s.viewport = viewport;
             s.stale = false;
@@ -1876,7 +1907,7 @@ impl VmScripting {
         let _active = self.active();
         ST.with(|s| {
             let mut s = s.borrow_mut();
-            s.rects = rects.into_iter().map(|(n, r)| (NodeId::from_index(n), r)).collect();
+            s.rects = Rects::new(rects);
             s.places = 0;
             s.viewport = viewport;
             s.stale = false;
@@ -1958,5 +1989,22 @@ impl VmScripting {
 
     pub fn take_console(&mut self) -> Vec<String> {
         each!(self, r => r.take_console())
+    }
+}
+
+#[cfg(test)]
+mod rects_tests {
+    use super::{NodeId, Rects};
+
+    #[test]
+    fn a_place_is_the_same_however_often_scripts_ask() {
+        let at = |x: f32| [x, 0.0, 1.0, 1.0];
+        // The box of an element comes after what its inline parts gave.
+        let mut rects = Rects::new(vec![(3, at(1.0)), (5, at(2.0)), (3, at(3.0))]);
+        for _ in 0..3 * Rects::FEW {
+            assert_eq!(rects.get(NodeId::from_index(3)), Some(at(3.0)));
+            assert_eq!(rects.get(NodeId::from_index(5)), Some(at(2.0)));
+            assert_eq!(rects.get(NodeId::from_index(4)), None);
+        }
     }
 }

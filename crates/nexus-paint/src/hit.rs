@@ -445,7 +445,9 @@ pub fn inline_rects(tree: &BoxTree) -> Vec<(NodeId, Rect)> {
             }
         }
     }
-    for (b, ib) in tree.boxes.iter().zip(block_inlines(tree)) {
+    // Only an inline box that goes on behind a block has one in it.
+    let split = tree.inlines.iter().any(|c| c.carried.is_some());
+    for (b, ib) in tree.boxes.iter().zip(if split { block_inlines(tree) } else { Vec::new() }) {
         if ib.is_some() {
             chain(ib).for_each(|i| add(i, b.geo.border_box()));
         }

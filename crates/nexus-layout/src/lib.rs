@@ -12,6 +12,7 @@ mod inline;
 mod layer;
 mod layout;
 mod marker;
+mod pool;
 mod position;
 mod renew;
 mod table;

@@ -654,7 +654,7 @@ fn set_inner_html(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         for k in crate::dom2::fragment_nodes(d, n, &html) {
             d.append(target, k);
         }
-        let scripts = has_script(html.as_bytes()) && d.descendants(target).any(|n| d.local_name(n) == Some("script"));
+        let scripts = has_script(&html) && d.descendants(target).any(|n| d.local_name(n) == Some("script"));
         (d.is_connected(n), u32::from(scripts) | u32::from(defined_in(d, target)) << 1)
     });
     dirty_if(shows);
@@ -662,8 +662,8 @@ fn set_inner_html(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
 }
 
 /// Whether there is a `<script` in any spelling.
-fn has_script(html: &[u8]) -> bool {
-    html.windows(7).any(|w| w[0] == b'<' && w[1..].eq_ignore_ascii_case(b"script"))
+fn has_script(html: &str) -> bool {
+    html.match_indices('<').any(|(i, _)| html.as_bytes()[i + 1..].get(..6).is_some_and(|name| name.eq_ignore_ascii_case(b"script")))
 }
 
 fn get_id(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
@@ -1351,7 +1351,7 @@ fn node_rect(scope: &mut v8::PinScope, a: Args, mut rv: Ret) {
         return rv.set_null();
     }
     relayout_if_stale();
-    let r = ST.with(|s| s.borrow().rects.get(&n).copied());
+    let r = ST.with(|s| s.borrow_mut().rects.get(n));
     match r {
         Some(r) => {
             let items: Vec<v8::Local<v8::Value>> = r.iter().map(|&v| v8::Number::new(scope, f64::from(v)).into()).collect();

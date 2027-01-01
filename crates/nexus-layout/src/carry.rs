@@ -10,6 +10,7 @@ use nexus_css::{BorderCollapse, ComputedStyle, Display, Position};
 
 use crate::block::{is_bfc_root, Flow};
 use crate::layout::BoxKey;
+use crate::pool::Pool;
 use crate::renew::Before;
 use crate::tree::{BoxId, BoxTree, Children, Ellipsis, FragKind, Fragment, Geometry, Hyphen, InlineContent, ItemKind, LayoutBox, Level, Source};
 
@@ -221,7 +222,7 @@ impl Match<'_> {
     /// The same for inline contents `x` (new) and `y` (old), which has been laid out.
     fn same_content(&mut self, x: u32, y: u32) -> bool {
         let b = &self.new.inlines[x as usize];
-        let Some(a) = &self.old.inlines[y as usize] else { return false };
+        let Some(a) = self.old.inlines.get(y) else { return false };
         let (items, runs, glyphs) = a.own_counts();
         if b.items.len() != items
             || b.runs.len() != runs
@@ -268,7 +269,7 @@ impl Match<'_> {
                 _ => return false,
             }
             let b = &self.new.inline_boxes[x as usize];
-            let Some(a) = &self.old.inline_boxes[y as usize] else { return false };
+            let Some(a) = self.old.inline_boxes.get(y) else { return false };
             if b.source != a.source || b.metrics != a.metrics || b.base != a.base || b.culled != a.culled || !same_style(&b.style, &a.style) {
                 return false;
             }
@@ -385,8 +386,8 @@ pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: Be
     let inline_boxes = m.inline_boxes;
     let kept = &mut old.kept;
     let n = new.boxes.len();
-    let mut out = Carried { known: Vec::new(), sizes: vec![None; n] };
-    out.known.resize_with(n, Known::default);
+    let mut out = Carried { known: Vec::with_capacity(n), sizes: vec![None; n] };
+    let mut known = Pool::new(std::mem::take(&mut kept.known));
     // The place of a box in a new surrounding is not known yet.
     let settled = |i: usize, same: &[bool]| kin.parent[i] != NONE && same[kin.parent[i] as usize];
     // What moved is all there already, but it holds its place on the page.
@@ -398,12 +399,16 @@ pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: Be
             new.boxes[to].geo = Geometry::default();
         }
         out.sizes[to..to + n].copy_from_slice(&kept.sizes[from..from + n]);
-        for i in (0..n).filter(|i| reusable[to + i]) {
-            out.known[to + i] = std::mem::take(&mut kept.known[from + i]);
+        // (One block after the other, as they are in the tree.)
+        out.known.resize_with(to, Known::default);
+        known.take(from..from + n, &mut out.known);
+        for (known, _) in out.known[to..].iter_mut().zip(&reusable[to..]).filter(|(_, reusable)| !**reusable) {
+            *known = Known::default();
         }
         // Done with.
         same[to..to + n].fill(false);
     }
+    out.known.resize_with(n, Known::default);
     for &id in &kin.order {
         let i = id.0 as usize;
         if !same[i] {
@@ -412,13 +417,13 @@ pub(crate) fn carry(new: &mut BoxTree, kin: &Kin, reusable: &[bool], mut old: Be
         let a = was[i] as usize;
         out.sizes[i] = kept.sizes[a];
         if reusable[i] {
-            out.known[i] = std::mem::take(&mut kept.known[a]);
+            out.known[i] = known.get_mut(a as u32).map(std::mem::take).unwrap_or_default();
         }
         if settled(i, &same) {
             new.boxes[i].geo = kept.flow[a];
         }
-        if let (&Children::Inline(x), Some(&Children::Inline(y))) = (&new.boxes[i].children, old.boxes[a].as_ref().map(|b| &b.children))
-            && let (to, Some(from)) = (&mut new.inlines[x as usize], &mut old.inlines[y as usize])
+        if let (&Children::Inline(x), Some(&Children::Inline(y))) = (&new.boxes[i].children, old.boxes.get(a as u32).map(|b| &b.children))
+            && let (to, Some(from)) = (&mut new.inlines[x as usize], old.inlines.get_mut(y))
         {
             let counts = from.own_counts();
             // The ellipsis has no boxes in it.

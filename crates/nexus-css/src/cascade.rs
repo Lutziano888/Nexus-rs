@@ -372,7 +372,7 @@ pub fn recompute_changed(
     let mut depths: NodeMap<Option<u32>> = NodeMap::from_iter([(doc.root(), Some(0))]);
     let mut due: Vec<(u32, NodeId)> = dirty.iter().filter_map(|&n| Some((depth(&pass.flat, n, &mut depths)?, n))).collect();
     due.sort_unstable_by_key(|&(depth, n)| (depth, n.index()));
-    let mut done = NodeSet::default();
+    let mut done = NodeBits::of(doc);
     let mut below = Vec::new();
     for (_, n) in due {
         below.push(n);
@@ -403,6 +403,24 @@ pub fn recompute_changed(
         }
     }
     pass.finish(Some(old))
+}
+
+/// A set of nodes of one document, for passes that ask about many of them.
+struct NodeBits(Vec<u64>);
+
+impl NodeBits {
+    /// The empty set.
+    fn of(doc: &Document) -> NodeBits {
+        NodeBits(vec![0; doc.len() / 64 + 1])
+    }
+
+    /// Whether `n` was not in it.
+    fn insert(&mut self, n: NodeId) -> bool {
+        let (word, bit) = (&mut self.0[n.index() / 64], 1 << (n.index() % 64));
+        let new = *word & bit == 0;
+        *word |= bit;
+        new
+    }
 }
 
 /// How deep in the document `n` is shown; `None` if it is not. `known` has what was found so far, the root to begin with.
@@ -473,7 +491,9 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
     struct Dirty<'d> {
         doc: &'d Document,
         flat: nexus_dom::Flat<'d>,
-        seen: NodeSet,
+        seen: NodeBits,
+        /// What is below these is `seen` too.
+        whole: NodeBits,
         out: Vec<NodeId>,
     }
     impl Dirty<'_> {
@@ -484,8 +504,12 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
         }
         /// `n` and what is below it.
         fn subtree(&mut self, n: NodeId) {
+            if !self.whole.insert(n) {
+                return;
+            }
             for d in self.flat.descendants(n) {
                 self.one(d);
+                self.whole.insert(d);
             }
         }
         /// What the answers to `asked` about `n` reach.
@@ -550,7 +574,7 @@ pub fn dirty_for_changes(doc: &Document, changes: &[Change], reach: &Reach) -> V
             }
         }
     }
-    let mut d = Dirty { doc, flat: doc.flat(), seen: NodeSet::default(), out: Vec::new() };
+    let mut d = Dirty { doc, flat: doc.flat(), seen: NodeBits::of(doc), whole: NodeBits::of(doc), out: Vec::new() };
     // What was added or had its text changed: these are not what a parent's emptiness stood on before.
     let touched: NodeSet = if reach.empty {
         changes

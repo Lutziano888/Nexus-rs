@@ -124,3 +124,18 @@ fn random_markup_comes_out_as_the_parser_reads_it() {
     }
     assert!(taken * 5 > seeds, "only {taken} of {seeds} were plain");
 }
+
+#[test]
+fn what_is_left_to_the_parser_leaves_nothing_behind() {
+    let mut doc = nexus_dom::parse_html("<div id=a></div>");
+    let before = doc.len();
+    // All but the end is plain.
+    assert_eq!(nexus_dom::quick_fragment(&mut doc, "<p class=x>one<b>two</b></p><ul><li>x</ul>", "div"), None);
+    assert_eq!(nexus_dom::quick_fragment(&mut doc, "<p class=x>one</p><table></table>", "div"), None);
+    assert_eq!(doc.len(), before);
+    let made = nexus_dom::quick_fragment(&mut doc, "<p class=x>one<b>two</b></p><!--c-->", "div").unwrap();
+    assert_eq!((made.len(), doc.len()), (2, before + 5));
+    assert_eq!(doc.outer_html(made[0]), "<p class=\"x\">one<b>two</b></p>");
+    let p = doc.node(made[0]);
+    assert!(p.parent.is_none() && p.next_sibling.is_none() && p.first_child != p.last_child);
+}
