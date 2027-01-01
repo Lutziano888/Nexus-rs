@@ -11,8 +11,6 @@ permissions:
   contents: write
 
 env:
-  CARGO_PROFILE_RELEASE_LTO: 'off'
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
   CARGO_TERM_COLOR: never
 
 jobs:
