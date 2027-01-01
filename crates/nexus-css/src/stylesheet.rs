@@ -60,6 +60,16 @@ pub struct FontFace {
     /// Inclusive code point ranges; empty means every code point.
     pub unicode_range: Vec<(u32, u32)>,
     pub display: FontDisplay,
+    /// `font-stretch`: how wide the letters are, from and to, in percent.
+    pub stretch: (f32, f32),
+}
+
+impl FontFace {
+    /// How well it fits text of normal width, the least first: narrower faces come before wider ones (CSS Fonts 4 §5.2).
+    pub fn stretch_rank(&self) -> (bool, f32) {
+        let (from, to) = self.stretch;
+        if from > 100.0 { (true, from - 100.0) } else { (false, (100.0 - to).max(0.0)) }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -193,6 +203,7 @@ fn parse_font_face(input: &mut Parser<'_>) -> Result<Option<FontFace>, PErr> {
     let mut sources: Vec<FontSource> = Vec::new();
     let (mut weight, mut italic) = (400, false);
     let (mut unicode_range, mut display) = (Vec::new(), FontDisplay::Auto);
+    let mut stretch = (100.0, 100.0);
     {
         loop {
             let name = match input.next() {
@@ -213,6 +224,7 @@ fn parse_font_face(input: &mut Parser<'_>) -> Result<Option<FontFace>, PErr> {
                 "src" => sources = parse_font_sources(&value),
                 "font-weight" => weight = parse_font_weight(&lower),
                 "font-style" => italic = lower.starts_with("italic") || lower.starts_with("oblique"),
+                "font-stretch" => stretch = parse_font_stretch(&lower),
                 "unicode-range" => unicode_range = parse_unicode_range(&value),
                 "font-display" => {
                     display = match lower.as_str() {
@@ -231,7 +243,29 @@ fn parse_font_face(input: &mut Parser<'_>) -> Result<Option<FontFace>, PErr> {
     if sources.is_empty() {
         return Ok(None);
     }
-    Ok(Some(FontFace { family, sources, weight, italic, unicode_range, display }))
+    Ok(Some(FontFace { family, sources, weight, italic, unicode_range, display, stretch }))
+}
+
+/// One width or two, as keywords or percentages; what cannot be read is the normal width.
+fn parse_font_stretch(value: &str) -> (f32, f32) {
+    let one = |word: &str| match word {
+        "ultra-condensed" => Some(50.0),
+        "extra-condensed" => Some(62.5),
+        "condensed" => Some(75.0),
+        "semi-condensed" => Some(87.5),
+        "normal" | "auto" => Some(100.0),
+        "semi-expanded" => Some(112.5),
+        "expanded" => Some(125.0),
+        "extra-expanded" => Some(150.0),
+        "ultra-expanded" => Some(200.0),
+        _ => word.strip_suffix('%')?.parse().ok().filter(|v: &f32| v.is_finite() && *v >= 0.0),
+    };
+    let widths: Option<Vec<f32>> = value.split_ascii_whitespace().map(one).collect();
+    match widths.as_deref() {
+        Some(&[w]) => (w, w),
+        Some(&[a, b]) => (a.min(b), a.max(b)),
+        _ => (100.0, 100.0),
+    }
 }
 
 /// The value without its pair of quotes.

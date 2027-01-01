@@ -272,7 +272,9 @@
   Object.defineProperty(SP, 'removeProperty', { enumerable: false, value: function (k) { sync(this); var v = this[DECLS][String(k)]; setDecl(this, String(k), null); return v === undefined ? '' : plain(v); } });
   Object.defineProperty(SP, 'item', { enumerable: false, value: function (i) { sync(this); return Object.keys(this[DECLS])[i] || ''; } });
   function styleObj(el) { return new StyleDecl(el); }
-  define('style', function () { return this.__st || cache(this, '__st', styleObj); }, function (v) { cache(this, '__st', styleObj).cssText = v; });
+  // Our own scripts use this, not what a page may have put over `style`.
+  function styleOf() { return this.__st || cache(this, '__st', styleObj); }
+  define('style', styleOf, function (v) { cache(this, '__st', styleObj).cssText = v; });
   // Prototypes of the element types with properties of their own; the host gives each element its type's prototype.
   var typed = Object.create(null);
   g.__typeProto = typeProto;
@@ -574,7 +576,7 @@
   // YouTube's dialogs) see an element that is not positioned; values set inline win.
   var CSS_INITIAL = { fontSize: '16px', display: 'block', visibility: 'visible', position: 'static', direction: 'ltr', top: 'auto', right: 'auto', bottom: 'auto', left: 'auto', zIndex: 'auto', width: 'auto', height: 'auto', maxWidth: 'none', maxHeight: 'none', minWidth: '0px', minHeight: '0px', marginTop: '0px', marginRight: '0px', marginBottom: '0px', marginLeft: '0px', paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px', opacity: '1', overflow: 'visible', overflowX: 'visible', overflowY: 'visible', boxSizing: 'content-box', float: 'none', cursor: 'auto', transform: 'none', pointerEvents: 'auto', fontWeight: '400', lineHeight: 'normal', textAlign: 'start', color: 'rgb(0, 0, 0)', backgroundColor: 'rgba(0, 0, 0, 0)', content: 'normal', borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px', borderLeftWidth: '0px', letterSpacing: 'normal', whiteSpace: 'normal', verticalAlign: 'baseline', textDecoration: 'none solid rgb(0, 0, 0)', fontFamily: 'serif', fontStyle: 'normal' };
   g.getComputedStyle = function (el) {
-    var s = (el && el.style) || {}; var r = {}; var dashed = {};
+    var s = (el && el.nodeType === 1 && styleOf.call(el)) || {}; var r = {}; var dashed = {};
     for (var n in CSS_INITIAL) { r[n] = CSS_INITIAL[n]; dashed[dash(n)] = CSS_INITIAL[n]; }
     // The host's computed values for the element (after the last layout): flat `[name, value, …]`.
     var cv = el && el.nodeType === 1 && g.__computedAll ? g.__computedAll(el) : null;

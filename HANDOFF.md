@@ -1702,3 +1702,23 @@ Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RI
 - `load_target` (nexus-shot, Rahmen auf ihrem eigenen Thread) wartet weiter auf alles.
 - **Gemessen** (Cloud, lokaler Server): eine `async`-Datei mit 3 s: erstes Bild nach 0,05 statt 4,04 s. 40 `defer`-Dateien mit 0 bis 780 ms und 3000 Absätze: erstes Bild 0,10 statt 3,0 s, fertig nach 2,4 statt 3,1 s. Dieselbe Seite ohne Verzögerung: fertig nach 0,24 statt 0,39 s. Im Fenster geprüft: Anker, den erst ein spätes Skript anlegt; eigenes Scrollen dazwischen bleibt; Weiterleitung, während Dateien fehlen.
 - **Nicht geprüft:** echte Seiten und YouTube (aus der Cloud nicht erreichbar), Windows von Hand.
+
+## Nachtrag 103 – YouTube: Menü, Videotitel und Cookie-Fenster fehlten (1.1.)
+
+- **Ursache** (auf dem PC des Nutzers belegt): `yt-attributed-string` legt auf seinem Prototyp eigene Zugriffe für `className`, `style` und `hidden` an, die `undefined` liefern. `DOMTokenList` las `el.className` und warf, `updateText_` brach ab, der Text blieb `display: none`.
+- **Jetzt** nehmen `classList`, `getComputedStyle` und `commitStyles` die Zugriffe des Browsers selbst (`classOf`, `styleOf`, `inlineStyle`), nicht was die Seite darüber legt. Test `what_an_element_of_the_page_defines_does_not_reach_the_browser`, Werte aus Chromium.
+- **Zweite Ursache** (nur 3 statt 20 Treffer in der Suche, erster Absatz im Cookie-Fenster leer): YouTube ersetzt `window.HTMLElement` durch eine Hülle mit demselben `prototype`. Unser `Symbol.hasInstance` sah dann nur die Prototypkette an, und weil alle Knoten einen Prototyp teilen, galten auch Fragmente, Textknoten und das Dokument als `HTMLElement`. Jetzt fragt eine Funktion mit demselben `prototype` wie das Original. Test `a_stand_in_for_an_interface_knows_the_same_nodes`.
+- **Merken:** Was die Skripte des Browsers von einem Element lesen, darf nicht über Eigenschaften gehen, die eine Seite überschreiben kann.
+
+## Nachtrag 104 – Das erste Bild wartet nicht auf Schriftdateien (1.1.)
+
+- **Vorher** holte `Page::load` bis zu 32 `@font-face`-Dateien, gebraucht oder nicht, und die Seite wartete auf alle. Regeln aus später geladenen Stylesheets luden nie, ebenso alles ab Platz 33.
+- **Jetzt** (nur `load_target_early`, also im Fenster mit V8; `nexus-shot` und Rahmen wie bisher) holt `web_fonts.rs` (`Desk`) eine Datei erst, wenn Text sie braucht. `Desk::needed` schätzt das gleich nach den Stilen, das Layout fragt den Rest nach: `Fonts::promise_face` meldet eine Schrift an, die erste Schriftwahl für ein Zeichen merkt den Bedarf (`take_asked`). Die Seite wartet höchstens 50 ms (`FONTS_WAIT`).
+- **`font-display`:** `auto`/`block` halten den Text bis zu 3 s unsichtbar (die Schrift ohne Bild ist ein „ghost“ in `Fonts`), `swap` zeigt sofort eine andere, `optional` und `fallback` verwerfen, was zu spät kommt. Auf einem Canvas ist Text nie unsichtbar (`Fonts::reveal`).
+- **Ankunft:** `UserEvent::ScriptsCame` → `Page::take_fonts`: Schrift anmelden, `ch`/`ex` neu messen (`FontUnits::measure_again`), neu anordnen. `document.fonts.ready`, `status`, `load`, `check` und `loadingdone` folgen dem.
+- **Vergleich mit Chromium** (die Seiten aus `tests/late_fonts.rs`): dieselben Dateien angefragt, dieselben Wechsel der Breite, dieselbe Reihenfolge `load`, `loadingdone`, `ready`. Anders: `document.fonts.status` ist in einem Skript schon `loading`, bevor das erste Layout war.
+- **Gemessen** (Cloud, lokaler Server, 12 Schriften mit je 800 ms, 2 gebraucht): erstes Bild nach 0,06 statt 1,72 s, 2 statt 12 Dateien. Speedometer unverändert (je 3 Läufe: 12,1 und 12,1).
+- **`font-stretch`:** Text hat immer normale Breite. Von einer Familie zählen nur die Regeln, die dazu am besten passen (erst schmalere, dann breitere, vor der Stärke). Ohne das gewann bei YouTube Marquee die breiteste von acht Dateien.
+- **Auf dem PC des Nutzers** (Windows, vor `font-stretch`): YouTube, Suche, Wikipedia, GitHub, heise ohne Absturz und ohne fehlenden Text. Erstes Bild gegen Nachtrag 102 auf Wikipedia, GitHub, heise je 5 Läufe: kein Unterschied über dem Rauschen; Wikipedia und GitHub laden keine Webschrift.
+- **Offen:** Das neue Anordnen auf der YouTube-Startseite, wenn Schriften kommen, dauert einmal 119 ms am Stück. Die Eigenschaft `font-stretch` am Element fehlt. `document.fonts` zählt die Schriften der Seite nicht auf.
+- **Nicht geprüft:** Symbolschriften und ein langsames Netz auf echten Seiten.

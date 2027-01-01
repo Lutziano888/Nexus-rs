@@ -287,6 +287,26 @@ fn class_lists_styles_and_attributes_are_as_in_a_browser() {
     ]);
 }
 
+/// YouTube's text elements answer `className`, `style` and `hidden` with nothing of their own; what the browser does with
+/// the attributes goes on all the same. The values are those of Chromium.
+#[test]
+fn what_an_element_of_the_page_defines_does_not_reach_the_browser() {
+    check(&[(
+        "(() => { class X extends HTMLElement {} for (const k of ['className', 'style', 'hidden']) Object.defineProperty(X.prototype, k, { get() {}, set() {}, configurable: true }); customElements.define('own-names', X); const e = document.createElement('own-names'), log = []; e.setAttribute('class', 'a b'); e.setAttribute('style', 'top: 3px'); log.push(e.className === undefined, e.style === undefined, Array.from(e.classList).join()); e.classList.add('c'); e.classList.remove('a'); log.push(e.getAttribute('class'), e.classList.value, String(e.classList), e.classList.toggle('b')); e.classList = 'q'; log.push(e.getAttribute('class')); e.classList.value = 'r s'; log.push(e.getAttribute('class'), e.classList.length, e.getAttribute('style')); a.appendChild(e); log.push(getComputedStyle(e).top); const an = e.animate([{ opacity: 0 }, { opacity: 0.5 }], { duration: 1, fill: 'forwards' }); an.finish(); an.commitStyles(); log.push(e.getAttribute('style')); an.cancel(); e.remove(); return log; })()",
+        r#"[true,true,"a,b","b c","b c","b c",false,"q","r s",2,"top: 3px","3px","top: 3px; opacity: 0.5;"]"#,
+    )]);
+}
+
+/// Pages put a function of their own in the place of `HTMLElement`, with the same prototype: what it says of a node is
+/// what the original says.
+#[test]
+fn a_stand_in_for_an_interface_knows_the_same_nodes() {
+    check(&[(
+        "(() => { const H = HTMLElement, w = function () { return Reflect.construct(H, [], this.constructor); }; w.prototype = H.prototype; Object.setPrototypeOf(w, H); class X extends w {} customElements.define('stood-in', X); const f = document.createDocumentFragment(), x = document.createElement('stood-in'); return [f, document.createTextNode('t'), document, document.createComment(''), a, x, {}, null].map((n) => n instanceof w).concat(x instanceof X, a instanceof X); })()",
+        "[false,false,false,false,true,true,false,false,true,false]",
+    )]);
+}
+
 /// An event has what its init says and the defaults of the standard, and it meets everybody on its way, those that begin to
 /// listen while it is under way too.
 #[test]

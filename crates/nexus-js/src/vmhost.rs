@@ -1796,6 +1796,11 @@ impl VmScripting {
         let _ = self.run(doc, "__contentLoaded()");
     }
 
+    /// The fonts the page waited for are here, see `document.fonts`.
+    pub fn fonts_done(&mut self, doc: &mut Document) {
+        let _ = self.run(doc, "typeof __fontsDone === 'function' && __fontsDone()");
+    }
+
     /// Like [`Self::run_script`]; `url` names the script in stack traces (V8).
     pub fn run_script_at(&mut self, doc: &mut Document, source: &str, node: Option<usize>, url: Option<&str>) -> Result<(), String> {
         #[cfg(feature = "v8")]

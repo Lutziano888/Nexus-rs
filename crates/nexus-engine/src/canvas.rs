@@ -174,6 +174,11 @@ impl CanvasHub {
         }
     }
 
+    /// Lays `text` out in the CSS font `font`, for the faces that needs.
+    pub(crate) fn measure(&mut self, fonts: &mut Fonts, font: &str, text: &str) {
+        measure_text(fonts, &mut self.glyphs, font, text, 0.0, 0.0, false);
+    }
+
     pub(crate) fn answer(&mut self, fonts: &mut Fonts, page: Option<&Url>, ask: &CanvasAsk) -> CanvasAnswer {
         use CanvasAnswer::{Bytes, Nothing, Nums, Text};
         let n = |i: usize| ask.nums.get(i).copied().unwrap_or(0.0);
