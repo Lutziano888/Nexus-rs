@@ -223,3 +223,23 @@ fn a_busy_script_is_interrupted_for_a_look() {
     let p = doc.descendants(doc.root()).find(|&n| doc.attr(n, "id") == Some("a")).unwrap();
     assert_eq!(doc.attr(p, "data-n"), Some("true"));
 }
+
+/// V8 compiles WebAssembly on a thread of its own and leaves the answer as a task; the handler uses the page.
+#[test]
+fn webassembly_compiled_in_the_background_arrives() {
+    if std::env::var("NEXUS_ENGINE").map_or(true, |v| v != "v8") {
+        return;
+    }
+    let mut doc = nexus_dom::parse_html("<p id=a></p>");
+    let mut js = VmScripting::new();
+    js.run(&mut doc, "WebAssembly.instantiate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(function (r) { document.getElementById('a').id = 'b'; console.log(r.instance instanceof WebAssembly.Instance, document.getElementById('b') !== null); }, function (e) { console.log(String(e)); });").unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut said = Vec::new();
+    while said.is_empty() && std::time::Instant::now() < end {
+        js.run_due_timers(&mut doc);
+        js.run_engine_tasks(&mut doc);
+        said = js.take_console();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(said, vec!["true true".to_string()]);
+}

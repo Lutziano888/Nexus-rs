@@ -1810,6 +1810,26 @@ impl VmScripting {
         each!(self, r => r.run_due_timers_within(doc, budget))
     }
 
+    /// Runs what the engine itself left to do (collecting garbage, compiled WebAssembly), for a moment when nothing else
+    /// is. True when scripts may have run.
+    #[allow(unused_variables)]
+    pub fn run_engine_tasks(&mut self, doc: &mut Document) -> bool {
+        match &mut self.inner {
+            Inner::Nexus(_) => false,
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.run_engine_tasks(doc),
+        }
+    }
+
+    /// When [`Self::run_engine_tasks`] has something to do next.
+    pub fn next_engine_task(&self) -> Option<std::time::Instant> {
+        match &self.inner {
+            Inner::Nexus(_) => None,
+            #[cfg(feature = "v8")]
+            Inner::V8(_) => nexus_v8::next_task(),
+        }
+    }
+
     /// When the next one-shot timer (or a running exchange's delivery) is due; no script runs for the answer.
     pub fn next_timer_due(&self) -> Option<std::time::Instant> {
         match &self.inner {

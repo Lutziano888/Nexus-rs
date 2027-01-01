@@ -192,6 +192,8 @@ enum UserEvent {
     Net { generation: u64, id: u32, result: Result<nexus_engine::NetReply, ()> },
     /// The document of a frame of the page.
     Frame { generation: u64, done: nexus_engine::frames::FrameLoaded },
+    /// The script engine left itself something to do.
+    Engine,
     /// The search for an update or its download ended.
     Update(update::Done),
     /// The user picked this file with bookmarks.
@@ -786,6 +788,10 @@ impl App {
             // A closed event loop wants no images any more.
             let _ = proxy.send_event(UserEvent::ImageReady);
         };
+        let to_window = Mutex::new(proxy.clone());
+        nexus_js::wake_for_engine_tasks(move || {
+            let _ = to_window.lock().unwrap_or_else(|e| e.into_inner()).send_event(UserEvent::Engine);
+        });
         let mut fonts = Fonts::system();
         look::add_fonts(&mut fonts);
         let forced = std::env::var_os("NEXUS_THEME").is_some();
@@ -1969,7 +1975,7 @@ impl App {
         let lands = self.shown.as_ref().and_then(|s| s.ride.as_ref()?.until());
         let lands = lands.map(|t| t.max(Instant::now() + Duration::from_millis(1)));
         let mouse = self.mouse_due.filter(|_| !self.gliding());
-        [self.next_timer(), self.redraw_due, self.canvas_due, self.rest_due, self.media_due, self.bar_due, mouse, lands].into_iter().flatten().min()
+        [self.next_timer(), self.next_engine_task(), self.redraw_due, self.canvas_due, self.rest_due, self.media_due, self.bar_due, mouse, lands].into_iter().flatten().min()
     }
 
     /// Has the window drawn when there is something new on a canvas, and comes back while another thread draws on one.
@@ -2812,6 +2818,11 @@ impl App {
         }
         self.after_script();
         self.timers_ran = Some((Instant::now(), now.elapsed()));
+    }
+
+    /// When the script engine has something to do for itself.
+    fn next_engine_task(&self) -> Option<Instant> {
+        self.shown.as_ref()?.js.as_ref()?.next_engine_task()
     }
 
     /// When the next timer of the shown page is due. During a wheel glide they are held back (see [`timer_time`]): a
@@ -4312,6 +4323,13 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Nothing else to do: the turn of the script engine. Garbage it collects now does not stop a script later.
+        if self.next_engine_task().is_some_and(|t| t <= Instant::now()) {
+            busy(Some("the script engine"));
+            if self.with_js(|js, doc| js.run_engine_tasks(doc)) == Some(true) {
+                self.after_script();
+            }
+        }
         busy(None);
         // What was drawn or clicked since the time to wake up was set can have made something due before it.
         if let Some(t) = sooner(event_loop.control_flow(), self.next_due()) {
@@ -4325,6 +4343,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::ImageReady => "pictures",
             UserEvent::Net { .. } => "an answer from the network",
             UserEvent::Frame { .. } => "a frame",
+            UserEvent::Engine => "the script engine",
             UserEvent::Update(_) => "an update",
             UserEvent::Picked(_) | UserEvent::Site(..) => "bookmarks",
         }));
@@ -4336,6 +4355,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::ImageReady => {
                 self.take_images();
             }
+            // Waking up was all: see `about_to_wait`.
+            UserEvent::Engine => {}
             UserEvent::Net { generation, id, result } => self.net_event(generation, id, result),
             UserEvent::Frame { generation, done } => self.frame_loaded(generation, done),
             UserEvent::Update(done) => self.updated(event_loop, done),

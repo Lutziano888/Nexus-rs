@@ -295,6 +295,22 @@ impl Js {
         }
     }
 
+    /// See [`VmScripting::run_engine_tasks`]; Boa has none.
+    pub fn run_engine_tasks(&mut self, doc: &mut Document) -> bool {
+        match self {
+            Js::Vm(v) => v.run_engine_tasks(doc),
+            _ => false,
+        }
+    }
+
+    /// See [`VmScripting::next_engine_task`].
+    pub fn next_engine_task(&self) -> Option<Instant> {
+        match self {
+            Js::Vm(v) => v.next_engine_task(),
+            _ => None,
+        }
+    }
+
     /// When the window has to run tasks next: intervals count too (loading waits for one-shot timers only).
     pub fn next_wakeup(&self) -> Option<Instant> {
         match self {
