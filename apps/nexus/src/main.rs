@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use nexus_block::Blocker;
 use nexus_css::{Cursor, Device};
 use nexus_engine::{
-    control_value, error_page, interpret_input, is_text_control, load_own, load_target, Search, OWN, Action, Caret, Edit, LoadError, Loaded, Move,
+    control_value, error_page, interpret_input, is_text_control, load_own, load_target_early, Search, OWN, Action, Caret, Edit, LoadError, Loaded, Move,
     Page, Scroll, Session,
 };
 use nexus_engine::{frames, ImageEvent, ImageService, ImageSource, MouseKind, NodeId, Js, Target, Update, Url};
@@ -186,6 +186,8 @@ const LOAD_PANIC: &str = "Beim Laden ist ein interner Fehler aufgetreten.";
 /// Sent to the event loop by a load thread or the image service.
 enum UserEvent {
     Loaded { generation: u64, result: Result<Loaded, LoadError> },
+    /// Scripts of the page came that its first picture did not wait for.
+    ScriptsCame { generation: u64 },
     /// A result of the image service is waiting in [`App::inbox`].
     ImageReady,
     /// The answer to a script's `fetch`/`XMLHttpRequest`.
@@ -1103,9 +1105,13 @@ impl App {
             _ => None,
         };
         let spawned = std::thread::Builder::new().name("load".into()).spawn(move || {
+            let waker = proxy.clone();
+            let wake = Box::new(move || {
+                let _ = waker.send_event(UserEvent::ScriptsCame { generation });
+            });
             let result = guarded(&target, || match &own {
                 Some((html, url)) => Ok(load_own(html, url, &device)),
-                None => load_target(&target, &device, &client),
+                None => load_target_early(&target, &device, &client, wake),
             });
             // A closed event loop wants no page any more.
             let _ = proxy.send_event(UserEvent::Loaded { generation, result });
@@ -1224,29 +1230,46 @@ impl App {
         }
     }
 
-    /// Runs the scripts of the page that waited for its first picture (`defer`, modules, `async`).
+    /// More scripts of the page came. Until its first picture is there they wait with the others.
+    fn scripts_came(&mut self, generation: u64) {
+        if self.rest_due.is_none() && self.shown.as_ref().is_some_and(|s| s.generation == generation) {
+            self.finish_scripts();
+        }
+    }
+
+    /// Runs the scripts of the page that waited for its first picture (`defer`, modules, `async`), as far as they are
+    /// here; the others follow with [`UserEvent::ScriptsCame`].
     fn finish_scripts(&mut self) {
         self.rest_due = None;
         let Some(s) = self.shown.as_mut().filter(|s| s.page.scripts_left()) else { return };
         let Some(js) = &mut s.js else { return };
         busy(Some("the scripts of a page"));
-        let landed = std::mem::take(&mut self.landed);
+        let mut landed = std::mem::take(&mut self.landed);
         s.page.media_install();
         let fonts = &mut self.fonts;
         let all_fonts: *mut Fonts = &raw mut *fonts;
         frames::with_fonts(all_fonts, || s.page.finish_scripts(js, fonts));
         s.page.media_install();
         s.page.media_scan(true);
-        if let Some(at) = landed.at {
+        let left = s.page.scripts_left();
+        if !left && let Some(at) = landed.at {
             s.refresh = refresh_due(&s.page, s.error.is_some(), at);
         }
         self.script_dirty = true;
         self.after_script();
         // Neither the user nor a script went elsewhere meanwhile: the place may be there only now.
         let stayed = self.scroll_y() == landed.y && !self.shown.as_ref().is_some_and(|s| s.scroll.gliding()) && self.scroll_wish.is_none() && !self.session.loading();
-        self.flush_script();
+        // Before the next scripts come a frame may do that, for several of them at once.
+        if !left || !landed.actions.is_empty() {
+            self.flush_script();
+        }
         if stayed {
             self.land(&landed.actions);
+        } else {
+            landed.actions.clear();
+        }
+        if left {
+            self.landed = Landed { y: self.scroll_y(), ..landed };
         }
         self.request_images();
         self.request_redraw();
@@ -4322,6 +4345,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         busy(Some(match event {
             UserEvent::Loaded { .. } => "showing a page",
+            UserEvent::ScriptsCame { .. } => "scripts that came",
             UserEvent::ImageReady => "pictures",
             UserEvent::Net { .. } => "an answer from the network",
             UserEvent::Frame { .. } => "a frame",
@@ -4336,6 +4360,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::ImageReady => {
                 self.take_images();
             }
+            UserEvent::ScriptsCame { generation } => self.scripts_came(generation),
             UserEvent::Net { generation, id, result } => self.net_event(generation, id, result),
             UserEvent::Frame { generation, done } => self.frame_loaded(generation, done),
             UserEvent::Update(done) => self.updated(event_loop, done),

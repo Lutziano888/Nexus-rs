@@ -9,9 +9,9 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 95). Mit de
 ## Zweige
 | Zweig | Inhalt |
 |---|---|
-| `claude/project-thread-dk9ad6` | **Hier weitermachen.** Nachtrag 101: Shadow-Bäume (Pull Request nach `main`) |
+| `claude/project-thread-dk9ad6` | **Hier weitermachen.** Nachtrag 102: erstes Bild früher (Pull Request nach `main`) |
 | `claude/youtube-overlay-scroll-74dc6b`, `claude/smooth-video`, `claude/faster-styles`, `claude/smooth-scroll`, `claude/faster-dom` | erledigt, in `main` |
-| `main` | Enthält Nachtrag 90 bis 100 (seit 1.1.). Weiteres nur, wenn der Nutzer es will |
+| `main` | Enthält Nachtrag 90 bis 101 (seit 1.1.). Weiteres nur, wenn der Nutzer es will |
 
 ## Todo
 
@@ -27,7 +27,7 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 95). Mit de
 7. **Einstellungen:** Aussehen, Suchmaschine, Lesezeichenleiste, Werbung. Später kommt die eigene Suchmaschine des Nutzers dazu (`Search` in `crates/nexus-engine/src/nav.rs`).
 
 ### C. Seiten noch schneller zeigen
-8. `defer`-, `async`- und Modul-Dateien im Hintergrund holen, statt das Laden aufzuhalten. Plan am Ende dieser Datei.
+8. Erledigt (Nachtrag 102): `defer`-, `async`- und Modul-Dateien kommen im Hintergrund. Was offen ist, steht am Ende dieser Datei.
 
 9. **Scrollen** (Nachtrag 94): fertig bis auf Hänger am Ende der geladenen Liste, solange YouTubes Skripte die nächsten Einträge bauen. Außerdem offen: `documentElement.scrollHeight` (erst in Chrome vergleichen), `backdrop-filter` mitten in der Seite, feste Ebenen zwischenspeichern.
 10. **Speedometer 3.1** (Nachtrag 95 bis 97; Ziel des Nutzers: 20): **12,6 ± 0,43**, vor Schritt 3 9,54, Brave 18,5. Alle drei Schritte sind fertig. Noch nachmessen: CPU-Last. Als Nächstes, wenn der Nutzer weiter will: Malliste teilweise bauen, jQuery, Lit. Kleiner offen: `:popover-open`, feineres `performance.now()`, Skriptänderungen öfter als alle 120 ms zeigen.
@@ -52,35 +52,9 @@ Zuerst lesen, dann `HANDOFF.md` (oberster Abschnitt, Nachtrag 85 bis 95). Mit de
 - Ein kompletter Lauf dauert lange. Unterwegs nur Betroffenes testen, alles einmal am Ende.
 - Nur unter Windows prüfbar: Titelleiste (`caption.rs`), Bildtakt, Ton, echtes Fenster, Dateiauswahl (`pick.rs`). Dem Nutzer sagen, was er dort ansehen soll.
 
-## Plan: Seite übergeben, während `defer`-, Modul- und `async`-Dateien noch unterwegs sind
-
-
-### Heute
-- `Page::load` wartet im Ladethread auf alles: `prefetch_page` holt Stylesheets und alle klassischen Skripte (auch `defer`/`async`), `collect_modules` die Module Ebene für Ebene. Eine hängende `async`-Datei kann das erste Bild bis zu 30 s aufhalten.
-- Höchstens 8 frühe Abrufe (`MAX_EARLY` in load.rs); `defer`/`async` nehmen Stylesheets die Plätze weg, `type=module` wird gar nicht früh gemeldet.
-- `__finishLoading` (vmdom.js) feuert `DOMContentLoaded` und `load` zusammen; `async` an Modulen wird nicht beachtet.
-- Falle: `compile` in v8modules.rs holt ein fehlgeschlagenes statisches `import` noch einmal, blockierend, im Oberflächenthread.
-
-### Entwurf
-- Die Seite besitzt einen Eingang (`Feed`), den ein eigener Thread füllt; er weckt das Fenster (`UserEvent::ScriptsCame { generation }`), nur wenn der Eingang leer war.
-- `Fetches`: reiner Zustandsautomat ohne Netz (`start(plan) -> Urls`, `got(url, text) -> (Urls, Arrived)`), Module ohne Ebenen.
-- `ResourceLoader::fetch_waiting(plan) -> Arc<Feed>`: Vorgabe synchron, Testlader und nexus-shot bleiben also wie sie sind. `NetLoader` macht es im Hintergrund und hält nur `Weak<Feed>`: Ist die Seite weg, startet nichts Neues.
-- `load_target` bleibt synchron (wartet), neu `load_target_early` für das Fenster. Rahmen warten auf ihrem eigenen Thread.
-- `finish_scripts` wird `run_arrived`, mehrmals aufrufbar: `defer`/Module vom Kopf der Liste, solange da oder fehlgeschlagen; jedes `async`, das da ist; dann `DOMContentLoaded`; wenn nichts mehr fehlt `load`.
-
-### Schritte (Tests zuerst)
-1. `#teil` vor den Skripten in `location` (erledigt in Nachtrag 90).
-2. `DOMContentLoaded` und `load` trennen, `async` an Modulen beachten.
-3. `Fetches` und eine gemeinsame Skriptliste, noch synchron.
-4. `Feed` und `run_arrived`, mit von Hand gefülltem Testlader.
-5. `NetLoader` im Hintergrund, `load_target_early`.
-6. Fenster umstellen (mit langsamem lokalen Server prüfen: Tab zu, Tab gewechselt, neue Seite, Anker, Nutzer scrollt).
-7. Eigene Plätze für Blockierendes und Wartendes im Vorausleser, `type=module` melden.
-8. Ladeanzeige und Stopp: beschäftigt, solange `scripts_left()`.
-
-### Messen
-- Zuerst zählen, wie viele Skripte bei YouTube überhaupt `defer`/`async` sind; sind die meisten blockierend, gewinnt YouTube wenig.
-- Erstes Bild mit frischem Wegwerf-Profil, alt und neu abwechselnd, mindestens 10 Läufe. YouTube darf nicht langsamer werden.
-
-### Vorher in Edge klären
-Reihenfolge bei langsamem `defer` A und schnellem B; ob `DOMContentLoaded` vor dem ersten Bild kommt, wenn nur `async` fehlt; fehlgeschlagene Dateien und Module; entfernte `defer`-Elemente; Stopp-Knopf und `window.stop()`; Anker, den ein spätes Skript erst anlegt; `<meta refresh>` ab wann gezählt; `location.href` vor `load`: neuer Eintrag oder Ersatz.
+## Offen nach Nachtrag 102 (erstes Bild vor `defer`, `async`, Modulen)
+- YouTube und andere echte Seiten auf dem PC vergleichen: erstes Bild mit frischem Wegwerf-Profil, alt und neu abwechselnd, mindestens 10 Läufe. YouTube darf nicht langsamer werden.
+- Ladeanzeige und Stopp-Knopf: Ein Browser zeigt „lädt“, bis `load` gefeuert hat. Hier endet die Anzeige mit dem ersten Bild (`scripts_left()` sagt, ob noch etwas fehlt).
+- `load` wartet nicht auf Bilder und Rahmen.
+- `<link rel=modulepreload>` und `rel=preload as=script` im Vorausleser melden.
+- Skripte laufen alle hintereinander, wenn viele zugleich da sind; ein Bild dazwischen wäre möglich.

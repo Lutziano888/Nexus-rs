@@ -1748,6 +1748,16 @@ impl VmScripting {
         }
     }
 
+    /// More modules, by address, with all they import; `missing` ones cannot be had.
+    #[allow(unused_variables)]
+    pub fn add_modules(&mut self, sources: std::collections::HashMap<String, String>, missing: Vec<String>) {
+        match &mut self.inner {
+            Inner::Nexus(_) => {}
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.add_modules(sources, missing),
+        }
+    }
+
     /// Runs the module script `key` (an entry of [`crate::ModuleSet`]).
     #[allow(unused_variables)]
     pub fn run_module(&mut self, doc: &mut Document, key: &str) -> Result<(), String> {
@@ -1779,6 +1789,11 @@ impl VmScripting {
     /// The page is parsed: `document.readyState` becomes `interactive`, before the deferred scripts run.
     pub fn parsed(&mut self, doc: &mut Document) {
         let _ = self.run(doc, "__parsed()");
+    }
+
+    /// The deferred scripts ran: sends `DOMContentLoaded`. Without this [`Self::finish_loading`] does it.
+    pub fn content_loaded(&mut self, doc: &mut Document) {
+        let _ = self.run(doc, "__contentLoaded()");
     }
 
     /// Like [`Self::run_script`]; `url` names the script in stack traces (V8).

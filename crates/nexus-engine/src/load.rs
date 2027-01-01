@@ -10,6 +10,7 @@ use std::time::Instant;
 use nexus_css::Device;
 use nexus_net::{Client, Kind, NetError, Response, ScriptRequest};
 
+use crate::late::{self, Feed, Plan, Wake};
 use crate::{looks_binary, ms_since, open_path, FileError, ImageSource, NoLoader, Page, ResourceLoader, Url};
 
 /// Shown when a file cannot be read.
@@ -61,6 +62,17 @@ impl LoadError {
 
 /// Loads `target`: a file (with its corpus stylesheets) or an `http(s)` page with its stylesheets over `client`.
 pub fn load_target(target: &Target, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
+    load_with(target, device, client, None)
+}
+
+/// Like [`load_target`], but a page from the network does not wait for the scripts that let it be shown before them
+/// (`defer`, `async`, modules): `wake` is called, from any thread, when some came. Show the page then, and call
+/// [`Page::finish_scripts`] each time as long as [`Page::scripts_left`].
+pub fn load_target_early(target: &Target, device: &Device, client: &Client, wake: Wake) -> Result<Loaded, LoadError> {
+    load_with(target, device, client, crate::script::uses_vm().then_some(wake))
+}
+
+fn load_with(target: &Target, device: &Device, client: &Client, wake: Option<Wake>) -> Result<Loaded, LoadError> {
     match target {
         Target::File(path) => load_file(path, &path.display().to_string(), None, device, client),
         Target::Url(url) if url.scheme() == "file" => match url.to_file_path() {
@@ -68,8 +80,8 @@ pub fn load_target(target: &Target, device: &Device, client: &Client) -> Result<
             Err(()) => Err(LoadError::new(url.as_str(), FILE_UNREADABLE)),
         },
         Target::Url(url) if url.as_str() == crate::START => Ok(load_own(START_PAGE, url, device)),
-        Target::Url(url) => load_url(url, device, client),
-        Target::Post { url, body } => load_post(url, body, device, client),
+        Target::Url(url) => load_url(url, device, client, wake),
+        Target::Post { url, body } => load_post(url, body, device, client, wake),
     }
 }
 
@@ -80,7 +92,7 @@ pub fn load_own(html: &str, url: &Url, device: &Device) -> Loaded {
 }
 
 /// Loads `url` with a `POST` of `body`, as a form submit sends it.
-fn load_post(url: &Url, body: &[u8], device: &Device, client: &Client) -> Result<Loaded, LoadError> {
+fn load_post(url: &Url, body: &[u8], device: &Device, client: &Client, wake: Option<Wake>) -> Result<Loaded, LoadError> {
     let client = &client.for_browser();
     let t = Instant::now();
     let request = ScriptRequest {
@@ -102,7 +114,7 @@ fn load_post(url: &Url, body: &[u8], device: &Device, client: &Client) -> Result
     dump_html(&res.url, &res.body);
     let encoding = nexus_dom::decode_html(&res.body, content_type.as_deref()).encoding.name();
     let client = &client.for_page(&res.url);
-    let loader = NetLoader::new(client);
+    let loader = NetLoader { wake: Mutex::new(wake), ..NetLoader::new(client) };
     let mut page = Page::load(&res.body, content_type.as_deref(), Some(&res.url), &loader, device);
     page.timings.net_ms = net_ms;
     let images = ImageSource { client: Some(client.clone()), ..ImageSource::default() };
@@ -143,10 +155,10 @@ fn dump_html(url: &Url, body: &[u8]) {
     let _ = std::fs::write(dir.join(format!("{n}.url")), url.as_str());
 }
 
-fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadError> {
+fn load_url(url: &Url, device: &Device, client: &Client, wake: Option<Wake>) -> Result<Loaded, LoadError> {
     let client = &client.for_browser().for_page(url);
     let t = Instant::now();
-    let loader = NetLoader::new(client);
+    let loader = NetLoader { wake: Mutex::new(wake), ..NetLoader::new(client) };
     // Like a browser's preload scanner: while the document is still arriving, start fetching the scripts and
     // stylesheets already in it (the server sends the head first and builds the rest for another half second).
     // `NEXUS_PRELOAD=0` waits for the whole document first, as before.
@@ -159,8 +171,8 @@ fn load_url(url: &Url, device: &Device, client: &Client) -> Result<Loaded, LoadE
             client.arrived_at(base);
             found.clear();
             scanner.scan(body, base, &mut found);
-            for (u, k) in found.drain(..) {
-                loader.start_early(u, k);
+            for (u, k, waits) in found.drain(..) {
+                loader.start_early(u, k, waits);
             }
             for u in scanner.take_preconnect() {
                 client.preconnect(&u);
@@ -267,13 +279,15 @@ pub struct NetLoader<'a> {
     client: &'a Client,
     /// Fetched stylesheets and scripts by URL without fragment.
     cache: Arc<Mutex<HashMap<String, Arc<Slot>>>>,
-    /// Early fetches under way.
-    early: Arc<AtomicUsize>,
+    /// Early fetches under way: those the first picture waits for, and the others, which take no place away from them.
+    early: [Arc<AtomicUsize>; 2],
+    /// Whom to tell that a script came which the first picture did not wait for; `None`: it waits for all of them.
+    wake: Mutex<Option<Wake>>,
 }
 
 impl<'a> NetLoader<'a> {
     pub fn new(client: &'a Client) -> NetLoader<'a> {
-        NetLoader { client, cache: Arc::new(Mutex::new(HashMap::new())), early: Arc::new(AtomicUsize::new(0)) }
+        NetLoader { client, cache: Arc::new(Mutex::new(HashMap::new())), early: Default::default(), wake: Mutex::new(None) }
     }
 
     fn cache(&self) -> MutexGuard<'_, HashMap<String, Arc<Slot>>> {
@@ -282,31 +296,32 @@ impl<'a> NetLoader<'a> {
 
     /// Starts fetching `url` on its own thread now, unless it is under way or done already (or too much is under way:
     /// then the normal path fetches it later).
-    fn start_early(&self, url: Url, kind: Kind) {
+    fn start_early(&self, url: Url, kind: Kind, waits: bool) {
         const MAX_EARLY: usize = 8;
+        let early = &self.early[usize::from(waits)];
         let k = key(&url);
         let slot = {
             let mut cache = self.cache();
-            if cache.contains_key(&k) || self.early.load(Ordering::SeqCst) >= MAX_EARLY {
+            if cache.contains_key(&k) || early.load(Ordering::SeqCst) >= MAX_EARLY {
                 return;
             }
             let slot = Slot::new();
             cache.insert(k, slot.clone());
             slot
         };
-        self.early.fetch_add(1, Ordering::SeqCst);
-        let (client, early) = (self.client.clone(), self.early.clone());
+        early.fetch_add(1, Ordering::SeqCst);
+        let (client, under_way) = (self.client.clone(), early.clone());
         let spawned = std::thread::Builder::new().spawn({
             let slot = slot.clone();
             move || {
                 let guard = FillOnDrop(slot.clone());
                 slot.fill(ok_body(client.fetch(&url, kind)));
-                early.fetch_sub(1, Ordering::SeqCst);
+                under_way.fetch_sub(1, Ordering::SeqCst);
                 drop(guard);
             }
         });
         if spawned.is_err() {
-            self.early.fetch_sub(1, Ordering::SeqCst);
+            early.fetch_sub(1, Ordering::SeqCst);
             slot.fill(None);
         }
     }
@@ -379,7 +394,7 @@ impl NetLoader<'_> {
 
 /// What a browser's preload scanner does: reads the start of a document while the rest is still arriving and finds
 /// the scripts and stylesheets to fetch. Call [`PreloadScanner::scan`] with the body so far each time more came; every
-/// resource is reported once. Text inside inline `<script>`, `<style>` and `<noscript>` is not looked at.
+/// resource is reported once, with whether the first picture does without it (`defer`, `async`, modules). Text inside inline `<script>`, `<style>` and `<noscript>` is not looked at.
 #[derive(Default)]
 pub(crate) struct PreloadScanner {
     /// Hosts named by `<link rel=preconnect|dns-prefetch>` that nobody has taken yet (see [`PreloadScanner::take_preconnect`]).
@@ -458,7 +473,7 @@ impl PreloadScanner {
     }
 
     /// The new `(url, kind)` pairs found in `html` (the whole body so far, resolved against `base`).
-    pub(crate) fn scan(&mut self, html: &[u8], base: &Url, out: &mut Vec<(Url, Kind)>) {
+    pub(crate) fn scan(&mut self, html: &[u8], base: &Url, out: &mut Vec<(Url, Kind, bool)>) {
         let mut i = self.pos;
         loop {
             if let Some(end_tag) = self.skip_to {
@@ -520,10 +535,12 @@ impl PreloadScanner {
                     match attr("src") {
                         Some(src) => {
                             let classic = crate::script::is_classic_type(attr("type"));
-                            if classic && attr("nomodule").is_none() {
+                            let module = attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module"));
+                            if module || classic && attr("nomodule").is_none() {
                                 if let Some(url) = crate::script::early_script_url(base, &src.replace("&amp;", "&")) {
                                     if self.seen.insert(url.to_string()) {
-                                        out.push((url, Kind::Script));
+                                        let waits = module || attr("async").is_some() || attr("defer").is_some();
+                                        out.push((url, Kind::Script, waits));
                                     }
                                 }
                             }
@@ -551,7 +568,7 @@ impl PreloadScanner {
                         if let Some(href) = attr("href") {
                             if let Ok(url) = base.join(href.trim().replace("&amp;", "&").as_str()) {
                                 if matches!(url.scheme(), "http" | "https") && self.seen.insert(url.to_string()) {
-                                    out.push((url, Kind::Stylesheet));
+                                    out.push((url, Kind::Stylesheet, false));
                                 }
                             }
                         }
@@ -566,6 +583,26 @@ impl PreloadScanner {
 }
 
 impl ResourceLoader for NetLoader<'_> {
+    fn fetch_late(&self, plan: Plan) -> Option<Arc<Feed>> {
+        const WORKERS: usize = 8;
+        let wake = self.wake.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let feed = Feed::new(wake);
+        let workers = plan.wanted.len().min(WORKERS);
+        let plan = Arc::new(Mutex::new(plan));
+        let mut started = 0;
+        for _ in 0..workers {
+            let (client, cache, early) = (self.client.clone(), self.cache.clone(), self.early.clone());
+            let (plan, feed) = (plan.clone(), Arc::downgrade(&feed));
+            let thread = std::thread::Builder::new().name("late scripts".into());
+            started += usize::from(thread.spawn(move || late::work(&plan, &feed, &NetLoader { client: &client, cache, early, wake: Mutex::new(None) })).is_ok());
+        }
+        // Without threads the page waits, as it would without this.
+        if started == 0 {
+            late::work(&plan, &Arc::downgrade(&feed), self);
+        }
+        Some(feed)
+    }
+
     fn client(&self) -> Option<Client> {
         Some(self.client.clone())
     }
@@ -598,7 +635,7 @@ impl ResourceLoader for NetLoader<'_> {
 mod scanner_tests {
     use super::*;
 
-    fn scan_all(html: &str, chunk: usize) -> Vec<(String, Kind)> {
+    fn scan_all(html: &str, chunk: usize) -> Vec<(String, Kind, bool)> {
         let base = Url::parse("https://example.test/a/page.html").unwrap();
         let mut sc = PreloadScanner::default();
         let mut out = Vec::new();
@@ -611,7 +648,7 @@ mod scanner_tests {
             }
             end = (end + chunk).min(bytes.len());
         }
-        out.into_iter().map(|(u, k)| (u.to_string(), k)).collect()
+        out.into_iter().map(|(u, k, w)| (u.to_string(), k, w)).collect()
     }
 
     const DOC: &str = r#"<!DOCTYPE html><html><head>
@@ -633,19 +670,21 @@ mod scanner_tests {
     #[test]
     fn finds_what_a_browser_would_fetch_and_nothing_inside_inline_text() {
         let found = scan_all(DOC, 1 << 20);
-        let urls: Vec<&str> = found.iter().map(|(u, _)| u.as_str()).collect();
+        let urls: Vec<&str> = found.iter().map(|(u, ..)| u.as_str()).collect();
         assert_eq!(
             urls,
             [
                 "https://example.test/s.css?a=1&b=2",
                 "https://example.test/a/rel.css",
                 "https://cdn.test/lib.js",
+                "https://example.test/mod.js",
                 "https://example.test/last.js",
                 "https://example.test/body.js",
             ]
         );
         assert_eq!(found[0].1, Kind::Stylesheet);
         assert_eq!(found[2].1, Kind::Script);
+        assert_eq!(found.iter().map(|f| f.2).collect::<Vec<_>>(), [false, false, true, true, false, false]);
     }
 
     #[test]
