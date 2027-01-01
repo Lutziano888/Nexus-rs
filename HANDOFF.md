@@ -1690,3 +1690,16 @@ Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RI
 - **Gemessen** (Cloud, abwechselnd, gegen Nachtrag 100): Lit etwa 3 bis 10 % schneller, Perf-Dashboard etwa 5 %. Über alle 20 Aufgaben unter 1 %, also im Rauschen. Auf dem PC noch nicht gemessen.
 - **Geprüft:** neue Zufallstests für Shadow-Bäume in `carry` (2500 Seeds) und `nexus-css/tests/shadow.rs`; `NEXUS_LAYOUT_CHECK` und `NEXUS_RESTYLE_CHECK` bei Lit, Perf-Dashboard, WebComponents: keine Abweichung.
 - **Offen:** Das Profil beider Aufgaben ist danach flach. Beim Perf-Dashboard ist der größte Teil Skript der Seite, bei Lit rund 38 % das Bild (Stile 10, Layout 13, Malliste 8).
+
+## Nachtrag 103 – V8 räumt in den Pausen auf; Suche nach data-Werten, DOMParser (1.1.)
+
+(Nachtrag 102 gehört zu einem anderen Zweig: Seiten früher anzeigen.)
+
+- **V8 und seine eigenen Aufgaben** (`nexus-v8/src/tasks.rs`): V8 stellt Arbeit für den Thread des Fensters zurück: Müll sammeln, bevor der junge Speicher voll ist, Antworten von `WebAssembly.instantiate`, `FinalizationRegistry`. Nexus hat sie nie abgeholt; im Hintergrund übersetztes WebAssembly kam deshalb nie an. Jetzt führt `about_to_wait` sie aus.
+- **Wann** (`engine_may_run` in `main.rs`): nur wenn 1 ms lang weder ein Skript noch ein Bild fällig ist, spätestens nach 2 s. Ohne diese Rücksicht lag das Sammeln oft zwischen Skript und Bild und machte beides langsamer. 50 ms und 200 ms statt 2 s waren messbar schlechter.
+- **`[data-id="…"]`** (`nexus-dom/src/values.rs`): Nach einigen solchen Fragen führt das Dokument ein Verzeichnis der Werte.
+- **`DOMParser`** (`webstd.js`): Was ein solches Dokument kann, steht einmal auf einem Prototyp statt an jedem Dokument. Leerraum vor dem Inhalt fällt weg wie in Chromium.
+- **Einfaches HTML** (`quick.rs`): Attribute werden byteweise gelesen.
+- **Gemessen** (Cloud, LTO „fat“, abwechselnd, 6 Runden zu je 10 Durchgängen, gegen Nachtrag 101): alle 20 Aufgaben zusammen +9 % (einzelne Runden +2 bis +16 %; in der Messung davor mit ähnlichen Einstellungen +7 bis +11 %), davon etwa +3 % durch die DOM-Arbeit und +6 % durch das Aufräumen. ES5 etwa +25 %, ES6 etwa +10 %, Chart.js etwa +20 %. jQuery im Rauschen. Auf dem PC noch nicht gemessen.
+- **Ausprobiert, bringt nichts:** `MIMALLOC_PURGE_DELAY=1000` (langsamer), 64 MB junger Speicher, mehr Threads (Stile, Boxen, Layout und Malliste dauern meist 0,1 ms; im Idealfall +8 %).
+- **Offen:** jQuery hängt am Aufbau vieler Knoten über `innerHTML` (Speicher anfordern, Liste der Knoten vergrößern).

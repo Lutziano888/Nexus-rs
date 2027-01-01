@@ -360,7 +360,16 @@ fn selectors(vm: &mut Vm, text: &str) -> Res<SelectorList> {
     parse_selector_list(text).map_err(|_| vm.throw_error("SyntaxError", &format!("'{text}' is not a valid selector")))
 }
 
-fn query(doc: &Document, root: NodeId, list: &SelectorList, first_only: bool) -> Vec<NodeId> {
+fn query(doc: &mut Document, root: NodeId, list: &SelectorList, first_only: bool) -> Vec<NodeId> {
+    // One element at most can fit: no need to look at the others.
+    if let [s] = &list.0[..]
+        && let Some((name, value)) = s.data_value()
+        && let Some(found) = doc.one_with_value(root, name, value)
+    {
+        let mut cx = if doc.element(root).is_some() { MatchContext::scoped(root) } else { MatchContext::new() };
+        return found.into_iter().filter(|&n| matches_in(s, doc, n, &mut cx)).collect();
+    }
+    let doc = &*doc;
     let mut out = Vec::new();
     let id = list.single_id();
     // One context for the whole query: what `:nth-child` and `:is()` find out is kept from element to element.
@@ -1808,6 +1817,26 @@ impl VmScripting {
     /// Like [`Self::run_due_timers`]; once `budget` has passed no further timer starts (the rest is due next time).
     pub fn run_due_timers_within(&mut self, doc: &mut Document, budget: Option<std::time::Duration>) -> usize {
         each!(self, r => r.run_due_timers_within(doc, budget))
+    }
+
+    /// Runs what the engine itself left to do (collecting garbage, compiled WebAssembly), for a moment when nothing else
+    /// is. True when scripts may have run.
+    #[allow(unused_variables)]
+    pub fn run_engine_tasks(&mut self, doc: &mut Document) -> bool {
+        match &mut self.inner {
+            Inner::Nexus(_) => false,
+            #[cfg(feature = "v8")]
+            Inner::V8(r) => r.run_engine_tasks(doc),
+        }
+    }
+
+    /// When [`Self::run_engine_tasks`] has something to do next.
+    pub fn next_engine_task(&self) -> Option<std::time::Instant> {
+        match &self.inner {
+            Inner::Nexus(_) => None,
+            #[cfg(feature = "v8")]
+            Inner::V8(_) => nexus_v8::next_task(),
+        }
     }
 
     /// When the next one-shot timer (or a running exchange's delivery) is due; no script runs for the answer.

@@ -1843,6 +1843,7 @@ fn thread_isolate() -> *mut v8::OwnedIsolate {
             isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
             isolate.set_promise_reject_callback(promise_rejected);
             modules::install(&mut isolate);
+            nexus_v8::own_isolate(&isolate);
             let _ = STUCK.set(isolate.thread_safe_handle());
             sample_scripts(isolate.thread_safe_handle());
             c.set(Box::into_raw(Box::new(isolate)));
@@ -2224,6 +2225,25 @@ impl V8Realm {
         let n = n + frames::run_timers(self.frame, budget);
         self.refresh_due();
         n
+    }
+
+    /// Runs what V8 itself left to do on this thread; the callbacks of scripts among it may use the page. True when there
+    /// was something.
+    pub(crate) fn run_engine_tasks(&mut self, d: &mut Document) -> bool {
+        if nexus_v8::next_task().is_none_or(|t| t > std::time::Instant::now()) {
+            return false;
+        }
+        let _active = activate(self.id);
+        let _lend = VmRealm::enter(d);
+        self.scoped(|scope| {
+            {
+                let _stay = frames::stay();
+                nexus_v8::run_tasks();
+            }
+            Self::checkpoint(scope);
+        });
+        self.refresh_due();
+        true
     }
 
     pub(crate) fn next_timer_due(&self) -> Option<std::time::Instant> {

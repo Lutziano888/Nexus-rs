@@ -156,6 +156,17 @@ impl Selector {
     }
 }
 
+impl Selector {
+    /// The name and value of an attribute that whatever it matches must have (`[data-id="3"]`), of one starting with
+    /// `data-`, see [`nexus_dom::Document::one_with_value`].
+    pub fn data_value(&self) -> Option<(&str, &str)> {
+        self.compounds[0].iter().find_map(|s| match s {
+            Simple::Attr { name, op: AttrOp::Equals, value, ci: false } if name.starts_with("data-") => Some((&**name, value.as_str())),
+            _ => None,
+        })
+    }
+}
+
 /// How far a change in the document reaches the elements that selectors match (see [`Selector::note_reach`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reach {

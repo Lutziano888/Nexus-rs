@@ -42,6 +42,13 @@ pub use media_host::{set_media_host, MediaHost};
 pub use vmhost::{install_layouter, same_places, install_styler, Answer, Ask, CanvasAnswer, CanvasAsk, Pseudo, StyleAsk, StylerGuard, LayoutOut, LayouterGuard, VmScripting};
 pub use net::{NetReply, NetRequest};
 
+/// `wake` is called, on any thread, when the engine left work for [`VmScripting::run_engine_tasks`].
+#[allow(unused_variables)]
+pub fn wake_for_engine_tasks(wake: impl Fn() + Send + Sync + 'static) {
+    #[cfg(feature = "v8")]
+    nexus_v8::set_waker(wake);
+}
+
 /// Asks a script that runs for too long, from another thread, to print where it is (V8 only; diagnostics).
 pub fn report_stuck_script() {
     #[cfg(feature = "v8")]

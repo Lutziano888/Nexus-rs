@@ -1762,22 +1762,38 @@
   // A document without a window (`DOMParser`, `createHTMLDocument`): its tree hangs in a fragment of the page's arena.
   const otherDocument = (type) => {
     const d = g.document, x = d.createDocumentFragment(), html = d.createElement('html');
-    html.appendChild(d.createElement('head')); html.appendChild(d.createElement('body')); x.appendChild(html); hide(x, '__inert', true); hide(x, '__doc', true);
-    const first = (n) => { const h = x.documentElement; return h ? [...h.children].find((c) => c.localName === n) || null : null; };
-    prop(x, 'documentElement', () => x.childNodes.find(isEl) || null); prop(x, 'head', () => first('head')); prop(x, 'body', () => first('body'));
-    prop(x, 'nodeType', () => 9); prop(x, 'nodeName', () => '#document'); prop(x, 'defaultView', () => null); prop(x, 'location', () => null); prop(x, 'readyState', () => 'complete'); prop(x, 'contentType', () => type); prop(x, 'URL', () => d.URL); prop(x, 'baseURI', () => { const b = x.querySelector('base[href]'); const p = b && parseUrl(b.getAttribute('href'), d.baseURI); return p ? p.href : d.baseURI; }); prop(x, 'cookie', () => '', () => {}); prop(x, 'implementation', () => d.implementation); prop(x, 'characterSet', () => 'UTF-8'); prop(x, 'compatMode', () => 'CSS1Compat');
-    prop(x, 'title', () => { const t = x.querySelector('title'); return t ? t.textContent.trim() : ''; }, (v) => { let t = x.querySelector('title'); if (!t) t = x.head.appendChild(d.createElement('title')); t.textContent = v; });
-    for (const [k, q] of [['scripts', 'script'], ['images', 'img'], ['forms', 'form'], ['links', 'a[href],area[href]'], ['styleSheets', 'style']]) prop(x, k, () => x.querySelectorAll(q));
-    for (const k of ['createElement', 'createElementNS', 'createTextNode', 'createComment', 'createDocumentFragment', 'createAttribute', 'createEvent', 'createRange', 'createTreeWalker', 'createNodeIterator', 'importNode', 'adoptNode']) hide(x, k, (...a) => d[k](...a));
-    hide(x, 'getElementById', (id) => x.querySelector(`[id="${String(id).replace(/["\\]/g, '\\$&')}"]`)); hide(x, 'getElementsByName', (n) => x.querySelectorAll(`[name="${String(n).replace(/["\\]/g, '\\$&')}"]`)); hide(x, 'hasFocus', () => false);
-    hide(x, 'write', (h) => { x.body.appendChild(parseIn(x.body, h)); }); hide(x, 'open', () => { if (x.body) x.body.replaceChildren(); return x; }); hide(x, 'close', () => {});
+    html.appendChild(d.createElement('head')); html.appendChild(d.createElement('body')); x.appendChild(html);
+    if (!otherProto) otherProto = makeOther(Object.getPrototypeOf(x));
+    Object.setPrototypeOf(x, otherProto); hide(x, '__type', type);
     return x;
   };
+  // What such a document has beside what a fragment has; made once, for some pages parse a hundred of them.
+  let otherProto = null;
+  const makeOther = (base) => {
+    const d = g.document, P = Object.create(base); hide(P, '__inert', true); hide(P, '__doc', true);
+    const first = (x, n) => { for (let c = x.documentElement && x.documentElement.firstChild; c; c = c.nextSibling) if (c.nodeType === 1 && c.localName === n) return c; return null; };
+    const read = (k, f, set) => prop(P, k, f, set);
+    read('documentElement', function () { for (let c = this.firstChild; c; c = c.nextSibling) if (c.nodeType === 1) return c; return null; }); read('head', function () { return first(this, 'head'); }); read('body', function () { return first(this, 'body'); });
+    read('nodeType', () => 9); read('nodeName', () => '#document'); read('defaultView', () => null); read('location', () => null); read('readyState', () => 'complete'); read('contentType', function () { return this.__type; }); read('URL', () => d.URL); read('baseURI', function () { const b = this.querySelector('base[href]'); const p = b && parseUrl(b.getAttribute('href'), d.baseURI); return p ? p.href : d.baseURI; }); read('cookie', () => '', () => {}); read('implementation', () => d.implementation); read('characterSet', () => 'UTF-8'); read('compatMode', () => 'CSS1Compat');
+    read('title', function () { const t = this.querySelector('title'); return t ? t.textContent.trim() : ''; }, function (v) { let t = this.querySelector('title'); if (!t) t = this.head.appendChild(d.createElement('title')); t.textContent = v; });
+    for (const [k, q] of [['scripts', 'script'], ['images', 'img'], ['forms', 'form'], ['links', 'a[href],area[href]'], ['styleSheets', 'style']]) read(k, function () { return this.querySelectorAll(q); });
+    for (const k of ['createElement', 'createElementNS', 'createTextNode', 'createComment', 'createDocumentFragment', 'createAttribute', 'createEvent', 'createRange', 'createTreeWalker', 'createNodeIterator', 'importNode', 'adoptNode']) hide(P, k, (...a) => d[k](...a));
+    hide(P, 'getElementById', function (id) { return this.querySelector(`[id="${String(id).replace(/["\\]/g, '\\$&')}"]`); }); hide(P, 'getElementsByName', function (n) { return this.querySelectorAll(`[name="${String(n).replace(/["\\]/g, '\\$&')}"]`); }); hide(P, 'hasFocus', () => false);
+    hide(P, 'write', function (h) { this.body.appendChild(parseIn(this.body, h)); }); hide(P, 'open', function () { if (this.body) this.body.replaceChildren(); return this; }); hide(P, 'close', () => {});
+    return P;
+  };
+  const headed = (c) => c.nodeType === 3 ? !c.nodeValue.trim() : c.nodeType === 1 && /^(title|meta|link|base|style|script)$/.test(c.localName);
+  // White space before all else is dropped.
+  const toHead = (from, head) => { for (let c; (c = from.firstChild) && headed(c);) if (c.nodeType === 3 && !head.firstChild) c.remove(); else head.appendChild(c); };
   hide(g, 'DOMParser', class DOMParser {
     parseFromString(s, type) {
       if (!['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type)) throw new TypeError(`Failed to execute 'parseFromString' on 'DOMParser': The provided value '${type}' is not a valid enum value of type SupportedType.`);
       const x = otherDocument(type), d = g.document; s = String(s);
-      if (type === 'text/html') {
+      if (type === 'text/html' && !/<(?:!doctype|\/?html|\/?body|head)\b/i.test(s)) {
+        // Content alone goes where it belongs at once.
+        const b = x.body; b.innerHTML = s;
+        toHead(b, x.head);
+      } else if (type === 'text/html') {
         const part = (n) => new RegExp(`<${n}(\\s[^>]*)?>`, 'i').exec(s);
         const html = part('html'), head = /<head(\s[^>]*)?>([\s\S]*?)<\/head\s*>/i.exec(s), body = part('body');
         let rest = s; if (body) rest = s.slice(body.index + body[0].length).replace(/<\/body\s*>[\s\S]*$/i, ''); else if (head) rest = s.slice(head.index + head[0].length); rest = rest.replace(/<!doctype[^>]*>|<\/?html(\s[^>]*)?>|<\/body\s*>/ig, '');
@@ -1786,7 +1802,7 @@
         if (head) x.head.appendChild(parseIn(x.head, head[2]));
         const f = parseIn(x.body, rest);
         // What stands before the first content belongs to the head.
-        if (!head && !body) while (f.firstChild && (/^(title|meta|link|base|style|script)$/.test(f.firstChild.localName || '') || (f.firstChild.nodeType === 3 && !f.firstChild.nodeValue.trim()))) x.head.appendChild(f.firstChild);
+        if (!head && !body) toHead(f, x.head);
         x.body.appendChild(f);
       } else {
         x.documentElement.remove();

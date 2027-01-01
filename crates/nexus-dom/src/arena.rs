@@ -164,6 +164,8 @@ pub struct Document {
     pub(crate) defined: std::collections::HashSet<NodeId>,
     /// See `sheets.rs`.
     pub(crate) sheets: crate::sheets::Sheets,
+    /// See `values.rs`.
+    pub(crate) values: crate::values::Values,
 }
 
 /// A change to the part of the tree that is in the document, as far as styles can depend on it.
@@ -193,7 +195,7 @@ impl Default for Document {
 impl Document {
     /// Creates a document containing only the root `Document` node.
     pub fn new() -> Self {
-        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), marks: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), loose: Vec::new(), fresh: Default::default(), after_gap: Default::default(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, pictured: false, shadows: Default::default(), defined: Default::default(), sheets: Default::default() };
+        let mut doc = Document { quirks_mode: QuirksMode::NoQuirks, nodes: Vec::new(), marks: Vec::new(), tracking: false, overflowed: false, changes: Vec::new(), loose: Vec::new(), fresh: Default::default(), after_gap: Default::default(), tree_version: 0, name_version: 0, names: Default::default(), class_version: 0, frames: Vec::new(), frames_version: 0, pictured: false, shadows: Default::default(), defined: Default::default(), sheets: Default::default(), values: Default::default() };
         doc.create(NodeData::Document);
         doc
     }
@@ -213,6 +215,9 @@ impl Document {
         self.tree_version += 1;
         self.sheets_unknown(id);
         self.marks[id.index()] = u64::MAX;
+        if self.element(id).is_some() {
+            self.values.forget();
+        }
         &mut self.nodes[id.index()]
     }
 
@@ -238,6 +243,9 @@ impl Document {
         self.untracked(id);
         // Whatever it gets now.
         self.marks[id.index()] = u64::MAX;
+        if self.element(id).is_some() {
+            self.values.forget();
+        }
         &mut self.nodes[id.index()].data
     }
 
@@ -528,6 +536,7 @@ impl Document {
         }
         if name == "class" || name.starts_with("data-") {
             *marks = marks_of(&node.data);
+            self.values.changed(name, value, id);
         }
         self.sheet_changed(id);
         true

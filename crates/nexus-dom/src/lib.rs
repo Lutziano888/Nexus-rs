@@ -8,6 +8,7 @@ mod quick;
 mod shadow;
 mod sheets;
 mod sink;
+mod values;
 
 pub use charset::{decode_html, parse_html_bytes, Decoded};
 pub use encoding_rs;
