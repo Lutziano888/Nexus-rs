@@ -1,0 +1,3 @@
+! Rules of this browser, written for it, for what the lists only cover with kinds of rules that it has not (see scriptlets.rs).
+! Going on to another video asks get_watch for what player answers on the first one.
+www.youtube.com##+js(json-prune-fetch-response, playerResponse.adPlacements playerResponse.adSlots playerResponse.playerAds [].playerResponse.adPlacements [].playerResponse.adSlots [].playerResponse.playerAds, , propsToMatch, /\/get_watch(\?|$)/)

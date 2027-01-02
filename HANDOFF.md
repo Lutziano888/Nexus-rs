@@ -1722,3 +1722,10 @@ Nur in der Cloud (Linux, 4 Kerne), je 15 Durchgänge, abwechselnd, mit `NEXUS_RI
 - **Auf dem PC des Nutzers** (Windows, vor `font-stretch`): YouTube, Suche, Wikipedia, GitHub, heise ohne Absturz und ohne fehlenden Text. Erstes Bild gegen Nachtrag 102 auf Wikipedia, GitHub, heise je 5 Läufe: kein Unterschied über dem Rauschen; Wikipedia und GitHub laden keine Webschrift.
 - **Offen:** Das neue Anordnen auf der YouTube-Startseite, wenn Schriften kommen, dauert einmal 119 ms am Stück. Die Eigenschaft `font-stretch` am Element fehlt. `document.fonts` zählt die Schriften der Seite nicht auf.
 - **Nicht geprüft:** Symbolschriften und ein langsames Netz auf echten Seiten.
+
+## Nachtrag 105 – YouTube: Werbung beim Wechsel zum nächsten Video (2.1.)
+
+- **Ursache** (auf dem PC des Nutzers gemessen, 0.2.1, Wegwerf-Profil): Das erste Video holt seine Daten über `/youtubei/v1/player`, dort greifen die Listen. Klickt man ein weiteres an, kommt alles über `/youtubei/v1/get_watch`. Dafür haben die Listen auf `www.youtube.com` nur Regelarten, die Lazuli nicht hat (`$replace`, `trusted-rpfr`). Die Werbedaten kamen ungefiltert an, der Spot lief. Der Stand vor 0.2.1 (78ce55b) filtert im Test genauso, das Update war es nicht.
+- **Jetzt:** `crates/nexus-block/src/own.txt`, eigene Regeln, die mit dem Browser kommen: `json-prune-fetch-response` für `get_watch`. Wie bei `player` werden nur Werbedaten aus der Antwort genommen, an Anfragen ändert sich nichts. `trusted-…` und `rpnt` bleiben weiter weg.
+- `rules.dat` heißt jetzt `rules-<Prüfsumme von own.txt>.dat`. Sonst hätte ein Update mit neuen eigenen Regeln bis zu 4 Tage nicht gewirkt.
+- `tools/yt_probe.py` zeigt, auf welchem Weg YouTube seine Werbedaten holt (stumm, Wegwerf-Profil).

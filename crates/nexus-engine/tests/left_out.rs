@@ -235,3 +235,49 @@ fn timers_a_rule_names_do_nothing() {
     assert_eq!(titled("127.0.0.1##+js(nostif, /sell/)"), "n!");
     assert_eq!(titled("127.0.0.1##+js(nosiif, sell)"), "snss!");
 }
+
+/// The answer YouTube gives when one goes on to another video, pruned by the rule in `own.txt`.
+#[test]
+fn advertising_is_taken_out_of_the_answer_to_a_fetch() {
+    if !runs_scripts() {
+        return;
+    }
+    let html = "<p></p><script>\
+        Promise.all(['/v1/get_watch?a=1', '/v1/get_watch', '/v1/one/get_watch?a', '/v1/other'].map(function (u) {\
+            return fetch(u, { method: 'POST', body: '{}' }).then(function (r) { return r.text(); }); }))\
+        .then(function (all) { document.querySelector('p').title = all.join(' '); });</script>";
+    let player = r#"{"videoDetails":1,"adPlacements":[1],"adSlots":[1],"playerAds":[1]}"#;
+    let (list, one) = (format!(r#"[{{"playerResponse":{player}}},{{"next":1}}]"#), format!(r#"{{"playerResponse":{player}}}"#));
+    let server = TestServer::start(move |r| {
+        let body = match r.path.as_str() {
+            "/" => html.to_owned(),
+            p if p.starts_with("/v1/one/") => one.clone(),
+            _ => list.clone(),
+        };
+        let kind = if r.path == "/" { "text/html" } else { "application/json" };
+        Reply::Normal { status: 200, headers: vec![("content-type".to_owned(), kind.to_owned())], body: body.into_bytes() }
+    });
+    let own = include_str!("../../nexus-block/src/own.txt").replace("www.youtube.com", "127.0.0.1");
+    let (client, _) = client(&own);
+    let hook = client.for_page(&server.url("/"));
+    nexus_js::set_http_fetch(Box::new(move |_, method, url, headers, body| {
+        let url = url::Url::parse(url).ok()?;
+        let r = hook.send(&nexus_net::ScriptRequest { method: method.into(), url, headers: headers.to_vec(), body: body.to_vec() }).ok()?;
+        Some((r.status, r.headers, r.body))
+    }));
+    let mut page = load(&server, &client);
+    let mut fonts = fonts();
+    let mut js = page.start_scripts(&mut fonts).expect("realm");
+    if page.scripts_left() {
+        page.finish_scripts(&mut js, &mut fonts);
+    }
+    let title = |page: &Page| page.doc.attr(page.doc.find_first("p").unwrap(), "title").unwrap_or("").to_owned();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while title(&page).is_empty() && std::time::Instant::now() < until {
+        js.run_due_timers(&mut page.doc, std::time::Instant::now());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let clean = r#"[{"playerResponse":{"videoDetails":1}},{"next":1}]"#;
+    let all = format!(r#"[{{"playerResponse":{player}}},{{"next":1}}]"#);
+    assert_eq!(title(&page), format!(r#"{clean} {clean} {{"playerResponse":{{"videoDetails":1}}}} {all}"#));
+}

@@ -2,6 +2,7 @@
 //! and renewed every few days, as in other browsers. They have licences of their own, so they are not part of the
 //! browser.
 
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -10,7 +11,7 @@ use adblock::Engine;
 use nexus_net::{Client, Kind};
 use url::Url;
 
-use crate::{engine, scriptlets, Blocker};
+use crate::{engine, scriptlets, Blocker, OWN};
 
 /// The file each list is kept in and where it comes from.
 pub const LISTS: [(&str, &str); 5] = [
@@ -21,8 +22,14 @@ pub const LISTS: [(&str, &str); 5] = [
     ("ublock-unbreak.txt", "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt"),
 ];
 
-/// The rules of all lists as the matcher holds them in memory: reading the lists themselves takes much longer.
-const READY: &str = "rules.dat";
+/// The file with the rules of all lists and the browser's own as the matcher holds them in memory: reading the lists
+/// themselves takes much longer. Its name changes with the browser's own rules, so that new ones count at once after an
+/// update.
+fn ready(own: &str) -> String {
+    let mut h = std::hash::DefaultHasher::new();
+    own.hash(&mut h);
+    format!("rules-{:016x}.dat", h.finish())
+}
 /// The lists themselves say 4 or 5 days.
 const RENEW: Duration = Duration::from_secs(4 * 24 * 3600);
 const LOOK_AGAIN: Duration = Duration::from_secs(6 * 3600);
@@ -58,13 +65,13 @@ pub fn keep_current(blocker: Arc<Blocker>, dir: PathBuf, client: Client) {
 
 /// The rules of the last time.
 fn kept(dir: &Path) -> Option<Engine> {
-    let ready = || {
+    let kept = || {
         let mut engine = Engine::default();
-        engine.deserialize(&std::fs::read(dir.join(READY)).ok()?).ok()?;
+        engine.deserialize(&std::fs::read(dir.join(ready(OWN))).ok()?).ok()?;
         engine.use_resources(scriptlets::resources());
         Some(engine)
     };
-    ready().or_else(|| read(dir))
+    kept().or_else(|| read(dir))
 }
 
 /// The rules of the lists in `dir`, which are kept ready for the next time; `None` without any list.
@@ -74,7 +81,15 @@ fn read(dir: &Path) -> Option<Engine> {
         return None;
     }
     let engine = engine(texts);
-    write(&dir.join(READY), &engine.serialize());
+    let name = ready(OWN);
+    // Those of an earlier version.
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let other = file.file_name();
+        if other.to_str().is_some_and(|n| n.starts_with("rules") && n.ends_with(".dat") && n != name) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+    write(&dir.join(name), &engine.serialize());
     Some(engine)
 }
 
@@ -147,6 +162,24 @@ mod tests {
         let text = "a\n!#if env_firefox\nb\n!#else\nc\n!#if !env_mobile && env_chromium\nd\n!#endif\n!#endif\n!#if (ext_ubol || env_safari)\ne\n!#endif\nf";
         assert_eq!(for_us(text), "a\nc\nd\nf\n");
         assert_eq!(for_us("a\nb"), "a\nb");
+    }
+
+    #[test]
+    fn rules_kept_by_an_earlier_version_are_read_anew() {
+        let dir = std::env::temp_dir().join(format!("nexus-block-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("easylist.txt"), "! Title: x\n||ads.example^\n").unwrap();
+        // As 0.2.1 left it: without the browser's own rules.
+        std::fs::write(dir.join("rules.dat"), Engine::default().serialize()).unwrap();
+        let knows = || {
+            let found = kept(&dir).unwrap().url_cosmetic_resources("https://www.youtube.com/");
+            found.injected_script.contains("get_watch")
+        };
+        assert!(knows());
+        assert!(!dir.join("rules.dat").exists() && dir.join(ready(OWN)).exists());
+        assert!(knows(), "from the file");
+        assert_ne!(ready("a"), ready("b"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
