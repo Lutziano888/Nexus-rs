@@ -41,6 +41,13 @@ real = os.path.join(os.environ['APPDATA'], 'Nexus', 'lists')
 for vid in sys.argv[2:] or ['AfM4x4Bs2lA', '9bZkp7q19f0']:
     w = tempfile.mkdtemp(prefix='lazuli-yt-')
     shutil.copytree(real, os.path.join(w, 'Nexus', 'lists'))
+    # Liegt own.txt neben dem Skript, kommen diese Regeln dazu, auch bei einer exe, die sie noch nicht hat.
+    own = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'own.txt')
+    if os.path.exists(own):
+        lists = os.path.join(w, 'Nexus', 'lists')
+        for f in os.listdir(lists):
+            if f.endswith('.dat'): os.remove(os.path.join(lists, f))
+        open(lists + '/easylist.txt', 'a', encoding='utf-8').write('\n' + open(own, encoding='utf-8').read())
     open(w + '/p.js', 'w', encoding='utf-8').write(PRE)
     open(w + '/d', 'w').write('%.1f shot %s\n%.1f quit\n' % (SECS - 2, os.path.abspath('yt-%s.png' % vid), SECS))
     env = dict(os.environ, APPDATA=w, LOCALAPPDATA=w, NEXUS_ENGINE='v8', NEXUS_PLAYER='1', NEXUS_JS_CONSOLE='1', NEXUS_JS_PRELUDE=w + '/p.js', NEXUS_DRIVE=w + '/d')

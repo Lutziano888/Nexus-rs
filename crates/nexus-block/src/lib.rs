@@ -1,6 +1,6 @@
 //! Leaves advertising out: a [`Blocker`] knows the rules of the usual filter lists and answers for the pages of a
 //! [`nexus_net::Client`] (see [`nexus_net::Gate`]). Which requests, elements and data are advertising is only in the
-//! lists; nothing here is about a site. The lists are not part of the browser: `lists.rs` fetches them.
+//! lists and in `own.txt`; no code here is about a site. The lists are not part of the browser: `lists.rs` fetches them.
 //!
 //! Rules that would get past a protection (the `trusted-…` scriptlets and those that rewrite scripts) are not
 //! supported, see `scriptlets.rs`.
@@ -193,13 +193,33 @@ fn instead(data: &str) -> Option<Answer> {
     Some(Answer::Instead { content_type: kind.to_owned(), body: STANDARD.decode(body).ok()? })
 }
 
-/// The rules of `lists` (their texts), ready to be asked.
+/// Rules that come with the browser.
+const OWN: &str = include_str!("own.txt");
+
+/// The rules of `lists` (their texts) and the browser's own, ready to be asked.
 fn engine(lists: impl IntoIterator<Item = String>) -> Engine {
     let mut set = FilterSet::new(false);
     for text in lists {
         set.add_filter_list(lists::for_us(&text), ParseOptions::default());
     }
+    set.add_filter_list(OWN.to_owned(), ParseOptions::default());
     let mut engine = Engine::new_with_filter_set(set);
     engine.use_resources(scriptlets::resources());
     engine
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_browsers_own_rules_are_there_with_any_list() {
+        let blocker = Blocker::with_lists(&["||ads.example^"]);
+        let script = |page: &str| {
+            let page = Url::parse(page).unwrap();
+            blocker.extras(From { top: &page, document: &page }).script
+        };
+        assert!(script("https://www.youtube.com/watch?v=a").contains("get_watch"));
+        assert!(!script("https://example.com/").contains("get_watch"));
+    }
 }
