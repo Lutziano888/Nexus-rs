@@ -1,13 +1,13 @@
 """yt_probe.py <lazuli.exe> [video-id ...]: woher die Werbedaten von YouTube kommen. Wegwerf-Profil, eigene Listenkopie;
 liest aus dem echten Profil nur den Ordner lists."""
 import os, shutil, subprocess, sys, tempfile, threading
-SECS = 35
+SECS = 80
 PRE = r"""(function(){
 var say=function(){console.log('YTP '+[].slice.call(arguments).join(' '))};
 var KEYS=['adPlacements','adSlots','playerAds'];
 function has(d,n){var f=[];(function w(x,p,l){if(!x||typeof x!=='object'||l>4)return;KEYS.forEach(function(k){if(x[k]!==undefined)f.push(p+k)});
  Object.keys(x).slice(0,40).forEach(function(k){if(KEYS.indexOf(k)<0)w(x[k],p+k+'.',l+1)})})(d,'',0);return f.slice(0,6).join(',')}
-var P=JSON.parse;JSON.parse=function(t){var d=P.apply(this,arguments);if(typeof t==='string'&&t.length>5000){var h=has(d);if(h)say('JSON.parse',t.length,h)}return d};
+var seen={},P=JSON.parse;JSON.parse=function(t){var d=P.apply(this,arguments);if(typeof t==='string'&&t.length>5000){var h=has(d);if(h){var k=t.length>200000?'gross':t.length;seen[k]=(seen[k]||0)+1;if(seen[k]===1)say('JSON.parse',t.length,h,'ANFANG',t.slice(0,160).replace(/\s+/g,' '),'VIDEO',(/"videoId":"([^"]+)/.exec(t)||[])[1],'AUFRUF',String(new Error().stack).split('\n').slice(2,5).join(' | ').replace(/\s+/g,' '))}}return d};
 var F=window.fetch;window.fetch=function(a){var u=String(a&&a.url||a);var r=F.apply(this,arguments);
  if(/youtubei|watch\?|playlist/.test(u)){say('fetch',u.split('?')[0]);r.then(function(x){x.clone().text().then(function(t){say('antwort',u.split('?')[0],t.length,KEYS.filter(function(k){return t.indexOf('"'+k+'"')>=0}).join(',')||'keine')})})}return r};
 var O=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){if(/youtubei|watch\?/.test(u))say('xhr',String(u).split('?')[0]);return O.apply(this,arguments)};
@@ -19,11 +19,13 @@ var n=0,last='';setInterval(function(){n++;var p=document.querySelector('#movie_
   s='ad-showing='+p.classList.contains('ad-showing')+' daten='+(r?has(r)||'keine':'?')+' video='+(v?Math.floor(v.currentTime/5)*5+'/'+Math.round(v.duration):'-')+' fehler='+(!!p.querySelector('.ytp-error'))}
  if(document.querySelector('ytd-enforcement-message-view-model'))s+=' SPERRHINWEIS';
  if(document.querySelector('ytd-consent-bump-v2-lightbox')||/consent/.test(location.host))s+=' ZUSTIMMUNG';
+ if(n>4&&!window.__no){var b=[].slice.call(document.querySelectorAll('ytd-consent-bump-v2-lightbox button,form button')).filter(function(b){return /Alle ablehnen|Reject all/i.test(b.textContent+(b.getAttribute('aria-label')||''))})[0];if(b){window.__no=1;say('klick ablehnen');b.click()}}
+ if(n===40){var a=[].slice.call(document.querySelectorAll('#related a[href*="/watch?v="],ytd-watch-next-secondary-results-renderer a[href*="/watch?v="]'))[0];say('klick naechstes video',a?a.getAttribute('href').slice(0,24):'keins');if(a)a.click()}
  if(s!==last){last=s;say('stand',n,s)}},1000);
 addEventListener('load',function(){say('inline',has(window.ytInitialPlayerResponse)||'keine')});
 })()"""
 real = os.path.join(os.environ['APPDATA'], 'Nexus', 'lists')
-for vid in sys.argv[2:] or ['AfM4x4Bs2lA', 'dQw4w9WgXcQ', '9bZkp7q19f0']:
+for vid in sys.argv[2:] or ['AfM4x4Bs2lA', '9bZkp7q19f0']:
     w = tempfile.mkdtemp(prefix='lazuli-yt-')
     shutil.copytree(real, os.path.join(w, 'Nexus', 'lists'))
     open(w + '/p.js', 'w', encoding='utf-8').write(PRE)
@@ -35,5 +37,5 @@ for vid in sys.argv[2:] or ['AfM4x4Bs2lA', 'dQw4w9WgXcQ', '9bZkp7q19f0']:
     for raw in p.stderr:
         line = raw.decode('utf-8', 'replace').rstrip()
         if 'YTP ' in line or 'left out:' in line or ('load:' in line and ('youtubei' in line or '/watch?' in line)):
-            print(line.split('?')[0][:300] if 'load:' in line else line[:300], flush=True)
+            print(line.split('?')[0][:300] if 'load:' in line else line[:900], flush=True)
     p.wait(); kill.cancel(); shutil.rmtree(w, ignore_errors=True)
