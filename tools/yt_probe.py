@@ -2,7 +2,20 @@
 liest aus dem echten Profil nur den Ordner lists."""
 import os, shutil, subprocess, sys, tempfile, threading
 SECS = 80
-PRE = r"""(function(){
+PRE = r"""// Stumm, was auch immer die Seite will: jedes Element beginnt stumm und mit Lautstaerke 0 und bleibt es.
+(function(){function find(k){var e=document.createElement('video');for(var o=e;o;o=Object.getPrototypeOf(o)){var d=Object.getOwnPropertyDescriptor(o,k);if(d&&d.set)return[o,d]}}
+var M=find('muted'),V=find('volume'),S=find('src'),A=Element.prototype.setAttribute,C=Document.prototype.createElement;
+function still(e){if(e&&/^(video|audio)$/i.test(e.localName||'')){M[1].set.call(e,true);V[1].set.call(e,0)}}
+function force(f,v){Object.defineProperty(f[0],f[2],{configurable:true,enumerable:f[1].enumerable,get:f[1].get,set:function(x){f[1].set.call(this,/^(video|audio)$/i.test(this.localName||'')?v:x)}})}
+M[2]='muted';V[2]='volume';force(M,true);force(V,0);
+Object.defineProperty(S[0],'src',{configurable:true,enumerable:S[1].enumerable,get:S[1].get,set:function(x){still(this);S[1].set.call(this,x)}});
+Element.prototype.setAttribute=function(k){if(k==='src')still(this);return A.apply(this,arguments)};
+var R=Element.prototype.removeAttribute;Element.prototype.removeAttribute=function(k){if(k==='muted'&&/^(video|audio)$/i.test(this.localName||''))return;return R.apply(this,arguments)};
+document.createElement=function(){var e=C.apply(document,arguments);still(e);return e};
+window.Audio=function(u){var e=document.createElement('audio');if(u)e.src=u;return e};
+setInterval(function(){[].forEach.call(document.querySelectorAll('video,audio'),still)},50);
+})();
+(function(){
 var say=function(){console.log('YTP '+[].slice.call(arguments).join(' '))};
 var KEYS=['adPlacements','adSlots','playerAds'];
 function has(d,n){var f=[];(function w(x,p,l){if(!x||typeof x!=='object'||l>4)return;KEYS.forEach(function(k){if(x[k]!==undefined)f.push(p+k)});
